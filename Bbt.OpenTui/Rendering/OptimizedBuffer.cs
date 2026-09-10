@@ -32,7 +32,7 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         {
             _ = Id;
             if (borrowed) throw new InvalidOperationException("Resize borrowed buffers through their renderer.");
-            Native.ResizeBuffer(Id, (uint)width, (uint)height); InvalidateViews();
+            Native.ResizeBuffer(Id, (uint)width, (uint)height);
         }
     }
     public void DrawText(string text, int x, int y, Color foreground, Color? background = null, TextAttributes attributes = TextAttributes.None)

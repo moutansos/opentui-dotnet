@@ -30,6 +30,22 @@ public sealed class RendererTests
     }
 
     [TestMethod]
+    public void DoubleDisposeOwnerInvalidatesLiveAndStaleBorrowers()
+    {
+        using var renderer = new Renderer(6, 1);
+        using var stale = renderer.NextBuffer;
+        renderer.Resize(4, 1);
+        Assert.ThrowsExactly<InvalidOperationException>(() => stale.Capture());
+        using var live = renderer.NextBuffer;
+
+        renderer.Dispose();
+        renderer.Dispose();
+
+        Assert.ThrowsExactly<ObjectDisposedException>(() => live.Capture());
+        Assert.ThrowsExactly<ObjectDisposedException>(() => stale.Capture());
+    }
+
+    [TestMethod]
     public void CommitReportsFrameStatus()
     {
         using var renderer = new Renderer(6, 1);

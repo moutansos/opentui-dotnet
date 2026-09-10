@@ -41,16 +41,16 @@ public abstract class NativeResource : IDisposable
             ObjectDisposedException.ThrowIf(handle.IsClosed, this);
             if (owner is not null)
             {
-                _ = owner.Id;
+                _ = owner.Id; // Check liveness before epoch currency so disposal throws ObjectDisposedException.
                 if (owner.Generation != ownerGeneration) throw new InvalidOperationException("Native borrowed view was invalidated. Obtain a new view.");
             }
             return handle.Id;
         }
     }
+    // Renderer is the only producer of borrowed-view epoch changes; ResourceHandle owns liveness.
     internal void InvalidateViews() => Generation++;
     public void Dispose()
     {
-        lock (NativeRuntime.Gate) { handle.Dispose(); InvalidateViews(); }
-        GC.SuppressFinalize(this);
+        lock (NativeRuntime.Gate) handle.Dispose();
     }
 }
