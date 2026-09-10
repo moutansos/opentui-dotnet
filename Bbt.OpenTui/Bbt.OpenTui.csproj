@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Bbt.OpenTui</AssemblyName>
+    <RootNamespace>Bbt.OpenTui</RootNamespace>
+    <PackageId>Bbt.OpenTui</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Pinned OpenTUI native rendering and editing for .NET.</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/moutansos/opentui-dotnet</RepositoryUrl>
+    <NativeRoot>$(MSBuildThisFileDirectory)../.build_output/native</NativeRoot>
+    <NativeVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../native/opentui.lock.json')), '&quot;version&quot;\s*:\s*&quot;([^&quot;]+)&quot;').Groups[1].Value)</NativeVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../native/opentui.lock.json" LogicalName="opentui.lock.json" />
+    <None Include="$(NativeRoot)/$(NativeVersion)/linux-x64/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/linux-x64/native/" />
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <None Include="../native/opentui.lock.json;../native/api-coverage.md;../native/README.md;../native/abi-layout.json;../native/notices/*" Pack="true" PackagePath="native/" />
+  </ItemGroup>
+  <Target Name="VerifyNativeAsset" BeforeTargets="PrepareForBuild;GenerateNuspec">
+    <Error Condition="!Exists('$(NativeRoot)/$(NativeVersion)/linux-x64/libopentui.so')" Text="Locked OpenTUI asset missing. Run: dotnet tool restore &amp;&amp; dotnet script build.csx -- --native-restore --all-rids" />
+  </Target>
+</Project>

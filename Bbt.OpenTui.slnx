@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Bbt.OpenTui/Bbt.OpenTui.csproj" />
+  <Project Path="Bbt.OpenTui.Tests/Bbt.OpenTui.Tests.csproj" />
+  <Project Path="Bbt.OpenTui.Sandbox/Bbt.OpenTui.Sandbox.csproj" />
+</Solution>

@@ -1,6 +1,7 @@
 # OpenTUI .NET: pinned native bindings and in-memory test harness
 
-Status: proposed implementation plan
+Status: initial linux-x64 implementation delivered. See `native/README.md` for
+verification evidence and `native/api-coverage.md` for implemented/deferred exports.
 
 ## Goal
 
@@ -94,8 +95,7 @@ Bbt.OpenTui.Tests/
   Text/
   Integration/
   Snapshots/
-samples/
-  NativePrimitives/
+Bbt.OpenTui.Sandbox/         # Interactive playground; replaced samples/NativePrimitives
 .build_output/               # Ignored downloads, extracted assets, packages
 ```
 
@@ -390,7 +390,7 @@ renderer integration complete.
 - Add text buffers/views, editing, styles, clipping/composition, and hit grids.
 - Bind native layout facilities where the pin supports them.
 - Add behavior tests and update the export coverage inventory for each group.
-- Add an imperative native-primitives sample and a minimal terminal lifecycle host.
+- Add an interactive sandbox (`Bbt.OpenTui.Sandbox`) and a minimal terminal lifecycle host.
 
 Done when a styled, wrapped, editable text scenario can be exercised and inspected
 through the harness, with coverage and intentional deviations documented.

@@ -1,0 +1,36 @@
+using System.Runtime.InteropServices;
+using Bbt.OpenTui.Rendering;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System.Text.Json;
+using Bbt.OpenTui.Interop;
+using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Text;
+
+namespace Bbt.OpenTui.Tests.Interop;
+
+[TestClass]
+public sealed class AbiTests
+{
+    [TestMethod]
+    public void LayoutsMatchExactSourceProbe()
+    {
+        using var expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "abi-layout.json")));
+        void Size<T>(string key) where T : struct => Assert.AreEqual(expected.RootElement.GetProperty(key).GetInt32(), Marshal.SizeOf<T>(), key);
+        void Offset(string key, string field) => Assert.AreEqual(expected.RootElement.GetProperty(key).GetInt32(), (int)Marshal.OffsetOf<NativeCapabilities>(field), key);
+        Size<Color>("ColorSize"); Size<NativeCapabilities>("CapabilitiesSize"); Size<LayoutRect>("LayoutSize"); Size<TextMeasurement>("MeasurementSize");
+        Offset("CapabilitiesNameOffset", "Name"); Offset("CapabilitiesVersionOffset", "Version"); Offset("CapabilitiesTailOffset", "FromXtVersion");
+    }
+    [TestMethod]
+    public void PinnedIdentityAndNativeColorRoundTrip()
+    {
+        Assert.AreEqual("0.5.11", NativeDiagnostics.Version);
+        Assert.AreEqual("0896d55007790716b136db1d4e7f889a17b189b120c8f0d319b68ed7bd72d776", NativeDiagnostics.Sha256);
+        Assert.AreEqual(8, Marshal.SizeOf<Color>()); // native ansi.zig: [4]u16
+        using var b = new OptimizedBuffer(3, 2);
+        var color = new Color(0x010c, 0x0122, 56, 255);
+        b.Clear(color);
+        Assert.AreEqual(3, b.Width);
+        Assert.AreEqual(2, b.Height);
+        Assert.AreEqual(color, b.Capture()[2, 1].Background);
+    }
+}

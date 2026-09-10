@@ -1,0 +1,13 @@
+{
+  "SourceCommit": "6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e",
+  "Rid": "linux-x64",
+  "ColorSize": 8,
+  "ColorAlignment": 2,
+  "HandleSize": 4,
+  "CapabilitiesSize": 64,
+  "CapabilitiesNameOffset": 24,
+  "CapabilitiesVersionOffset": 40,
+  "CapabilitiesTailOffset": 56,
+  "MeasurementSize": 8,
+  "LayoutSize": 24
+}

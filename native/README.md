@@ -1,0 +1,122 @@
+# Native contract and coverage
+
+## Pin and supported matrix
+
+The source of truth is `opentui.lock.json`: upstream **0.5.11**, source commit
+`6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`. Both npm `@opentui/core` and
+`@opentui/core-linux-x64` metadata report that commit. Source was acquired from
+the exact codeload revision, not a local checkout or upstream main. The lock
+records source SHA-256, npm archive SHA-512, library SHA-256 and every ELF export.
+There is no native version-reporting export; diagnostics report the embedded pin
+whose asset hash is verified before loading. Symbol checks alone are not an ABI
+compatibility claim.
+
+| RID | Package status | Runtime verification |
+| --- | --- | --- |
+| linux-x64 (glibc) | included | Ubuntu 24.04 x64; offscreen, memory renderer, package, trimmed self-contained, single-file, NativeAOT |
+| linux-arm64, osx-x64, osx-arm64, win-x64, win-arm64 | deferred | official packages exist; suitable runners not yet verified |
+| linux-musl-x64, linux-musl-arm64 | deferred | official packages exist; suitable runners not yet verified |
+
+ELF symbol versions require glibc >= 2.17. `libc`, `libm`, `libpthread`, `libdl`
+and `librt`, plus the glibc dynamic loader, are system dependencies. No companion shared libraries are bundled.
+The official prebuild contains Yoga, image, audio and terminal code. The exact
+source requires Zig >= 0.16.0; complete compiler/build flags are not published in
+npm metadata. Native license notices are in `notices/` and included in the NuGet.
+
+## ABI and lifetime audit
+
+The authoritative files are under `packages/native/src/` in the pinned source:
+
+| Contract | Source and managed representation |
+| --- | --- |
+| Calling convention | `lib.zig` exported C functions, `[LibraryImport]` + explicit Cdecl |
+| Handles | `handles.zig`: generation-tagged `u32`, invalid 0; `ResourceHandle` stores this ID, not an address |
+| Bool and lengths | Zig `bool` crosses as one byte; strings use `u32` UTF-8 byte lengths; capabilities strings have `usize` lengths (`nuint`) |
+| Color | `ansi.zig`: `[4]u16`, size 8/alignment 2. Low bytes are RGBA8; high bytes preserve palette/default metadata |
+| Attributes | `ansi.zig`: low eight style bits; remaining bits can encode links, preserved by snapshots |
+| Graphemes | `grapheme.zig`: high flags distinguish start/continuation/image; right extent is bits 28–29, pool ID is never a code point |
+| Text | `text-buffer.zig` append registers borrowed memory (`owned=false`). The wrapper retains pinned UTF-8 arrays through native reset/destruction; reset precedes unpinning. The registry allows 255 chunks, then append throws rather than silently dropping text |
+| Editing | `edit-buffer.zig`: copied UTF-8; logical rows/display columns. Views are native owned children, destroyed by parent teardown |
+| Renderer buffers | Borrowed IDs; independent destroy is prohibited. Managed access invalidates at commit/resize/disposal |
+| Yoga | `yoga.zig`: actual pointers, C enum `u32`, float dimensions. `LayoutTree` owns nodes recursively; node wrappers retain the tree |
+| Events | `event-bus.zig`: C callback `(u8*,u32,u8*,u32)`. Rooted delegate copies bytes, queues events and contains exceptions; sink destroy disconnects editors before releasing delegate |
+
+`VerifyAbi.csx` extracts the exact standalone declarations from the hashed source
+archive and invokes Zig to check sizes/offsets against `abi-layout.json`:
+
+```sh
+dotnet script native/VerifyAbi.csx
+```
+
+This upgrade-time layout probe was run with Zig 0.15.2 on x64; it compiles only
+the extracted ABI declarations, not the upstream implementation requiring 0.16.
+Normal tests compare the checked native-derived data with managed sizes/offsets
+and exercise the actual published binary. NativeAOT consumer tests exercise
+the delegate callback as well as scalar, string, pointer and output-struct calls.
+
+All wrappers and finalizer release operations share one lock. This protects
+global handle, grapheme and link pools and prevents native pointer copies from
+racing with mutation. Native modules and global pools remain process-lifetime.
+No managed handler is called from a native event callback; applications drain
+events on their dispatch thread. Do not infer per-resource allocation leaks from
+the arena's retained capacity. Allocator diagnostics are deferred.
+
+## Unicode inspection
+
+The pin exports `bufferWriteResolvedChars`, but no per-pool-ID resolver. Inspection
+copies scalar cells directly and resolves each packed cluster by composing its
+complete native cell span into a scratch native buffer, then calling the native
+resolver. This preserves cluster boundaries without assuming .NET and native
+Unicode segmentation agree, and without accessing private pool layouts.
+It adds inspection-only interop cost per complex cluster; drawing remains a
+native-sized text-run operation. Continuations preserve colors/attributes and
+have empty text. Image-cell inspection explicitly throws until image snapshot
+semantics are implemented. Tests cover combining sequences, ZWJ emoji, CJK,
+continuations, edge clipping, ownership, and a reviewed structured golden.
+
+## Headless renderer findings
+
+`lib.zig:createRenderer` selects **bufferedDestinationKind=1 (memory)**,
+remoteMode=1 (local), feed=null. There is no legacy testing flag in this pin.
+`Renderer` supplies dimensions, disables native output threading and never calls
+`setupTerminal`. `Terminal.init` receives no environment map; environment
+overrides return immediately. Native shutdown returns before restoring terminal
+state when `terminalSetup` is false, and destroy uses flush_input=false.
+
+The renderer copies completed data into current and resets next. Tests verify
+consecutive/unchanged/forced frames, hit-grid commits and resize. Package smoke
+processes run with redirected stdin/out/err and bogus ambient dimensions and
+require exactly `OK` on stdout, empty stderr. `verify-headless.py` repeats the
+packaged NativeAOT scenario with a pseudo-TTY available under two TERM values
+and asserts unchanged terminal modes. A syscall trace on this runner showed
+only .NET startup TCGETS reads, no terminal-setting ioctls and no native writes.
+
+ANSI output validation is separate from cell correctness. The explicit
+`Renderer.CreateTerminal` opt-in is a minimal terminal lifecycle host; exercise it
+manually with `dotnet run --project Bbt.OpenTui.Sandbox`. Full ANSI diff
+correctness and terminal interoperability are follow-on tests.
+
+## Coverage and next work
+
+`api-coverage.md` inventories every dynamic symbol, including transitive
+C/C++ dependency symbols marked internal. Implemented groups have behavior
+tests in the named test directories; internal dependency exports are not public
+OpenTUI operations. Remaining native exports are deliberately deferred:
+
+1. Extend core convenience operations: styled chunks/highlight registries,
+   richer cursor/navigation, byte/display offset conversions, complete renderer
+   capabilities and diagnostics, clip/hit-grid stack convenience methods.
+2. Expand Yoga styles, native text measurement hooks, and callback integration
+   after the initial owned tree is usable. Global layout callbacks remain unbound.
+3. Image decoding/composition/transport and snapshot representation, including
+   licenses and platform behavior verification.
+4. Audio device/mixer/stream services, clipboard async services and OSC52,
+   embedded-terminal emulation, and native span feeds with explicit cancellation
+   and lifetime contracts.
+5. Additional RIDs only after actual runner verification; TypeScript widgets and
+   reconcilers remain a separate managed UI-layer project.
+
+Milestones 1–3 are covered by native tests; milestone 4 has the styled, wrapped,
+editable scenario, basic Yoga, events/hit grids and imperative sample. Milestone 5
+delivers and verifies the Linux package. This is an initial native surface, not
+full export parity; the inventory records the remaining work explicitly.

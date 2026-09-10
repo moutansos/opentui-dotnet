@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Bbt.OpenTui.Sandbox</RootNamespace>
+    <AssemblyName>Bbt.OpenTui.Sandbox</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
+  </ItemGroup>
+</Project>

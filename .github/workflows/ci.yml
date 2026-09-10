@@ -1,0 +1,22 @@
+name: native-linux-x64
+on:
+  push:
+  pull_request:
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - run: dotnet tool restore
+      - run: dotnet script build.csx -- --ci
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: packages-and-test-results
+          path: |
+            .build_output/packages/*.nupkg
+            Bbt.OpenTui.Tests/TestResults/

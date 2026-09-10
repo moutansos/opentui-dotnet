@@ -1,0 +1,43 @@
+namespace Bbt.OpenTui.Sandbox.Demos;
+
+public sealed class DiagnosticsDemo : Demo
+{
+    public override string Title => "Native diagnostics";
+    public override string Description => "Shows the pinned native version, verified asset and the capabilities the renderer reports.";
+
+    public override void Run(DemoHost host)
+    {
+        if (!host.RequireSize(44, 14)) { Ui.WaitForExit(host); return; }
+        var capabilities = host.Capabilities;
+        (string Label, string Value)[] rows =
+        [
+            ("native version", NativeDiagnostics.Version),
+            ("sha-256", NativeDiagnostics.Sha256[..16] + "…"),
+            ("asset", NativeDiagnostics.AssetPath),
+            ("rid", System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier),
+            ("mode", host.IsInteractive ? "terminal output" : "memory output"),
+            ("terminal", string.IsNullOrEmpty(capabilities.Name) ? "(not detected)" : $"{capabilities.Name} {capabilities.Version}"),
+            ("truecolor", capabilities.Rgb ? "yes" : "no"),
+            ("ansi256", capabilities.Ansi256 ? "yes" : "no"),
+            ("hyperlinks", capabilities.Hyperlinks ? "yes" : "no"),
+            ("width method", capabilities.UnicodeWidthMethod == 0 ? "wcwidth" : "unicode"),
+        ];
+
+        host.Render(buffer =>
+        {
+            Ui.Chrome(buffer, host, Title, "any key returns to the menu");
+            const int valueColumn = 19;
+            int width = Math.Min(host.Width - 2, 72);
+            buffer.DrawBox(1, 2, width, Math.Min(rows.Length + 2, host.Height - 4), Palette.Border, Palette.Panel, title: " pin ");
+            for (int i = 0; i < rows.Length && 3 + i < host.Height - 2; i++)
+            {
+                buffer.DrawText(Ui.Fit(rows[i].Label, valueColumn - 4), 3, 3 + i, Palette.Muted, Palette.Panel);
+                buffer.DrawText(Ui.Fit(rows[i].Value, width - valueColumn), valueColumn, 3 + i, Palette.Text, Palette.Panel);
+            }
+            if (host.Height > rows.Length + 5)
+                buffer.DrawText(Ui.Fit("Capabilities stay unset until terminal query replies are fed back; that export is not bound yet.", host.Width - 2),
+                    1, rows.Length + 5, Palette.Muted);
+        });
+        Ui.WaitForExit(host);
+    }
+}

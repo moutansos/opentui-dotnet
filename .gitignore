@@ -1,0 +1,19 @@
+# Native downloads, extracted assets, local packages, consumer scratch
+.build_output/
+
+# Build outputs
+**/bin/
+**/obj/
+artifacts/
+TestResults/
+*.nupkg
+*.snupkg
+
+# IDE / OS
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+.DS_Store
+*~

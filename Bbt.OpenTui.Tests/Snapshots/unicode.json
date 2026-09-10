@@ -1,0 +1,13 @@
+{
+  "NativeVersion": "0.5.11",
+  "Rid": "linux-x64",
+  "WidthMethod": "Unicode",
+  "Width": 4,
+  "Height": 1,
+  "Cells": [
+    { "Text": "A", "Foreground": [255,255,255,255], "Background": [0,0,0,255], "Attributes": 1, "IsContinuation": false },
+    { "Text": "界", "Foreground": [255,255,255,255], "Background": [0,0,0,255], "Attributes": 0, "IsContinuation": false },
+    { "Text": "", "Foreground": [255,255,255,255], "Background": [0,0,0,255], "Attributes": 0, "IsContinuation": true },
+    { "Text": " ", "Foreground": [255,255,255,255], "Background": [0,0,0,255], "Attributes": 0, "IsContinuation": false }
+  ]
+}
