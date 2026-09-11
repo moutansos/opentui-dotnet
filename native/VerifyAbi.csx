@@ -14,6 +14,10 @@ var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/op
 string commit = manifest.RootElement.GetProperty("sourceCommit").GetString();
 var bytes = File.ReadAllBytes(Path.Combine(root, ".build_output/cache", commit + ".tgz"));
 if (Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != manifest.RootElement.GetProperty("sourceSha256").GetString()) throw new Exception("Source hash mismatch.");
+var expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/abi-layout.json")));
+if (expected.RootElement.GetProperty("SourceCommit").GetString() != commit) throw new Exception("ABI layout SourceCommit must match opentui.lock.json; rerun the exact-source ABI probe after changing the pin.");
+string rid = expected.RootElement.GetProperty("Rid").GetString();
+if (!manifest.RootElement.GetProperty("artifacts").TryGetProperty(rid, out _)) throw new Exception($"ABI layout Rid '{rid}' must exist in opentui.lock.json artifacts.");
 var sources = new Dictionary<string, string>();
 using (var stream = new MemoryStream(bytes))
 using (var gzip = new GZipStream(stream, CompressionMode.Decompress))
@@ -50,7 +54,6 @@ var process = Process.Start(info);
 var stdout = process.StandardOutput.ReadToEndAsync(); var stderr = process.StandardError.ReadToEndAsync();
 process.WaitForExit(); Task.WaitAll(stdout, stderr);
 if (process.ExitCode != 0) throw new Exception(stderr.Result);
-var expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/abi-layout.json")));
 foreach (var line in stderr.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries))
 {
     var parts = line.Split('=');
