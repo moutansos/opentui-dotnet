@@ -28,12 +28,14 @@ public abstract class NativeResource : IDisposable
     private readonly NativeResource? owner;
     private readonly int ownerGeneration;
     internal int Generation { get; private set; }
+
     internal NativeResource(uint id, Action<uint>? release, NativeResource? owner = null)
     {
         handle = new(id, release);
         this.owner = owner;
         ownerGeneration = owner?.Generation ?? 0;
     }
+
     internal uint Id
     {
         get
@@ -47,10 +49,13 @@ public abstract class NativeResource : IDisposable
             return handle.Id;
         }
     }
+
     // Renderer is the only producer of borrowed-view epoch changes; ResourceHandle owns liveness.
     internal void InvalidateViews() => Generation++;
+
     public void Dispose()
     {
         lock (NativeRuntime.Gate) handle.Dispose();
+        GC.SuppressFinalize(this);
     }
 }
