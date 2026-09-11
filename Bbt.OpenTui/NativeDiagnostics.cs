@@ -4,7 +4,7 @@ namespace Bbt.OpenTui;
 
 public static class NativeDiagnostics
 {
-    public static string Version { get { NativeRuntime.EnsureLoaded(); return NativeRuntime.Version; } }
-    public static string AssetPath { get { NativeRuntime.EnsureLoaded(); return NativeRuntime.AssetPath; } }
-    public static string Sha256 { get { NativeRuntime.EnsureLoaded(); return NativeRuntime.Sha256; } }
+    public static string Version => NativeRuntime.EnsureLoaded().Version;
+    public static string AssetPath => NativeRuntime.EnsureLoaded().AssetPath;
+    public static string Sha256 => NativeRuntime.EnsureLoaded().Sha256;
 }
