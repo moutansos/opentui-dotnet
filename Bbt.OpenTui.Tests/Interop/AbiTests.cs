@@ -29,7 +29,7 @@ public sealed class AbiTests
         Assert.AreEqual("libopentui.so", Path.GetFileName(assetPath));
         using var file = File.OpenRead(assetPath);
         var actual = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
-        Assert.AreEqual(actual, NativeDiagnostics.Sha256);
+        Assert.AreEqual(NativeDiagnostics.Sha256, actual);
     }
 
     [TestMethod]
