@@ -19,8 +19,20 @@ public readonly record struct Color(ushort PackedRed, ushort PackedGreen, ushort
 [Flags]
 public enum TextAttributes : uint
 {
-    None = 0, Bold = 1, Dim = 2, Italic = 4, Underline = 8,
-    Blink = 16, Inverse = 32, Hidden = 64, Strikethrough = 128
+    None = 0, 
+    Bold = 1, 
+    Dim = 2, 
+    Italic = 4, 
+    Underline = 8,
+    Blink = 16, 
+    Inverse = 32, 
+    Hidden = 64, 
+    Strikethrough = 128
 }
 
-public enum WidthMethod : byte { WcWidth = 0, Unicode = 1, UnicodeWide = 3 }
+public enum WidthMethod : byte 
+{ 
+    WcWidth = 0, 
+    Unicode = 1, 
+    UnicodeWide = 3 
+}
