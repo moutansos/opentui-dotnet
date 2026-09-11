@@ -28,12 +28,14 @@ public abstract class NativeResource : IDisposable
     private readonly NativeResource? owner;
     private readonly int ownerGeneration;
     internal int Generation { get; private set; }
+
     internal NativeResource(uint id, Action<uint>? release, NativeResource? owner = null)
     {
         handle = new(id, release);
         this.owner = owner;
         ownerGeneration = owner?.Generation ?? 0;
     }
+
     internal uint Id
     {
         get
@@ -41,16 +43,19 @@ public abstract class NativeResource : IDisposable
             ObjectDisposedException.ThrowIf(handle.IsClosed, this);
             if (owner is not null)
             {
-                _ = owner.Id;
+                _ = owner.Id; // Check liveness before epoch currency so disposal throws ObjectDisposedException.
                 if (owner.Generation != ownerGeneration) throw new InvalidOperationException("Native borrowed view was invalidated. Obtain a new view.");
             }
             return handle.Id;
         }
     }
+
+    // Renderer is the only producer of borrowed-view epoch changes; ResourceHandle owns liveness.
     internal void InvalidateViews() => Generation++;
+
     public void Dispose()
     {
-        lock (NativeRuntime.Gate) { handle.Dispose(); InvalidateViews(); }
+        lock (NativeRuntime.Gate) handle.Dispose();
         GC.SuppressFinalize(this);
     }
 }

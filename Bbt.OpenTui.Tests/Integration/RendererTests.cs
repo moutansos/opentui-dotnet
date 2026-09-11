@@ -1,6 +1,5 @@
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Bbt.OpenTui.Tests.Integration;
 
@@ -18,15 +17,31 @@ public sealed class RendererTests
         var second = harness.RenderOnce(b => b.DrawText("next", 0, 1, Color.White));
         Assert.AreEqual("          ", second.GetText(0, 0, 10));
         Assert.AreEqual("next", second.GetText(0, 1, 4));
-        Assert.AreEqual(0, second.Diff(harness.RenderOnce(b => b.DrawText("next", 0, 1, Color.White))).Count);
+        Assert.IsEmpty(second.Diff(harness.RenderOnce(b => b.DrawText("next", 0, 1, Color.White))));
         using var current = harness.Renderer.CurrentBuffer;
         harness.Resize(4, 1);
-        Assert.ThrowsExactly<InvalidOperationException>(() => current.Capture());
+        Assert.ThrowsExactly<InvalidOperationException>(current.Capture);
         var resized = harness.RenderOnce(b => b.DrawText("done", 0, 0, Color.White));
         Assert.AreEqual("done", resized.ToPlainText());
         Assert.AreEqual("first界", first.GetText(0, 0, 7));
         harness.Dispose();
-        Assert.ThrowsExactly<ObjectDisposedException>(() => harness.CaptureFrame());
+        Assert.ThrowsExactly<ObjectDisposedException>(harness.CaptureFrame);
+    }
+
+    [TestMethod]
+    public void DoubleDisposeOwnerInvalidatesLiveAndStaleBorrowers()
+    {
+        using var renderer = new Renderer(6, 1);
+        using var stale = renderer.NextBuffer;
+        renderer.Resize(4, 1);
+        Assert.ThrowsExactly<InvalidOperationException>(stale.Capture);
+        using var live = renderer.NextBuffer;
+
+        renderer.Dispose();
+        renderer.Dispose();
+
+        Assert.ThrowsExactly<ObjectDisposedException>(live.Capture);
+        Assert.ThrowsExactly<ObjectDisposedException>(stale.Capture);
     }
 
     [TestMethod]
