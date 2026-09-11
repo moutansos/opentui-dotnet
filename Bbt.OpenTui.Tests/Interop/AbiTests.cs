@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Bbt.OpenTui.Rendering;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System.Text.Json;
@@ -20,6 +21,17 @@ public sealed class AbiTests
         Size<Color>("ColorSize"); Size<NativeCapabilities>("CapabilitiesSize"); Size<LayoutRect>("LayoutSize"); Size<TextMeasurement>("MeasurementSize");
         Offset("CapabilitiesNameOffset", "Name"); Offset("CapabilitiesVersionOffset", "Version"); Offset("CapabilitiesTailOffset", "FromXtVersion");
     }
+    [TestMethod]
+    public void NativeDiagnosticsDescribeTheLoadedAsset()
+    {
+        Assert.AreEqual("0.5.11", NativeDiagnostics.Version);
+        var assetPath = NativeDiagnostics.AssetPath;
+        Assert.AreEqual("libopentui.so", Path.GetFileName(assetPath));
+        using var file = File.OpenRead(assetPath);
+        var actual = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
+        Assert.AreEqual(NativeDiagnostics.Sha256, actual);
+    }
+
     [TestMethod]
     public void PinnedIdentityAndNativeColorRoundTrip()
     {
