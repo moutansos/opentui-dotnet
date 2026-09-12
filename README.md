@@ -49,6 +49,13 @@ derives from `Demo` is enough for it to appear. It also runs headlessly
 (`--list`, `--demo <id>`, `--check`), so demos are verified in `--test` and `--ci`.
 See [the sandbox guide](Bbt.OpenTui.Sandbox/README.md).
 
+## Persistent UI trees
+
+`RenderContext`, `Renderable`, `BoxRenderable`, and `TextRenderable` provide a persistent
+UI tree with native Yoga layout, wrapped text measurement, clipping, and inherited opacity.
+Update properties and call `context.Render(renderer)` to paint synchronously in headless
+or terminal mode. See the [API example, ownership rules, and upstream parity table](Bbt.OpenTui/Renderables/README.md).
+
 The supported matrix is **linux-x64 / glibc**, currently the only runtime-tested
 platform. ELF imports require glibc 2.17 or newer; that oldest runtime is not yet
 runner-tested. ARM64, macOS, Windows and musl are not advertised by this package.
@@ -76,7 +83,8 @@ runner-tested. ARM64, macOS, Windows and musl are not advertised by this package
   synchronous commits. It never calls terminal setup or starts a scheduler.
   Capture the current buffer after committing; the next buffer has been reset.
 - `TextBuffer`/`TextBufferView` and `EditBuffer`/`EditorView` provide native wrapping,
-  styles, selection and editing. `LayoutTree` owns a basic Yoga tree. A
+  styles, selection and editing. `LayoutTree` owns Yoga nodes, including detached nodes,
+  with typed layout options and measurement callbacks. A
   `NativeEventSink` can be passed to an editor to queue native events for explicit
   draining. `Renderer.CreateTerminal` opts into terminal output/setup; the
   sandbox menu uses it.

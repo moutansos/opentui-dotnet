@@ -1,0 +1,99 @@
+using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Text;
+
+namespace Bbt.OpenTui.Renderables;
+
+/// <summary>Plain text measured and drawn by native text buffers. Rich-text children are not part of this subset.</summary>
+public sealed class TextRenderable : Renderable
+{
+    private readonly TextBuffer text;
+    private readonly TextBufferView view;
+    private string content = "";
+    private Color foreground = Color.White, background = Color.Transparent;
+    private TextAttributes attributes;
+    private WrapMode wrapMode = WrapMode.Word;
+
+    public TextRenderable(RenderContext context, string? id = null) : base(context, id)
+    {
+        try
+        {
+            text = new TextBuffer();
+            view = text.CreateView();
+            view.SetWrapMode(wrapMode);
+            ApplyStyle();
+            LayoutNode.SetMeasureFunc(Measure);
+        }
+        catch { Dispose(); throw; }
+    }
+    protected override bool CanHaveChildren => false;
+    public string Content
+    {
+        get { Check(); return content; }
+        set
+        {
+            CheckMutable(); ArgumentNullException.ThrowIfNull(value);
+            if (content == value) return;
+            text.Text = value; ApplyStyle(); content = value;
+            LayoutNode.MarkDirty(); RequestRender();
+        }
+    }
+    public Color Foreground
+    {
+        get { Check(); return foreground; }
+        set { Set(ref foreground, value); ApplyStyle(); }
+    }
+    public Color Background
+    {
+        get { Check(); return background; }
+        set { Set(ref background, value); ApplyStyle(); }
+    }
+    public TextAttributes Attributes
+    {
+        get { Check(); return attributes; }
+        set { Set(ref attributes, value); ApplyStyle(); }
+    }
+    public WrapMode WrapMode
+    {
+        get { Check(); return wrapMode; }
+        set
+        {
+            CheckMutable();
+            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+            if (wrapMode == value) return;
+            view.SetWrapMode(value); wrapMode = value;
+            LayoutNode.MarkDirty(); RequestRender();
+        }
+    }
+    private void ApplyStyle() => text.SetStyle(foreground, background, attributes);
+    private LayoutSize Measure(float width, MeasureMode widthMode, float height, MeasureMode heightMode)
+    {
+        int available = widthMode == MeasureMode.Undefined ? 0 : Math.Max(1, checked((int)MathF.Floor(width)));
+        var result = view.Measure(available, 0);
+        static float Constrain(float measured, float constraint, MeasureMode mode) => mode switch
+        {
+            MeasureMode.Exactly => constraint,
+            MeasureMode.AtMost => Math.Min(measured, constraint),
+            _ => measured
+        };
+        return new(Constrain(result.MaximumWidth, width, widthMode), Constrain(result.LineCount, height, heightMode));
+    }
+    protected override void RenderSelf(OptimizedBuffer buffer)
+    {
+        int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
+        int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
+        int width = Bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right));
+        int height = Bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom));
+        if (width <= 0 || height <= 0) return;
+        int x = checked(Bounds.X + left), y = checked(Bounds.Y + top);
+        view.SetViewport(0, 0, width, height);
+        buffer.PushClip(x, y, width, height);
+        try { view.Draw(buffer, x, y); }
+        finally { buffer.PopClip(); }
+    }
+    protected override void DisposeResources()
+    {
+        LayoutNode.SetMeasureFunc(null);
+        view?.Dispose(); text?.Dispose();
+    }
+}
