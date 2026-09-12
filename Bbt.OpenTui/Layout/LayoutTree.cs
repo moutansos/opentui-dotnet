@@ -35,7 +35,7 @@ public sealed class LayoutTree : IDisposable
     public void Calculate(float width, float height)
     {
         LayoutNode.ValidateSize(width); LayoutNode.ValidateSize(height);
-        lock (NativeRuntime.Gate) { Check(); Native.YogaCalculate(Root.Pointer, width, height, 1); }
+        lock (NativeRuntime.Gate) { Check(); Native.YogaCalculate(Root.Pointer, width, height, YogaDirection.LeftToRight); }
     }
     public void Dispose() { lock (NativeRuntime.Gate) handle.Dispose(); }
 }
@@ -62,18 +62,18 @@ public sealed class LayoutNode
     public void SetFlexDirection(FlexDirection direction)
     {
         if (!Enum.IsDefined(direction)) throw new ArgumentOutOfRangeException(nameof(direction));
-        lock (NativeRuntime.Gate) Native.YogaEnum(Pointer, 1, (uint)direction);
+        lock (NativeRuntime.Gate) Native.YogaEnum(Pointer, YogaStyleEnum.FlexDirection, (uint)direction);
     }
     internal static void ValidateSize(float value)
     {
         if (!float.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(nameof(value));
     }
-    public void SetWidth(float value, LayoutUnit unit = LayoutUnit.Point) => SetSize(0, value, unit);
-    public void SetHeight(float value, LayoutUnit unit = LayoutUnit.Point) => SetSize(1, value, unit);
-    private void SetSize(uint kind, float value, LayoutUnit unit)
+    public void SetWidth(float value, LayoutUnit unit = LayoutUnit.Point) => SetSize(YogaDimension.Width, value, unit);
+    public void SetHeight(float value, LayoutUnit unit = LayoutUnit.Point) => SetSize(YogaDimension.Height, value, unit);
+    private void SetSize(YogaDimension kind, float value, LayoutUnit unit)
     {
         ValidateSize(value);
         if (!Enum.IsDefined(unit)) throw new ArgumentOutOfRangeException(nameof(unit));
-        lock (NativeRuntime.Gate) Native.YogaValue(Pointer, kind, 0, (uint)unit, value);
+        lock (NativeRuntime.Gate) Native.YogaValue(Pointer, kind, YogaEdge.Unused, (uint)unit, value);
     }
 }
