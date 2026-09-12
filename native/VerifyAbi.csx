@@ -17,7 +17,7 @@ if (Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != manifest.R
 var expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/abi-layout.json")));
 if (expected.RootElement.GetProperty("SourceCommit").GetString() != commit) throw new Exception("ABI layout SourceCommit must match opentui.lock.json; rerun the exact-source ABI probe after changing the pin.");
 string rid = expected.RootElement.GetProperty("Rid").GetString();
-if (!manifest.RootElement.GetProperty("artifacts").TryGetProperty(rid, out _)) throw new Exception($"ABI layout Rid '{rid}' must exist in opentui.lock.json artifacts.");
+if (rid == null || !manifest.RootElement.GetProperty("artifacts").TryGetProperty(rid, out _)) throw new Exception($"ABI layout Rid '{rid}' must exist in opentui.lock.json artifacts.");
 var sources = new Dictionary<string, string>();
 using (var stream = new MemoryStream(bytes))
 using (var gzip = new GZipStream(stream, CompressionMode.Decompress))
