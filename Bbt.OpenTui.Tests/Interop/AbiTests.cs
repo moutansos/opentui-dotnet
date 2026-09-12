@@ -16,6 +16,11 @@ public sealed class AbiTests
     public void LayoutsMatchExactSourceProbe()
     {
         using var expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "abi-layout.json")));
+        using var stream = typeof(NativeDiagnostics).Assembly.GetManifestResourceStream("opentui.lock.json")!;
+        using var manifest = JsonDocument.Parse(stream);
+        Assert.AreEqual(manifest.RootElement.GetProperty("sourceCommit").GetString(), expected.RootElement.GetProperty("SourceCommit").GetString(), "ABI layout SourceCommit must match opentui.lock.json; rerun the exact-source ABI probe after changing the pin.");
+        var rid = expected.RootElement.GetProperty("Rid").GetString();
+        Assert.IsTrue(rid != null && manifest.RootElement.GetProperty("artifacts").TryGetProperty(rid, out _), $"ABI layout Rid '{rid}' must exist in opentui.lock.json artifacts.");
         void Size<T>(string key) where T : struct => Assert.AreEqual(expected.RootElement.GetProperty(key).GetInt32(), Marshal.SizeOf<T>(), key);
         void Offset(string key, string field) => Assert.AreEqual(expected.RootElement.GetProperty(key).GetInt32(), (int)Marshal.OffsetOf<NativeCapabilities>(field), key);
         Size<Color>("ColorSize"); Size<NativeCapabilities>("CapabilitiesSize"); Size<LayoutRect>("LayoutSize"); Size<TextMeasurement>("MeasurementSize");
