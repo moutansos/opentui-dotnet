@@ -194,6 +194,9 @@ public sealed class LayoutNode : IDisposable
         {
             CheckMutable();
             if (measure is not null && children.Count > 0) throw new InvalidOperationException("Only leaf nodes can be measured.");
+            // The pinned Yoga unset operation does not invalidate cached measurements.
+            // Explicit dirtying is legal only while the old measure function is installed.
+            if (Measure is not null && measure is null) Native.YogaMarkDirty(pointer);
             Measure = measure; LayoutTree.Route(this, measure is not null);
             if (measure is not null) Native.YogaMarkDirty(pointer);
         }

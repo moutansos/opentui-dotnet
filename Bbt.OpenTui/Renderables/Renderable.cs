@@ -103,7 +103,7 @@ public class Renderable : BaseRenderable
         var anchor = target < children.Count ? children[target] : null;
         if (child == anchor) return target;
         child.parent?.Remove(child);
-        int inserted = anchor is null ? children.Count : children.IndexOf(anchor);
+        int inserted = anchor is null ? children.Count : ChildIndex(anchor);
         LayoutNode.InsertChild(child.LayoutNode, inserted);
         children.Insert(inserted, child);
         child.parent = this;
@@ -115,7 +115,7 @@ public class Renderable : BaseRenderable
     {
         CheckMutable();
         if (anchor is null) return Add(child);
-        int index = children.IndexOf(anchor);
+        int index = ChildIndex(anchor);
         if (index < 0) throw new ArgumentException("Anchor must be a direct child.", nameof(anchor));
         return Add(child, index);
     }
@@ -123,14 +123,16 @@ public class Renderable : BaseRenderable
     public override bool Remove(Renderable child)
     {
         CheckMutable(); ArgumentNullException.ThrowIfNull(child);
-        if (!children.Contains(child)) return false;
+        int index = ChildIndex(child);
+        if (index < 0) return false;
         LayoutNode.RemoveChild(child.LayoutNode);
-        children.Remove(child);
+        children.RemoveAt(index);
         child.parent = null;
         child.ClearBounds();
         RequestRender();
         return true;
     }
+    private int ChildIndex(Renderable child) => children.FindIndex(candidate => ReferenceEquals(candidate, child));
     public override Renderable? GetRenderable(string id)
     {
         Check(); ArgumentNullException.ThrowIfNull(id);

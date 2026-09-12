@@ -6,7 +6,7 @@ namespace Bbt.OpenTui.Renderables;
 /// <summary>Owns one Yoga tree and all renderables created in it, including detached nodes. Does not own renderers.</summary>
 public sealed class RenderContext : IDisposable
 {
-    private readonly HashSet<Renderable> nodes = [];
+    private readonly HashSet<Renderable> nodes = new(ReferenceEqualityComparer.Instance);
     private bool disposed, painting;
     private long revision = 1;
     private long paintedRevision;

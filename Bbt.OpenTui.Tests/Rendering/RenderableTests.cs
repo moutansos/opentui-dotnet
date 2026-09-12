@@ -258,4 +258,76 @@ public sealed class RenderableTests
         Assert.IsTrue(context.IsDirty);
         Assert.ThrowsExactly<ObjectDisposedException>(() => borrowed!.Clear(Color.White));
     }
+
+    private sealed class EqualRenderable(RenderContext context) : Renderable(context)
+    {
+        public override bool Equals(object? other) => other is EqualRenderable;
+        public override int GetHashCode() => 1;
+    }
+
+    [TestMethod]
+    public void ValueEqualityCannotChangeTreeIdentityOrContextOwnership()
+    {
+        var context = new RenderContext();
+        var a = new EqualRenderable(context) { Layout = new() { Width = 2, Height = 2 } };
+        var b = new EqualRenderable(context) { Layout = new() { Width = 3, Height = 3 } };
+        var detached = new EqualRenderable(context);
+        var outsider = new EqualRenderable(context);
+        context.Root.Add(a); context.Root.Add(b);
+        Assert.ThrowsExactly<ArgumentException>(() => context.Root.InsertBefore(detached, outsider));
+        Assert.IsFalse(context.Root.Remove(outsider));
+        context.Root.InsertBefore(b, a);
+        Assert.AreSame(b, context.Root.Children[0]); Assert.AreSame(a, context.Root.Children[1]);
+        Paint(context); Assert.AreEqual(0, b.Bounds.Y); Assert.AreEqual(3, a.Bounds.Y);
+        Assert.IsTrue(context.Root.Remove(a));
+        Assert.AreSame(b, context.Root.Children.Single()); Assert.IsNull(a.Parent);
+        Assert.AreSame(context.Root, b.Parent);
+        Paint(context); Assert.AreEqual(new CellRect(0, 0, 3, 3), b.Bounds);
+        context.Dispose();
+        Assert.IsTrue(a.IsDisposed); Assert.IsTrue(b.IsDisposed);
+        Assert.IsTrue(detached.IsDisposed); Assert.IsTrue(outsider.IsDisposed);
+    }
+
+    [TestMethod]
+    public void WideAndGraphemeClustersWrapAtCellBoundaries()
+    {
+        using var context = new RenderContext();
+        var text = new TextRenderable(context)
+        {
+            Content = "ab界e\u0301👩‍💻!", WrapMode = WrapMode.Character, Layout = new() { Width = 3 }
+        };
+        context.Root.Add(text);
+        var frame = Paint(context);
+        Assert.AreEqual(3, text.Bounds.Height);
+        Assert.AreEqual("ab ", frame.GetText(0, 0, 3));
+        Assert.AreEqual("界", frame[0, 1].Text); Assert.IsTrue(frame[1, 1].IsContinuation);
+        Assert.AreEqual("e\u0301", frame[2, 1].Text);
+        Assert.AreEqual("👩‍💻", frame[0, 2].Text); Assert.IsTrue(frame[1, 2].IsContinuation);
+        Assert.AreEqual("!", frame[2, 2].Text);
+        text.WrapMode = WrapMode.Word; text.Content = "ab 👩‍💻 界";
+        frame = Paint(context);
+        Assert.AreEqual(3, text.Bounds.Height);
+        Assert.AreEqual("👩‍💻", frame[0, 1].Text); Assert.IsTrue(frame[1, 1].IsContinuation);
+        Assert.AreEqual("界", frame[0, 2].Text); Assert.IsTrue(frame[1, 2].IsContinuation);
+    }
+
+    [TestMethod]
+    public void PaintingPreservesExistingCallerClipAndOpacity()
+    {
+        using var context = new RenderContext(); using var buffer = new OptimizedBuffer(8, 3);
+        var box = Box(context, 3, 2, Color.White);
+        box.Opacity = .5f; box.Layout = box.Layout with { Overflow = Overflow.Hidden };
+        context.Root.Add(box);
+        buffer.Clear(Color.Black); buffer.PushClip(1, 0, 5, 2); buffer.PushOpacity(.5f);
+        context.Paint(buffer);
+        // Outside the tree's clip but inside the caller's clip: only caller opacity remains.
+        buffer.FillRect(4, 0, 4, 1, Color.White);
+        var frame = buffer.Capture();
+        Assert.AreEqual(Color.Black, frame[0, 0].Background);
+        Assert.IsTrue(frame[1, 0].Background.Red is >= 63 and <= 64);
+        Assert.IsTrue(frame[4, 0].Background.Red is >= 127 and <= 128);
+        Assert.AreEqual(Color.Black, frame[6, 0].Background);
+        buffer.PopOpacity(); buffer.PopClip(); buffer.FillRect(7, 2, 1, 1, Color.White);
+        Assert.AreEqual(Color.White, buffer.Capture()[7, 2].Background);
+    }
 }
