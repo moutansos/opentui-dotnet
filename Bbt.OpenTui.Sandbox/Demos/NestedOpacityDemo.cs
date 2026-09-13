@@ -66,11 +66,11 @@ public sealed class NestedOpacityDemo : Demo
     private void Draw(OptimizedBuffer buffer, DemoHost host, float[] opacities, bool animating)
     {
         Ui.Chrome(buffer, host, Title, "1-4 toggle opacity · A animate/stop · Esc menu");
-        buffer.DrawText($"Animation: {(animating ? "on" : "off")}", 1, 1, Palette.Muted);
+        buffer.DrawText($"Animation: {(animating ? "on" : "off")}", 1, 2, Palette.Muted);
 
         // A patterned, opaque backdrop makes blending and paint order visible.
         for (int row = 3; row < 17; row++)
-            buffer.DrawText(new string(row % 2 == 0 ? '·' : '-', 73), 1, row, Palette.Muted);
+            buffer.DrawText(new string(row % 2 == 0 ? '·' : '-', host.Width - 2), 1, row, Palette.Muted);
 
         for (int i = 0; i < opacities.Length; i++)
         {
