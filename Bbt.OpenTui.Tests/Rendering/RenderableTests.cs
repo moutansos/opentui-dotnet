@@ -230,6 +230,33 @@ public sealed class RenderableTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void ZeroWidthTextUsesNativeIntrinsicHeight(bool exactWidth)
+    {
+        using var context = new RenderContext();
+        var container = new Renderable(context) { Layout = new() { Width = 0 } };
+        var text = new TextRenderable(context)
+        {
+            Content = "hello world\nsecond line",
+            Layout = new() { Width = exactWidth ? LayoutValue.Points(0) : LayoutValue.Auto, AlignSelf = Align.FlexStart }
+        };
+        var following = new TextRenderable(context) { Content = "following" };
+        container.Add(text); context.Root.Add(container); context.Root.Add(following);
+        var frame = Paint(context);
+        Assert.AreEqual(0, text.Bounds.Width);
+        Assert.AreEqual(2, text.Bounds.Height);
+        Assert.AreEqual(2, following.Bounds.Y);
+        Assert.AreEqual("following", frame.GetText(0, 2, 9));
+        // Restoring space must remeasure and update the native viewport normally.
+        container.Layout = container.Layout with { Width = 6 };
+        text.Layout = text.Layout with { Width = LayoutValue.Auto };
+        frame = Paint(context);
+        Assert.AreEqual(6, text.Bounds.Width); Assert.AreEqual(4, text.Bounds.Height);
+        Assert.AreEqual("world", frame.GetText(0, 1, 5));
+    }
+
+    [TestMethod]
     public void BordersReserveLayoutSpaceAndNativeTitlesRespectAlignment()
     {
         using var context = new RenderContext();

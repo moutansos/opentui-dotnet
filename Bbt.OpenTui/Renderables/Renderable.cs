@@ -52,7 +52,12 @@ public class Renderable : BaseRenderable
     public bool Visible
     {
         get => visible;
-        set { CheckMutable(); LayoutNode.SetVisible(value); Set(ref visible, value); }
+        set
+        {
+            CheckMutable();
+            if (visible == value) return;
+            LayoutNode.SetVisible(value); Set(ref visible, value);
+        }
     }
     public int ZIndex { get => zIndex; set => Set(ref zIndex, value); }
     public float Opacity

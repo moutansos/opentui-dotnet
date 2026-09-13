@@ -68,7 +68,9 @@ public sealed class TextRenderable : Renderable
     private void ApplyStyle() => text.SetStyle(foreground, background, attributes);
     private LayoutSize Measure(float width, MeasureMode widthMode, float height, MeasureMode heightMode)
     {
-        int available = widthMode == MeasureMode.Undefined ? 0 : Math.Max(1, checked((int)MathF.Floor(width)));
+        // Preserve zero: native uses it for intrinsic measurement, including when Yoga
+        // provides a zero-width constraint. A pretend one-cell viewport inflates height.
+        int available = widthMode == MeasureMode.Undefined ? 0 : Math.Max(0, checked((int)MathF.Floor(width)));
         var result = view.Measure(available, 0);
         static float Constrain(float measured, float constraint, MeasureMode mode) => mode switch
         {
