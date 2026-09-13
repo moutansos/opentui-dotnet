@@ -43,9 +43,10 @@ and Python 3 for the pseudo-terminal checks (Ubuntu: `clang zlib1g-dev python3`)
 ## Sandbox
 
 `Bbt.OpenTui.Sandbox` is an interactive console playground: a menu of demos covering
-drawing, bouncing balls, Unicode cell inspection, glyph widths, clipping and opacity,
-editable wrapped text, native flex layout, and diagnostics. Adding a file under `Bbt.OpenTui.Sandbox/Demos/` that
-derives from `Demo` is enough for it to appear. It also runs headlessly
+drawing, bouncing balls, live counters, Unicode cell inspection, glyph widths, clipping
+and opacity, editable wrapped text, native flex layout, and diagnostics. Adding a file
+under `Bbt.OpenTui.Sandbox/Demos/` that derives from `Demo` is enough for it to appear.
+It also runs headlessly
 (`--list`, `--demo <id>`, `--check`), so demos are verified in `--test` and `--ci`.
 See [the sandbox guide](Bbt.OpenTui.Sandbox/README.md).
 
