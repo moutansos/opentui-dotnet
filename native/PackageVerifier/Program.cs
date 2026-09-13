@@ -29,6 +29,7 @@ using Bbt.OpenTui;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Text;
 using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Renderables;
 if (args.Contains("--expect-load-failure"))
 {
     try { using var bad = new OptimizedBuffer(1, 1); return 9; }
@@ -57,6 +58,15 @@ using (var layout = new LayoutTree())
     renderer.RenderOnce();
     if (renderer.CaptureFrame().ToPlainText() != "end") throw new Exception("resize");
     if (NativeDiagnostics.Version != "{{nativeVersion}}" || NativeDiagnostics.Sha256 != "{{nativeHash}}") throw new Exception("identity");
+    using var context = new RenderContext();
+    var box = new BoxRenderable(context) { Border = BorderSides.All, Layout = new() { Width = LayoutValue.Percent(100) } };
+    var text = new TextRenderable(context) { Content = "Hi界 world" };
+    context.Root.Add(box); box.Add(text);
+    renderer.Resize(8, 6); context.Render(renderer, Color.Black);
+    if (text.Bounds.Height != 2 || renderer.CaptureFrame().GetText(1, 1, 4) != "Hi界") throw new Exception("renderable measurement");
+    text.Content = "updated";
+    renderer.Resize(12, 6); context.Render(renderer, Color.Black);
+    if (text.Bounds.Height != 1 || renderer.CaptureFrame().GetText(1, 1, 7) != "updated") throw new Exception("renderable resize");
 }
 Console.WriteLine("OK");
 return 0;

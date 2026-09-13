@@ -14,9 +14,10 @@ public sealed unsafe class TextBufferView : NativeResource
 {
     internal TextBufferView(TextBuffer owner) : base(Native.CreateTextView(owner.Id), Native.DestroyTextView, owner) { }
     public int VirtualLineCount { get { lock (NativeRuntime.Gate) return checked((int)Native.TextLines(Id)); } }
+    /// <summary>Native measurement without changing the viewport. Width zero requests intrinsic (unwrapped) size.</summary>
     public TextMeasurement Measure(int width, int height)
     {
-        OptimizedBuffer.Dimensions(width, height);
+        ArgumentOutOfRangeException.ThrowIfNegative(width); ArgumentOutOfRangeException.ThrowIfNegative(height);
         lock (NativeRuntime.Gate)
         {
             if (Native.MeasureText(Id, (uint)width, (uint)height, out var result) == 0) throw new InvalidOperationException("Native text measurement failed.");

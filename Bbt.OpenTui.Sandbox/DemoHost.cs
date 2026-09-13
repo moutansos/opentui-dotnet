@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Renderables;
 
 namespace Bbt.OpenTui.Sandbox;
 
@@ -54,6 +55,16 @@ public sealed class DemoHost : IDisposable
         }
         frameIndex++;
         return renderer.RenderOnce();
+    }
+
+    /// <summary>Hosts a caller-owned persistent tree. Dispose its context when the demo ends.</summary>
+    public FrameStatus Render(RenderContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        SyncSize();
+        var status = context.Render(renderer, Palette.Background);
+        frameIndex++;
+        return status;
     }
 
     /// <summary>Immutable copy of the last committed frame.</summary>

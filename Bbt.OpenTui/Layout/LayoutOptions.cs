@@ -1,0 +1,95 @@
+namespace Bbt.OpenTui.Layout;
+
+public enum LayoutEdge : uint { Left, Top, Right, Bottom }
+public enum FlexWrap : uint { NoWrap, Wrap, WrapReverse }
+public enum Align : uint { Auto, FlexStart, Center, FlexEnd, Stretch, Baseline, SpaceBetween, SpaceAround, SpaceEvenly }
+public enum JustifyContent : uint { FlexStart, Center, FlexEnd, SpaceBetween, SpaceAround, SpaceEvenly }
+public enum PositionType : uint { Relative = 1, Absolute = 2 }
+public enum Overflow : uint { Visible, Hidden }
+public enum MeasureMode : uint { Undefined, Exactly, AtMost }
+public readonly record struct LayoutSize(float Width, float Height);
+
+/// <summary>A Yoga value in points (terminal cells after layout), percent, auto, or unspecified.</summary>
+public readonly record struct LayoutValue
+{
+    public float Value { get; }
+    public LayoutUnit Unit { get; }
+    private LayoutValue(float value, LayoutUnit unit)
+    {
+        if (!float.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        Value = value; Unit = unit;
+    }
+    public static LayoutValue Points(float value) => new(value, LayoutUnit.Point);
+    public static LayoutValue Percent(float value) => new(value, LayoutUnit.Percent);
+    public static LayoutValue Auto => new(0, LayoutUnit.Auto);
+    public static LayoutValue Undefined => default;
+    public static implicit operator LayoutValue(float value) => Points(value);
+    internal void Validate(bool auto, bool negative = false)
+    {
+        if (!auto && Unit == LayoutUnit.Auto) throw new ArgumentException("Auto is not supported for this layout property.");
+        if (!negative && Value < 0) throw new ArgumentOutOfRangeException(nameof(Value));
+    }
+}
+
+/// <summary>Physical edges; unspecified values reset previously assigned edges.</summary>
+public sealed record LayoutEdges
+{
+    public LayoutValue Left { get; init; }
+    public LayoutValue Top { get; init; }
+    public LayoutValue Right { get; init; }
+    public LayoutValue Bottom { get; init; }
+    public LayoutEdges() { }
+    public LayoutEdges(LayoutValue all) { Left = Top = Right = Bottom = all; }
+    internal IEnumerable<(LayoutEdge Edge, LayoutValue Value)> Values()
+    {
+        yield return (LayoutEdge.Left, Left); yield return (LayoutEdge.Top, Top);
+        yield return (LayoutEdge.Right, Right); yield return (LayoutEdge.Bottom, Bottom);
+    }
+}
+
+/// <summary>Immutable complete layout style. Replace with a <c>with</c> expression to update a renderable.</summary>
+public sealed record LayoutOptions
+{
+    public LayoutValue Width { get; init; } = LayoutValue.Auto;
+    public LayoutValue Height { get; init; } = LayoutValue.Auto;
+    public LayoutValue MinWidth { get; init; }
+    public LayoutValue MinHeight { get; init; }
+    public LayoutValue MaxWidth { get; init; }
+    public LayoutValue MaxHeight { get; init; }
+    public LayoutValue FlexBasis { get; init; } = LayoutValue.Auto;
+    public FlexDirection FlexDirection { get; init; } = FlexDirection.Column;
+    public float FlexGrow { get; init; }
+    /// <summary>Default: zero for explicit point width/height, otherwise one, matching OpenTUI.</summary>
+    public float? FlexShrink { get; init; }
+    public FlexWrap FlexWrap { get; init; }
+    public Align AlignItems { get; init; } = Align.Stretch;
+    public Align AlignSelf { get; init; } = Align.Auto;
+    public Align AlignContent { get; init; } = Align.FlexStart;
+    public JustifyContent JustifyContent { get; init; }
+    public PositionType Position { get; init; } = PositionType.Relative;
+    public LayoutEdges Inset { get; init; } = new();
+    public LayoutEdges Margin { get; init; } = new();
+    public LayoutEdges Padding { get; init; } = new();
+    public LayoutValue Gap { get; init; }
+    public LayoutValue RowGap { get; init; }
+    public LayoutValue ColumnGap { get; init; }
+    public Overflow Overflow { get; init; }
+
+    internal void Validate()
+    {
+        Width.Validate(true); Height.Validate(true); FlexBasis.Validate(true);
+        MinWidth.Validate(false); MinHeight.Validate(false); MaxWidth.Validate(false); MaxHeight.Validate(false);
+        Gap.Validate(false); RowGap.Validate(false); ColumnGap.Validate(false);
+        LayoutNode.ValidateSize(FlexGrow);
+        if (FlexShrink is { } shrink) LayoutNode.ValidateSize(shrink);
+        if (!Enum.IsDefined(FlexDirection) || !Enum.IsDefined(FlexWrap) || !Enum.IsDefined(AlignItems)
+            || !Enum.IsDefined(AlignSelf) || !Enum.IsDefined(AlignContent) || !Enum.IsDefined(JustifyContent)
+            || !Enum.IsDefined(Position) || !Enum.IsDefined(Overflow)) throw new ArgumentException("Invalid layout enum value.");
+        if (AlignItems is Align.Auto or >= Align.SpaceBetween || AlignSelf >= Align.SpaceBetween
+            || AlignContent is Align.Auto or Align.Baseline) throw new ArgumentException("Alignment is not supported for this property.");
+        ArgumentNullException.ThrowIfNull(Inset); ArgumentNullException.ThrowIfNull(Margin); ArgumentNullException.ThrowIfNull(Padding);
+        foreach (var (_, value) in Inset.Values()) value.Validate(true, true);
+        foreach (var (_, value) in Margin.Values()) value.Validate(true, true);
+        foreach (var (_, value) in Padding.Values()) value.Validate(false);
+    }
+}

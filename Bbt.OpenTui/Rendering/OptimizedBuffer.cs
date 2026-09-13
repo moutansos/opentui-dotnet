@@ -89,11 +89,41 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     public void PopOpacity() { lock (NativeRuntime.Gate) Native.PopOpacity(Id); }
 
     public void DrawBox(int x, int y, int width, int height, Color border, Color background, bool fill = true, string? title = null)
+        => DrawBox(x, y, width, height, new BoxDrawingOptions
+        {
+            Border = BorderSides.All, BorderColor = border, BackgroundColor = background,
+            ShouldFill = fill, Title = title
+        });
+
+    /// <summary>Draws a box, clipping signed coordinates to the buffer and active clip rectangle.</summary>
+    public void DrawBox(int x, int y, int width, int height, BoxDrawingOptions options)
     {
+        ArgumentNullException.ThrowIfNull(options);
         Dimensions(width, height);
-        uint* chars = stackalloc uint[] { '┌', '┐', '└', '┘', '─', '│', '┬', '┴', '├', '┤', '┼' };
-        var bytes = Encoding.UTF8.GetBytes(title ?? "");
-        lock (NativeRuntime.Gate) fixed (byte* p = bytes) Native.DrawBox(Id, x, y, (uint)width, (uint)height, chars, fill ? 31u : 15u, &border, &background, &border, p, (uint)bytes.Length, null, 0);
+        options.Validate();
+        // Native computes exclusive ends using signed 32-bit arithmetic.
+        _ = checked(x + width);
+        _ = checked(y + height);
+        ReadOnlySpan<uint> chars = options.BorderStyle switch
+        {
+            BorderStyle.Double => ['╔', '╗', '╚', '╝', '═', '║', '╦', '╩', '╠', '╣', '╬'],
+            BorderStyle.Rounded => ['╭', '╮', '╰', '╯', '─', '│', '┬', '┴', '├', '┤', '┼'],
+            BorderStyle.Heavy => ['┏', '┓', '┗', '┛', '━', '┃', '┳', '┻', '┣', '┫', '╋'],
+            _ => ['┌', '┐', '└', '┘', '─', '│', '┬', '┴', '├', '┤', '┼']
+        };
+        uint flags = (uint)options.Border | (options.ShouldFill ? 16u : 0u)
+            | ((uint)options.TitleAlignment << 5) | ((uint)options.BottomTitleAlignment << 7);
+        var top = Encoding.UTF8.GetBytes(options.Title ?? "");
+        var bottom = Encoding.UTF8.GetBytes(options.BottomTitle ?? "");
+        var border = options.BorderColor;
+        var background = options.BackgroundColor;
+        var titleColor = options.TitleColor ?? border;
+        lock (NativeRuntime.Gate)
+        fixed (uint* c = chars)
+        fixed (byte* t = top)
+        fixed (byte* b = bottom)
+            Native.DrawBox(Id, x, y, (uint)width, (uint)height, c, flags, &border, &background,
+                &titleColor, t, (uint)top.Length, b, (uint)bottom.Length);
     }
 
     /// <summary>Copies exact cell data. Packed graphemes are resolved by native exports, never interpreted as code points.</summary>

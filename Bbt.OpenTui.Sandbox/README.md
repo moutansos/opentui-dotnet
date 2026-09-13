@@ -7,6 +7,7 @@ public wrappers a consumer would use.
 dotnet run --project Bbt.OpenTui.Sandbox                       # interactive menu
 dotnet run --project Bbt.OpenTui.Sandbox -- --list             # demo ids
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
 ```
@@ -42,6 +43,7 @@ public sealed class MyDemo : Demo
 | Member | Purpose |
 | --- | --- |
 | `Render(draw)` | clears the next buffer, runs `draw`, commits one native frame |
+| `Render(context)` | lays out and paints a persistent renderable tree, including terminal resize; the demo owns/disposes the context |
 | `Capture()` | immutable `CellFrame` copy of the committed frame |
 | `WaitForKey()` / `PollKey()` | blocking and non-blocking input; both return null headlessly |
 | `NextFrame(delay)` | animation loop: runs until a key arrives, or a fixed budget headlessly |
@@ -70,6 +72,10 @@ Rules that keep a demo working in both modes:
 - Branch on `IsInteractive` when a demo is driven by typing, and script the same production
   calls headlessly, as `EditorDemo` does.
 - Dispose native resources you create (`using`), including buffers, editors and layout trees.
+
+`RenderablesDemo` constructs nested boxes and wrapped text once, updates properties in its
+frame loop, and calls `host.Render(context)`. Its `using var context = new RenderContext()`
+disposes the whole tree when the demo ends. See the [renderable API and parity guide](../Bbt.OpenTui/Renderables/README.md).
 
 ## Notes on the interactive path
 

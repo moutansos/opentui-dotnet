@@ -1890,8 +1890,8 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `yogaNodeCreate` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeCreateForOpenTUI` | implemented | Layout — `Layout/LayoutTree.cs` |
 | `yogaNodeCreateWithConfig` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaNodeFree` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaNodeFreeRecursive` | implemented | Layout — `Layout/LayoutTree.cs` |
+| `yogaNodeFree` | implemented | Layout — `Layout/LayoutTree.cs` |
+| `yogaNodeFreeRecursive` | deferred | Layout — tree ownership uses individual node frees |
 | `yogaNodeGetAlwaysFormsContainingBlock` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeGetChild` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeGetChildCount` | deferred | Layout — follow-on surface and behavior verification |
@@ -1902,26 +1902,26 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `yogaNodeInsertChild` | implemented | Layout — `Layout/LayoutTree.cs` |
 | `yogaNodeIsDirty` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeIsReferenceBaseline` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaNodeLayoutGetEdge` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaNodeMarkDirty` | deferred | Layout — follow-on surface and behavior verification |
+| `yogaNodeLayoutGetEdge` | implemented | Layout — `Layout/LayoutTree.cs` |
+| `yogaNodeMarkDirty` | implemented | Layout — `Layout/LayoutTree.cs` |
 | `yogaNodeRemoveAllChildren` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaNodeRemoveChild` | deferred | Layout — follow-on surface and behavior verification |
+| `yogaNodeRemoveChild` | implemented | Layout — `Layout/LayoutTree.cs` |
 | `yogaNodeReset` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeSetAlwaysFormsContainingBlock` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeSetDirtiedFunc` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeSetHasNewLayout` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeSetIsReferenceBaseline` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaNodeSetMeasureFunc` | deferred | Layout — follow-on surface and behavior verification |
+| `yogaNodeSetMeasureFunc` | implemented | Layout — `Layout/LayoutTree.cs` |
 | `yogaNodeStyleGetBorder` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeStyleGetEnum` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeStyleGetFloat` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeStyleGetValue` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaNodeStyleSetBorder` | deferred | Layout — follow-on surface and behavior verification |
+| `yogaNodeStyleSetBorder` | implemented | Layout — `Layout/LayoutTree.cs` |
 | `yogaNodeStyleSetEnum` | implemented | Layout — `Layout/LayoutTree.cs` |
-| `yogaNodeStyleSetFloat` | deferred | Layout — follow-on surface and behavior verification |
+| `yogaNodeStyleSetFloat` | implemented | Layout — `Layout/LayoutTree.cs` |
 | `yogaNodeStyleSetValue` | implemented | Layout — `Layout/LayoutTree.cs` |
 | `yogaNodeUnsetDirtiedFunc` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaNodeUnsetMeasureFunc` | deferred | Layout — follow-on surface and behavior verification |
 | `yogaSetDirtiedCallback` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaSetMeasureCallback` | deferred | Layout — follow-on surface and behavior verification |
-| `yogaStoreMeasureResult` | deferred | Layout — follow-on surface and behavior verification |
+| `yogaSetMeasureCallback` | implemented | Layout — `Layout/LayoutTree.cs` |
+| `yogaStoreMeasureResult` | implemented | Layout — `Layout/LayoutTree.cs` |
