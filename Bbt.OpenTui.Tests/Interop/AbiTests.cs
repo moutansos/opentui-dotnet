@@ -13,6 +13,14 @@ namespace Bbt.OpenTui.Tests.Interop;
 public sealed class AbiTests
 {
     [TestMethod]
+    public void WidthMethodsMatchNativeEncoding()
+    {
+        Assert.AreEqual((byte)0, (byte)WidthMethod.WcWidth);
+        Assert.AreEqual((byte)1, (byte)WidthMethod.Unicode);
+        Assert.AreEqual((byte)3, (byte)WidthMethod.UnicodeWide);
+    }
+
+    [TestMethod]
     public void LayoutsMatchExactSourceProbe()
     {
         using var expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "abi-layout.json")));

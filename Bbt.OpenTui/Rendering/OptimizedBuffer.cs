@@ -23,7 +23,7 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     {
         Dimensions(width, height);
         if (!Enum.IsDefined(method)) throw new ArgumentOutOfRangeException(nameof(method));
-        lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateBuffer((uint)width, (uint)height, (byte)(alpha ? 1 : 0), (byte)method, null, 0); }
+        lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateBuffer((uint)width, (uint)height, (byte)(alpha ? 1 : 0), method, null, 0); }
     }
 
     internal static void Dimensions(int width, int height)

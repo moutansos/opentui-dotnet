@@ -15,7 +15,7 @@ public sealed unsafe class TextBuffer : NativeResource
     public TextBuffer() : this(new RetainedMemory()) { }
     private TextBuffer(RetainedMemory retained) : base(Create(), h => { Native.DestroyText(h); retained.Clear(); }) { this.retained = retained; }
     internal TextBuffer(uint id, NativeResource owner) : base(id, null, owner) { }
-    private static uint Create() { lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateText(1); } }
+    private static uint Create() { lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateText(WidthMethod.Unicode); } }
     public int ByteSize { get { lock (NativeRuntime.Gate) return checked((int)Native.TextByteSize(Id)); } }
     public string Text
     {
