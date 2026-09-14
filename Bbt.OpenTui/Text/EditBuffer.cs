@@ -9,7 +9,7 @@ public sealed unsafe class EditBuffer : NativeResource
     // disconnects consumers in native destroyEventSink; editing remains available.
     private readonly NativeEventSink? events;
     public EditBuffer(NativeEventSink? events = null) : base(Create(events), Native.DestroyEdit) { this.events = events; }
-    private static uint Create(NativeEventSink? events) { lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateEdit(1, events?.Id ?? 0); } }
+    private static uint Create(NativeEventSink? events) { lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateEdit(WidthMethod.Unicode, events?.Id ?? 0); } }
     /// <summary>Borrowed text storage; use editing operations to mutate an edit buffer.</summary>
     public string Text
     {

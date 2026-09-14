@@ -37,7 +37,9 @@ internal static unsafe partial class Native
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeCapabilities
 {
-    internal byte KittyKeyboard, KittyGraphics, Rgb, Ansi256, Unicode, SgrPixels, ColorSchemeUpdates, ExplicitWidth, ScaledText, Sixel, FocusTracking, Sync, BracketedPaste, Hyperlinks, Osc52, Notifications, ExplicitCursorPositioning, Remote, Multiplexer, ImageProtocol;
+    internal byte KittyKeyboard, KittyGraphics, Rgb, Ansi256;
+    internal WidthMethod UnicodeWidthMethod;
+    internal byte SgrPixels, ColorSchemeUpdates, ExplicitWidth, ScaledText, Sixel, FocusTracking, Sync, BracketedPaste, Hyperlinks, Osc52, Notifications, ExplicitCursorPositioning, Remote, Multiplexer, ImageProtocol;
     internal byte* Name;
     internal nuint NameLength;
     internal byte* Version;

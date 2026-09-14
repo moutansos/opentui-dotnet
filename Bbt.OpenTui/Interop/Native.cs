@@ -8,7 +8,7 @@ namespace Bbt.OpenTui.Interop;
 internal static unsafe partial class Native
 {
     internal const string Library = "bbt-opentui-pinned";
-    [LibraryImport(Library, EntryPoint = "createOptimizedBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint CreateBuffer(uint w, uint h, byte alpha, byte widthMethod, byte* id, uint len);
+    [LibraryImport(Library, EntryPoint = "createOptimizedBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint CreateBuffer(uint w, uint h, byte alpha, WidthMethod widthMethod, byte* id, uint len);
     [LibraryImport(Library, EntryPoint = "destroyOptimizedBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void DestroyBuffer(uint h);
     [LibraryImport(Library, EntryPoint = "getBufferWidth")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint Width(uint h);
     [LibraryImport(Library, EntryPoint = "getBufferHeight")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint Height(uint h);
@@ -40,7 +40,7 @@ internal static unsafe partial class Native
     [LibraryImport(Library, EntryPoint = "setCursorPosition")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void Cursor(uint h, int x, int y, byte visible);
     [LibraryImport(Library, EntryPoint = "addToHitGrid")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void AddHit(uint h, int x, int y, uint w, uint height, uint id);
     [LibraryImport(Library, EntryPoint = "checkHit")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint Hit(uint h, uint x, uint y);
-    [LibraryImport(Library, EntryPoint = "createTextBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint CreateText(byte widthMethod);
+    [LibraryImport(Library, EntryPoint = "createTextBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint CreateText(WidthMethod widthMethod);
     [LibraryImport(Library, EntryPoint = "destroyTextBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void DestroyText(uint h);
     [LibraryImport(Library, EntryPoint = "textBufferReset")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void ResetText(uint h);
     [LibraryImport(Library, EntryPoint = "textBufferAppend")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void AppendText(uint h, byte* text, uint len);
@@ -57,7 +57,7 @@ internal static unsafe partial class Native
     [LibraryImport(Library, EntryPoint = "textBufferViewSetSelection")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void TextSelection(uint h, uint start, uint end, Color* bg, Color* fg);
     [LibraryImport(Library, EntryPoint = "textBufferViewResetSelection")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void ResetTextSelection(uint h);
     [LibraryImport(Library, EntryPoint = "bufferDrawTextBufferView")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void DrawTextView(uint buffer, uint view, int x, int y);
-    [LibraryImport(Library, EntryPoint = "createEditBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint CreateEdit(byte widthMethod, uint eventSink);
+    [LibraryImport(Library, EntryPoint = "createEditBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint CreateEdit(WidthMethod widthMethod, uint eventSink);
     [LibraryImport(Library, EntryPoint = "destroyEditBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void DestroyEdit(uint h);
     [LibraryImport(Library, EntryPoint = "editBufferGetTextBuffer")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial uint EditTextBuffer(uint h);
     [LibraryImport(Library, EntryPoint = "editBufferSetText")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void SetEditText(uint h, byte* text, uint len);
