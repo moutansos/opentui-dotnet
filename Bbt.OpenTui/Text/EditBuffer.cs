@@ -13,7 +13,7 @@ public sealed unsafe class EditBuffer : NativeResource
     /// <summary>Borrowed text storage; use editing operations to mutate an edit buffer.</summary>
     public string Text
     {
-        get { lock (NativeRuntime.Gate) { using var text = new TextBuffer(Native.EditTextBuffer(Id), this); return text.Text; } }
+        get { lock (NativeRuntime.Gate) return TextBuffer.ReadText(Native.EditTextBuffer(Id)); }
         set
         {
             ArgumentNullException.ThrowIfNull(value);
@@ -23,7 +23,7 @@ public sealed unsafe class EditBuffer : NativeResource
     }
     public void SetStyle(Color foreground, Color background, TextAttributes attributes = TextAttributes.None)
     {
-        lock (NativeRuntime.Gate) { using var text = new TextBuffer(Native.EditTextBuffer(Id), this); text.SetStyle(foreground, background, attributes); }
+        lock (NativeRuntime.Gate) TextBuffer.ApplyStyle(Native.EditTextBuffer(Id), foreground, background, attributes);
     }
     public void Insert(string text)
     {
