@@ -22,19 +22,27 @@ public sealed unsafe class NativeEventSink : NativeResource
         {
             Callback = (name, nameLength, data, dataLength) =>
             {
-                lock (gate)
+                try
                 {
-                    if (error is not null) return;
-                    try
+                    lock (gate)
                     {
-                        var item = new NativeEvent(Encoding.UTF8.GetString(name, checked((int)nameLength)), Array.AsReadOnly(new ReadOnlySpan<byte>(data, checked((int)dataLength)).ToArray()));
-                        events.Enqueue(item);
+                        if (error is not null) return;
+                        try
+                        {
+                            var item = new NativeEvent(Encoding.UTF8.GetString(name, checked((int)nameLength)), Array.AsReadOnly(new ReadOnlySpan<byte>(data, checked((int)dataLength)).ToArray()));
+                            events.Enqueue(item);
+                        }
+                        catch (Exception ex)
+                        {
+                            error ??= ex;
+                            events.Clear();
+                        }
                     }
-                    catch (Exception ex) // No exception may unwind into Zig.
-                    {
-                        error ??= ex;
-                        events.Clear();
-                    }
+                }
+                catch (Exception)
+                {
+                    // Last-resort native boundary guard, including lock acquisition.
+                    // If locking fails, we cannot safely update the shared fault state.
                 }
             };
         }
