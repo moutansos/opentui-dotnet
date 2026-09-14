@@ -75,6 +75,15 @@ public sealed class TextTests
     }
 
     [TestMethod]
+    public void DisposedEditorRejectsTextAndStyleAccess()
+    {
+        using var edit = new EditBuffer { Text = "Hello" };
+        edit.Dispose();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => _ = edit.Text);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => edit.SetStyle(Color.White, Color.Black));
+    }
+
+    [TestMethod]
     public void EditsUndoRedoAndNativeEditorRendering()
     {
         using var edit = new EditBuffer { Text = "Hello" };
