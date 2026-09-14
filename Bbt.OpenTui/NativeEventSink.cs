@@ -14,20 +14,40 @@ public sealed unsafe class NativeEventSink : NativeResource
     private delegate void Callback(byte* name, uint nameLength, byte* data, uint dataLength);
     private sealed class State
     {
-        internal readonly Queue<NativeEvent> Events = new();
+        private readonly object gate = new();
+        private readonly Queue<NativeEvent> events = new();
         internal readonly Callback Callback;
-        internal Exception? Error;
+        private Exception? error;
         internal State()
         {
             Callback = (name, nameLength, data, dataLength) =>
             {
-                try
+                lock (gate)
                 {
-                    var item = new NativeEvent(Encoding.UTF8.GetString(name, checked((int)nameLength)), Array.AsReadOnly(new ReadOnlySpan<byte>(data, checked((int)dataLength)).ToArray()));
-                    lock (Events) Events.Enqueue(item);
+                    if (error is not null) return;
+                    try
+                    {
+                        var item = new NativeEvent(Encoding.UTF8.GetString(name, checked((int)nameLength)), Array.AsReadOnly(new ReadOnlySpan<byte>(data, checked((int)dataLength)).ToArray()));
+                        events.Enqueue(item);
+                    }
+                    catch (Exception ex) // No exception may unwind into Zig.
+                    {
+                        error ??= ex;
+                        events.Clear();
+                    }
                 }
-                catch (Exception ex) { Error = ex; } // No exception may unwind into Zig.
             };
+        }
+
+        internal IReadOnlyList<NativeEvent> Drain()
+        {
+            lock (gate)
+            {
+                if (error is not null) throw new InvalidOperationException("Native event capture failed.", error);
+                var result = events.ToArray();
+                events.Clear();
+                return Array.AsReadOnly(result);
+            }
         }
     }
     private readonly State state;
@@ -39,11 +59,7 @@ public sealed unsafe class NativeEventSink : NativeResource
     }
     public IReadOnlyList<NativeEvent> Drain()
     {
-        lock (NativeRuntime.Gate)
-        {
-            _ = Id;
-            if (state.Error is not null) throw new InvalidOperationException("Native event capture failed.", state.Error);
-            lock (state.Events) { var result = state.Events.ToArray(); state.Events.Clear(); return Array.AsReadOnly(result); }
-        }
+        lock (NativeRuntime.Gate) { _ = Id; }
+        return state.Drain();
     }
 }
