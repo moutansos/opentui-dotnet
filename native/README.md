@@ -112,8 +112,15 @@ NativeAOT consumers. It captures actual native terminal output with a PTY on std
 and replays a focused VT subset using libc's per-codepoint widths, matching mosh's
 cursor-advance model. The default profile must reproduce drift, while compatibility
 mode must place ASCII markers and box sides at native snapshot coordinates across
-initial, diff, forced and resized frames. This covers the border regression; full
-VT emulation and live mosh client/server interoperability remain manual checks.
+initial, diff, forced and resized frames. This covers the border regression without
+requiring mosh in CI; full VT emulation is out of scope.
+
+Live interoperability was verified manually against actual `mosh-server`/`mosh-client`
+1.4.0 over loopback, rendering a bordered box whose rows end in an ASCII marker and
+reading the client's screen with a VT emulator. Without the profile, the variation
+selector, ZWJ and skin-tone rows displaced both the marker and the right border; with
+it every row stayed aligned. Repeat this check after native pins, since the behavior
+comes from the pinned engine's output path rather than managed code.
 
 ## Coverage and next work
 
