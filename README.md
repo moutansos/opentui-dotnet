@@ -50,6 +50,28 @@ It also runs headlessly
 (`--list`, `--demo <id>`, `--check`), so demos are verified in `--test` and `--ci`.
 See [the sandbox guide](Bbt.OpenTui.Sandbox/README.md).
 
+### Running over mosh
+
+Use the compatibility profile when emoji shift text or break the right side of boxes:
+
+```sh
+dotnet run --project Bbt.OpenTui.Sandbox -- --mosh
+```
+
+For library applications:
+
+```csharp
+using var renderer = Renderer.CreateTerminal(80, 24, alternateScreen: true, moshCompatibility: true);
+```
+
+Mosh and the renderer can disagree about the number of cells in an emoji sequence.
+This profile emits absolute cursor positions after graphemes, keeping following text
+and borders at their intended columns. It uses the pinned engine's conservative
+screen-compatible output profile, disables graphics/explicit-width protocols, and
+retains Unicode layout widths for text, editors and offscreen buffers. Emoji appearance
+still depends on the terminal. Selection is explicit because mosh commonly presents
+itself as `xterm-256color`, without a reliable mosh-specific environment marker.
+
 ## Persistent UI trees
 
 `RenderContext`, `Renderable`, `BoxRenderable`, and `TextRenderable` provide a persistent

@@ -30,6 +30,36 @@ using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Text;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
+if (args.Contains("--terminal-width-check"))
+{
+    bool compatible = args.Contains("--mosh");
+    using var terminal = Renderer.CreateTerminal(24, 9, alternateScreen: true, moshCompatibility: compatible);
+    if (terminal.Capabilities.ExplicitCursorPositioning != compatible || terminal.Capabilities.UnicodeWidthMethod != 1)
+        throw new Exception("terminal profile");
+    string[] samples = ["ASCII", "👋", "❤️", "👩‍💻", "👍🏽", "界", "e\u0301"];
+    for (int index = 0; index < 4; index++)
+    {
+        int width = index < 3 ? 24 : 28;
+        terminal.Resize(width, 9);
+        using (var next = terminal.NextBuffer)
+        {
+            next.Clear(Color.Black);
+            next.DrawBox(0, 0, width, 9, Color.White, Color.Black);
+            for (int row = 0; row < samples.Length; row++)
+                next.DrawText(samples[row] + (index == 1 ? "Y" : "X"), 1, row + 1, Color.White, Color.Black);
+        }
+        terminal.RenderOnce(force: index == 0 || index == 2);
+        var frame = terminal.CaptureFrame();
+        var anchors = new List<int[]>();
+        for (int y = 1; y < 8; y++)
+            for (int x = 0; x < width; x++)
+                if (frame[x, y].Text is "│" or "X" or "Y")
+                    anchors.Add([x, y, frame[x, y].Text[0]]);
+        // Test-only OSC checkpoint: compare actual ANSI placement with native cell intent.
+        Console.Write("\u001b]777;[" + string.Join(",", anchors.Select(a => "[" + string.Join(",", a) + "]")) + "]\u0007");
+    }
+    return 0;
+}
 if (args.Contains("--expect-load-failure"))
 {
     try { using var bad = new OptimizedBuffer(1, 1); return 9; }
@@ -77,6 +107,7 @@ File.WriteAllText(Path.Combine(workspace, "NuGet.Config"), $"<configuration><pac
 
 await Run("dotnet", ["build", "-c", "Release"]);
 await Smoke("dotnet", [Path.Combine(workspace, "bin/Release/net10.0/Consumer.dll")]);
+await Run("python3", [Path.Combine(root, "native/verify-terminal-width.py"), "dotnet", Path.Combine(workspace, "bin/Release/net10.0/Consumer.dll")]);
 foreach (string mode in new[] { "self-contained", "single-file", "aot" })
 {
     Console.WriteLine($"[Package {mode}]");
@@ -87,7 +118,11 @@ foreach (string mode in new[] { "self-contained", "single-file", "aot" })
     if (mode == "single-file") { publish.Add("-p:PublishSingleFile=true"); publish.Add("-p:IncludeNativeLibrariesForSelfExtract=true"); }
     await Run("dotnet", publish);
     await Smoke(Path.Combine(destination, "Consumer"), []);
-    if (mode == "aot") await Run("python3", [Path.Combine(root, "native/verify-headless.py"), Path.Combine(destination, "Consumer")]);
+    if (mode == "aot")
+    {
+        await Run("python3", [Path.Combine(root, "native/verify-headless.py"), Path.Combine(destination, "Consumer")]);
+        await Run("python3", [Path.Combine(root, "native/verify-terminal-width.py"), Path.Combine(destination, "Consumer")]);
+    }
     if (mode == "self-contained")
     {
         string library = Path.Combine(destination, "libopentui.so");

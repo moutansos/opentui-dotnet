@@ -5,6 +5,7 @@ public wrappers a consumer would use.
 
 ```sh
 dotnet run --project Bbt.OpenTui.Sandbox                       # interactive menu
+dotnet run --project Bbt.OpenTui.Sandbox -- --mosh             # emoji/border compatibility over mosh
 dotnet run --project Bbt.OpenTui.Sandbox -- --list             # demo ids
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
@@ -13,6 +14,10 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every de
 ```
 
 Menu keys: `↑`/`↓` or `j`/`k` move, `enter` runs, `1`-`9` jump straight to a demo, `q` quits.
+
+`--mosh` also works with `--demo <id> --interactive`. It explicitly positions the
+cursor after graphemes so emoji width differences do not shift subsequent text or
+box borders. It applies only to terminal rendering; see the [profile details](../README.md#running-over-mosh).
 
 ## Add a demo
 
@@ -83,7 +88,8 @@ disposes the whole tree when the demo ends. See the [renderable API and parity g
   Resizing the window is picked up on the next frame.
 - Native terminal setup emits capability queries. Nothing consumes the replies yet, so
   `DemoHost.DrainInput` discards them once at startup instead of treating them as keystrokes.
-  Reported capabilities therefore stay unset in terminal mode.
+  Reported capabilities therefore reflect native defaults or the selected compatibility profile,
+  rather than negotiated terminal replies.
 - Input uses `System.Console`; the pin has no managed input dispatch. The native side only
   writes ANSI, so the two do not fight over terminal modes.
 

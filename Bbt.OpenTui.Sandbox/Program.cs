@@ -3,7 +3,7 @@ using Bbt.OpenTui.Sandbox;
 
 var demos = DemoCatalog.Discover();
 string? demoId = null;
-bool interactiveDemo = false, list = false, check = false;
+bool interactiveDemo = false, list = false, check = false, mosh = false;
 int frames = 1, width = 80, height = 24;
 
 for (int i = 0; i < args.Length; i++)
@@ -14,6 +14,7 @@ for (int i = 0; i < args.Length; i++)
         case "--list": list = true; break;
         case "--check": check = true; break;
         case "--interactive": interactiveDemo = true; break;
+        case "--mosh": mosh = true; break;
         case "--demo": demoId = Next(); break;
         case "--frames": frames = Number(Next()); break;
         case "--width": width = Number(Next()); break;
@@ -69,7 +70,7 @@ return 0;
 
 DemoHost Terminal()
 {
-    var created = DemoHost.CreateTerminal();
+    var created = DemoHost.CreateTerminal(mosh);
     // Restore the terminal even when the session ends through Ctrl+C.
     Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = false; created.Dispose(); };
     return created;
@@ -84,6 +85,7 @@ static void Help() => Console.WriteLine("""
       --list                      list demo ids
       --demo <id>                 render a demo headlessly and print the frame
       --demo <id> --interactive   run one demo in the terminal
+      --mosh                      keep emoji/borders aligned over mosh (terminal mode)
       --check                     render every demo headlessly (CI smoke test)
       --frames <n>                headless frames to run (default 1)
       --width <n> --height <n>    headless frame size (default 80x24)

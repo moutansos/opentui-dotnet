@@ -24,10 +24,10 @@ public sealed class DemoHost : IDisposable
     }
 
     /// <summary>Renders to the real terminal using native output and alternate-screen setup.</summary>
-    public static DemoHost CreateTerminal()
+    public static DemoHost CreateTerminal(bool moshCompatibility = false)
     {
         var (width, height) = TerminalSize();
-        var host = new DemoHost(Renderer.CreateTerminal(width, height), true, width, height, 0);
+        var host = new DemoHost(Renderer.CreateTerminal(width, height, alternateScreen: true, moshCompatibility), true, width, height, 0);
         host.DrainInput();
         return host;
     }

@@ -17,6 +17,7 @@ internal static unsafe partial class Native
     [LibraryImport(Library, EntryPoint = "destroyEventSink")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void DestroyEventSink(uint h);
     [LibraryImport(Library, EntryPoint = "getTerminalCapabilities")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void Capabilities(uint h, out NativeCapabilities caps);
     [LibraryImport(Library, EntryPoint = "setupTerminal")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void SetupTerminal(uint h, byte alternateScreen);
+    [LibraryImport(Library, EntryPoint = "setTerminalEnvVar")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial byte SetTerminalEnvVar(uint h, byte* key, uint keyLength, byte* value, uint valueLength);
     [LibraryImport(Library, EntryPoint = "yogaNodeCreateForOpenTUI")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial nint YogaCreate();
     [LibraryImport(Library, EntryPoint = "yogaNodeInsertChild")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void YogaInsert(nint node, nint child, uint index);
     [LibraryImport(Library, EntryPoint = "yogaNodeCalculateLayout")][UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])] internal static partial void YogaCalculate(nint node, float width, float height, YogaDirection direction);

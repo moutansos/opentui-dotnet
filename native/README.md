@@ -93,8 +93,27 @@ only .NET startup TCGETS reads, no terminal-setting ioctls and no native writes.
 
 ANSI output validation is separate from cell correctness. The explicit
 `Renderer.CreateTerminal` opt-in is a minimal terminal lifecycle host; exercise it
-manually with `dotnet run --project Bbt.OpenTui.Sandbox`. Full ANSI diff
-correctness and terminal interoperability are follow-on tests.
+manually with `dotnet run --project Bbt.OpenTui.Sandbox`.
+
+`moshCompatibility: true` configures per-renderer environment through the pinned
+`setTerminalEnvVar(handle, keyPtr, keyLen, valuePtr, valueLen) -> bool` export.
+Keys and values are copied synchronously by native `setHostEnvVar`; lengths are
+`u32`, the return bool is one byte. No process environment is mutated.
+The pin has no direct explicit-cursor capability setter, so this profile selects
+`TERM=screen` to enable native `explicit_cursor_positioning`, then
+`OPENTUI_FORCE_UNICODE=1` to retain the width policy used by managed text/edit buffers.
+It also sets `OPENTUI_FORCE_EXPLICIT_WIDTH=0` and `OPENTUI_GRAPHICS=0` to avoid
+protocols mosh does not support. This is a compatibility profile, not detected
+terminal identity. Merely forcing wcwidth is insufficient: the published binary's
+`bufferDrawText` still allocates two cells for ZWJ emoji in that mode.
+
+Package checks run `verify-terminal-width.py` against framework-dependent and
+NativeAOT consumers. It captures actual native terminal output with a PTY on stdin
+and replays a focused VT subset using libc's per-codepoint widths, matching mosh's
+cursor-advance model. The default profile must reproduce drift, while compatibility
+mode must place ASCII markers and box sides at native snapshot coordinates across
+initial, diff, forced and resized frames. This covers the border regression; full
+VT emulation and live mosh client/server interoperability remain manual checks.
 
 ## Coverage and next work
 

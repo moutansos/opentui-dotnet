@@ -1799,7 +1799,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `setLogCallback` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `setPendingSplitFooterTransition` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `setRenderOffset` | deferred | Renderer / native services — follow-on surface and behavior verification |
-| `setTerminalEnvVar` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `setTerminalEnvVar` | implemented | Renderer mosh compatibility profile; package ANSI width regression (framework-dependent and NativeAOT) |
 | `setTerminalTitle` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `setUseThread` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
 | `setupTerminal` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
