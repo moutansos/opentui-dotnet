@@ -12,10 +12,24 @@ import re
 import subprocess
 import sys
 
-locale.setlocale(locale.LC_CTYPE, "C.UTF-8")
 libc = ctypes.CDLL(None)
 libc.wcwidth.argtypes = [ctypes.c_wchar]
 libc.wcwidth.restype = ctypes.c_int
+
+
+def use_utf8_locale():
+    """libc wcwidth needs a UTF-8 LC_CTYPE; names vary between distributions."""
+    for name in ("C.UTF-8", "C.utf8", "en_US.UTF-8", ""):
+        try:
+            locale.setlocale(locale.LC_CTYPE, name)
+        except locale.Error:
+            continue
+        if libc.wcwidth("界") == 2 and libc.wcwidth("A") == 1:
+            return
+    raise SystemExit("No UTF-8 LC_CTYPE locale available; install one (for example C.UTF-8).")
+
+
+use_utf8_locale()
 escape = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP.*?\x1b\\|\x1b[()][A-Z0-9]|\x1b.", re.DOTALL)
 
 

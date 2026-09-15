@@ -27,7 +27,8 @@ public sealed class DemoHost : IDisposable
     public static DemoHost CreateTerminal(bool moshCompatibility = false)
     {
         var (width, height) = TerminalSize();
-        var host = new DemoHost(Renderer.CreateTerminal(width, height, alternateScreen: true, moshCompatibility), true, width, height, 0);
+        var renderer = Renderer.CreateTerminal(width, height, alternateScreen: true, moshCompatibility: moshCompatibility);
+        var host = new DemoHost(renderer, true, width, height, 0);
         host.DrainInput();
         return host;
     }
