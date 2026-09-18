@@ -1,81 +1,125 @@
 using Bbt.OpenTui;
+using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Sandbox;
 
-var demos = DemoCatalog.Discover();
+IReadOnlyList<IDemo> demos = DemoCatalog.Discover();
+
 string? demoId = null;
-bool interactiveDemo = false, list = false, check = false;
-int frames = 1, width = 80, height = 24;
+bool interactiveDemo = false;
+bool list = false;
+bool check = false;
+int frames = 1;
+int width = 80;
+int height = 24;
 
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
-        case "--help" or "-h": Help(); return 0;
-        case "--list": list = true; break;
-        case "--check": check = true; break;
-        case "--interactive": interactiveDemo = true; break;
-        case "--demo": demoId = Next(); break;
-        case "--frames": frames = Number(Next()); break;
-        case "--width": width = Number(Next()); break;
-        case "--height": height = Number(Next()); break;
-        default: Console.Error.WriteLine($"Unknown argument: {args[i]}"); Help(); return 2;
+        case "--help" or "-h": 
+            Help(); 
+            return 0;
+        case "--list": 
+            list = true; 
+            break;
+        case "--check": 
+            check = true; 
+            break;
+        case "--interactive": 
+            interactiveDemo = true; 
+            break;
+        case "--demo": 
+            demoId = Next(); 
+            break;
+        case "--frames": 
+            frames = Number(Next()); 
+            break;
+        case "--width": 
+            width = Number(Next()); 
+            break;
+        case "--height": 
+            height = Number(Next()); 
+            break;
+        default: 
+            Console.Error.WriteLine($"Unknown argument: {args[i]}"); 
+            Help(); 
+            return 2;
     }
-    string Next() => ++i < args.Length ? args[i] : throw new ArgumentException($"{args[i - 1]} needs a value");
+    string Next() => 
+        ++i < args.Length ? args[i] : throw new ArgumentException($"{args[i - 1]} needs a value");
 }
 
 if (list)
 {
-    foreach (var demo in demos) Console.WriteLine($"{demo.Id,-24} {demo.Title}");
+    foreach (var demo in demos) 
+        Console.WriteLine($"{demo.Id,-24} {demo.Title}");
+
     return 0;
 }
 
 if (check)
 {
     // Runs every demo headlessly so a broken demo fails the build instead of the terminal.
-    foreach (var demo in demos)
+    foreach (IDemo demo in demos)
     {
-        using var headless = DemoHost.CreateHeadless(width, height, Math.Max(frames, 3));
+        using DemoHost headless = DemoHost.CreateHeadless(width, height, Math.Max(frames, 3));
         demo.Run(headless);
-        var frame = headless.Capture();
+        CellFrame frame = headless.Capture();
         if (frame.ToPlainText(trimTrailingSpaces: true).Trim().Length == 0)
             throw new InvalidOperationException($"Demo '{demo.Id}' produced an empty frame.");
         Console.WriteLine($"ok {demo.Id}");
     }
+
     Console.WriteLine($"{demos.Count} demos rendered against native {NativeDiagnostics.Version}");
+
     return 0;
 }
 
-if (interactiveDemo && demoId is null) { Console.Error.WriteLine("--interactive needs --demo <id>; the menu is already interactive."); return 2; }
+if (interactiveDemo && demoId is null) 
+{ 
+    Console.Error.WriteLine("--interactive needs --demo <id>; the menu is already interactive.");
+    return 2;
+}
 
 if (demoId is not null)
 {
-    var demo = DemoCatalog.Find(demos, demoId);
-    if (demo is null) { Console.Error.WriteLine($"No demo '{demoId}'. Use --list."); return 2; }
+    IDemo? demo = DemoCatalog.Find(demos, demoId);
+    if (demo is null) 
+    { 
+        Console.Error.WriteLine($"No demo '{demoId}'. Use --list."); 
+        return 2; 
+    }
+
     if (!interactiveDemo)
     {
-        using var headless = DemoHost.CreateHeadless(width, height, frames);
+        using DemoHost? headless = DemoHost.CreateHeadless(width, height, frames);
         demo.Run(headless);
         Console.WriteLine(headless.Capture().ToPlainText(trimTrailingSpaces: true));
         return 0;
     }
+
     using var single = Terminal();
     demo.Run(single);
+
     return 0;
 }
 
-using var host = Terminal();
+using DemoHost host = Terminal();
 new Menu(demos).Run(host);
+
 return 0;
 
 DemoHost Terminal()
 {
-    var created = DemoHost.CreateTerminal();
+    DemoHost created = DemoHost.CreateTerminal();
     // Restore the terminal even when the session ends through Ctrl+C.
     Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = false; created.Dispose(); };
     return created;
 }
 
-static int Number(string value) => int.TryParse(value, out int parsed) && parsed > 0 ? parsed : throw new ArgumentException($"Expected a positive number, got '{value}'");
+static int Number(string value) =>
+    int.TryParse(value, out int parsed) && parsed > 0 ? parsed : 
+        throw new ArgumentException($"Expected a positive number, got '{value}'");
 
 static void Help() => Console.WriteLine("""
     Bbt.OpenTui sandbox

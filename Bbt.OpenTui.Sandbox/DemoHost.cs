@@ -26,8 +26,8 @@ public sealed class DemoHost : IDisposable
     /// <summary>Renders to the real terminal using native output and alternate-screen setup.</summary>
     public static DemoHost CreateTerminal()
     {
-        var (width, height) = TerminalSize();
-        var host = new DemoHost(Renderer.CreateTerminal(width, height), true, width, height, 0);
+        (int width, int height) = TerminalSize();
+        DemoHost host = new(Renderer.CreateTerminal(width, height), true, width, height, 0);
         host.DrainInput();
         return host;
     }
@@ -48,7 +48,7 @@ public sealed class DemoHost : IDisposable
     {
         ArgumentNullException.ThrowIfNull(draw);
         SyncSize();
-        using (var next = renderer.NextBuffer)
+        using (OptimizedBuffer next = renderer.NextBuffer)
         {
             next.Clear(Palette.Background);
             draw(next);
@@ -62,7 +62,7 @@ public sealed class DemoHost : IDisposable
     {
         ArgumentNullException.ThrowIfNull(context);
         SyncSize();
-        var status = context.Render(renderer, Palette.Background);
+        FrameStatus status = context.Render(renderer, Palette.Background);
         frameIndex++;
         return status;
     }
@@ -121,10 +121,11 @@ public sealed class DemoHost : IDisposable
     public void DrainInput()
     {
         if (!IsInteractive) return;
-        var deadline = DateTime.UtcNow.AddMilliseconds(180);
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(180);
         while (DateTime.UtcNow < deadline)
         {
-            while (Console.KeyAvailable) Console.ReadKey(intercept: true);
+            while (Console.KeyAvailable) 
+                Console.ReadKey(intercept: true);
             Thread.Sleep(15);
         }
         LastKey = null;
@@ -143,8 +144,14 @@ public sealed class DemoHost : IDisposable
     private static (int Width, int Height) TerminalSize()
     {
         // The library never discovers ambient console dimensions; the host supplies them.
-        try { return (Math.Clamp(Console.WindowWidth, 20, 400), Math.Clamp(Console.WindowHeight, 8, 200)); }
-        catch (IOException) { return (80, 24); }
+        try 
+        { 
+            return (Math.Clamp(Console.WindowWidth, 20, 400), Math.Clamp(Console.WindowHeight, 8, 200)); 
+        }
+        catch (IOException) 
+        { 
+            return (80, 24);
+        }
     }
 
     public void Dispose() => renderer.Dispose();

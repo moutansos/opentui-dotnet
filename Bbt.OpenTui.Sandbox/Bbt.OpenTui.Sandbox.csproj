@@ -4,6 +4,7 @@
     <RootNamespace>Bbt.OpenTui.Sandbox</RootNamespace>
     <AssemblyName>Bbt.OpenTui.Sandbox</AssemblyName>
     <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
