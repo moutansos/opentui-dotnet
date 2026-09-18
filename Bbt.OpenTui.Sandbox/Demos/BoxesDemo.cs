@@ -2,12 +2,12 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class BoxesDemo : Demo
+public sealed class BoxesDemo : IDemo
 {
-    public override string Title => "Boxes and buffer composition";
-    public override string Description => "Draws native boxes, then composes a separate offscreen buffer into the frame like a sprite.";
+    public string Title => "Boxes and buffer composition";
+    public string Description => "Draws native boxes, then composes a separate offscreen buffer into the frame like a sprite.";
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(48, 16)) { Ui.WaitForExit(host); return; }
 

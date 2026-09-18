@@ -1,9 +1,9 @@
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class TextStylesDemo : Demo
+public sealed class TextStylesDemo : IDemo
 {
-    public override string Title => "Text, colors and attributes";
-    public override string Description => "Draws styled text runs and a true-color gradient with native cell drawing operations.";
+    public string Title => "Text, colors and attributes";
+    public string Description => "Draws styled text runs and a true-color gradient with native cell drawing operations.";
 
     private static readonly (string Label, TextAttributes Attributes)[] Styles =
     [
@@ -17,7 +17,7 @@ public sealed class TextStylesDemo : Demo
         ("bold + underline", TextAttributes.Bold | TextAttributes.Underline),
     ];
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(44, 16)) { Ui.WaitForExit(host); return; }
         host.Render(buffer =>

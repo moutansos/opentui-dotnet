@@ -1,15 +1,15 @@
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class CounterDemo : Demo
+public sealed class CounterDemo : IDemo
 {
-    public override string Title => "Live counter";
-    public override string Description => "Redraws one green line with a rising count, ported from the upstream React counter example.";
+    public string Title => "Live counter";
+    public string Description => "Redraws one green line with a rising count, ported from the upstream React counter example.";
 
     private static readonly Color CounterGreen = Color.Rgb(0, 255, 0);
 
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(50);
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(30, 4)) { Ui.WaitForExit(host); return; }
 

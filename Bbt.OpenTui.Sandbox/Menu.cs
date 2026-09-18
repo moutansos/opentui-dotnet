@@ -3,7 +3,7 @@ using Bbt.OpenTui.Rendering;
 namespace Bbt.OpenTui.Sandbox;
 
 /// <summary>Interactive demo picker, drawn with the same native buffers the demos use.</summary>
-public sealed class Menu(IReadOnlyList<Demo> demos)
+public sealed class Menu(IReadOnlyList<IDemo> demos)
 {
     private int selected;
     private int scroll;
@@ -47,7 +47,7 @@ public sealed class Menu(IReadOnlyList<Demo> demos)
 
     private void Move(int delta) => selected = demos.Count == 0 ? 0 : (selected + delta + demos.Count) % demos.Count;
 
-    private static void Launch(DemoHost host, Demo demo)
+    private static void Launch(DemoHost host, IDemo demo)
     {
         try
         {

@@ -21,7 +21,7 @@ Create one file under `Demos/`. Discovery is automatic, so there is no list to u
 ```csharp
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class MyDemo : Demo
+public sealed class MyDemo : IDemo
 {
     public override string Title => "My demo";
     public override string Description => "Shown under the menu list.";

@@ -2,12 +2,12 @@ using Bbt.OpenTui.Text;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class EditorDemo : Demo
+public sealed class EditorDemo : IDemo
 {
-    public override string Title => "Editable wrapped text";
-    public override string Description => "Type into a native edit buffer: word wrap, grapheme-aware cursor movement, undo and redo.";
+    public string Title => "Editable wrapped text";
+    public string Description => "Type into a native edit buffer: word wrap, grapheme-aware cursor movement, undo and redo.";
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(52, 18)) { Ui.WaitForExit(host); return; }
 

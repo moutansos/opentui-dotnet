@@ -8,7 +8,7 @@ namespace Bbt.OpenTui.Sandbox;
 /// up automatically. Draw through <see cref="DemoHost"/> so the demo works both in the
 /// interactive terminal menu and in headless runs.
 /// </summary>
-public abstract class Demo
+public interface IDemo
 {
     /// <summary>Menu entry text.</summary>
     public abstract string Title { get; }

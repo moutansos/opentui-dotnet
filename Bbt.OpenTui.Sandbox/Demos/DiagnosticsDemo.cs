@@ -1,11 +1,11 @@
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class DiagnosticsDemo : Demo
+public sealed class DiagnosticsDemo : IDemo
 {
-    public override string Title => "Native diagnostics";
-    public override string Description => "Shows the pinned native version, verified asset and the capabilities the renderer reports.";
+    public string Title => "Native diagnostics";
+    public string Description => "Shows the pinned native version, verified asset and the capabilities the renderer reports.";
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(44, 14)) { Ui.WaitForExit(host); return; }
         var capabilities = host.Capabilities;

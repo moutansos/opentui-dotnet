@@ -4,12 +4,12 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class RenderablesDemo : Demo
+public sealed class RenderablesDemo : IDemo
 {
-    public override string Title => "Persistent renderable tree";
-    public override string Description => "Nested boxes and wrapped Unicode text: update properties and let Yoga lay out the tree.";
+    public string Title => "Persistent renderable tree";
+    public string Description => "Nested boxes and wrapped Unicode text: update properties and let Yoga lay out the tree.";
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         using var context = new RenderContext();
         context.Root.Layout = new() { Padding = new(1), Gap = 1, Overflow = Overflow.Hidden };

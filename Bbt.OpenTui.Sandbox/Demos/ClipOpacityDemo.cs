@@ -1,11 +1,11 @@
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class ClipOpacityDemo : Demo
+public sealed class ClipOpacityDemo : IDemo
 {
-    public override string Title => "Animated clipping and opacity";
-    public override string Description => "Multi-frame loop: a moving scissor rect and an opacity stack blended by the native buffer.";
+    public string Title => "Animated clipping and opacity";
+    public string Description => "Multi-frame loop: a moving scissor rect and an opacity stack blended by the native buffer.";
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(52, 16)) { Ui.WaitForExit(host); return; }
         int frame = 0;

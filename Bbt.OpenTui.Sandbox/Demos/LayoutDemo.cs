@@ -2,14 +2,19 @@ using Bbt.OpenTui.Layout;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class LayoutDemo : Demo
+public sealed class LayoutDemo : IDemo
 {
-    public override string Title => "Native flex layout";
-    public override string Description => "Yoga computes a row of panels each frame; the sandbox draws boxes at the returned rectangles.";
+    public string Title => "Native flex layout";
+    public string Description => "Yoga computes a row of panels each frame; the sandbox draws boxes at the returned rectangles.";
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
-        if (!host.RequireSize(52, 16)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(52, 16)) 
+        { 
+            Ui.WaitForExit(host); 
+            return; 
+        }
+
         int frame = 0;
         while (host.NextFrame(TimeSpan.FromMilliseconds(90)))
         {

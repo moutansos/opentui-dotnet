@@ -2,10 +2,10 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class NestedOpacityDemo : Demo
+public sealed class NestedOpacityDemo : IDemo
 {
-    public override string Title => "Overlapping and nested opacity";
-    public override string Description => "Four independently fading panels and multiplied parent/child opacity. Keys: 1-4 toggle, A animate, Esc back.";
+    public string Title => "Overlapping and nested opacity";
+    public string Description => "Four independently fading panels and multiplied parent/child opacity. Keys: 1-4 toggle, A animate, Esc back.";
 
     private static readonly Color[] Hues =
     [
@@ -14,7 +14,7 @@ public sealed class NestedOpacityDemo : Demo
     ];
     private static readonly Color White = Color.Rgb(255, 255, 255);
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         float[] opacities = [1.0f, 0.8f, 0.5f, 0.3f];
         bool animating = false;

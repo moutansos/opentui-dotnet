@@ -2,10 +2,10 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class BouncingBallDemo : Demo
+public sealed class BouncingBallDemo : IDemo
 {
-    public override string Title => "Bouncing balls";
-    public override string Description => "Half-block glyphs give two vertical pixels per cell. Keys: g gravity, +/- balls, r reset.";
+    public string Title => "Bouncing balls";
+    public string Description => "Half-block glyphs give two vertical pixels per cell. Keys: g gravity, +/- balls, r reset.";
 
     private const float Gravity = 0.32f, Damping = 0.88f, Kick = 3.4f;
     private static readonly Color[] Hues =
@@ -23,7 +23,7 @@ public sealed class BouncingBallDemo : Demo
         public readonly Queue<(int X, int Y)> Trail = new();
     }
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(40, 12)) { Ui.WaitForExit(host); return; }
 

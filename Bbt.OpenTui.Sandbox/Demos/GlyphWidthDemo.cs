@@ -2,10 +2,10 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class GlyphWidthDemo : Demo
+public sealed class GlyphWidthDemo : IDemo
 {
-    public override string Title => "Glyph width probe";
-    public override string Description => "Asks the native buffer how many cells common UI glyphs occupy, so chrome can avoid ambiguous-width surprises.";
+    public string Title => "Glyph width probe";
+    public string Description => "Asks the native buffer how many cells common UI glyphs occupy, so chrome can avoid ambiguous-width surprises.";
 
     private static readonly (string Glyph, string Name)[] Candidates =
     [
@@ -15,7 +15,7 @@ public sealed class GlyphWidthDemo : Demo
         ("✓", "check"), ("→", "arrow right"), ("界", "CJK"), ("👩‍💻", "ZWJ emoji"),
     ];
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(46, 14)) { Ui.WaitForExit(host); return; }
 

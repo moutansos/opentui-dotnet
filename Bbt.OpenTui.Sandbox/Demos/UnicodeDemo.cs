@@ -1,9 +1,9 @@
 namespace Bbt.OpenTui.Sandbox.Demos;
 
-public sealed class UnicodeDemo : Demo
+public sealed class UnicodeDemo : IDemo
 {
-    public override string Title => "Unicode cells and inspection";
-    public override string Description => "Draws wide, combining and ZWJ clusters, then reads the frame back to show how each cell is stored.";
+    public string Title => "Unicode cells and inspection";
+    public string Description => "Draws wide, combining and ZWJ clusters, then reads the frame back to show how each cell is stored.";
 
     private static readonly (string Text, string Note)[] Samples =
     [
@@ -14,7 +14,7 @@ public sealed class UnicodeDemo : Demo
         ("🇯🇵 flag", "regional indicator pair"),
     ];
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         if (!host.RequireSize(52, 18)) { Ui.WaitForExit(host); return; }
         int column = 2, top = 3;

@@ -5,10 +5,10 @@ namespace Bbt.OpenTui.Sandbox;
 /// <summary>Discovers every <see cref="Demo"/> in this assembly, so adding a file is enough.</summary>
 public static class DemoCatalog
 {
-    public static IReadOnlyList<Demo> Discover()
+    public static IReadOnlyList<IDemo> Discover()
     {
         var demos = typeof(DemoCatalog).Assembly.GetTypes()
-            .Where(type => type is { IsAbstract: false, IsPublic: true } && typeof(Demo).IsAssignableFrom(type))
+            .Where(type => type is { IsAbstract: false, IsPublic: true } && typeof(IDemo).IsAssignableFrom(type))
             .Select(Create)
             .OrderBy(demo => demo.Title, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -17,13 +17,13 @@ public static class DemoCatalog
         return demos;
     }
 
-    public static Demo? Find(IReadOnlyList<Demo> demos, string id) =>
+    public static IDemo? Find(IReadOnlyList<IDemo> demos, string id) =>
         demos.FirstOrDefault(demo => string.Equals(demo.Id, id, StringComparison.OrdinalIgnoreCase));
 
-    private static Demo Create(Type type)
+    private static IDemo Create(Type type)
     {
         if (type.GetConstructor(BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes) is null)
             throw new InvalidOperationException($"Demo {type.Name} needs a public parameterless constructor.");
-        return (Demo)Activator.CreateInstance(type)!;
+        return (IDemo)Activator.CreateInstance(type)!;
     }
 }
