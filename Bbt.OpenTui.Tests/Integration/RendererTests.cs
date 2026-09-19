@@ -9,19 +9,19 @@ public sealed class RendererTests
     [TestMethod]
     public void CurrentFrameCommitResetAndResize()
     {
-        using var harness = new RendererHarness(10, 2);
-        using var borrowed = harness.Renderer.NextBuffer;
-        var first = harness.RenderOnce(b => b.DrawText("first界", 0, 0, Color.White), force: true);
+        using RendererHarness harness = new(10, 2);
+        using OptimizedBuffer borrowed = harness.Renderer.NextBuffer;
+        FrameSnapshot first = harness.RenderOnce(b => b.DrawText("first界", 0, 0, Color.White), force: true);
         Assert.AreEqual("first界", first.GetText(0, 0, 7));
         Assert.ThrowsExactly<InvalidOperationException>(() => borrowed.Clear(Color.Black));
-        var second = harness.RenderOnce(b => b.DrawText("next", 0, 1, Color.White));
+        FrameSnapshot second = harness.RenderOnce(b => b.DrawText("next", 0, 1, Color.White));
         Assert.AreEqual("          ", second.GetText(0, 0, 10));
         Assert.AreEqual("next", second.GetText(0, 1, 4));
         Assert.IsEmpty(second.Diff(harness.RenderOnce(b => b.DrawText("next", 0, 1, Color.White))));
-        using var current = harness.Renderer.CurrentBuffer;
+        using OptimizedBuffer current = harness.Renderer.CurrentBuffer;
         harness.Resize(4, 1);
         Assert.ThrowsExactly<InvalidOperationException>(current.Capture);
-        var resized = harness.RenderOnce(b => b.DrawText("done", 0, 0, Color.White));
+        FrameSnapshot resized = harness.RenderOnce(b => b.DrawText("done", 0, 0, Color.White));
         Assert.AreEqual("done", resized.ToPlainText());
         Assert.AreEqual("first界", first.GetText(0, 0, 7));
         harness.Dispose();
@@ -31,11 +31,11 @@ public sealed class RendererTests
     [TestMethod]
     public void DoubleDisposeOwnerInvalidatesLiveAndStaleBorrowers()
     {
-        using var renderer = new Renderer(6, 1);
-        using var stale = renderer.NextBuffer;
+        using Renderer renderer = new(6, 1);
+        using OptimizedBuffer stale = renderer.NextBuffer;
         renderer.Resize(4, 1);
         Assert.ThrowsExactly<InvalidOperationException>(stale.Capture);
-        using var live = renderer.NextBuffer;
+        using OptimizedBuffer live = renderer.NextBuffer;
 
         renderer.Dispose();
         renderer.Dispose();
@@ -47,8 +47,8 @@ public sealed class RendererTests
     [TestMethod]
     public void CommitReportsFrameStatus()
     {
-        using var renderer = new Renderer(6, 1);
-        using (var next = renderer.NextBuffer) next.DrawText("hello", 0, 0, Color.White);
+        using Renderer renderer = new(6, 1);
+        using (OptimizedBuffer next = renderer.NextBuffer) next.DrawText("hello", 0, 0, Color.White);
         Assert.AreEqual(FrameStatus.Rendered, renderer.RenderOnce());
         Assert.AreEqual(FrameStatus.Rendered, renderer.RenderOnce(force: true));
     }
@@ -56,7 +56,7 @@ public sealed class RendererTests
     [TestMethod]
     public void HitGridIsCommittedWithFrame()
     {
-        using var h = new RendererHarness(8, 2);
+        using RendererHarness h = new(8, 2);
         h.Renderer.AddHitRegion(1, 0, 3, 1, 42);
         h.RenderOnce(_ => { });
         Assert.AreEqual(42u, h.Renderer.CheckHit(2, 0));

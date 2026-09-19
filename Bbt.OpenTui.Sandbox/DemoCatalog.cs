@@ -7,12 +7,13 @@ public static class DemoCatalog
 {
     public static IReadOnlyList<IDemo> Discover()
     {
-        var demos = typeof(DemoCatalog).Assembly.GetTypes()
+        IDemo[] demos = typeof(DemoCatalog).Assembly.GetTypes()
             .Where(type => type is { IsAbstract: false, IsPublic: true } && typeof(IDemo).IsAssignableFrom(type))
             .Select(Create)
             .OrderBy(demo => demo.Title, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var duplicate = demos.GroupBy(demo => demo.Id, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1);
+
+        IGrouping<string, IDemo>? duplicate = demos.GroupBy(demo => demo.Id, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1);
         if (duplicate is not null) throw new InvalidOperationException($"Two demos share the id '{duplicate.Key}'. Give one a distinct Title or override Id.");
         return demos;
     }

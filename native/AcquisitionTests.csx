@@ -4,14 +4,14 @@ using System.Text.Json.Nodes;
 using System.Formats.Tar;
 using System.IO.Compression;
 
-string Root([CallerFilePath] string file = "") => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file), ".."));
-var root = Root();
-var temp = Path.Combine(root, ".build_output/acquisition-tests", Guid.NewGuid().ToString("N"));
+string Root([CallerFilePath] string file = "") => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, ".."));
+string root = Root();
+string temp = Path.Combine(root, ".build_output/acquisition-tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(Path.Combine(temp, "native"));
 File.Copy(Path.Combine(root, "native/opentui.lock.json"), Path.Combine(temp, "native/opentui.lock.json"));
-var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(temp, "native/opentui.lock.json")));
-var asset = manifest["artifacts"]["linux-x64"];
-var integrity = asset["integrity"].GetValue<string>();
+JsonNode manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(temp, "native/opentui.lock.json")))!;
+JsonNode asset = manifest["artifacts"]!["linux-x64"]!;
+string integrity = asset["integrity"].GetValue<string>();
 string cacheName = Convert.ToHexString(Convert.FromBase64String(integrity.Substring(7))).ToLowerInvariant() + ".tgz";
 Directory.CreateDirectory(Path.Combine(temp, ".build_output/cache"));
 File.Copy(Path.Combine(root, ".build_output/cache", cacheName), Path.Combine(temp, ".build_output/cache", cacheName));
@@ -28,11 +28,11 @@ File.WriteAllBytes(Path.Combine(temp, ".build_output/cache", cacheName), new byt
 await MustFail(() => Acquisition.Restore(temp, "linux-x64", false), "archive integrity");
 foreach (string name in new[] { "../escape", "/absolute", "package/../../escape", "package\\..\\escape" })
 {
-    using var memory = new MemoryStream();
-    using (var gzip = new GZipStream(memory, CompressionMode.Compress, true))
-    using (var tar = new TarWriter(gzip, true))
+    using MemoryStream memory = new();
+    using (GZipStream gzip = new(memory, CompressionMode.Compress, true))
+    using (TarWriter tar = new(gzip, true))
     {
-        var entry = new PaxTarEntry(TarEntryType.RegularFile, name) { DataStream = new MemoryStream(new byte[] { 1 }) };
+        PaxTarEntry entry = new(TarEntryType.RegularFile, name) { DataStream = new MemoryStream(new byte[] { 1 }) };
         tar.WriteEntry(entry);
     }
     bool failed = false;

@@ -1,3 +1,5 @@
+using Bbt.OpenTui.Rendering;
+
 namespace Bbt.OpenTui.Sandbox.Demos;
 
 public sealed class DiagnosticsDemo : IDemo
@@ -8,7 +10,7 @@ public sealed class DiagnosticsDemo : IDemo
     public void Run(DemoHost host)
     {
         if (!host.RequireSize(44, 14)) { Ui.WaitForExit(host); return; }
-        var capabilities = host.Capabilities;
+        TerminalCapabilities capabilities = host.Capabilities;
         (string Label, string Value)[] rows =
         [
             ("native version", NativeDiagnostics.Version),

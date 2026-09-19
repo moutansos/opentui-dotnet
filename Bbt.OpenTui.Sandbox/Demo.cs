@@ -27,7 +27,7 @@ public interface IDemo
 
     internal static string Slug(string title)
     {
-        var slug = new StringBuilder(title.Length);
+        StringBuilder slug = new(title.Length);
         foreach (char character in title.ToLowerInvariant())
         {
             if (char.IsLetterOrDigit(character)) slug.Append(character);

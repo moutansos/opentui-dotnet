@@ -88,7 +88,7 @@ public class BoxRenderable : Renderable
 
     protected override void RenderSelf(OptimizedBuffer buffer)
     {
-        var bounds = Bounds;
+        CellRect bounds = Bounds;
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         if (border == BorderSides.None && (!shouldFill || backgroundColor.Alpha == 0)) return;
         buffer.DrawBox(bounds.X, bounds.Y, bounds.Width, bounds.Height, new BoxDrawingOptions

@@ -19,28 +19,28 @@ internal static class NativeRuntime
         {
             if (loaded is not null) return loaded;
             string rid = OperatingSystem.IsLinux() ? "linux" + (RuntimeInformation.RuntimeIdentifier.Contains("musl") ? "-musl" : "") + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() : RuntimeInformation.RuntimeIdentifier;
-            using var stream = typeof(NativeRuntime).Assembly.GetManifestResourceStream("opentui.lock.json")!;
-            using var manifest = JsonDocument.Parse(stream);
-            if (!manifest.RootElement.GetProperty("artifacts").TryGetProperty(rid, out var asset))
+            using Stream stream = typeof(NativeRuntime).Assembly.GetManifestResourceStream("opentui.lock.json")!;
+            using JsonDocument manifest = JsonDocument.Parse(stream);
+            if (!manifest.RootElement.GetProperty("artifacts").TryGetProperty(rid, out JsonElement asset))
                 throw new PlatformNotSupportedException($"OpenTUI package does not support {rid}. Verified RID: linux-x64.");
-            var version = manifest.RootElement.GetProperty("version").GetString()!;
-            var sha256 = asset.GetProperty("sha256").GetString()!;
-            var filename = asset.GetProperty("filename").GetString()!;
+            string version = manifest.RootElement.GetProperty("version").GetString()!;
+            string sha256 = asset.GetProperty("sha256").GetString()!;
+            string filename = asset.GetProperty("filename").GetString()!;
             // Native search directories include NuGet RID assets and single-file extraction.
-            var directories = new List<string> { AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native") };
+            List<string> directories = new() { AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native") };
             if (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is string paths)
                 directories.AddRange(paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
             string? selected = directories.Select(d => Path.GetFullPath(Path.Combine(d, filename))).FirstOrDefault(File.Exists);
             if (selected is null) throw new DllNotFoundException($"Pinned OpenTUI {version} ({rid}) missing. Restore the repository's locked assets or reinstall Bbt.OpenTui runtime assets.");
-            using var file = File.OpenRead(selected);
+            using FileStream file = File.OpenRead(selected);
             string actual = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
             if (actual != sha256) throw new InvalidDataException($"OpenTUI checksum mismatch at {selected}: expected {sha256}, got {actual}.");
-            var module = NativeLibrary.Load(selected);
+            nint module = NativeLibrary.Load(selected);
             try
             {
-                foreach (var export in manifest.RootElement.GetProperty("requiredExports").EnumerateArray())
+                foreach (JsonElement export in manifest.RootElement.GetProperty("requiredExports").EnumerateArray())
                     if (!NativeLibrary.TryGetExport(module, export.GetString()!, out _)) throw new EntryPointNotFoundException($"Pinned native asset lacks {export.GetString()}.");
-                var result = new NativeLoad(module, version, selected, sha256);
+                NativeLoad result = new(module, version, selected, sha256);
                 // Prepare all state before registering the resolver, then publish exactly once under Gate.
                 NativeLibrary.SetDllImportResolver(typeof(NativeRuntime).Assembly, Resolve);
                 loaded = result; // Intentionally process-lifetime: global pools and resource finalizers depend on it.

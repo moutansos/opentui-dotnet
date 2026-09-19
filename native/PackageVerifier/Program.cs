@@ -5,15 +5,15 @@ using System.Text.Json;
 string root = Path.GetFullPath(args.Single());
 string workspace = Path.Combine(root, ".build_output/consumers", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(workspace);
-using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/opentui.lock.json")));
+using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/opentui.lock.json")));
 string nativeVersion = manifest.RootElement.GetProperty("version").GetString()!;
 string nativeHash = manifest.RootElement.GetProperty("artifacts").GetProperty("linux-x64").GetProperty("sha256").GetString()!;
 string package = Path.Combine(root, ".build_output/packages/Bbt.OpenTui.0.1.0.nupkg");
-using (var archive = ZipFile.OpenRead(package))
+using (ZipArchive archive = ZipFile.OpenRead(package))
 {
     foreach (string entry in new[] { "lib/net10.0/Bbt.OpenTui.dll", "runtimes/linux-x64/native/libopentui.so", "native/opentui.lock.json", "native/LICENSE" })
         if (archive.GetEntry(entry) is null) throw new Exception("Package missing " + entry);
-    using var native = archive.GetEntry("runtimes/linux-x64/native/libopentui.so")!.Open();
+    using Stream native = archive.GetEntry("runtimes/linux-x64/native/libopentui.so")!.Open();
     if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(native)).ToLowerInvariant() != nativeHash) throw new Exception("Packaged native hash mismatch.");
 }
 File.WriteAllText(Path.Combine(workspace, "Directory.Build.props"), "<Project />");
@@ -32,35 +32,35 @@ using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 if (args.Contains("--expect-load-failure"))
 {
-    try { using var bad = new OptimizedBuffer(1, 1); return 9; }
+    try { using OptimizedBuffer bad = new(1, 1); return 9; }
     catch (Exception ex) when (ex is InvalidDataException or DllNotFoundException) { Console.WriteLine("EXPECTED: " + ex.Message); return 0; }
 }
-using (var events = new NativeEventSink())
-using (var edit = new EditBuffer(events))
-using (var renderer = new Renderer(10, 2))
-using (var layout = new LayoutTree())
+using (NativeEventSink events = new())
+using (EditBuffer edit = new(events))
+using (Renderer renderer = new(10, 2))
+using (LayoutTree layout = new())
 {
     layout.Root.SetWidth(10); layout.Root.SetHeight(2); layout.Calculate(10, 2);
     if (layout.Root.Layout.Width != 10) throw new Exception("layout");
     edit.Insert("Hi界");
     if (events.Drain().Count == 0) throw new Exception("events");
     edit.SetStyle(Color.White, Color.Black);
-    using var view = edit.CreateView(10, 2);
-    using (var next = renderer.NextBuffer) { next.Clear(Color.Black); view.Draw(next); }
+    using EditorView view = edit.CreateView(10, 2);
+    using (OptimizedBuffer next = renderer.NextBuffer) { next.Clear(Color.Black); view.Draw(next); }
     renderer.RenderOnce();
-    var frame = renderer.CaptureFrame();
+    CellFrame frame = renderer.CaptureFrame();
     if (frame.GetText(0, 0, 4) != "Hi界" || !frame[3, 0].IsContinuation) throw new Exception("frame");
-    using (var next = renderer.NextBuffer) { next.Clear(Color.Black); next.DrawText("two", 0, 1, Color.White); }
+    using (OptimizedBuffer next = renderer.NextBuffer) { next.Clear(Color.Black); next.DrawText("two", 0, 1, Color.White); }
     renderer.RenderOnce();
     if (renderer.CaptureFrame().GetText(0, 1, 3) != "two") throw new Exception("commit");
     renderer.Resize(3, 1);
-    using (var next = renderer.NextBuffer) { next.Clear(Color.Black); next.DrawText("end", 0, 0, Color.White); }
+    using (OptimizedBuffer next = renderer.NextBuffer) { next.Clear(Color.Black); next.DrawText("end", 0, 0, Color.White); }
     renderer.RenderOnce();
     if (renderer.CaptureFrame().ToPlainText() != "end") throw new Exception("resize");
     if (NativeDiagnostics.Version != "{{nativeVersion}}" || NativeDiagnostics.Sha256 != "{{nativeHash}}") throw new Exception("identity");
-    using var context = new RenderContext();
-    var box = new BoxRenderable(context) { Border = BorderSides.All, Layout = new() { Width = LayoutValue.Percent(100) } };
-    var text = new TextRenderable(context) { Content = "Hi界 world" };
+    using RenderContext context = new();
+    BoxRenderable box = new(context) { Border = BorderSides.All, Layout = new() { Width = LayoutValue.Percent(100) } };
+    TextRenderable text = new(context) { Content = "Hi界 world" };
     context.Root.Add(box); box.Add(text);
     renderer.Resize(8, 6); context.Render(renderer, Color.Black);
     if (text.Bounds.Height != 2 || renderer.CaptureFrame().GetText(1, 1, 4) != "Hi界") throw new Exception("renderable measurement");
@@ -81,7 +81,7 @@ foreach (string mode in new[] { "self-contained", "single-file", "aot" })
 {
     Console.WriteLine($"[Package {mode}]");
     string destination = Path.Combine(workspace, mode);
-    var publish = new List<string> { "publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", destination };
+    List<string> publish = new() { "publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", destination };
     if (mode == "aot") publish.Add("-p:PublishAot=true");
     else publish.Add("-p:PublishTrimmed=true");
     if (mode == "single-file") { publish.Add("-p:PublishSingleFile=true"); publish.Add("-p:IncludeNativeLibrariesForSelfExtract=true"); }
@@ -93,10 +93,10 @@ foreach (string mode in new[] { "self-contained", "single-file", "aot" })
         string library = Path.Combine(destination, "libopentui.so");
         byte[] original = await File.ReadAllBytesAsync(library);
         await File.WriteAllBytesAsync(library, [0, 1, 2]);
-        var corrupt = await Run(Path.Combine(destination, "Consumer"), ["--expect-load-failure"], quiet: true);
+        string corrupt = await Run(Path.Combine(destination, "Consumer"), ["--expect-load-failure"], quiet: true);
         if (!corrupt.Contains("checksum mismatch")) throw new Exception("Corrupt asset was not diagnosed: " + corrupt);
         File.Delete(library);
-        var missing = await Run(Path.Combine(destination, "Consumer"), ["--expect-load-failure"], quiet: true);
+        string missing = await Run(Path.Combine(destination, "Consumer"), ["--expect-load-failure"], quiet: true);
         if (!missing.Contains("missing")) throw new Exception("Missing asset was not diagnosed: " + missing);
         await File.WriteAllBytesAsync(library, original);
     }
@@ -110,16 +110,16 @@ async Task Smoke(string file, IEnumerable<string> arguments)
 }
 async Task<string> Run(string file, IEnumerable<string> arguments, bool quiet = false)
 {
-    var info = new ProcessStartInfo(file) { WorkingDirectory = workspace, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
-    foreach (var argument in arguments) info.ArgumentList.Add(argument);
+    ProcessStartInfo info = new(file) { WorkingDirectory = workspace, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
+    foreach (string argument in arguments) info.ArgumentList.Add(argument);
     info.Environment["NUGET_PACKAGES"] = cache;
     info.Environment["TERM"] = "dumb";
     info.Environment["COLUMNS"] = "1"; info.Environment["LINES"] = "1";
     info.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = Path.Combine(workspace, "extracted");
-    using var process = Process.Start(info) ?? throw new Exception("Unable to start " + file);
+    using Process process = Process.Start(info) ?? throw new Exception("Unable to start " + file);
     process.StandardInput.Close();
-    var stdout = process.StandardOutput.ReadToEndAsync(); var stderr = process.StandardError.ReadToEndAsync();
-    using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+    Task<string> stdout = process.StandardOutput.ReadToEndAsync(); Task<string> stderr = process.StandardError.ReadToEndAsync();
+    using CancellationTokenSource deadline = new(TimeSpan.FromMinutes(8));
     try { await process.WaitForExitAsync(deadline.Token); }
     catch { process.Kill(entireProcessTree: true); throw; }
     string output = await stdout, error = await stderr;

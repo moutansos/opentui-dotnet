@@ -15,16 +15,16 @@ public sealed class RenderableTests
     };
     private static CellFrame Paint(RenderContext context, int width = 20, int height = 10)
     {
-        using var buffer = new OptimizedBuffer(width, height);
+        using OptimizedBuffer buffer = new(width, height);
         buffer.Clear(Color.Black); context.Paint(buffer); return buffer.Capture();
     }
 
     [TestMethod]
     public void TreeMutationsPreserveIdentityOrderAndOwnership()
     {
-        using var context = new RenderContext();
-        var a = new Renderable(context, "same"); var b = new Renderable(context, "same");
-        var grandchild = new Renderable(context, "nested");
+        using RenderContext context = new();
+        Renderable a = new(context, "same"); Renderable b = new(context, "same");
+        Renderable grandchild = new(context, "nested");
         context.Root.Add(a); context.Root.Add(b); a.Add(grandchild);
         Assert.AreSame(a, context.Root.GetRenderable("same"));
         Assert.IsNull(context.Root.GetRenderable("nested"));
@@ -46,8 +46,8 @@ public sealed class RenderableTests
     [TestMethod]
     public void InvalidInsertionsAreAtomicAndMeasuredTextIsALeaf()
     {
-        using var context = new RenderContext(); using var other = new RenderContext();
-        var a = new Renderable(context); var b = new Renderable(context);
+        using RenderContext context = new(); using RenderContext other = new();
+        Renderable a = new(context); Renderable b = new(context);
         context.Root.Add(a); a.Add(b);
         Assert.ThrowsExactly<InvalidOperationException>(() => b.Add(a));
         Assert.ThrowsExactly<InvalidOperationException>(() => b.Add(context.Root));
@@ -55,7 +55,7 @@ public sealed class RenderableTests
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => context.Root.Add(b, 5));
         Assert.ThrowsExactly<ArgumentException>(() => context.Root.InsertBefore(b, b));
         Assert.AreSame(a, b.Parent); Assert.AreSame(context.Root, a.Parent);
-        var text = new TextRenderable(context);
+        TextRenderable text = new(context);
         Assert.ThrowsExactly<InvalidOperationException>(() => text.Add(b));
         Assert.AreSame(a, b.Parent);
     }
@@ -63,9 +63,9 @@ public sealed class RenderableTests
     [TestMethod]
     public void ContextDisposesDetachedNodesAndNativeTextResources()
     {
-        var context = new RenderContext();
-        var text = new TextRenderable(context) { Content = "界👩‍💻" };
-        var box = new BoxRenderable(context); box.Add(text);
+        RenderContext context = new();
+        TextRenderable text = new(context) { Content = "界👩‍💻" };
+        BoxRenderable box = new(context); box.Add(text);
         context.Dispose(); context.Dispose();
         Assert.IsTrue(box.IsDisposed); Assert.IsTrue(text.IsDisposed);
         Assert.ThrowsExactly<ObjectDisposedException>(() => text.Content = "new");
@@ -75,11 +75,11 @@ public sealed class RenderableTests
     [TestMethod]
     public void PercentFlexAbsolutePositionAndRendererResizeUseYoga()
     {
-        using var context = new RenderContext(); using var renderer = new Renderer(20, 8);
+        using RenderContext context = new(); using Renderer renderer = new(20, 8);
         context.Root.Layout = new() { FlexDirection = FlexDirection.Row };
-        var left = new BoxRenderable(context) { Layout = new() { Width = LayoutValue.Percent(25), Height = LayoutValue.Percent(100) } };
-        var rest = new BoxRenderable(context) { Layout = new() { FlexGrow = 1 } };
-        var overlay = new BoxRenderable(context) { Layout = new() { Width = 3, Height = 2, Position = PositionType.Absolute, Inset = new() { Right = 1, Bottom = 1 } } };
+        BoxRenderable left = new(context) { Layout = new() { Width = LayoutValue.Percent(25), Height = LayoutValue.Percent(100) } };
+        BoxRenderable rest = new(context) { Layout = new() { FlexGrow = 1 } };
+        BoxRenderable overlay = new(context) { Layout = new() { Width = 3, Height = 2, Position = PositionType.Absolute, Inset = new() { Right = 1, Bottom = 1 } } };
         context.Root.Add(left); context.Root.Add(rest); context.Root.Add(overlay);
         context.Render(renderer, Color.Black);
         Assert.AreEqual(new CellRect(0, 0, 5, 8), left.Bounds);
@@ -94,10 +94,10 @@ public sealed class RenderableTests
     [TestMethod]
     public void FlexWrappingGapsPaddingMarginsAndLimits()
     {
-        using var context = new RenderContext();
+        using RenderContext context = new();
         context.Root.Layout = new() { FlexDirection = FlexDirection.Row, FlexWrap = FlexWrap.Wrap, Padding = new(1), Gap = 1 };
-        var a = Box(context, 6, 2, Color.White); var b = Box(context, 6, 2, Color.White);
-        var c = Box(context, 6, 2, Color.White);
+        BoxRenderable a = Box(context, 6, 2, Color.White); BoxRenderable b = Box(context, 6, 2, Color.White);
+        BoxRenderable c = Box(context, 6, 2, Color.White);
         a.Layout = a.Layout with { MinWidth = 7, MaxWidth = 8, Margin = new() { Left = 1 } };
         context.Root.Add(a); context.Root.Add(b); context.Root.Add(c);
         Paint(context, 18, 10);
@@ -112,10 +112,10 @@ public sealed class RenderableTests
     [TestMethod]
     public void FlexBasisGrowthShrinkAndAlignment()
     {
-        using var context = new RenderContext();
+        using RenderContext context = new();
         context.Root.Layout = new() { FlexDirection = FlexDirection.Row, AlignItems = Align.Center, JustifyContent = JustifyContent.Center };
-        var a = new Renderable(context) { Layout = new() { FlexBasis = 4, FlexGrow = 1, Height = 2 } };
-        var b = new Renderable(context) { Layout = new() { FlexBasis = 4, FlexGrow = 1, Height = 4 } };
+        Renderable a = new(context) { Layout = new() { FlexBasis = 4, FlexGrow = 1, Height = 2 } };
+        Renderable b = new(context) { Layout = new() { FlexBasis = 4, FlexGrow = 1, Height = 4 } };
         context.Root.Add(a); context.Root.Add(b); Paint(context, 20, 10);
         Assert.AreEqual(new CellRect(0, 4, 10, 2), a.Bounds); Assert.AreEqual(new CellRect(10, 3, 10, 4), b.Bounds);
         a.Layout = a.Layout with { FlexGrow = 0, FlexBasis = 12, FlexShrink = 1 };
@@ -126,14 +126,14 @@ public sealed class RenderableTests
     [TestMethod]
     public void ZIndexChangesPaintButNeverLayoutOrder()
     {
-        using var context = new RenderContext();
+        using RenderContext context = new();
         context.Root.Layout = new() { FlexDirection = FlexDirection.Row };
-        var red = Color.Rgb(255, 0, 0); var blue = Color.Rgb(0, 0, 255);
-        var a = Box(context, 4, 3, red); var b = Box(context, 4, 3, blue);
+        Color red = Color.Rgb(255, 0, 0); Color blue = Color.Rgb(0, 0, 255);
+        BoxRenderable a = Box(context, 4, 3, red); BoxRenderable b = Box(context, 4, 3, blue);
         b.Layout = b.Layout with { Inset = new() { Left = -2 } };
         context.Root.Add(a); context.Root.Add(b);
         Assert.AreEqual(blue, Paint(context)[2, 0].Background);
-        var boundsA = a.Bounds; var boundsB = b.Bounds;
+        CellRect boundsA = a.Bounds; CellRect boundsB = b.Bounds;
         a.ZIndex = 2; Assert.IsTrue(context.IsDirty);
         Assert.AreEqual(red, Paint(context)[2, 0].Background);
         Assert.AreEqual(boundsA, a.Bounds); Assert.AreEqual(boundsB, b.Bounds);
@@ -143,8 +143,8 @@ public sealed class RenderableTests
     [TestMethod]
     public void VisibilityRemovesSubtreeFromLayoutAndMutationsInvalidate()
     {
-        using var context = new RenderContext();
-        var a = Box(context, 4, 3, Color.White); var b = Box(context, 4, 2, Color.White);
+        using RenderContext context = new();
+        BoxRenderable a = Box(context, 4, 3, Color.White); BoxRenderable b = Box(context, 4, 2, Color.White);
         context.Root.Add(a); context.Root.Add(b); Paint(context);
         Assert.IsFalse(context.IsDirty); Assert.AreEqual(3, b.Bounds.Y);
         a.Visible = false; Assert.IsTrue(context.IsDirty); Paint(context);
@@ -157,14 +157,14 @@ public sealed class RenderableTests
     [TestMethod]
     public void NestedClippingOpacityAndSignedCoordinatesRestoreDrawingState()
     {
-        using var context = new RenderContext(); using var buffer = new OptimizedBuffer(10, 5);
-        var outer = new Renderable(context) { Layout = new() { Width = 4, Height = 3, Overflow = Overflow.Hidden }, Opacity = .5f };
-        var inner = Box(context, 6, 2, Color.White); inner.Opacity = .5f;
+        using RenderContext context = new(); using OptimizedBuffer buffer = new(10, 5);
+        Renderable outer = new(context) { Layout = new() { Width = 4, Height = 3, Overflow = Overflow.Hidden }, Opacity = .5f };
+        BoxRenderable inner = Box(context, 6, 2, Color.White); inner.Opacity = .5f;
         inner.Layout = inner.Layout with { Inset = new() { Left = -1 } };
         context.Root.Add(outer); outer.Add(inner);
         buffer.Clear(Color.Black); context.Paint(buffer);
         buffer.FillRect(8, 4, 1, 1, Color.White);
-        var frame = buffer.Capture();
+        CellFrame frame = buffer.Capture();
         Assert.IsTrue(frame[0, 0].Background.Red is >= 63 and <= 64);
         Assert.AreEqual(Color.Black, frame[4, 0].Background);
         Assert.AreEqual(Color.White, frame[8, 4].Background);
@@ -174,8 +174,8 @@ public sealed class RenderableTests
     [TestMethod]
     public void HookExceptionsRestoreClipAndOpacityAndLeaveDirty()
     {
-        using var context = new RenderContext(); using var buffer = new OptimizedBuffer(10, 5);
-        var box = Box(context, 2, 2, Color.White);
+        using RenderContext context = new(); using OptimizedBuffer buffer = new(10, 5);
+        BoxRenderable box = Box(context, 2, 2, Color.White);
         box.Opacity = .25f; box.Layout = box.Layout with { Overflow = Overflow.Hidden };
         context.Root.Add(box);
         Action<Renderable, OptimizedBuffer> fail = (_, _) => throw new InvalidOperationException("hook failed");
@@ -194,10 +194,10 @@ public sealed class RenderableTests
     [TestMethod]
     public void PlainTextMeasuresWrapsUpdatesAndPreservesNativeGraphemes()
     {
-        using var context = new RenderContext();
-        var text = new TextRenderable(context) { Content = "e\u0301界👩‍💻!", Layout = new() { AlignSelf = Align.FlexStart } };
+        using RenderContext context = new();
+        TextRenderable text = new(context) { Content = "e\u0301界👩‍💻!", Layout = new() { AlignSelf = Align.FlexStart } };
         context.Root.Add(text);
-        var frame = Paint(context);
+        CellFrame frame = Paint(context);
         Assert.AreEqual(6, text.Bounds.Width); Assert.AreEqual(1, text.Bounds.Height);
         Assert.AreEqual("e\u0301", frame[0, 0].Text); Assert.AreEqual("界", frame[1, 0].Text);
         Assert.IsTrue(frame[2, 0].IsContinuation); Assert.AreEqual("👩‍💻", frame[3, 0].Text);
@@ -215,14 +215,14 @@ public sealed class RenderableTests
     [TestMethod]
     public void TextPaddingStylesAndResizingUpdateViewport()
     {
-        using var context = new RenderContext(); using var renderer = new Renderer(8, 6);
-        var text = new TextRenderable(context)
+        using RenderContext context = new(); using Renderer renderer = new(8, 6);
+        TextRenderable text = new(context)
         {
             Content = "hello world", Foreground = Color.Rgb(10, 20, 30), Background = Color.Rgb(40, 50, 60),
             Attributes = TextAttributes.Bold, Layout = new() { Padding = new(1) }
         };
         context.Root.Add(text); context.Render(renderer, Color.Black);
-        var frame = renderer.CaptureFrame(); Assert.AreEqual("hello", frame.GetText(1, 1, 5));
+        CellFrame frame = renderer.CaptureFrame(); Assert.AreEqual("hello", frame.GetText(1, 1, 5));
         Assert.AreEqual(text.Foreground, frame[1, 1].Foreground); Assert.AreEqual(text.Background, frame[1, 1].Background);
         Assert.AreEqual(TextAttributes.Bold, frame[1, 1].Attributes); Assert.AreEqual(4, text.Bounds.Height);
         renderer.Resize(20, 6); context.Render(renderer, Color.Black);
@@ -234,16 +234,16 @@ public sealed class RenderableTests
     [DataRow(false)]
     public void ZeroWidthTextUsesNativeIntrinsicHeight(bool exactWidth)
     {
-        using var context = new RenderContext();
-        var container = new Renderable(context) { Layout = new() { Width = 0 } };
-        var text = new TextRenderable(context)
+        using RenderContext context = new();
+        Renderable container = new(context) { Layout = new() { Width = 0 } };
+        TextRenderable text = new(context)
         {
             Content = "hello world\nsecond line",
             Layout = new() { Width = exactWidth ? LayoutValue.Points(0) : LayoutValue.Auto, AlignSelf = Align.FlexStart }
         };
-        var following = new TextRenderable(context) { Content = "following" };
+        TextRenderable following = new(context) { Content = "following" };
         container.Add(text); context.Root.Add(container); context.Root.Add(following);
-        var frame = Paint(context);
+        CellFrame frame = Paint(context);
         Assert.AreEqual(0, text.Bounds.Width);
         Assert.AreEqual(2, text.Bounds.Height);
         Assert.AreEqual(2, following.Bounds.Y);
@@ -259,13 +259,13 @@ public sealed class RenderableTests
     [TestMethod]
     public void BordersReserveLayoutSpaceAndNativeTitlesRespectAlignment()
     {
-        using var context = new RenderContext();
-        var box = Box(context, 12, 5, Color.Black);
+        using RenderContext context = new();
+        BoxRenderable box = Box(context, 12, 5, Color.Black);
         box.BorderStyle = BorderStyle.Double; box.Title = "Hi"; box.TitleAlignment = TitleAlignment.Center;
         box.BottomTitle = "End"; box.BottomTitleAlignment = TitleAlignment.Right;
-        var text = new TextRenderable(context) { Content = "inside" };
+        TextRenderable text = new(context) { Content = "inside" };
         box.Add(text); context.Root.Add(box);
-        var frame = Paint(context);
+        CellFrame frame = Paint(context);
         Assert.AreEqual("╔", frame[0, 0].Text); Assert.AreEqual("╗", frame[11, 0].Text);
         Assert.AreEqual(new CellRect(1, 1, 10, 1), text.Bounds);
         StringAssert.Contains(frame.GetText(0, 0, 12), "Hi"); StringAssert.Contains(frame.GetText(0, 4, 12), "End");
@@ -278,7 +278,7 @@ public sealed class RenderableTests
     [TestMethod]
     public void RendererBorrowedHookBufferExpiresAtCommitAndHookInvalidationSurvives()
     {
-        using var context = new RenderContext(); using var renderer = new Renderer(4, 2);
+        using RenderContext context = new(); using Renderer renderer = new(4, 2);
         OptimizedBuffer? borrowed = null;
         context.Root.BeforeRender += (node, buffer) => { borrowed = buffer; node.RequestRender(); };
         context.Render(renderer);
@@ -295,11 +295,11 @@ public sealed class RenderableTests
     [TestMethod]
     public void ValueEqualityCannotChangeTreeIdentityOrContextOwnership()
     {
-        var context = new RenderContext();
-        var a = new EqualRenderable(context) { Layout = new() { Width = 2, Height = 2 } };
-        var b = new EqualRenderable(context) { Layout = new() { Width = 3, Height = 3 } };
-        var detached = new EqualRenderable(context);
-        var outsider = new EqualRenderable(context);
+        RenderContext context = new();
+        EqualRenderable a = new(context) { Layout = new() { Width = 2, Height = 2 } };
+        EqualRenderable b = new(context) { Layout = new() { Width = 3, Height = 3 } };
+        EqualRenderable detached = new(context);
+        EqualRenderable outsider = new(context);
         context.Root.Add(a); context.Root.Add(b);
         Assert.ThrowsExactly<ArgumentException>(() => context.Root.InsertBefore(detached, outsider));
         Assert.IsFalse(context.Root.Remove(outsider));
@@ -318,13 +318,13 @@ public sealed class RenderableTests
     [TestMethod]
     public void WideAndGraphemeClustersWrapAtCellBoundaries()
     {
-        using var context = new RenderContext();
-        var text = new TextRenderable(context)
+        using RenderContext context = new();
+        TextRenderable text = new(context)
         {
             Content = "ab界e\u0301👩‍💻!", WrapMode = WrapMode.Character, Layout = new() { Width = 3 }
         };
         context.Root.Add(text);
-        var frame = Paint(context);
+        CellFrame frame = Paint(context);
         Assert.AreEqual(3, text.Bounds.Height);
         Assert.AreEqual("ab ", frame.GetText(0, 0, 3));
         Assert.AreEqual("界", frame[0, 1].Text); Assert.IsTrue(frame[1, 1].IsContinuation);
@@ -341,15 +341,15 @@ public sealed class RenderableTests
     [TestMethod]
     public void PaintingPreservesExistingCallerClipAndOpacity()
     {
-        using var context = new RenderContext(); using var buffer = new OptimizedBuffer(8, 3);
-        var box = Box(context, 3, 2, Color.White);
+        using RenderContext context = new(); using OptimizedBuffer buffer = new(8, 3);
+        BoxRenderable box = Box(context, 3, 2, Color.White);
         box.Opacity = .5f; box.Layout = box.Layout with { Overflow = Overflow.Hidden };
         context.Root.Add(box);
         buffer.Clear(Color.Black); buffer.PushClip(1, 0, 5, 2); buffer.PushOpacity(.5f);
         context.Paint(buffer);
         // Outside the tree's clip but inside the caller's clip: only caller opacity remains.
         buffer.FillRect(4, 0, 4, 1, Color.White);
-        var frame = buffer.Capture();
+        CellFrame frame = buffer.Capture();
         Assert.AreEqual(Color.Black, frame[0, 0].Background);
         Assert.IsTrue(frame[1, 0].Background.Red is >= 63 and <= 64);
         Assert.IsTrue(frame[4, 0].Background.Red is >= 127 and <= 128);

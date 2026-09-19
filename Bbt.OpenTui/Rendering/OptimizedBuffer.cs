@@ -53,8 +53,8 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentOutOfRangeException.ThrowIfNegative(x); ArgumentOutOfRangeException.ThrowIfNegative(y);
-        var utf8 = Encoding.UTF8.GetBytes(text);
-        var bg = background.GetValueOrDefault();
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        Color bg = background.GetValueOrDefault();
         lock (NativeRuntime.Gate) fixed (byte* p = utf8) Native.DrawText(Id, p, (uint)utf8.Length, (uint)x, (uint)y, &foreground, background.HasValue ? &bg : null, (uint)attributes);
     }
 
@@ -113,11 +113,11 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         };
         uint flags = (uint)options.Border | (options.ShouldFill ? 16u : 0u)
             | ((uint)options.TitleAlignment << 5) | ((uint)options.BottomTitleAlignment << 7);
-        var top = Encoding.UTF8.GetBytes(options.Title ?? "");
-        var bottom = Encoding.UTF8.GetBytes(options.BottomTitle ?? "");
-        var border = options.BorderColor;
-        var background = options.BackgroundColor;
-        var titleColor = options.TitleColor ?? border;
+        byte[] top = Encoding.UTF8.GetBytes(options.Title ?? "");
+        byte[] bottom = Encoding.UTF8.GetBytes(options.BottomTitle ?? "");
+        Color border = options.BorderColor;
+        Color background = options.BackgroundColor;
+        Color titleColor = options.TitleColor ?? border;
         lock (NativeRuntime.Gate)
         fixed (uint* c = chars)
         fixed (byte* t = top)
@@ -133,7 +133,7 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         {
             uint id = Id;
             int width = Width, height = Height;
-            var cells = new Cell[checked(width * height)];
+            Cell[] cells = new Cell[checked(width * height)];
             uint* chars = Native.Chars(id); Color* fg = Native.Foreground(id); Color* bg = Native.Background(id); uint* attrs = Native.Attributes(id);
             OptimizedBuffer? scratch = null;
 
@@ -152,7 +152,7 @@ public sealed unsafe class OptimizedBuffer : NativeResource
                         // cluster through native composition, then resolve it. No managed UAX
                         // segmentation assumptions and no private pool layouts are involved.
                         int extent = (int)((code >> 28) & 3) + 1;
-                        if (scratch is null) scratch = new OptimizedBuffer(extent, 1);
+                        if (scratch is null) scratch = new(extent, 1);
                         else if (scratch.Width != extent) scratch.Resize(extent, 1);
                         scratch.Clear(Color.Transparent);
                         Native.Compose(scratch.Id, 0, 0, id, (uint)(i % width), (uint)(i / width), (uint)extent, 1);
@@ -179,7 +179,7 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         lock (NativeRuntime.Gate)
         {
             uint id = Id;
-            var bytes = new byte[checked((int)Native.ResolvedSize(id) + Height)];
+            byte[] bytes = new byte[checked((int)Native.ResolvedSize(id) + Height)];
             fixed (byte* p = bytes)
             {
                 uint count = Native.Resolve(id, p, (uint)bytes.Length, (byte)(lineBreaks ? 1 : 0));

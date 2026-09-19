@@ -51,7 +51,7 @@ for (int i = 0; i < args.Length; i++)
 
 if (list)
 {
-    foreach (var demo in demos) 
+    foreach (IDemo demo in demos) 
         Console.WriteLine($"{demo.Id,-24} {demo.Title}");
 
     return 0;
@@ -98,7 +98,7 @@ if (demoId is not null)
         return 0;
     }
 
-    using var single = Terminal();
+    using DemoHost single = Terminal();
     demo.Run(single);
 
     return 0;

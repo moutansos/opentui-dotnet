@@ -21,7 +21,7 @@ public sealed unsafe class LayoutTree : IDisposable
         protected override bool ReleaseHandle()
         {
             lock (NativeRuntime.Gate)
-                foreach (var node in Nodes) { Measured.Remove(node); Native.YogaFreeSingle(node); }
+                foreach (nint node in Nodes) { Measured.Remove(node); Native.YogaFreeSingle(node); }
             return true;
         }
     }
@@ -52,7 +52,7 @@ public sealed unsafe class LayoutTree : IDisposable
         lock (NativeRuntime.Gate)
         {
             CheckMutable();
-            var pointer = Native.YogaCreate();
+            nint pointer = Native.YogaCreate();
             if (pointer == 0) throw new InvalidOperationException("Yoga allocation failed.");
             handle.Nodes.Add(pointer);
             return new(this, pointer);
@@ -73,9 +73,9 @@ public sealed unsafe class LayoutTree : IDisposable
     {
         try
         {
-            if (!Measured.TryGetValue(pointer, out var reference) || !reference.TryGetTarget(out var node))
+            if (!Measured.TryGetValue(pointer, out WeakReference<LayoutNode>? reference) || !reference.TryGetTarget(out LayoutNode? node))
                 throw new InvalidOperationException("The measured node is unavailable.");
-            var size = node.Measure!(width, (MeasureMode)widthMode, height, (MeasureMode)heightMode);
+            LayoutSize size = node.Measure!(width, (MeasureMode)widthMode, height, (MeasureMode)heightMode);
             LayoutNode.ValidateSize(size.Width); LayoutNode.ValidateSize(size.Height);
             Native.YogaMeasureResult(size.Width, size.Height);
         }
@@ -93,12 +93,12 @@ public sealed unsafe class LayoutTree : IDisposable
             CheckMutable(); calculating = true; measureError = null;
             try { Native.YogaCalculate(Root.Pointer, width, height, YogaDirection.LeftToRight); }
             finally { calculating = false; GC.KeepAlive(this); }
-            var error = measureError; measureError = null;
+            ExceptionDispatchInfo? error = measureError; measureError = null;
             if (error is not null)
             {
                 // Failed callbacks must not leave a cached successful zero measurement.
-                foreach (var node in Measured.Values)
-                    if (node.TryGetTarget(out var target) && target.Tree == this) target.MarkDirty();
+                foreach (WeakReference<LayoutNode> node in Measured.Values)
+                    if (node.TryGetTarget(out LayoutNode? target) && target.Tree == this) target.MarkDirty();
                 error.Throw();
             }
         }
@@ -125,7 +125,7 @@ public sealed class LayoutNode : IDisposable
         {
             CheckMutable();
             if (Measure is not null) throw new InvalidOperationException("Measured nodes cannot have children.");
-            var child = Tree.CreateNode(); InsertChild(child, children.Count); return child;
+            LayoutNode child = Tree.CreateNode(); InsertChild(child, children.Count); return child;
         }
     }
     public void InsertChild(LayoutNode child, int index)
@@ -137,7 +137,7 @@ public sealed class LayoutNode : IDisposable
             if (Tree != child.Tree || child == Tree.Root) throw new ArgumentException("Child must be a non-root node from this tree.", nameof(child));
             if (Measure is not null) throw new InvalidOperationException("Measured nodes cannot have children.");
             if (index < 0 || index > children.Count) throw new ArgumentOutOfRangeException(nameof(index));
-            for (var ancestor = this; ancestor is not null; ancestor = ancestor.parent)
+            for (LayoutNode? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
                 if (ancestor == child) throw new InvalidOperationException("Layout trees cannot contain cycles.");
             if (child.parent == this && children.IndexOf(child) < index) index--;
             child.parent?.RemoveChild(child);
@@ -155,7 +155,7 @@ public sealed class LayoutNode : IDisposable
             Native.YogaRemove(pointer, child.pointer); child.parent = null; return true;
         }
     }
-    public LayoutRect Layout { get { lock (NativeRuntime.Gate) { Native.YogaLayout(Pointer, out var layout); return layout; } } }
+    public LayoutRect Layout { get { lock (NativeRuntime.Gate) { Native.YogaLayout(Pointer, out LayoutRect layout); return layout; } } }
     public float GetComputedPadding(LayoutEdge edge)
     {
         if (!Enum.IsDefined(edge)) throw new ArgumentOutOfRangeException(nameof(edge));
@@ -230,9 +230,9 @@ public sealed class LayoutNode : IDisposable
             Native.YogaEnum(pointer, YogaStyleEnum.JustifyContent, (uint)options.JustifyContent);
             Native.YogaEnum(pointer, YogaStyleEnum.Position, (uint)options.Position);
             Native.YogaEnum(pointer, YogaStyleEnum.Overflow, (uint)options.Overflow);
-            foreach (var (edge, value) in options.Inset.Values()) Value(YogaDimension.Position, value, (uint)edge);
-            foreach (var (edge, value) in options.Margin.Values()) Value(YogaDimension.Margin, value, (uint)edge);
-            foreach (var (edge, value) in options.Padding.Values()) Value(YogaDimension.Padding, value, (uint)edge);
+            foreach ((LayoutEdge edge, LayoutValue value) in options.Inset.Values()) Value(YogaDimension.Position, value, (uint)edge);
+            foreach ((LayoutEdge edge, LayoutValue value) in options.Margin.Values()) Value(YogaDimension.Margin, value, (uint)edge);
+            foreach ((LayoutEdge edge, LayoutValue value) in options.Padding.Values()) Value(YogaDimension.Padding, value, (uint)edge);
             Value(YogaDimension.Gap, options.Gap, 2);
             Value(YogaDimension.Gap, options.ColumnGap, 0); Value(YogaDimension.Gap, options.RowGap, 1);
         }
@@ -247,7 +247,7 @@ public sealed class LayoutNode : IDisposable
             CheckMutable();
             if (this == Tree.Root) { Tree.Dispose(); disposed = true; return; }
             parent?.RemoveChild(this);
-            foreach (var child in children.ToArray()) child.Dispose();
+            foreach (LayoutNode child in children.ToArray()) child.Dispose();
             Tree.Free(pointer); Measure = null; disposed = true;
         }
     }

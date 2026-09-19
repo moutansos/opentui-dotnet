@@ -105,7 +105,7 @@ public class Renderable : BaseRenderable
             if (ancestor == child) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
         int target = index ?? children.Count;
         if (target < 0 || target > children.Count) throw new ArgumentOutOfRangeException(nameof(index));
-        var anchor = target < children.Count ? children[target] : null;
+        Renderable? anchor = target < children.Count ? children[target] : null;
         if (child == anchor) return target;
         child.parent?.Remove(child);
         int inserted = anchor is null ? children.Count : ChildIndex(anchor);
@@ -146,7 +146,7 @@ public class Renderable : BaseRenderable
     public override Renderable? FindDescendantById(string id)
     {
         Check(); ArgumentNullException.ThrowIfNull(id);
-        foreach (var child in children)
+        foreach (Renderable child in children)
         {
             if (child.Id == id) return child;
             if (child.FindDescendantById(id) is { } found) return found;
@@ -157,15 +157,15 @@ public class Renderable : BaseRenderable
     private void ClearBounds()
     {
         Bounds = default;
-        foreach (var child in children) child.ClearBounds();
+        foreach (Renderable child in children) child.ClearBounds();
     }
     internal void UpdateBounds(int x, int y)
     {
         if (!visible) { ClearBounds(); return; }
-        var rect = LayoutNode.Layout;
+        LayoutRect rect = LayoutNode.Layout;
         Bounds = new(checked(x + (int)MathF.Round(rect.Left)), checked(y + (int)MathF.Round(rect.Top)),
             Math.Max(0, (int)MathF.Round(rect.Width)), Math.Max(0, (int)MathF.Round(rect.Height)));
-        foreach (var child in children) child.UpdateBounds(Bounds.X, Bounds.Y);
+        foreach (Renderable child in children) child.UpdateBounds(Bounds.X, Bounds.Y);
     }
     internal void SizeRoot(int width, int height)
     {
@@ -188,7 +188,7 @@ public class Renderable : BaseRenderable
                 if (Bounds.Width > 0 && Bounds.Height > 0) RenderSelf(buffer);
                 afterRender?.Invoke(this, buffer);
                 // Stable paint ordering never changes Yoga's layout order.
-                foreach (var child in children.OrderBy(child => child.ZIndex)) child.Paint(buffer);
+                foreach (Renderable child in children.OrderBy(child => child.ZIndex)) child.Paint(buffer);
             }
             finally { if (clip) buffer.PopClip(); }
         }
@@ -201,7 +201,7 @@ public class Renderable : BaseRenderable
         if (disposed) return;
         CheckMutable();
         parent?.Remove(this);
-        foreach (var child in children.ToArray()) child.Dispose();
+        foreach (Renderable child in children.ToArray()) child.Dispose();
         DisposeResources();
         LayoutNode.Dispose();
         Bounds = default;

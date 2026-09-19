@@ -6,24 +6,24 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
-string ScriptRoot([CallerFilePath] string file = "") => Path.GetDirectoryName(file);
-var rootPath = ScriptRoot();
-var root = new RootCommand("Build and verify Bbt.OpenTui");
-var restore = new Option<bool>("--native-restore");
-var pin = new Option<string>("--native-pin");
-var rid = new Option<string>("--rid");
-var all = new Option<bool>("--all-rids");
-var build = new Option<bool>("--build");
-var test = new Option<bool>("--test");
-var pack = new Option<bool>("--pack");
-var ci = new Option<bool>("--ci");
-foreach (var option in new Option[] { restore, pin, rid, all, build, test, pack, ci }) root.Options.Add(option);
+string ScriptRoot([CallerFilePath] string file = "") => Path.GetDirectoryName(file)!;
+string rootPath = ScriptRoot();
+RootCommand root = new("Build and verify Bbt.OpenTui");
+Option<bool> restore = new("--native-restore");
+Option<string> pin = new("--native-pin");
+Option<string> rid = new("--rid");
+Option<bool> all = new("--all-rids");
+Option<bool> build = new("--build");
+Option<bool> test = new("--test");
+Option<bool> pack = new("--pack");
+Option<bool> ci = new("--ci");
+foreach (Option option in new Option[] { restore, pin, rid, all, build, test, pack, ci }) root.Options.Add(option);
 root.SetAction(result =>
 {
     try
     {
         bool b = result.GetValue(build), t = result.GetValue(test), p = result.GetValue(pack), c = result.GetValue(ci);
-        var version = result.GetValue(pin);
+        string? version = result.GetValue(pin);
         if (result.GetValue(all) && result.GetValue(rid) != null) throw new ArgumentException("Use either --rid or --all-rids.");
         if (version != null && (b || t || p || c || result.GetValue(restore))) throw new ArgumentException("Run --native-pin separately, then review and test the ABI.");
         if (version != null) Stage("Native pin", () => Acquisition.Pin(rootPath, version, result.GetValue(rid) ?? Acquisition.HostRid()).GetAwaiter().GetResult());
@@ -48,11 +48,11 @@ return root.Parse(Args.ToArray()).Invoke();
 void Stage(string name, Action action) { Console.WriteLine($"[{name}]"); action(); }
 void Run(string file, params string[] args)
 {
-    var info = new ProcessStartInfo(file) { WorkingDirectory = rootPath, RedirectStandardOutput = true, RedirectStandardError = true };
-    foreach (var arg in args) info.ArgumentList.Add(arg);
-    using var process = Process.Start(info) ?? throw new Exception($"Could not start {file}");
-    var stdout = Task.Run(async () => { while (await process.StandardOutput.ReadLineAsync() is string line) Console.WriteLine(line); });
-    var stderr = Task.Run(async () => { while (await process.StandardError.ReadLineAsync() is string line) Console.Error.WriteLine(line); });
+    ProcessStartInfo info = new(file) { WorkingDirectory = rootPath, RedirectStandardOutput = true, RedirectStandardError = true };
+    foreach (string arg in args) info.ArgumentList.Add(arg);
+    using Process process = Process.Start(info) ?? throw new Exception($"Could not start {file}");
+    Task stdout = Task.Run(async () => { while (await process.StandardOutput.ReadLineAsync() is string line) Console.WriteLine(line); });
+    Task stderr = Task.Run(async () => { while (await process.StandardError.ReadLineAsync() is string line) Console.Error.WriteLine(line); });
     process.WaitForExit(); Task.WaitAll(stdout, stderr);
     if (process.ExitCode != 0) throw new Exception($"{file} exited with {process.ExitCode}");
 }

@@ -13,7 +13,7 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
         while (true)
         {
             Draw(host);
-            var key = host.WaitForKey();
+            ConsoleKeyInfo? key = host.WaitForKey();
             if (key is null) return;
             switch (key.Value.Key)
             {
@@ -59,7 +59,7 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
             host.Render(buffer =>
             {
                 buffer.DrawBox(0, 0, host.Width, host.Height, Palette.Danger, Palette.Panel, title: $" {demo.Title} failed ");
-                var lines = $"{exception.GetType().Name}: {exception.Message}".Split('\n');
+                string[] lines = $"{exception.GetType().Name}: {exception.Message}".Split('\n');
                 for (int line = 0; line < lines.Length && line < host.Height - 3; line++)
                     buffer.DrawText(Fit(lines[line], host.Width - 4), 2, 2 + line, Palette.Text);
                 buffer.DrawText("press any key", 2, host.Height - 2, Palette.Muted);
@@ -103,7 +103,7 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
             if (showDetail && demos.Count > 0)
             {
                 buffer.DrawBox(0, height - 6, width, 5, Palette.Border, Palette.Panel, title: " about ");
-                foreach (var (line, offset) in Wrap(demos[selected].Description, width - 4).Select((line, offset) => (line, offset)).Take(2))
+                foreach ((string line, int offset) in Wrap(demos[selected].Description, width - 4).Select((line, offset) => (line, offset)).Take(2))
                     buffer.DrawText(line, 2, height - 5 + offset, Palette.Text, Palette.Panel);
                 buffer.DrawText(Fit($"id: {demos[selected].Id}", width - 4), 2, height - 3, Palette.Muted, Palette.Panel);
             }
@@ -118,7 +118,7 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
 
     private static IEnumerable<string> Wrap(string text, int width)
     {
-        var line = "";
+        string line = "";
         foreach (string word in text.Split(' '))
         {
             if (line.Length == 0) line = word;

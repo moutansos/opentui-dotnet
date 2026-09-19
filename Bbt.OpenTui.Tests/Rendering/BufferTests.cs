@@ -12,9 +12,9 @@ public sealed class BufferTests
     [TestMethod]
     public void DrawAndCaptureExactColors()
     {
-        using var harness = new BufferHarness(20, 4);
-        var color = Color.Rgb(12, 34, 56, 178);
-        var frame = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("Hello", 1, 1, color, attributes: TextAttributes.Bold); });
+        using BufferHarness harness = new(20, 4);
+        Color color = Color.Rgb(12, 34, 56, 178);
+        FrameSnapshot frame = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("Hello", 1, 1, color, attributes: TextAttributes.Bold); });
         Assert.AreEqual("Hello", frame.GetText(1, 1, 5));
         Assert.AreEqual(color, frame[1, 1].Foreground);
         Assert.AreEqual(TextAttributes.Bold, frame[1, 1].Attributes);
@@ -25,8 +25,8 @@ public sealed class BufferTests
     [TestMethod]
     public void NativeGraphemesKeepCellBoundaries()
     {
-        using var harness = new BufferHarness(16, 2);
-        var frame = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("e\u0301界👩‍💻!", 0, 0, Color.White); });
+        using BufferHarness harness = new(16, 2);
+        FrameSnapshot frame = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("e\u0301界👩‍💻!", 0, 0, Color.White); });
         Assert.AreEqual("e\u0301", frame[0, 0].Text);
         Assert.AreEqual("界", frame[1, 0].Text);
         Assert.IsTrue(frame[2, 0].IsContinuation);
@@ -40,9 +40,9 @@ public sealed class BufferTests
     [TestMethod]
     public void SnapshotSurvivesMutationResizeDisposalAndDiffDetectsRegression()
     {
-        var harness = new BufferHarness(8, 2);
-        var before = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("old界", 0, 0, Color.White); });
-        var after = harness.Draw(b => b.DrawText("new", 0, 0, Color.White));
+        BufferHarness harness = new(8, 2);
+        FrameSnapshot before = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("old界", 0, 0, Color.White); });
+        FrameSnapshot after = harness.Draw(b => b.DrawText("new", 0, 0, Color.White));
         Assert.AreEqual(3, before.Diff(after).Count);
         StringAssert.StartsWith(before.Diff(after)[0], "(0,0)");
         harness.Buffer.Resize(2, 1);
@@ -56,11 +56,11 @@ public sealed class BufferTests
     [TestMethod]
     public void BoxCompositionClipAndOpacity()
     {
-        using var source = new OptimizedBuffer(6, 3);
+        using OptimizedBuffer source = new(6, 3);
         source.Clear(Color.Black);
         source.DrawBox(0, 0, 6, 3, Color.White, Color.Black);
         Assert.AreEqual("┌────┐", source.Capture().GetText(0, 0, 6));
-        using var target = new OptimizedBuffer(8, 4);
+        using OptimizedBuffer target = new(8, 4);
         target.Clear(Color.Black);
         target.Compose(source, 1, 1);
         Assert.AreEqual(" ┌────┐ ", target.Capture().GetText(0, 1, 8));
@@ -80,10 +80,10 @@ public sealed class BufferTests
     {
         for (int i = 0; i < 100; i++)
         {
-            using var b = new OptimizedBuffer(2, 1);
+            using OptimizedBuffer b = new(2, 1);
             b.Clear(Color.Black);
             b.DrawText("界", 1, 0, Color.White);
-            var frame = b.Capture();
+            CellFrame frame = b.Capture();
             Assert.IsFalse(frame[0, 0].IsContinuation);
             Assert.AreEqual(2, frame.Width);
         }

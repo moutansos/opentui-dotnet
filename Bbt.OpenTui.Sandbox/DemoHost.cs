@@ -134,7 +134,7 @@ public sealed class DemoHost : IDisposable
     private void SyncSize()
     {
         if (!IsInteractive) return;
-        var (width, height) = TerminalSize();
+        (int width, int height) = TerminalSize();
         if (width == Width && height == Height) return;
         renderer.Resize(width, height);
         Width = width;

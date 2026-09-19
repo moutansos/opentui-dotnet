@@ -10,14 +10,14 @@ public sealed class TextTests
     [TestMethod]
     public void RetainedTextBytesSurviveCompactingCollections()
     {
-        using var text = new TextBuffer();
+        using TextBuffer text = new();
         string expected = new string('a', 4096) + "e\u0301界";
         text.Append(expected);
         Assert.AreEqual(System.Text.Encoding.UTF8.GetByteCount(expected), text.ByteSize);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         for (int i = 0; i < 256; i++)
         {
-            var overwrite = new byte[8192];
+            byte[] overwrite = new byte[8192];
             Array.Fill(overwrite, (byte)'X');
             GC.KeepAlive(overwrite);
         }
@@ -32,14 +32,14 @@ public sealed class TextTests
     [TestMethod]
     public void StyledWrappedTextSelectionAndViewport()
     {
-        using var text = new TextBuffer { Text = "hello world" };
+        using TextBuffer text = new() { Text = "hello world" };
         text.SetStyle(Color.White, Color.Black, TextAttributes.Italic);
-        using var view = text.CreateView();
+        using TextBufferView view = text.CreateView();
         view.SetWrapMode(WrapMode.Word);
         view.SetViewport(0, 0, 6, 3);
         Assert.AreEqual(2, view.VirtualLineCount);
-        using var h = new BufferHarness(6, 3);
-        var frame = h.Draw(b => { b.Clear(Color.Black); view.Draw(b); });
+        using BufferHarness h = new(6, 3);
+        FrameSnapshot frame = h.Draw(b => { b.Clear(Color.Black); view.Draw(b); });
         Assert.AreEqual("hello", frame.GetText(0, 0, 5));
         Assert.AreEqual("world", frame.GetText(0, 1, 5));
         Assert.AreEqual(TextAttributes.Italic, frame[0, 0].Attributes);
@@ -57,7 +57,7 @@ public sealed class TextTests
     [TestMethod]
     public void CursorMovementStepsOverGraphemesNotColumns()
     {
-        using var edit = new EditBuffer { Text = "a界b\nsecond" };
+        using EditBuffer edit = new() { Text = "a界b\nsecond" };
         edit.Cursor = (0, 0);
         edit.MoveRight();
         Assert.AreEqual((0u, 1u), edit.Cursor);
@@ -77,7 +77,7 @@ public sealed class TextTests
     [TestMethod]
     public void DisposedEditorRejectsTextAndStyleAccess()
     {
-        using var edit = new EditBuffer { Text = "Hello" };
+        using EditBuffer edit = new() { Text = "Hello" };
         edit.Dispose();
         Assert.ThrowsExactly<ObjectDisposedException>(() => _ = edit.Text);
         Assert.ThrowsExactly<ObjectDisposedException>(() => edit.SetStyle(Color.White, Color.Black));
@@ -86,7 +86,7 @@ public sealed class TextTests
     [TestMethod]
     public void EditsUndoRedoAndNativeEditorRendering()
     {
-        using var edit = new EditBuffer { Text = "Hello" };
+        using EditBuffer edit = new() { Text = "Hello" };
         edit.SetStyle(Color.White, Color.Black);
         edit.Cursor = (0, 5);
         edit.Insert(" 世界");
@@ -97,10 +97,10 @@ public sealed class TextTests
         Assert.IsTrue(edit.CanRedo);
         edit.Redo();
         Assert.AreEqual("Hello 世界", edit.Text);
-        using var view = edit.CreateView(6, 3);
+        using EditorView view = edit.CreateView(6, 3);
         view.SetWrapMode(WrapMode.Word);
-        using var h = new BufferHarness(6, 3);
-        var frame = h.Draw(b => { b.Clear(Color.Black); view.Draw(b); });
+        using BufferHarness h = new(6, 3);
+        FrameSnapshot frame = h.Draw(b => { b.Clear(Color.Black); view.Draw(b); });
         StringAssert.Contains(frame.ToPlainText(), "世界");
         view.Select(0, 5, Color.White, Color.Black);
         view.DeleteSelection();

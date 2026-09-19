@@ -11,13 +11,13 @@ public sealed unsafe class NativeEventSinkTests
     [TestMethod]
     public void InterruptedLockAcquisitionDoesNotEscapeCallback()
     {
-        using var sink = new NativeEventSink();
-        var state = typeof(NativeEventSink).GetField("state", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sink)!;
-        var callback = (Delegate)state.GetType().GetField("Callback", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
-        var capture = callback.Method.CreateDelegate<Capture>(callback.Target);
-        var gate = state.GetType().GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
+        using NativeEventSink sink = new();
+        object state = typeof(NativeEventSink).GetField("state", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sink)!;
+        Delegate callback = (Delegate)state.GetType().GetField("Callback", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
+        Capture capture = callback.Method.CreateDelegate<Capture>(callback.Target);
+        object gate = state.GetType().GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
         Exception? escaped = null;
-        var thread = new Thread(() =>
+        Thread thread = new(() =>
         {
             byte name = (byte)'e';
             try { capture(&name, 1, null, 0); }
@@ -49,13 +49,13 @@ public sealed unsafe class NativeEventSinkTests
     [TestMethod]
     public void CallbackFaultClearsQueueAndPermanentlyPreservesOriginalError()
     {
-        using var sink = new NativeEventSink();
+        using NativeEventSink sink = new();
         // Invoke the actual managed callback with invalid lengths; native producers
         // cannot reliably trigger a capture failure with their normal payloads.
-        var state = typeof(NativeEventSink).GetField("state", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sink)!;
-        var callback = (Delegate)state.GetType().GetField("Callback", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
-        var capture = callback.Method.CreateDelegate<Capture>(callback.Target);
-        var events = (Queue<NativeEvent>)state.GetType().GetField("events", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
+        object state = typeof(NativeEventSink).GetField("state", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sink)!;
+        Delegate callback = (Delegate)state.GetType().GetField("Callback", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
+        Capture capture = callback.Method.CreateDelegate<Capture>(callback.Target);
+        Queue<NativeEvent> events = (Queue<NativeEvent>)state.GetType().GetField("events", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
         byte name = (byte)'e';
         byte data = 42;
         capture(&name, 1, &data, 1);
@@ -64,7 +64,7 @@ public sealed unsafe class NativeEventSinkTests
         // Checked conversion fails before dereferencing an oversized span.
         capture(&name, uint.MaxValue, &data, 1);
         Assert.AreEqual(0, events.Count);
-        var failure = Assert.ThrowsExactly<InvalidOperationException>(() => sink.Drain());
+        InvalidOperationException failure = Assert.ThrowsExactly<InvalidOperationException>(() => sink.Drain());
         Assert.AreEqual("Native event capture failed.", failure.Message);
         Assert.IsInstanceOfType<OverflowException>(failure.InnerException);
 
@@ -72,7 +72,7 @@ public sealed unsafe class NativeEventSinkTests
         Assert.AreEqual(0, events.Count);
 
         capture(&name, 1, &data, uint.MaxValue);
-        var repeated = Assert.ThrowsExactly<InvalidOperationException>(() => sink.Drain());
+        InvalidOperationException repeated = Assert.ThrowsExactly<InvalidOperationException>(() => sink.Drain());
         Assert.AreSame(failure.InnerException, repeated.InnerException);
         Assert.AreEqual(0, events.Count);
     }

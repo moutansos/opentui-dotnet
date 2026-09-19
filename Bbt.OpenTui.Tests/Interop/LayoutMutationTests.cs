@@ -10,22 +10,22 @@ public sealed class LayoutMutationTests
     [TestMethod]
     public void DetachedNodesReparentDisposeAndRejectCycles()
     {
-        using var tree = new LayoutTree();
-        var a = tree.Root.AddChild(); var b = tree.Root.AddChild(); var c = a.AddChild();
+        using LayoutTree tree = new();
+        LayoutNode a = tree.Root.AddChild(); LayoutNode b = tree.Root.AddChild(); LayoutNode c = a.AddChild();
         b.InsertChild(c, 0);
         Assert.IsFalse(a.RemoveChild(c));
         Assert.ThrowsExactly<InvalidOperationException>(() => c.InsertChild(b, 0));
         Assert.IsTrue(b.RemoveChild(c));
         a.Dispose(); c.SetWidth(3); b.InsertChild(c, 0); b.Dispose();
         Assert.ThrowsExactly<ObjectDisposedException>(() => c.SetWidth(4));
-        var detached = tree.CreateNode(); tree.Dispose();
+        LayoutNode detached = tree.CreateNode(); tree.Dispose();
         Assert.ThrowsExactly<ObjectDisposedException>(() => _ = detached.Layout);
     }
 
     [TestMethod]
     public void MeasurementCallbacksSurviveGcPropagateErrorsAndRecover()
     {
-        using var tree = new LayoutTree(); var child = tree.Root.AddChild();
+        using LayoutTree tree = new(); LayoutNode child = tree.Root.AddChild();
         child.Apply(new() { AlignSelf = Align.FlexStart });
         int calls = 0;
         child.SetMeasureFunc((_, _, _, _) => { calls++; return new(7, 2); });
@@ -47,7 +47,7 @@ public sealed class LayoutMutationTests
     [TestMethod]
     public void InvalidOptionsDoNotPartiallyApplyAndAutoResetsSizing()
     {
-        using var tree = new LayoutTree(); var node = tree.Root.AddChild();
+        using LayoutTree tree = new(); LayoutNode node = tree.Root.AddChild();
         node.Apply(new() { Width = 4, Height = 2 });
         Assert.ThrowsExactly<ArgumentException>(() => node.Apply(new() { Width = 10, MinWidth = LayoutValue.Auto }));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => node.Apply(new() { Padding = new(-1) }));
@@ -60,8 +60,8 @@ public sealed class LayoutMutationTests
     [TestMethod]
     public void ClearingMeasurementInvalidatesCachedDimensions()
     {
-        using var tree = new LayoutTree();
-        var child = tree.Root.AddChild();
+        using LayoutTree tree = new();
+        LayoutNode child = tree.Root.AddChild();
         child.Apply(new() { AlignSelf = Align.FlexStart });
         child.SetMeasureFunc((_, _, _, _) => new(7, 2));
         tree.Calculate(20, 10);
@@ -77,12 +77,12 @@ public sealed class LayoutMutationTests
     [TestMethod]
     public void WeakMeasurementRoutingDoesNotRetainAbandonedTrees()
     {
-        var (tree, child) = AbandonMeasuredTree();
+        (WeakReference tree, WeakReference child) = AbandonMeasuredTree();
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
         Assert.IsFalse(tree.IsAlive); Assert.IsFalse(child.IsAlive);
         // Allocating and measuring again also exercises cleanup if native addresses are reused.
-        using var replacement = new LayoutTree();
-        var leaf = replacement.Root.AddChild();
+        using LayoutTree replacement = new();
+        LayoutNode leaf = replacement.Root.AddChild();
         leaf.SetMeasureFunc((_, _, _, _) => new(2, 1));
         replacement.Calculate(20, 10);
         Assert.AreEqual(1f, leaf.Layout.Height);
@@ -91,7 +91,7 @@ public sealed class LayoutMutationTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static (WeakReference Tree, WeakReference Child) AbandonMeasuredTree()
     {
-        var tree = new LayoutTree(); var child = tree.Root.AddChild();
+        LayoutTree tree = new(); LayoutNode child = tree.Root.AddChild();
         // Deliberately capture the tree, to detect a strong callback-router root.
         child.SetMeasureFunc((_, _, _, _) => { GC.KeepAlive(tree.Root); return new(2, 1); });
         tree.Calculate(20, 10);

@@ -20,7 +20,7 @@ public sealed unsafe class TextBufferView : NativeResource
         ArgumentOutOfRangeException.ThrowIfNegative(width); ArgumentOutOfRangeException.ThrowIfNegative(height);
         lock (NativeRuntime.Gate)
         {
-            if (Native.MeasureText(Id, (uint)width, (uint)height, out var result) == 0) throw new InvalidOperationException("Native text measurement failed.");
+            if (Native.MeasureText(Id, (uint)width, (uint)height, out TextMeasurement result) == 0) throw new InvalidOperationException("Native text measurement failed.");
             return result;
         }
     }

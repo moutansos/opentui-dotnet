@@ -1,3 +1,5 @@
+using Bbt.OpenTui.Rendering;
+
 namespace Bbt.OpenTui.Sandbox.Demos;
 
 public sealed class UnicodeDemo : IDemo
@@ -29,7 +31,7 @@ public sealed class UnicodeDemo : IDemo
         });
 
         // Read the committed frame back: continuation cells and clusters come from the native buffer.
-        var frame = host.Capture();
+        CellFrame frame = host.Capture();
         host.Render(buffer =>
         {
             Ui.Chrome(buffer, host, Title, "any key returns to the menu");
@@ -42,7 +44,7 @@ public sealed class UnicodeDemo : IDemo
                 string cells = "";
                 for (int x = column; x < Math.Min(frame.Width, column + 14); x++)
                 {
-                    var cell = frame[x, y];
+                    Cell cell = frame[x, y];
                     cells += cell.IsContinuation ? "·" : cell.Text == " " ? "_" : "▌";
                 }
                 buffer.DrawText(cells, column + 18, y, Palette.Warning);

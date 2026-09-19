@@ -20,14 +20,14 @@ public sealed class GlyphWidthDemo : IDemo
         if (!host.RequireSize(46, 14)) { Ui.WaitForExit(host); return; }
 
         // Measure in a private buffer: a trailing marker reveals where the glyph ended.
-        var widths = new int[Candidates.Length];
-        using (var probe = new OptimizedBuffer(8, 1))
+        int[] widths = new int[Candidates.Length];
+        using (OptimizedBuffer probe = new(8, 1))
         {
             for (int i = 0; i < Candidates.Length; i++)
             {
                 probe.Clear(Color.Black);
                 probe.DrawText(Candidates[i].Glyph, 0, 0, Color.White);
-                var measured = probe.Capture();
+                CellFrame measured = probe.Capture();
                 widths[i] = measured[1, 0].IsContinuation ? 2 : 1;
             }
         }

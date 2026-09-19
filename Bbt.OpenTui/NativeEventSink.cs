@@ -29,7 +29,7 @@ public sealed unsafe class NativeEventSink : NativeResource
                         if (error is not null) return;
                         try
                         {
-                            var item = new NativeEvent(Encoding.UTF8.GetString(name, checked((int)nameLength)), Array.AsReadOnly(new ReadOnlySpan<byte>(data, checked((int)dataLength)).ToArray()));
+                            NativeEvent item = new(Encoding.UTF8.GetString(name, checked((int)nameLength)), Array.AsReadOnly(new ReadOnlySpan<byte>(data, checked((int)dataLength)).ToArray()));
                             events.Enqueue(item);
                         }
                         catch (Exception ex)
@@ -52,7 +52,7 @@ public sealed unsafe class NativeEventSink : NativeResource
             lock (gate)
             {
                 if (error is not null) throw new InvalidOperationException("Native event capture failed.", error);
-                var result = events.ToArray();
+                NativeEvent[] result = events.ToArray();
                 events.Clear();
                 return Array.AsReadOnly(result);
             }

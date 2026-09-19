@@ -24,20 +24,20 @@ public sealed class LayoutDemo : IDemo
                 Ui.Chrome(buffer, host, Title, "any key returns to the menu");
                 int areaWidth = host.Width - 2, areaHeight = host.Height - 4;
 
-                using var tree = new LayoutTree();
+                using LayoutTree tree = new();
                 tree.Root.SetFlexDirection(FlexDirection.Row);
                 tree.Root.SetWidth(areaWidth);
                 tree.Root.SetHeight(areaHeight);
 
                 // The middle panel breathes; Yoga redistributes the remaining width.
                 float middle = 26 + 14 * (float)Math.Sin(step / 8.0);
-                var sidebar = tree.Root.AddChild();
+                LayoutNode sidebar = tree.Root.AddChild();
                 sidebar.SetWidth(22, LayoutUnit.Percent);
                 sidebar.SetHeight(100, LayoutUnit.Percent);
-                var content = tree.Root.AddChild();
+                LayoutNode content = tree.Root.AddChild();
                 content.SetWidth(Math.Max(10, middle));
                 content.SetHeight(100, LayoutUnit.Percent);
-                var aside = tree.Root.AddChild();
+                LayoutNode aside = tree.Root.AddChild();
                 aside.SetWidth(30, LayoutUnit.Percent);
                 aside.SetHeight(70, LayoutUnit.Percent);
                 tree.Calculate(areaWidth, areaHeight);

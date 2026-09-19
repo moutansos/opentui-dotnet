@@ -88,8 +88,8 @@ public sealed record LayoutOptions
         if (AlignItems is Align.Auto or >= Align.SpaceBetween || AlignSelf >= Align.SpaceBetween
             || AlignContent is Align.Auto or Align.Baseline) throw new ArgumentException("Alignment is not supported for this property.");
         ArgumentNullException.ThrowIfNull(Inset); ArgumentNullException.ThrowIfNull(Margin); ArgumentNullException.ThrowIfNull(Padding);
-        foreach (var (_, value) in Inset.Values()) value.Validate(true, true);
-        foreach (var (_, value) in Margin.Values()) value.Validate(true, true);
-        foreach (var (_, value) in Padding.Values()) value.Validate(false);
+        foreach ((LayoutEdge _, LayoutValue value) in Inset.Values()) value.Validate(true, true);
+        foreach ((LayoutEdge _, LayoutValue value) in Margin.Values()) value.Validate(true, true);
+        foreach ((LayoutEdge _, LayoutValue value) in Padding.Values()) value.Validate(false);
     }
 }

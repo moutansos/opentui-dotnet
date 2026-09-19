@@ -12,7 +12,7 @@ public sealed class BoxesDemo : IDemo
         if (!host.RequireSize(48, 16)) { Ui.WaitForExit(host); return; }
 
         // An independent native buffer, drawn once and composed into each frame.
-        using var badge = new OptimizedBuffer(18, 5, respectAlpha: true);
+        using OptimizedBuffer badge = new(18, 5, respectAlpha: true);
         badge.Clear(Color.Transparent);
         badge.DrawBox(0, 0, 18, 5, Palette.Success, Color.Rgb(20, 60, 40), title: " sprite ");
         badge.DrawText("composed", 2, 2, Palette.Success, Color.Rgb(20, 60, 40), TextAttributes.Bold);

@@ -8,7 +8,7 @@ public sealed class RendererHarness(int width, int height) : IDisposable
     /// <summary>Clears next to black, draws, commits synchronously, copies current. No clock or scheduler.</summary>
     public FrameSnapshot RenderOnce(Action<OptimizedBuffer> draw, bool force = false)
     {
-        using var next = Renderer.NextBuffer;
+        using OptimizedBuffer next = Renderer.NextBuffer;
         next.Clear(Color.Black);
         draw(next);
         Renderer.RenderOnce(force);

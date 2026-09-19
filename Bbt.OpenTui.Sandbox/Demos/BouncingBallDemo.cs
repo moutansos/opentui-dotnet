@@ -27,8 +27,8 @@ public sealed class BouncingBallDemo : IDemo
     {
         if (!host.RequireSize(40, 12)) { Ui.WaitForExit(host); return; }
 
-        var random = new Random(7); // Seeded: headless frames stay reproducible.
-        var balls = new List<Ball>();
+        Random random = new(7); // Seeded: headless frames stay reproducible.
+        List<Ball> balls = new();
         const int defaultCount = 3;
         int wanted = defaultCount;
         bool gravity = false;
@@ -41,7 +41,7 @@ public sealed class BouncingBallDemo : IDemo
 
             while (balls.Count < wanted) balls.Add(Spawn(random, balls.Count, fieldWidth, fieldHeight));
             while (balls.Count > wanted) balls.RemoveAt(balls.Count - 1);
-            foreach (var ball in balls) Step(ball, fieldWidth, fieldHeight, gravity);
+            foreach (Ball ball in balls) Step(ball, fieldWidth, fieldHeight, gravity);
             frame++;
 
             host.Render(buffer =>
@@ -50,15 +50,15 @@ public sealed class BouncingBallDemo : IDemo
                 buffer.DrawBox(1, 2, panelWidth, panelHeight, Palette.Border, Palette.Panel, title: " field ");
 
                 // Merge every half-cell into its containing cell before drawing.
-                var cells = new Dictionary<(int X, int Y), (int Mask, Color Color)>();
-                foreach (var ball in balls)
+                Dictionary<(int X, int Y), (int Mask, Color Color)> cells = new();
+                foreach (Ball ball in balls)
                 {
                     int age = 0;
-                    foreach (var point in ball.Trail)
+                    foreach ((int X, int Y) point in ball.Trail)
                         Plot(cells, point.X, point.Y, Dim(ball.Color, 0.25f + 0.5f * age++ / Math.Max(1, ball.Trail.Count)));
                     Plot(cells, (int)MathF.Round(ball.X), (int)MathF.Round(ball.Y), ball.Color);
                 }
-                foreach (var ((x, y), (mask, color)) in cells)
+                foreach (((int x, int y), (int mask, Color color)) in cells)
                 {
                     if (x < 0 || y < 0 || x >= fieldWidth || y >= fieldHeight / 2) continue;
                     buffer.DrawText(mask == 3 ? "█" : mask == 1 ? "▀" : "▄", 2 + x, 3 + y, color, Palette.Panel);
@@ -69,7 +69,7 @@ public sealed class BouncingBallDemo : IDemo
             });
 
             if (host.NextFrame(TimeSpan.FromMilliseconds(45))) continue;
-            var key = host.LastKey;
+            ConsoleKeyInfo? key = host.LastKey;
             if (key is null) return; // headless budget spent
             switch (key.Value.KeyChar)
             {
@@ -120,9 +120,9 @@ public sealed class BouncingBallDemo : IDemo
 
     private static void Plot(Dictionary<(int X, int Y), (int Mask, Color Color)> cells, int x, int halfY, Color color)
     {
-        var key = (x, halfY / 2);
+        (int X, int Y) key = (x, halfY / 2);
         int bit = halfY % 2 == 0 ? 1 : 2; // 1 = upper half block, 2 = lower half block
-        cells[key] = cells.TryGetValue(key, out var existing) ? (existing.Mask | bit, color) : (bit, color);
+        cells[key] = cells.TryGetValue(key, out (int Mask, Color Color) existing) ? (existing.Mask | bit, color) : (bit, color);
     }
 
     private static Color Dim(Color color, float factor) =>

@@ -9,10 +9,10 @@ public sealed class GoldenTests
     [TestMethod]
     public void UnicodeFrameMatchesReviewedGolden()
     {
-        using var harness = new BufferHarness(4, 1);
-        var actual = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("A", 0, 0, Color.White, attributes: TextAttributes.Bold); b.DrawText("界", 1, 0, Color.White); });
-        var expected = FrameSnapshot.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Snapshots/unicode.json")));
-        var differences = expected.Diff(actual);
+        using BufferHarness harness = new(4, 1);
+        FrameSnapshot actual = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("A", 0, 0, Color.White, attributes: TextAttributes.Bold); b.DrawText("界", 1, 0, Color.White); });
+        FrameSnapshot expected = FrameSnapshot.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Snapshots/unicode.json")));
+        IReadOnlyList<string> differences = expected.Diff(actual);
         if (differences.Count != 0)
         {
             Directory.CreateDirectory("TestResults");

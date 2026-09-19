@@ -16,7 +16,7 @@ public sealed class RenderContext : IDisposable
 
     public RenderContext()
     {
-        try { Root = new Renderable(this, "root"); Root.AttachRoot(); }
+        try { Root = new(this, "root"); Root.AttachRoot(); }
         catch { LayoutTree.Dispose(); throw; }
     }
     internal void CheckMutable()
@@ -51,14 +51,14 @@ public sealed class RenderContext : IDisposable
     public FrameStatus Render(Renderer renderer, Color? background = null, bool force = false)
     {
         CheckMutable(); ArgumentNullException.ThrowIfNull(renderer);
-        using (var buffer = renderer.NextBuffer)
+        using (OptimizedBuffer buffer = renderer.NextBuffer)
         {
             buffer.Clear(background ?? Color.Transparent);
             Paint(buffer);
         }
         try
         {
-            var status = renderer.RenderOnce(force);
+            FrameStatus status = renderer.RenderOnce(force);
             if (status == FrameStatus.Skipped) RequestRender();
             return status;
         }
@@ -68,7 +68,7 @@ public sealed class RenderContext : IDisposable
     {
         if (disposed) return;
         CheckMutable();
-        foreach (var node in nodes.ToArray()) node.Dispose();
+        foreach (Renderable node in nodes.ToArray()) node.Dispose();
         LayoutTree.Dispose();
         disposed = true;
     }

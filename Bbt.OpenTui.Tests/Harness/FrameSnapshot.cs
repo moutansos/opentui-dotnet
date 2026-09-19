@@ -24,23 +24,23 @@ public sealed class FrameSnapshot(CellFrame frame)
     private static ushort[] Packed(Color color) => [color.PackedRed, color.PackedGreen, color.PackedBlue, color.PackedAlpha];
     public static FrameSnapshot Deserialize(string json)
     {
-        using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        using JsonDocument document = JsonDocument.Parse(json);
+        JsonElement root = document.RootElement;
         int width = root.GetProperty("Width").GetInt32(), height = root.GetProperty("Height").GetInt32();
         OptimizedBuffer.Dimensions(width, height);
         Color ColorFrom(JsonElement value)
         {
-            var channels = value.EnumerateArray().Select(c => c.GetUInt16()).ToArray();
+            ushort[] channels = value.EnumerateArray().Select(c => c.GetUInt16()).ToArray();
             if (channels.Length != 4) throw new InvalidDataException("Expected four packed color channels.");
             return new(channels[0], channels[1], channels[2], channels[3]);
         }
-        var cells = root.GetProperty("Cells").EnumerateArray().Select(c => new Cell(c.GetProperty("Text").GetString()!, ColorFrom(c.GetProperty("Foreground")), ColorFrom(c.GetProperty("Background")), (TextAttributes)c.GetProperty("Attributes").GetUInt32(), c.GetProperty("IsContinuation").GetBoolean())).ToArray();
+        Cell[] cells = root.GetProperty("Cells").EnumerateArray().Select(c => new Cell(c.GetProperty("Text").GetString()!, ColorFrom(c.GetProperty("Foreground")), ColorFrom(c.GetProperty("Background")), (TextAttributes)c.GetProperty("Attributes").GetUInt32(), c.GetProperty("IsContinuation").GetBoolean())).ToArray();
         if (cells.Length != checked(width * height)) throw new InvalidDataException("Snapshot cell count does not match dimensions.");
         return new(new CellFrame(width, height, cells));
     }
     public IReadOnlyList<string> Diff(FrameSnapshot actual)
     {
-        var diff = new List<string>();
+        List<string> diff = new();
         if (Width != actual.Width || Height != actual.Height) diff.Add($"Dimensions: {Width}x{Height} -> {actual.Width}x{actual.Height}");
         for (int y = 0; y < Math.Min(Height, actual.Height); y++)
             for (int x = 0; x < Math.Min(Width, actual.Width); x++)

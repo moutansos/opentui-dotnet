@@ -17,7 +17,7 @@ public sealed unsafe class EditBuffer : NativeResource
         set
         {
             ArgumentNullException.ThrowIfNull(value);
-            var bytes = Encoding.UTF8.GetBytes(value);
+            byte[] bytes = Encoding.UTF8.GetBytes(value);
             lock (NativeRuntime.Gate) fixed (byte* p = bytes) Native.SetEditText(Id, p, (uint)bytes.Length);
         }
     }
@@ -28,7 +28,7 @@ public sealed unsafe class EditBuffer : NativeResource
     public void Insert(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        var bytes = Encoding.UTF8.GetBytes(text);
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
         lock (NativeRuntime.Gate) fixed (byte* p = bytes) Native.InsertText(Id, p, (uint)bytes.Length);
     }
     /// <summary>Zero-based logical row and native display-column position.</summary>

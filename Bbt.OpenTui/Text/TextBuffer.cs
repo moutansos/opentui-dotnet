@@ -9,7 +9,7 @@ public sealed unsafe class TextBuffer : NativeResource
     private sealed class RetainedMemory
     {
         internal readonly List<GCHandle> Pins = new();
-        internal void Clear() { foreach (var pin in Pins) pin.Free(); Pins.Clear(); }
+        internal void Clear() { foreach (GCHandle pin in Pins) pin.Free(); Pins.Clear(); }
     }
     private readonly RetainedMemory retained;
     public TextBuffer() : this(new RetainedMemory()) { }
@@ -35,13 +35,13 @@ public sealed unsafe class TextBuffer : NativeResource
     public void Append(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        var bytes = Encoding.UTF8.GetBytes(text);
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
         lock (NativeRuntime.Gate)
         {
             _ = Id;
             if (bytes.Length == 0) return;
             if (retained.Pins.Count >= 255) throw new InvalidOperationException("Native text registry is full (255 chunks). Replace Text to reset it.");
-            var pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+            GCHandle pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
             try { retained.Pins.Add(pin); }
             catch { pin.Free(); throw; }
             Native.AppendText(Id, (byte*)pin.AddrOfPinnedObject(), (uint)bytes.Length);
@@ -54,7 +54,7 @@ public sealed unsafe class TextBuffer : NativeResource
     // Callers hold NativeRuntime.Gate and validate the owning resource before passing its id.
     internal static string ReadText(uint id)
     {
-        var bytes = new byte[checked((int)Native.TextByteSize(id))];
+        byte[] bytes = new byte[checked((int)Native.TextByteSize(id))];
         fixed (byte* p = bytes) return Encoding.UTF8.GetString(bytes, 0, (int)Native.GetText(id, p, (uint)bytes.Length));
     }
     internal static void ApplyStyle(uint id, Color foreground, Color background, TextAttributes attributes)

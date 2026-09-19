@@ -13,7 +13,7 @@ public sealed unsafe class Renderer : NativeResource
     {
         lock (NativeRuntime.Gate)
         {
-            var renderer = new Renderer(width, height, true);
+            Renderer renderer = new(width, height, true);
             Native.SetupTerminal(renderer.Id, (byte)(alternateScreen ? 1 : 0));
             return renderer;
         }
@@ -43,14 +43,14 @@ public sealed unsafe class Renderer : NativeResource
             return (FrameStatus)status;
         }
     }
-    public CellFrame CaptureFrame() { lock (NativeRuntime.Gate) { using var buffer = CurrentBuffer; return buffer.Capture(); } }
+    public CellFrame CaptureFrame() { lock (NativeRuntime.Gate) { using OptimizedBuffer buffer = CurrentBuffer; return buffer.Capture(); } }
     public TerminalCapabilities Capabilities
     {
         get
         {
             lock (NativeRuntime.Gate)
             {
-                Native.Capabilities(Id, out var caps);
+                Native.Capabilities(Id, out NativeCapabilities caps);
                 return new(caps.Rgb != 0, caps.Ansi256 != 0, caps.Hyperlinks != 0, (byte)caps.UnicodeWidthMethod,
                     Encoding.UTF8.GetString(caps.Name, checked((int)caps.NameLength)),
                     Encoding.UTF8.GetString(caps.Version, checked((int)caps.VersionLength)));
