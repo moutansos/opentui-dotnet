@@ -12,12 +12,14 @@ public sealed unsafe class NativeEventSink : NativeResource
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void Callback(byte* name, uint nameLength, byte* data, uint dataLength);
+
     private sealed class State
     {
-        private readonly object gate = new();
+        private readonly Lock gate = new();
         private readonly Queue<NativeEvent> events = new();
         internal readonly Callback Callback;
         private Exception? error;
+
         internal State()
         {
             Callback = (name, nameLength, data, dataLength) =>
@@ -58,13 +60,16 @@ public sealed unsafe class NativeEventSink : NativeResource
             }
         }
     }
+
     private readonly State state;
     public NativeEventSink() : this(new State()) { }
     private NativeEventSink(State state) : base(Create(state), h => { Native.DestroyEventSink(h); GC.KeepAlive(state.Callback); }) { this.state = state; }
+
     private static uint Create(State state)
     {
         lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateEventSink(Marshal.GetFunctionPointerForDelegate(state.Callback)); }
     }
+
     public IReadOnlyList<NativeEvent> Drain()
     {
         lock (NativeRuntime.Gate) { _ = Id; }

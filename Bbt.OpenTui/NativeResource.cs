@@ -6,14 +6,17 @@ namespace Bbt.OpenTui;
 internal sealed class ResourceHandle : SafeHandle
 {
     private readonly Action<uint>? release;
+
     internal ResourceHandle(uint value, Action<uint>? release) : base(0, true)
     {
         if (value == 0) throw new InvalidOperationException("Native resource creation failed.");
         this.release = release;
         SetHandle((nint)value);
     }
+
     public override bool IsInvalid => handle == 0;
     internal uint Id => (uint)handle;
+
     protected override bool ReleaseHandle()
     {
         lock (NativeRuntime.Gate) release?.Invoke((uint)handle);

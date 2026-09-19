@@ -13,8 +13,13 @@ public static class DemoCatalog
             .OrderBy(demo => demo.Title, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        IGrouping<string, IDemo>? duplicate = demos.GroupBy(demo => demo.Id, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1);
-        if (duplicate is not null) throw new InvalidOperationException($"Two demos share the id '{duplicate.Key}'. Give one a distinct Title or override Id.");
+        IGrouping<string, IDemo>? duplicate = demos
+            .GroupBy(demo => demo.Id, StringComparer.Ordinal)
+            .FirstOrDefault(group => group.Count() > 1);
+
+        if (duplicate is not null) 
+            throw new InvalidOperationException($"Two demos share the id '{duplicate.Key}'. Give one a distinct Title or override Id.");
+
         return demos;
     }
 
@@ -25,6 +30,7 @@ public static class DemoCatalog
     {
         if (type.GetConstructor(BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes) is null)
             throw new InvalidOperationException($"Demo {type.Name} needs a public parameterless constructor.");
+
         return (IDemo)Activator.CreateInstance(type)!;
     }
 }
