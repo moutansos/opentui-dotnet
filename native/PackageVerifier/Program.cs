@@ -13,9 +13,12 @@ using (ZipArchive archive = ZipFile.OpenRead(package))
 {
     foreach (string entry in new[] { "lib/net10.0/Bbt.OpenTui.dll", "runtimes/linux-x64/native/libopentui.so", "native/opentui.lock.json", "native/LICENSE" })
         if (archive.GetEntry(entry) is null) throw new Exception("Package missing " + entry);
+
     using Stream native = archive.GetEntry("runtimes/linux-x64/native/libopentui.so")!.Open();
-    if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(native)).ToLowerInvariant() != nativeHash) throw new Exception("Packaged native hash mismatch.");
+    if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(native)).ToLowerInvariant() != nativeHash)
+        throw new Exception("Packaged native hash mismatch.");
 }
+
 File.WriteAllText(Path.Combine(workspace, "Directory.Build.props"), "<Project />");
 File.WriteAllText(Path.Combine(workspace, "Directory.Packages.props"), "<Project />");
 File.WriteAllText(Path.Combine(workspace, "Consumer.csproj"), """
@@ -71,23 +74,35 @@ using (LayoutTree layout = new())
 Console.WriteLine("OK");
 return 0;
 """);
+
 string feed = Path.Combine(root, ".build_output/packages");
 string cache = Path.Combine(workspace, "nuget-cache");
 File.WriteAllText(Path.Combine(workspace, "NuGet.Config"), $"<configuration><packageSources><clear/><add key=\"local\" value=\"{System.Security.SecurityElement.Escape(feed)}\"/><add key=\"nuget\" value=\"https://api.nuget.org/v3/index.json\"/></packageSources></configuration>");
 
 await Run("dotnet", ["build", "-c", "Release"]);
 await Smoke("dotnet", [Path.Combine(workspace, "bin/Release/net10.0/Consumer.dll")]);
+
 foreach (string mode in new[] { "self-contained", "single-file", "aot" })
 {
     Console.WriteLine($"[Package {mode}]");
     string destination = Path.Combine(workspace, mode);
     List<string> publish = new() { "publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", destination };
+
     if (mode == "aot") publish.Add("-p:PublishAot=true");
     else publish.Add("-p:PublishTrimmed=true");
-    if (mode == "single-file") { publish.Add("-p:PublishSingleFile=true"); publish.Add("-p:IncludeNativeLibrariesForSelfExtract=true"); }
+
+    if (mode == "single-file")
+    {
+        publish.Add("-p:PublishSingleFile=true");
+        publish.Add("-p:IncludeNativeLibrariesForSelfExtract=true");
+    }
+
     await Run("dotnet", publish);
     await Smoke(Path.Combine(destination, "Consumer"), []);
-    if (mode == "aot") await Run("python3", [Path.Combine(root, "native/verify-headless.py"), Path.Combine(destination, "Consumer")]);
+
+    if (mode == "aot")
+        await Run("python3", [Path.Combine(root, "native/verify-headless.py"), Path.Combine(destination, "Consumer")]);
+
     if (mode == "self-contained")
     {
         string library = Path.Combine(destination, "libopentui.so");
@@ -101,30 +116,63 @@ foreach (string mode in new[] { "self-contained", "single-file", "aot" })
         await File.WriteAllBytesAsync(library, original);
     }
 }
+
 Console.WriteLine("Package verification passed: " + workspace);
 
 async Task Smoke(string file, IEnumerable<string> arguments)
 {
     string output = await Run(file, arguments, quiet: true);
-    if (output.Replace("\r\n", "\n") != "OK\n") throw new Exception("Consumer leaked native output or failed: " + output);
+    if (output.Replace("\r\n", "\n") != "OK\n")
+        throw new Exception("Consumer leaked native output or failed: " + output);
 }
+
 async Task<string> Run(string file, IEnumerable<string> arguments, bool quiet = false)
 {
-    ProcessStartInfo info = new(file) { WorkingDirectory = workspace, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
-    foreach (string argument in arguments) info.ArgumentList.Add(argument);
+    ProcessStartInfo info = new(file)
+    {
+        WorkingDirectory = workspace,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        RedirectStandardInput = true
+    };
+
+    foreach (string argument in arguments)
+        info.ArgumentList.Add(argument);
+
     info.Environment["NUGET_PACKAGES"] = cache;
     info.Environment["TERM"] = "dumb";
-    info.Environment["COLUMNS"] = "1"; info.Environment["LINES"] = "1";
+    info.Environment["COLUMNS"] = "1";
+    info.Environment["LINES"] = "1";
     info.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = Path.Combine(workspace, "extracted");
+
     using Process process = Process.Start(info) ?? throw new Exception("Unable to start " + file);
     process.StandardInput.Close();
-    Task<string> stdout = process.StandardOutput.ReadToEndAsync(); Task<string> stderr = process.StandardError.ReadToEndAsync();
+
+    Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+    Task<string> stderr = process.StandardError.ReadToEndAsync();
+
     using CancellationTokenSource deadline = new(TimeSpan.FromMinutes(8));
-    try { await process.WaitForExitAsync(deadline.Token); }
-    catch { process.Kill(entireProcessTree: true); throw; }
+
+    try
+    {
+        await process.WaitForExitAsync(deadline.Token);
+    }
+    catch
+    {
+        process.Kill(entireProcessTree: true);
+        throw;
+    }
+
     string output = await stdout, error = await stderr;
-    if (!quiet) { Console.Write(output); Console.Error.Write(error); }
+
+    if (!quiet)
+    {
+        Console.Write(output);
+        Console.Error.Write(error);
+    }
+
     if (process.ExitCode != 0) throw new Exception($"{file} exited {process.ExitCode}\n{output}\n{error}");
     if (quiet && error.Length != 0) throw new Exception("Consumer wrote stderr: " + error);
+
     return output;
 }

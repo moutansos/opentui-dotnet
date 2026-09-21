@@ -62,17 +62,31 @@ public sealed unsafe class NativeEventSink : NativeResource
     }
 
     private readonly State state;
+
     public NativeEventSink() : this(new State()) { }
-    private NativeEventSink(State state) : base(Create(state), h => { Native.DestroyEventSink(h); GC.KeepAlive(state.Callback); }) { this.state = state; }
+
+    private NativeEventSink(State state) :
+        base(Create(state), h => { Native.DestroyEventSink(h); GC.KeepAlive(state.Callback); })
+    {
+        this.state = state;
+    }
 
     private static uint Create(State state)
     {
-        lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateEventSink(Marshal.GetFunctionPointerForDelegate(state.Callback)); }
+        lock (NativeRuntime.Gate)
+        {
+            NativeRuntime.EnsureLoaded();
+            return Native.CreateEventSink(Marshal.GetFunctionPointerForDelegate(state.Callback));
+        }
     }
 
     public IReadOnlyList<NativeEvent> Drain()
     {
-        lock (NativeRuntime.Gate) { _ = Id; }
+        lock (NativeRuntime.Gate)
+        {
+            _ = Id;
+        }
+
         return state.Drain();
     }
 }

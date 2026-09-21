@@ -9,9 +9,12 @@ public sealed class NestedOpacityDemo : IDemo
 
     private static readonly Color[] Hues =
     [
-        Color.Rgb(233, 69, 96), Color.Rgb(30, 120, 220),
-        Color.Rgb(150, 80, 210), Color.Rgb(22, 160, 133),
+        Color.Rgb(233, 69, 96),
+        Color.Rgb(30, 120, 220),
+        Color.Rgb(150, 80, 210),
+        Color.Rgb(22, 160, 133),
     ];
+
     private static readonly Color White = Color.Rgb(255, 255, 255);
 
     public void Run(DemoHost host)
@@ -32,15 +35,21 @@ public sealed class NestedOpacityDemo : IDemo
             // Keep the first frame pristine; exercise all toggles, then animation in --check.
             if (!host.IsInteractive)
             {
-                if (frame == 1) foreach (char key in "1234") HandleKey(key);
-                if (frame == 2) HandleKey('a');
+                if (frame == 1)
+                    foreach (char key in "1234")
+                        HandleKey(key);
+
+                if (frame == 2)
+                    HandleKey('a');
             }
+
             if (animating)
             {
                 phase += 0.05;
                 for (int i = 0; i < opacities.Length; i++)
                     opacities[i] = (float)(0.3 + 0.7 * Math.Abs(Math.Sin(phase + i * 0.5)));
             }
+
             frame++;
 
             // Recheck on every frame so shrinking and enlarging the terminal is supported.

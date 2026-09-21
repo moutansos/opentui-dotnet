@@ -97,6 +97,7 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
                     active ? Palette.Selection : Palette.Background,
                     active ? TextAttributes.Bold : TextAttributes.None);
             }
+
             if (demos.Count > listHeight)
                 buffer.DrawText($"{selected + 1}/{demos.Count}", Math.Max(0, width - 8), listTop + listHeight - 1, Palette.Muted);
 
@@ -123,8 +124,13 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
         {
             if (line.Length == 0) line = word;
             else if (line.Length + 1 + word.Length <= width) line += " " + word;
-            else { yield return line; line = word; }
+            else
+            {
+                yield return line;
+                line = word;
+            }
         }
+
         if (line.Length > 0) yield return Fit(line, width);
     }
 }

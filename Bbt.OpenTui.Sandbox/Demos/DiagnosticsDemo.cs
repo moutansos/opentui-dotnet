@@ -9,7 +9,12 @@ public sealed class DiagnosticsDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(44, 14)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(44, 14))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
+
         TerminalCapabilities capabilities = host.Capabilities;
         (string Label, string Value)[] rows =
         [

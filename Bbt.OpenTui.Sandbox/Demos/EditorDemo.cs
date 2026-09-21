@@ -9,7 +9,11 @@ public sealed class EditorDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(52, 18)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(52, 18))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
 
         using NativeEventSink events = new();
         using EditBuffer editor = new(events);
@@ -51,26 +55,47 @@ public sealed class EditorDemo : IDemo
             Draw();
             ConsoleKeyInfo? key = host.WaitForKey();
             if (key is null || key.Value.Key == ConsoleKey.Escape) return;
+
             ConsoleKeyInfo info = key.Value;
             bool control = info.Modifiers.HasFlag(ConsoleModifiers.Control);
             status = info.Key.ToString();
+
             switch (info.Key)
             {
-                case ConsoleKey.Z when control: editor.Undo(); break;
-                case ConsoleKey.Y when control: editor.Redo(); break;
+                case ConsoleKey.Z when control:
+                    editor.Undo();
+                    break;
+                case ConsoleKey.Y when control:
+                    editor.Redo();
+                    break;
                 case ConsoleKey.W when control:
                     wrap = wrap == WrapMode.Word ? WrapMode.Character : WrapMode.Word;
                     view.SetWrapMode(wrap);
                     break;
-                case ConsoleKey.LeftArrow: editor.MoveLeft(); break;
-                case ConsoleKey.RightArrow: editor.MoveRight(); break;
-                case ConsoleKey.UpArrow: editor.MoveUp(); break;
-                case ConsoleKey.DownArrow: editor.MoveDown(); break;
-                case ConsoleKey.Backspace: editor.Backspace(); break;
-                case ConsoleKey.Delete: editor.Delete(); break;
-                case ConsoleKey.Enter: editor.NewLine(); break;
+                case ConsoleKey.LeftArrow:
+                    editor.MoveLeft();
+                    break;
+                case ConsoleKey.RightArrow:
+                    editor.MoveRight();
+                    break;
+                case ConsoleKey.UpArrow:
+                    editor.MoveUp();
+                    break;
+                case ConsoleKey.DownArrow:
+                    editor.MoveDown();
+                    break;
+                case ConsoleKey.Backspace:
+                    editor.Backspace();
+                    break;
+                case ConsoleKey.Delete:
+                    editor.Delete();
+                    break;
+                case ConsoleKey.Enter:
+                    editor.NewLine();
+                    break;
                 default:
-                    if (!control && !char.IsControl(info.KeyChar)) editor.Insert(info.KeyChar.ToString());
+                    if (!control && !char.IsControl(info.KeyChar))
+                        editor.Insert(info.KeyChar.ToString());
                     break;
             }
         }

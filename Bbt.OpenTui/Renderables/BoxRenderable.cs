@@ -19,11 +19,35 @@ public class BoxRenderable : Renderable
 
     public BoxRenderable(RenderContext context, string? id = null) : base(context, id) { }
 
-    public Color BackgroundColor { get { Check(); return backgroundColor; } set => Set(ref backgroundColor, value); }
-    public bool ShouldFill { get { Check(); return shouldFill; } set => Set(ref shouldFill, value); }
-    public string? Title { get { Check(); return title; } set => Set(ref title, value); }
-    public Color? TitleColor { get { Check(); return titleColor; } set => Set(ref titleColor, value); }
-    public string? BottomTitle { get { Check(); return bottomTitle; } set => Set(ref bottomTitle, value); }
+    public Color BackgroundColor
+    {
+        get { Check(); return backgroundColor; }
+        set => Set(ref backgroundColor, value);
+    }
+
+    public bool ShouldFill
+    {
+        get { Check(); return shouldFill; }
+        set => Set(ref shouldFill, value);
+    }
+
+    public string? Title
+    {
+        get { Check(); return title; }
+        set => Set(ref title, value);
+    }
+
+    public Color? TitleColor
+    {
+        get { Check(); return titleColor; }
+        set => Set(ref titleColor, value);
+    }
+
+    public string? BottomTitle
+    {
+        get { Check(); return bottomTitle; }
+        set => Set(ref bottomTitle, value);
+    }
 
     /// <summary>Visible sides. Each enabled side reserves one cell in the layout.</summary>
     public BorderSides Border
@@ -91,11 +115,19 @@ public class BoxRenderable : Renderable
         CellRect bounds = Bounds;
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
         if (border == BorderSides.None && (!shouldFill || backgroundColor.Alpha == 0)) return;
+
         buffer.DrawBox(bounds.X, bounds.Y, bounds.Width, bounds.Height, new BoxDrawingOptions
         {
-            BackgroundColor = backgroundColor, Border = border, BorderStyle = borderStyle,
-            BorderColor = borderColor, ShouldFill = shouldFill, Title = title, TitleColor = titleColor,
-            TitleAlignment = titleAlignment, BottomTitle = bottomTitle, BottomTitleAlignment = bottomTitleAlignment
+            BackgroundColor = backgroundColor,
+            Border = border,
+            BorderStyle = borderStyle,
+            BorderColor = borderColor,
+            ShouldFill = shouldFill,
+            Title = title,
+            TitleColor = titleColor,
+            TitleAlignment = titleAlignment,
+            BottomTitle = bottomTitle,
+            BottomTitleAlignment = bottomTitleAlignment
         });
     }
 }

@@ -9,7 +9,11 @@ public sealed class BoxesDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(48, 16)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(48, 16))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
 
         // An independent native buffer, drawn once and composed into each frame.
         using OptimizedBuffer badge = new(18, 5, respectAlpha: true);

@@ -18,6 +18,7 @@ public class Renderable : BaseRenderable
     private float opacity = 1;
     private LayoutOptions layout = new();
     private Action<Renderable, OptimizedBuffer>? beforeRender, afterRender;
+
     protected LayoutNode LayoutNode { get; }
     public RenderContext Context { get; }
 
@@ -25,11 +26,21 @@ public class Renderable : BaseRenderable
     {
         ArgumentNullException.ThrowIfNull(context);
         context.CheckMutable();
+
         Context = context;
         childrenView = children.AsReadOnly();
         LayoutNode = context.LayoutTree.CreateNode();
-        try { LayoutNode.Apply(layout); context.Register(this); }
-        catch { LayoutNode.Dispose(); throw; }
+
+        try
+        {
+            LayoutNode.Apply(layout);
+            context.Register(this);
+        }
+        catch
+        {
+            LayoutNode.Dispose();
+            throw;
+        }
     }
 
     public override Renderable? Parent => parent;
@@ -38,17 +49,20 @@ public class Renderable : BaseRenderable
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
     public CellRect Bounds { get; private set; }
+
     public LayoutOptions Layout
     {
         get => layout;
         set
         {
-            CheckMutable(); ArgumentNullException.ThrowIfNull(value);
+            CheckMutable();
+            ArgumentNullException.ThrowIfNull(value);
             LayoutNode.Apply(value);
             layout = value;
             RequestRender();
         }
     }
+
     public bool Visible
     {
         get => visible;
@@ -56,10 +70,13 @@ public class Renderable : BaseRenderable
         {
             CheckMutable();
             if (visible == value) return;
-            LayoutNode.SetVisible(value); Set(ref visible, value);
+            LayoutNode.SetVisible(value);
+            Set(ref visible, value);
         }
     }
+
     public int ZIndex { get => zIndex; set => Set(ref zIndex, value); }
+
     public float Opacity
     {
         get => opacity;
@@ -74,45 +91,85 @@ public class Renderable : BaseRenderable
     /// <summary>Frame-scoped hook before this node's drawing. Do not retain the buffer or mutate the tree.</summary>
     public event Action<Renderable, OptimizedBuffer> BeforeRender
     {
-        add { CheckMutable(); beforeRender += value; RequestRender(); }
-        remove { CheckMutable(); beforeRender -= value; RequestRender(); }
+        add
+        {
+            CheckMutable();
+            beforeRender += value;
+            RequestRender();
+        }
+        remove
+        {
+            CheckMutable();
+            beforeRender -= value;
+            RequestRender();
+        }
     }
+
     /// <summary>Frame-scoped hook after this node's drawing, before its children.</summary>
     public event Action<Renderable, OptimizedBuffer> AfterRender
     {
-        add { CheckMutable(); afterRender += value; RequestRender(); }
-        remove { CheckMutable(); afterRender -= value; RequestRender(); }
+        add
+        {
+            CheckMutable();
+            afterRender += value;
+            RequestRender();
+        }
+        remove
+        {
+            CheckMutable();
+            afterRender -= value;
+            RequestRender();
+        }
     }
 
     protected void Check() => ObjectDisposedException.ThrowIf(disposed, this);
-    protected void CheckMutable() { Check(); Context.CheckMutable(); }
+
+    protected void CheckMutable()
+    {
+        Check();
+        Context.CheckMutable();
+    }
+
     protected void Set<T>(ref T field, T value)
     {
         CheckMutable();
         if (EqualityComparer<T>.Default.Equals(field, value)) return;
-        field = value; RequestRender();
+        field = value;
+        RequestRender();
     }
-    public override void RequestRender() { Check(); Context.RequestRender(); }
+
+    public override void RequestRender()
+    {
+        Check();
+        Context.RequestRender();
+    }
 
     protected virtual bool CanHaveChildren => true;
+
     public override int Add(Renderable child, int? index = null)
     {
-        CheckMutable(); ArgumentNullException.ThrowIfNull(child); child.Check();
+        CheckMutable();
+        ArgumentNullException.ThrowIfNull(child);
+        child.Check();
         if (!CanHaveChildren) throw new InvalidOperationException("This renderable is a leaf.");
         if (child.Context != Context) throw new InvalidOperationException("Reparenting requires the same render context.");
         if (child == Context.Root) throw new InvalidOperationException("The context root cannot be reparented.");
         for (Renderable? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
             if (ancestor == child) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
+
         int target = index ?? children.Count;
         if (target < 0 || target > children.Count) throw new ArgumentOutOfRangeException(nameof(index));
+
         Renderable? anchor = target < children.Count ? children[target] : null;
         if (child == anchor) return target;
+
         child.parent?.Remove(child);
         int inserted = anchor is null ? children.Count : ChildIndex(anchor);
         LayoutNode.InsertChild(child.LayoutNode, inserted);
         children.Insert(inserted, child);
         child.parent = this;
         RequestRender();
+
         return inserted;
     }
 
@@ -120,37 +177,51 @@ public class Renderable : BaseRenderable
     {
         CheckMutable();
         if (anchor is null) return Add(child);
+
         int index = ChildIndex(anchor);
         if (index < 0) throw new ArgumentException("Anchor must be a direct child.", nameof(anchor));
+
         return Add(child, index);
     }
 
     public override bool Remove(Renderable child)
     {
-        CheckMutable(); ArgumentNullException.ThrowIfNull(child);
+        CheckMutable();
+        ArgumentNullException.ThrowIfNull(child);
+
         int index = ChildIndex(child);
         if (index < 0) return false;
+
         LayoutNode.RemoveChild(child.LayoutNode);
         children.RemoveAt(index);
         child.parent = null;
         child.ClearBounds();
         RequestRender();
+
         return true;
     }
+
     private int ChildIndex(Renderable child) => children.FindIndex(candidate => ReferenceEquals(candidate, child));
+
     public override Renderable? GetRenderable(string id)
     {
-        Check(); ArgumentNullException.ThrowIfNull(id);
+        Check();
+        ArgumentNullException.ThrowIfNull(id);
+
         return children.Find(child => child.Id == id);
     }
+
     public override Renderable? FindDescendantById(string id)
     {
-        Check(); ArgumentNullException.ThrowIfNull(id);
+        Check();
+        ArgumentNullException.ThrowIfNull(id);
+
         foreach (Renderable child in children)
         {
             if (child.Id == id) return child;
             if (child.FindDescendantById(id) is { } found) return found;
         }
+
         return null;
     }
 
@@ -159,29 +230,46 @@ public class Renderable : BaseRenderable
         Bounds = default;
         foreach (Renderable child in children) child.ClearBounds();
     }
+
     internal void UpdateBounds(int x, int y)
     {
-        if (!visible) { ClearBounds(); return; }
+        if (!visible)
+        {
+            ClearBounds();
+            return;
+        }
+
         LayoutRect rect = LayoutNode.Layout;
-        Bounds = new(checked(x + (int)MathF.Round(rect.Left)), checked(y + (int)MathF.Round(rect.Top)),
-            Math.Max(0, (int)MathF.Round(rect.Width)), Math.Max(0, (int)MathF.Round(rect.Height)));
+        Bounds = new(
+            checked(x + (int)MathF.Round(rect.Left)),
+            checked(y + (int)MathF.Round(rect.Top)),
+            Math.Max(0, (int)MathF.Round(rect.Width)),
+            Math.Max(0, (int)MathF.Round(rect.Height)));
+
         foreach (Renderable child in children) child.UpdateBounds(Bounds.X, Bounds.Y);
     }
+
     internal void SizeRoot(int width, int height)
     {
-        LayoutNode.SetWidth(width); LayoutNode.SetHeight(height);
+        LayoutNode.SetWidth(width);
+        LayoutNode.SetHeight(height);
     }
+
     internal void AttachRoot() => Context.LayoutTree.Root.InsertChild(LayoutNode, 0);
 
     internal void Paint(OptimizedBuffer buffer)
     {
         if (!visible || opacity == 0) return;
+
         bool clip = Layout.Overflow != Overflow.Visible;
         if (clip && (Bounds.Width == 0 || Bounds.Height == 0)) return;
+
         buffer.PushOpacity(opacity);
+
         try
         {
             if (clip) buffer.PushClip(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height);
+
             try
             {
                 beforeRender?.Invoke(this, buffer);
@@ -190,15 +278,25 @@ public class Renderable : BaseRenderable
                 // Stable paint ordering never changes Yoga's layout order.
                 foreach (Renderable child in children.OrderBy(child => child.ZIndex)) child.Paint(buffer);
             }
-            finally { if (clip) buffer.PopClip(); }
+            finally
+            {
+                if (clip) buffer.PopClip();
+            }
         }
-        finally { buffer.PopOpacity(); }
+        finally
+        {
+            buffer.PopOpacity();
+        }
     }
+
     protected virtual void RenderSelf(OptimizedBuffer buffer) { }
+
     protected virtual void DisposeResources() { }
+
     public override void Dispose()
     {
         if (disposed) return;
+
         CheckMutable();
         parent?.Remove(this);
         foreach (Renderable child in children.ToArray()) child.Dispose();

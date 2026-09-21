@@ -10,7 +10,7 @@ internal enum YogaDimension : uint { Width, Height, MinWidth, MinHeight, MaxWidt
 internal enum YogaEdge : uint { Unused = 0 }
 internal enum YogaDirection : uint { LeftToRight = 1 }
 
-internal static unsafe partial class Native
+internal static partial class Native
 {
     [LibraryImport(Library, EntryPoint = "textBufferViewMeasureForDimensions")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

@@ -6,7 +6,7 @@ namespace Bbt.OpenTui.Sandbox;
 public static class Ui
 {
     /// <summary>Truncates by UTF-16 length; wide glyphs still clip natively at the buffer edge.</summary>
-    public static string Fit(string text, int width) => 
+    public static string Fit(string text, int width) =>
         width <= 0 ? "" : text.Length <= width ? text : text[..width];
 
     /// <summary>Title bar plus a hint line at the bottom, leaving rows 2..Height-3 for content.</summary>

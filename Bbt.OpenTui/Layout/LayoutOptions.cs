@@ -14,16 +14,19 @@ public readonly record struct LayoutValue
 {
     public float Value { get; }
     public LayoutUnit Unit { get; }
+
     private LayoutValue(float value, LayoutUnit unit)
     {
         if (!float.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
         Value = value; Unit = unit;
     }
+
     public static LayoutValue Points(float value) => new(value, LayoutUnit.Point);
     public static LayoutValue Percent(float value) => new(value, LayoutUnit.Percent);
     public static LayoutValue Auto => new(0, LayoutUnit.Auto);
     public static LayoutValue Undefined => default;
     public static implicit operator LayoutValue(float value) => Points(value);
+
     internal void Validate(bool auto, bool negative = false)
     {
         if (!auto && Unit == LayoutUnit.Auto) throw new ArgumentException("Auto is not supported for this layout property.");
@@ -38,8 +41,10 @@ public sealed record LayoutEdges
     public LayoutValue Top { get; init; }
     public LayoutValue Right { get; init; }
     public LayoutValue Bottom { get; init; }
+
     public LayoutEdges() { }
     public LayoutEdges(LayoutValue all) { Left = Top = Right = Bottom = all; }
+
     internal IEnumerable<(LayoutEdge Edge, LayoutValue Value)> Values()
     {
         yield return (LayoutEdge.Left, Left); yield return (LayoutEdge.Top, Top);
@@ -77,17 +82,32 @@ public sealed record LayoutOptions
 
     internal void Validate()
     {
-        Width.Validate(true); Height.Validate(true); FlexBasis.Validate(true);
-        MinWidth.Validate(false); MinHeight.Validate(false); MaxWidth.Validate(false); MaxHeight.Validate(false);
-        Gap.Validate(false); RowGap.Validate(false); ColumnGap.Validate(false);
+        Width.Validate(true);
+        Height.Validate(true);
+
+        FlexBasis.Validate(true);
+
+        MinWidth.Validate(false);
+        MinHeight.Validate(false);
+        MaxWidth.Validate(false);
+        MaxHeight.Validate(false);
+
+        Gap.Validate(false);
+        RowGap.Validate(false);
+        ColumnGap.Validate(false);
+
         LayoutNode.ValidateSize(FlexGrow);
         if (FlexShrink is { } shrink) LayoutNode.ValidateSize(shrink);
+
         if (!Enum.IsDefined(FlexDirection) || !Enum.IsDefined(FlexWrap) || !Enum.IsDefined(AlignItems)
             || !Enum.IsDefined(AlignSelf) || !Enum.IsDefined(AlignContent) || !Enum.IsDefined(JustifyContent)
             || !Enum.IsDefined(Position) || !Enum.IsDefined(Overflow)) throw new ArgumentException("Invalid layout enum value.");
+
         if (AlignItems is Align.Auto or >= Align.SpaceBetween || AlignSelf >= Align.SpaceBetween
             || AlignContent is Align.Auto or Align.Baseline) throw new ArgumentException("Alignment is not supported for this property.");
+
         ArgumentNullException.ThrowIfNull(Inset); ArgumentNullException.ThrowIfNull(Margin); ArgumentNullException.ThrowIfNull(Padding);
+
         foreach ((LayoutEdge _, LayoutValue value) in Inset.Values()) value.Validate(true, true);
         foreach ((LayoutEdge _, LayoutValue value) in Margin.Values()) value.Validate(true, true);
         foreach ((LayoutEdge _, LayoutValue value) in Padding.Values()) value.Validate(false);

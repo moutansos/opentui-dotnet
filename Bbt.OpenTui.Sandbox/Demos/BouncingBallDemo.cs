@@ -8,10 +8,15 @@ public sealed class BouncingBallDemo : IDemo
     public string Description => "Half-block glyphs give two vertical pixels per cell. Keys: g gravity, +/- balls, r reset.";
 
     private const float Gravity = 0.32f, Damping = 0.88f, Kick = 3.4f;
+
     private static readonly Color[] Hues =
     [
-        Color.Rgb(120, 200, 255), Color.Rgb(255, 140, 170), Color.Rgb(150, 235, 160),
-        Color.Rgb(255, 200, 110), Color.Rgb(200, 160, 255), Color.Rgb(120, 230, 225),
+        Color.Rgb(120, 200, 255),
+        Color.Rgb(255, 140, 170),
+        Color.Rgb(150, 235, 160),
+        Color.Rgb(255, 200, 110),
+        Color.Rgb(200, 160, 255),
+        Color.Rgb(120, 230, 225),
     ];
 
     /// <summary>X is in cells, Y in half cells, so one step down is half the height of one right.</summary>
@@ -25,7 +30,11 @@ public sealed class BouncingBallDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(40, 12)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(40, 12))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
 
         Random random = new(7); // Seeded: headless frames stay reproducible.
         List<Ball> balls = new();
@@ -39,9 +48,15 @@ public sealed class BouncingBallDemo : IDemo
             int panelWidth = Math.Max(12, host.Width - 2), panelHeight = Math.Max(6, host.Height - 5);
             int fieldWidth = panelWidth - 2, fieldHeight = (panelHeight - 2) * 2;
 
-            while (balls.Count < wanted) balls.Add(Spawn(random, balls.Count, fieldWidth, fieldHeight));
-            while (balls.Count > wanted) balls.RemoveAt(balls.Count - 1);
-            foreach (Ball ball in balls) Step(ball, fieldWidth, fieldHeight, gravity);
+            while (balls.Count < wanted)
+                balls.Add(Spawn(random, balls.Count, fieldWidth, fieldHeight));
+
+            while (balls.Count > wanted)
+                balls.RemoveAt(balls.Count - 1);
+
+            foreach (Ball ball in balls)
+                Step(ball, fieldWidth, fieldHeight, gravity);
+
             frame++;
 
             host.Render(buffer =>
@@ -58,6 +73,7 @@ public sealed class BouncingBallDemo : IDemo
                         Plot(cells, point.X, point.Y, Dim(ball.Color, 0.25f + 0.5f * age++ / Math.Max(1, ball.Trail.Count)));
                     Plot(cells, (int)MathF.Round(ball.X), (int)MathF.Round(ball.Y), ball.Color);
                 }
+
                 foreach (((int x, int y), (int mask, Color color)) in cells)
                 {
                     if (x < 0 || y < 0 || x >= fieldWidth || y >= fieldHeight / 2) continue;
@@ -71,13 +87,24 @@ public sealed class BouncingBallDemo : IDemo
             if (host.NextFrame(TimeSpan.FromMilliseconds(45))) continue;
             ConsoleKeyInfo? key = host.LastKey;
             if (key is null) return; // headless budget spent
+
             switch (key.Value.KeyChar)
             {
-                case 'g' or 'G': gravity = !gravity; break;
-                case 'r' or 'R': balls.Clear(); wanted = defaultCount; break;
-                case '+' or '=': wanted = Math.Min(wanted + 1, Hues.Length * 2); break;
-                case '-' or '_': wanted = Math.Max(wanted - 1, 1); break;
-                default: return;
+                case 'g' or 'G':
+                    gravity = !gravity;
+                    break;
+                case 'r' or 'R':
+                    balls.Clear();
+                    wanted = defaultCount;
+                    break;
+                case '+' or '=':
+                    wanted = Math.Min(wanted + 1, Hues.Length * 2);
+                    break;
+                case '-' or '_':
+                    wanted = Math.Max(wanted - 1, 1);
+                    break;
+                default:
+                    return;
             }
         }
     }
@@ -93,7 +120,9 @@ public sealed class BouncingBallDemo : IDemo
 
     private static void Step(Ball ball, int fieldWidth, int fieldHeight, bool gravity)
     {
-        if (gravity) ball.VelocityY += Gravity;
+        if (gravity)
+            ball.VelocityY += Gravity;
+
         ball.X += ball.VelocityX;
         ball.Y += ball.VelocityY;
 
@@ -104,6 +133,7 @@ public sealed class BouncingBallDemo : IDemo
             ball.VelocityX = -ball.VelocityX;
             ball.Bounces++;
         }
+
         if (ball.Y < 0 || ball.Y > maxY)
         {
             bool floor = ball.Y > maxY;
@@ -111,18 +141,24 @@ public sealed class BouncingBallDemo : IDemo
             ball.VelocityY = -ball.VelocityY * (gravity ? Damping : 1f);
             ball.Bounces++;
             // Under gravity a damped ball settles; re-kick it so the demo keeps moving.
-            if (gravity && floor && MathF.Abs(ball.VelocityY) < 1.2f) ball.VelocityY = -Kick;
+            if (gravity && floor && MathF.Abs(ball.VelocityY) < 1.2f)
+                ball.VelocityY = -Kick;
         }
 
         ball.Trail.Enqueue(((int)MathF.Round(ball.X), (int)MathF.Round(ball.Y)));
-        while (ball.Trail.Count > 9) ball.Trail.Dequeue();
+
+        while (ball.Trail.Count > 9)
+            ball.Trail.Dequeue();
     }
 
     private static void Plot(Dictionary<(int X, int Y), (int Mask, Color Color)> cells, int x, int halfY, Color color)
     {
         (int X, int Y) key = (x, halfY / 2);
         int bit = halfY % 2 == 0 ? 1 : 2; // 1 = upper half block, 2 = lower half block
-        cells[key] = cells.TryGetValue(key, out (int Mask, Color Color) existing) ? (existing.Mask | bit, color) : (bit, color);
+
+        cells[key] = cells.TryGetValue(key, out (int Mask, Color Color) existing)
+            ? (existing.Mask | bit, color)
+            : (bit, color);
     }
 
     private static Color Dim(Color color, float factor) =>

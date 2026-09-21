@@ -11,7 +11,11 @@ public sealed class CounterDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(30, 4)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(30, 4))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
 
         int count = 0;
         while (host.NextFrame(Interval))

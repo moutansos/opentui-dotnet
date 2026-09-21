@@ -47,6 +47,7 @@ public sealed class DemoHost : IDisposable
     public FrameStatus Render(Action<OptimizedBuffer> draw)
     {
         ArgumentNullException.ThrowIfNull(draw);
+
         SyncSize();
         using (OptimizedBuffer next = renderer.NextBuffer)
         {
@@ -54,6 +55,7 @@ public sealed class DemoHost : IDisposable
             draw(next);
         }
         frameIndex++;
+
         return renderer.RenderOnce();
     }
 
@@ -61,9 +63,11 @@ public sealed class DemoHost : IDisposable
     public FrameStatus Render(RenderContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+
         SyncSize();
         FrameStatus status = context.Render(renderer, Palette.Background);
         frameIndex++;
+
         return status;
     }
 
@@ -76,6 +80,7 @@ public sealed class DemoHost : IDisposable
     public ConsoleKeyInfo? WaitForKey()
     {
         if (!IsInteractive) return null;
+
         LastKey = Console.ReadKey(intercept: true);
         return LastKey;
     }
@@ -84,6 +89,7 @@ public sealed class DemoHost : IDisposable
     public ConsoleKeyInfo? PollKey()
     {
         if (!IsInteractive || !Console.KeyAvailable) return null;
+
         LastKey = Console.ReadKey(intercept: true);
         return LastKey;
     }
@@ -97,6 +103,7 @@ public sealed class DemoHost : IDisposable
         // Headless runs stop after a fixed budget so a demo loop can never hang a build.
         if (!IsInteractive) return framesRemaining-- > 0;
         if (frameIndex > 0) Thread.Sleep(delay);
+
         return PollKey() is null;
     }
 
@@ -105,11 +112,13 @@ public sealed class DemoHost : IDisposable
     {
         SyncSize();
         if (Width >= width && Height >= height) return true;
+
         Render(buffer =>
         {
             buffer.DrawText("Terminal too small", 0, 0, Palette.Warning, attributes: TextAttributes.Bold);
             buffer.DrawText($"needs {width}x{height}, have {Width}x{Height}", 0, Math.Min(1, Height - 1), Palette.Muted);
         });
+
         return false;
     }
 
@@ -121,21 +130,26 @@ public sealed class DemoHost : IDisposable
     public void DrainInput()
     {
         if (!IsInteractive) return;
+
         DateTime deadline = DateTime.UtcNow.AddMilliseconds(180);
         while (DateTime.UtcNow < deadline)
         {
-            while (Console.KeyAvailable) 
+            while (Console.KeyAvailable)
                 Console.ReadKey(intercept: true);
+
             Thread.Sleep(15);
         }
+
         LastKey = null;
     }
 
     private void SyncSize()
     {
         if (!IsInteractive) return;
+
         (int width, int height) = TerminalSize();
         if (width == Width && height == Height) return;
+
         renderer.Resize(width, height);
         Width = width;
         Height = height;
@@ -144,12 +158,12 @@ public sealed class DemoHost : IDisposable
     private static (int Width, int Height) TerminalSize()
     {
         // The library never discovers ambient console dimensions; the host supplies them.
-        try 
-        { 
-            return (Math.Clamp(Console.WindowWidth, 20, 400), Math.Clamp(Console.WindowHeight, 8, 200)); 
+        try
+        {
+            return (Math.Clamp(Console.WindowWidth, 20, 400), Math.Clamp(Console.WindowHeight, 8, 200));
         }
-        catch (IOException) 
-        { 
+        catch (IOException)
+        {
             return (80, 24);
         }
     }

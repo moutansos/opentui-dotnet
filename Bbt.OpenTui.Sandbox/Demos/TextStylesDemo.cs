@@ -19,7 +19,12 @@ public sealed class TextStylesDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(44, 16)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(44, 16))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
+
         host.Render(buffer =>
         {
             Ui.Chrome(buffer, host, Title, "any key returns to the menu");

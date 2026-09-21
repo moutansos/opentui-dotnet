@@ -7,7 +7,12 @@ public sealed class ClipOpacityDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(52, 16)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(52, 16))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
+
         int frame = 0;
         while (host.NextFrame(TimeSpan.FromMilliseconds(70)))
         {

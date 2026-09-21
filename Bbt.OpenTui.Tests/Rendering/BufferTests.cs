@@ -14,7 +14,12 @@ public sealed class BufferTests
     {
         using BufferHarness harness = new(20, 4);
         Color color = Color.Rgb(12, 34, 56, 178);
-        FrameSnapshot frame = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("Hello", 1, 1, color, attributes: TextAttributes.Bold); });
+        FrameSnapshot frame = harness.Draw(b =>
+        {
+            b.Clear(Color.Black);
+            b.DrawText("Hello", 1, 1, color, attributes: TextAttributes.Bold);
+        });
+
         Assert.AreEqual("Hello", frame.GetText(1, 1, 5));
         Assert.AreEqual(color, frame[1, 1].Foreground);
         Assert.AreEqual(TextAttributes.Bold, frame[1, 1].Attributes);
@@ -26,7 +31,12 @@ public sealed class BufferTests
     public void NativeGraphemesKeepCellBoundaries()
     {
         using BufferHarness harness = new(16, 2);
-        FrameSnapshot frame = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("e\u0301界👩‍💻!", 0, 0, Color.White); });
+        FrameSnapshot frame = harness.Draw(b =>
+        {
+            b.Clear(Color.Black);
+            b.DrawText("e\u0301界👩‍💻!", 0, 0, Color.White);
+        });
+
         Assert.AreEqual("e\u0301", frame[0, 0].Text);
         Assert.AreEqual("界", frame[1, 0].Text);
         Assert.IsTrue(frame[2, 0].IsContinuation);
@@ -41,12 +51,19 @@ public sealed class BufferTests
     public void SnapshotSurvivesMutationResizeDisposalAndDiffDetectsRegression()
     {
         BufferHarness harness = new(8, 2);
-        FrameSnapshot before = harness.Draw(b => { b.Clear(Color.Black); b.DrawText("old界", 0, 0, Color.White); });
+        FrameSnapshot before = harness.Draw(b =>
+        {
+            b.Clear(Color.Black);
+            b.DrawText("old界", 0, 0, Color.White);
+        });
         FrameSnapshot after = harness.Draw(b => b.DrawText("new", 0, 0, Color.White));
+
         Assert.AreEqual(3, before.Diff(after).Count);
         StringAssert.StartsWith(before.Diff(after)[0], "(0,0)");
+
         harness.Buffer.Resize(2, 1);
         harness.Dispose();
+
         Assert.AreEqual("old界", before.GetText(0, 0, 5));
         Assert.AreEqual("new界", after.GetText(0, 0, 5));
         Assert.ThrowsExactly<ObjectDisposedException>(() => harness.Buffer.Clear(Color.Black));

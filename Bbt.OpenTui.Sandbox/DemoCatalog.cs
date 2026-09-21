@@ -17,7 +17,7 @@ public static class DemoCatalog
             .GroupBy(demo => demo.Id, StringComparer.Ordinal)
             .FirstOrDefault(group => group.Count() > 1);
 
-        if (duplicate is not null) 
+        if (duplicate is not null)
             throw new InvalidOperationException($"Two demos share the id '{duplicate.Key}'. Give one a distinct Title or override Id.");
 
         return demos;

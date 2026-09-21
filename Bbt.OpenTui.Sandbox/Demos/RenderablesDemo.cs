@@ -12,17 +12,43 @@ public sealed class RenderablesDemo : IDemo
     public void Run(DemoHost host)
     {
         using RenderContext context = new();
-        context.Root.Layout = new() { Padding = new(1), Gap = 1, Overflow = Overflow.Hidden };
+        context.Root.Layout = new()
+        {
+            Padding = new(1),
+            Gap = 1,
+            Overflow = Overflow.Hidden
+        };
         context.Root.Add(new TextRenderable(context)
         {
-            Content = "Persistent renderables · any key returns", Foreground = Palette.Accent, Attributes = TextAttributes.Bold
+            Content = "Persistent renderables · any key returns",
+            Foreground = Palette.Accent,
+            Attributes = TextAttributes.Bold
         });
-        Renderable row = new(context) { Layout = new() { FlexDirection = FlexDirection.Row, FlexGrow = 1, Gap = 1 } };
+
+        Renderable row = new(context)
+        {
+            Layout = new()
+            {
+                FlexDirection = FlexDirection.Row,
+                FlexGrow = 1,
+                Gap = 1
+            }
+        };
         context.Root.Add(row);
+
         BoxRenderable sidebar = new(context)
         {
-            Title = " Sidebar ", BorderStyle = BorderStyle.Rounded, BorderColor = Palette.Border, BackgroundColor = Palette.Panel,
-            Layout = new() { Width = LayoutValue.Percent(28), MinWidth = 12, Padding = new(1), Overflow = Overflow.Hidden }
+            Title = " Sidebar ",
+            BorderStyle = BorderStyle.Rounded,
+            BorderColor = Palette.Border,
+            BackgroundColor = Palette.Panel,
+            Layout = new()
+            {
+                Width = LayoutValue.Percent(28),
+                MinWidth = 12,
+                Padding = new(1),
+                Overflow = Overflow.Hidden
+            }
         };
         row.Add(sidebar);
         sidebar.Add(new TextRenderable(context)
@@ -30,26 +56,43 @@ public sealed class RenderablesDemo : IDemo
             Content = "One native Yoga tree\n\nPercentage sizes\nMutable properties\nWrapped text\nResize the terminal",
             Foreground = Palette.Muted
         });
+
         BoxRenderable panel = new(context)
         {
-            Title = " Content ", BorderStyle = BorderStyle.Rounded, BorderColor = Palette.Accent, BackgroundColor = Palette.Panel,
-            Layout = new() { FlexGrow = 1, Padding = new(1), Gap = 1, Overflow = Overflow.Hidden }
+            Title = " Content ",
+            BorderStyle = BorderStyle.Rounded,
+            BorderColor = Palette.Accent,
+            BackgroundColor = Palette.Panel,
+            Layout = new()
+            {
+                FlexGrow = 1,
+                Padding = new(1),
+                Gap = 1,
+                Overflow = Overflow.Hidden
+            }
         };
         row.Add(panel);
+
         TextRenderable text = new(context)
         {
             Content = "Boxes and text remain alive between frames. Yoga measures and wraps these words when the terminal changes size. Unicode stays native: 界 e\u0301 👩‍💻.",
             Foreground = Palette.Text
         };
         panel.Add(text);
+
         BoxRenderable nested = new(context)
         {
-            Title = " Nested opacity ", Border = BorderSides.All, BackgroundColor = Palette.Background, Opacity = .75f,
+            Title = " Nested opacity ",
+            Border = BorderSides.All,
+            BackgroundColor = Palette.Background,
+            Opacity = .75f,
             Layout = new() { Padding = new(1) }
         };
         panel.Add(nested);
+
         TextRenderable counter = new(context) { Foreground = Palette.Success };
         nested.Add(counter);
+
         int frame = 0;
         while (host.NextFrame(TimeSpan.FromMilliseconds(100)))
         {

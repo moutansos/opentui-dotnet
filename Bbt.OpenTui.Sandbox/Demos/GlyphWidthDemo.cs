@@ -9,15 +9,31 @@ public sealed class GlyphWidthDemo : IDemo
 
     private static readonly (string Glyph, string Name)[] Candidates =
     [
-        ("-", "hyphen"), ("─", "box horizontal"), ("│", "box vertical"), ("┌", "box corner"),
-        ("▌", "half block"), ("▒", "shade"), ("▚", "quadrant"), ("·", "middle dot"),
-        ("↑", "arrow up"), ("↓", "arrow down"), ("▸", "triangle"), ("…", "ellipsis"),
-        ("✓", "check"), ("→", "arrow right"), ("界", "CJK"), ("👩‍💻", "ZWJ emoji"),
+        ("-", "hyphen"),
+        ("─", "box horizontal"),
+        ("│", "box vertical"),
+        ("┌", "box corner"),
+        ("▌", "half block"),
+        ("▒", "shade"),
+        ("▚", "quadrant"),
+        ("·", "middle dot"),
+        ("↑", "arrow up"),
+        ("↓", "arrow down"),
+        ("▸", "triangle"),
+        ("…", "ellipsis"),
+        ("✓", "check"),
+        ("→", "arrow right"),
+        ("界", "CJK"),
+        ("👩‍💻", "ZWJ emoji"),
     ];
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(46, 14)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(46, 14))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
 
         // Measure in a private buffer: a trailing marker reveals where the glyph ended.
         int[] widths = new int[Candidates.Length];

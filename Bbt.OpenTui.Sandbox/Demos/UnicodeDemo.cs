@@ -18,7 +18,12 @@ public sealed class UnicodeDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(52, 18)) { Ui.WaitForExit(host); return; }
+        if (!host.RequireSize(52, 18))
+        {
+            Ui.WaitForExit(host);
+            return;
+        }
+
         int column = 2, top = 3;
 
         host.Render(buffer =>

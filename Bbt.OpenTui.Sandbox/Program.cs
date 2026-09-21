@@ -16,42 +16,43 @@ for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
-        case "--help" or "-h": 
-            Help(); 
+        case "--help" or "-h":
+            Help();
             return 0;
-        case "--list": 
-            list = true; 
+        case "--list":
+            list = true;
             break;
-        case "--check": 
-            check = true; 
+        case "--check":
+            check = true;
             break;
-        case "--interactive": 
-            interactiveDemo = true; 
+        case "--interactive":
+            interactiveDemo = true;
             break;
-        case "--demo": 
-            demoId = Next(); 
+        case "--demo":
+            demoId = Next();
             break;
-        case "--frames": 
-            frames = Number(Next()); 
+        case "--frames":
+            frames = Number(Next());
             break;
-        case "--width": 
-            width = Number(Next()); 
+        case "--width":
+            width = Number(Next());
             break;
-        case "--height": 
-            height = Number(Next()); 
+        case "--height":
+            height = Number(Next());
             break;
-        default: 
-            Console.Error.WriteLine($"Unknown argument: {args[i]}"); 
-            Help(); 
+        default:
+            Console.Error.WriteLine($"Unknown argument: {args[i]}");
+            Help();
             return 2;
     }
-    string Next() => 
+
+    string Next() =>
         ++i < args.Length ? args[i] : throw new ArgumentException($"{args[i - 1]} needs a value");
 }
 
 if (list)
 {
-    foreach (IDemo demo in demos) 
+    foreach (IDemo demo in demos)
         Console.WriteLine($"{demo.Id,-24} {demo.Title}");
 
     return 0;
@@ -75,8 +76,8 @@ if (check)
     return 0;
 }
 
-if (interactiveDemo && demoId is null) 
-{ 
+if (interactiveDemo && demoId is null)
+{
     Console.Error.WriteLine("--interactive needs --demo <id>; the menu is already interactive.");
     return 2;
 }
@@ -84,10 +85,10 @@ if (interactiveDemo && demoId is null)
 if (demoId is not null)
 {
     IDemo? demo = DemoCatalog.Find(demos, demoId);
-    if (demo is null) 
-    { 
-        Console.Error.WriteLine($"No demo '{demoId}'. Use --list."); 
-        return 2; 
+    if (demo is null)
+    {
+        Console.Error.WriteLine($"No demo '{demoId}'. Use --list.");
+        return 2;
     }
 
     if (!interactiveDemo)
@@ -95,6 +96,7 @@ if (demoId is not null)
         using DemoHost? headless = DemoHost.CreateHeadless(width, height, frames);
         demo.Run(headless);
         Console.WriteLine(headless.Capture().ToPlainText(trimTrailingSpaces: true));
+
         return 0;
     }
 
@@ -113,12 +115,17 @@ DemoHost Terminal()
 {
     DemoHost created = DemoHost.CreateTerminal();
     // Restore the terminal even when the session ends through Ctrl+C.
-    Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = false; created.Dispose(); };
+    Console.CancelKeyPress += (_, eventArgs) =>
+    {
+        eventArgs.Cancel = false;
+        created.Dispose();
+    };
+
     return created;
 }
 
 static int Number(string value) =>
-    int.TryParse(value, out int parsed) && parsed > 0 ? parsed : 
+    int.TryParse(value, out int parsed) && parsed > 0 ? parsed :
         throw new ArgumentException($"Expected a positive number, got '{value}'");
 
 static void Help() => Console.WriteLine("""

@@ -3,40 +3,72 @@ using Bbt.OpenTui.Interop;
 
 namespace Bbt.OpenTui.Text;
 
-public sealed unsafe class EditBuffer : NativeResource
+public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
+    NativeResource(Create(events), Native.DestroyEdit)
 {
     // Retain the sink until this editor is collected. Explicit sink disposal safely
     // disconnects consumers in native destroyEventSink; editing remains available.
-    private readonly NativeEventSink? events;
-    public EditBuffer(NativeEventSink? events = null) : base(Create(events), Native.DestroyEdit) { this.events = events; }
-    private static uint Create(NativeEventSink? events) { lock (NativeRuntime.Gate) { NativeRuntime.EnsureLoaded(); return Native.CreateEdit(WidthMethod.Unicode, events?.Id ?? 0); } }
+    private readonly NativeEventSink? events = events;
+
+    private static uint Create(NativeEventSink? events)
+    {
+        lock (NativeRuntime.Gate)
+        {
+            NativeRuntime.EnsureLoaded();
+            return Native.CreateEdit(WidthMethod.Unicode, events?.Id ?? 0);
+        }
+    }
+
     /// <summary>Borrowed text storage; use editing operations to mutate an edit buffer.</summary>
     public string Text
     {
-        get { lock (NativeRuntime.Gate) return TextBuffer.ReadText(Native.EditTextBuffer(Id)); }
+        get
+        {
+            lock (NativeRuntime.Gate)
+                return TextBuffer.ReadText(Native.EditTextBuffer(Id));
+        }
         set
         {
             ArgumentNullException.ThrowIfNull(value);
             byte[] bytes = Encoding.UTF8.GetBytes(value);
-            lock (NativeRuntime.Gate) fixed (byte* p = bytes) Native.SetEditText(Id, p, (uint)bytes.Length);
+
+            lock (NativeRuntime.Gate)
+                fixed (byte* p = bytes) Native.SetEditText(Id, p, (uint)bytes.Length);
         }
     }
+
     public void SetStyle(Color foreground, Color background, TextAttributes attributes = TextAttributes.None)
     {
-        lock (NativeRuntime.Gate) TextBuffer.ApplyStyle(Native.EditTextBuffer(Id), foreground, background, attributes);
+        lock (NativeRuntime.Gate)
+            TextBuffer.ApplyStyle(Native.EditTextBuffer(Id), foreground, background, attributes);
     }
+
     public void Insert(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         byte[] bytes = Encoding.UTF8.GetBytes(text);
-        lock (NativeRuntime.Gate) fixed (byte* p = bytes) Native.InsertText(Id, p, (uint)bytes.Length);
+        lock (NativeRuntime.Gate)
+            fixed (byte* p = bytes) Native.InsertText(Id, p, (uint)bytes.Length);
     }
+
     /// <summary>Zero-based logical row and native display-column position.</summary>
     public (uint Row, uint Column) Cursor
     {
-        get { lock (NativeRuntime.Gate) { Native.GetEditCursor(Id, out uint row, out uint col); return (row, col); } }
-        set { lock (NativeRuntime.Gate) Native.SetEditCursor(Id, value.Row, value.Column); }
+        get
+        {
+            lock (NativeRuntime.Gate)
+            {
+                Native.GetEditCursor(Id, out uint row, out uint col);
+                return (row, col);
+            }
+        }
+        set
+        {
+            lock (NativeRuntime.Gate)
+                Native.SetEditCursor(Id, value.Row, value.Column);
+        }
     }
+
     /// <summary>Native grapheme-aware movement; a wide cluster is one step, not one column.</summary>
     public void MoveLeft() { lock (NativeRuntime.Gate) Native.MoveLeft(Id); }
     public void MoveRight() { lock (NativeRuntime.Gate) Native.MoveRight(Id); }
@@ -47,8 +79,19 @@ public sealed unsafe class EditBuffer : NativeResource
     public void Delete() { lock (NativeRuntime.Gate) Native.Delete(Id); }
     public bool CanUndo { get { lock (NativeRuntime.Gate) return Native.CanUndo(Id) != 0; } }
     public bool CanRedo { get { lock (NativeRuntime.Gate) return Native.CanRedo(Id) != 0; } }
-    public void Undo() { byte metadata; lock (NativeRuntime.Gate) Native.Undo(Id, &metadata, 1); }
-    public void Redo() { byte metadata; lock (NativeRuntime.Gate) Native.Redo(Id, &metadata, 1); }
+
+    public void Undo()
+    {
+        byte metadata;
+        lock (NativeRuntime.Gate) Native.Undo(Id, &metadata, 1);
+    }
+
+    public void Redo()
+    {
+        byte metadata;
+        lock (NativeRuntime.Gate) Native.Redo(Id, &metadata, 1);
+    }
+
     public EditorView CreateView(int width, int height)
     {
         Rendering.OptimizedBuffer.Dimensions(width, height);

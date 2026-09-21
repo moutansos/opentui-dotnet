@@ -4,6 +4,7 @@ namespace Bbt.OpenTui.Renderables;
 public abstract class BaseRenderable : IDisposable
 {
     private static long nextNumber;
+
     protected BaseRenderable(string? id = null)
     {
         Num = Interlocked.Increment(ref nextNumber);

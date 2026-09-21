@@ -7,7 +7,10 @@ namespace Bbt.OpenTui.Rendering;
 public sealed unsafe class Renderer : NativeResource
 {
     public Renderer(int width, int height) : this(width, height, false) { }
-    private Renderer(int width, int height, bool terminal) : base(Create(width, height, terminal), h => Native.DestroyRenderer(h, 0)) { }
+    private Renderer(int width, int height, bool terminal) :
+        base(Create(width, height, terminal), h => Native.DestroyRenderer(h, 0))
+    { }
+
     /// <summary>Explicitly opts into native stdout output and terminal setup. Dispose to restore terminal modes.</summary>
     public static Renderer CreateTerminal(int width, int height, bool alternateScreen = true)
     {
@@ -18,20 +21,43 @@ public sealed unsafe class Renderer : NativeResource
             return renderer;
         }
     }
+
     private static uint Create(int width, int height, bool terminal)
     {
         OptimizedBuffer.Dimensions(width, height);
+
         lock (NativeRuntime.Gate)
         {
             NativeRuntime.EnsureLoaded();
             uint id = Native.CreateRenderer((uint)width, (uint)height, (byte)(terminal ? 0 : 1), 1, 0);
-            if (id != 0) { Native.UseThread(id, 0); Native.ClearOnShutdown(id, 0); }
+            if (id != 0)
+            {
+                Native.UseThread(id, 0);
+                Native.ClearOnShutdown(id, 0);
+            }
             return id;
         }
     }
+
     /// <summary>Borrowed buffer, invalid after render, resize or renderer disposal.</summary>
-    public OptimizedBuffer NextBuffer { get { lock (NativeRuntime.Gate) return new(Native.NextBuffer(Id), this); } }
-    public OptimizedBuffer CurrentBuffer { get { lock (NativeRuntime.Gate) return new(Native.CurrentBuffer(Id), this); } }
+    public OptimizedBuffer NextBuffer
+    {
+        get
+        {
+            lock (NativeRuntime.Gate)
+                return new(Native.NextBuffer(Id), this);
+        }
+    }
+
+    public OptimizedBuffer CurrentBuffer
+    {
+        get
+        {
+            lock (NativeRuntime.Gate)
+                return new(Native.CurrentBuffer(Id), this);
+        }
+    }
+
     /// <summary>Commits the next buffer. A skipped frame is a normal backpressure outcome, not an error.</summary>
     public FrameStatus RenderOnce(bool force = false)
     {
@@ -43,7 +69,16 @@ public sealed unsafe class Renderer : NativeResource
             return (FrameStatus)status;
         }
     }
-    public CellFrame CaptureFrame() { lock (NativeRuntime.Gate) { using OptimizedBuffer buffer = CurrentBuffer; return buffer.Capture(); } }
+
+    public CellFrame CaptureFrame()
+    {
+        lock (NativeRuntime.Gate)
+        {
+            using OptimizedBuffer buffer = CurrentBuffer;
+            return buffer.Capture();
+        }
+    }
+
     public TerminalCapabilities Capabilities
     {
         get
@@ -51,25 +86,45 @@ public sealed unsafe class Renderer : NativeResource
             lock (NativeRuntime.Gate)
             {
                 Native.Capabilities(Id, out NativeCapabilities caps);
-                return new(caps.Rgb != 0, caps.Ansi256 != 0, caps.Hyperlinks != 0, (byte)caps.UnicodeWidthMethod,
-                    Encoding.UTF8.GetString(caps.Name, checked((int)caps.NameLength)),
-                    Encoding.UTF8.GetString(caps.Version, checked((int)caps.VersionLength)));
+                return new(
+                    Rgb: caps.Rgb != 0,
+                    Ansi256: caps.Ansi256 != 0,
+                    Hyperlinks: caps.Hyperlinks != 0,
+                    UnicodeWidthMethod: (byte)caps.UnicodeWidthMethod,
+                    Name: Encoding.UTF8.GetString(caps.Name, checked((int)caps.NameLength)),
+                    Version: Encoding.UTF8.GetString(caps.Version, checked((int)caps.VersionLength))
+                );
             }
         }
     }
+
     public void Resize(int width, int height)
     {
         OptimizedBuffer.Dimensions(width, height);
-        lock (NativeRuntime.Gate) { Native.ResizeRenderer(Id, (uint)width, (uint)height); InvalidateViews(); }
+        lock (NativeRuntime.Gate)
+        {
+            Native.ResizeRenderer(Id, (uint)width, (uint)height);
+            InvalidateViews();
+        }
     }
-    public void SetBackground(Color color) { lock (NativeRuntime.Gate) Native.SetBackground(Id, &color); }
+
+    public void SetBackground(Color color)
+    {
+        lock (NativeRuntime.Gate) Native.SetBackground(Id, &color);
+    }
+
     /// <summary>Native cursor coordinates are one-based terminal positions.</summary>
-    public void SetCursor(int x, int y, bool visible) { lock (NativeRuntime.Gate) Native.Cursor(Id, x, y, (byte)(visible ? 1 : 0)); }
+    public void SetCursor(int x, int y, bool visible)
+    {
+        lock (NativeRuntime.Gate) Native.Cursor(Id, x, y, (byte)(visible ? 1 : 0));
+    }
+
     public void AddHitRegion(int x, int y, int width, int height, uint id)
     {
         OptimizedBuffer.Dimensions(width, height);
         lock (NativeRuntime.Gate) Native.AddHit(Id, x, y, (uint)width, (uint)height, id);
     }
+
     public uint CheckHit(int x, int y)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(x); ArgumentOutOfRangeException.ThrowIfNegative(y);
@@ -80,4 +135,8 @@ public sealed unsafe class Renderer : NativeResource
 public sealed record TerminalCapabilities(bool Rgb, bool Ansi256, bool Hyperlinks, byte UnicodeWidthMethod, string Name, string Version);
 
 /// <summary>Native render outcome: `renderer.zig` RenderStatus rendered/skipped.</summary>
-public enum FrameStatus : byte { Rendered = 0, Skipped = 1 }
+public enum FrameStatus : byte
+{
+    Rendered = 0,
+    Skipped = 1
+}
