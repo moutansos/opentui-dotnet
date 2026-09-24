@@ -17,8 +17,16 @@ public sealed unsafe class Renderer : NativeResource
         lock (NativeRuntime.Gate)
         {
             Renderer renderer = new(width, height, true);
-            Native.SetupTerminal(renderer.Id, (byte)(alternateScreen ? 1 : 0));
-            return renderer;
+            try
+            {
+                Native.SetupTerminal(renderer.Id, (byte)(alternateScreen ? 1 : 0));
+                return renderer;
+            }
+            catch
+            {
+                renderer.Dispose();
+                throw;
+            }
         }
     }
 

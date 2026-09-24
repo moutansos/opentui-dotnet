@@ -10,10 +10,33 @@ public sealed class RenderContext : IDisposable
     private bool disposed, painting;
     private long revision = 1;
     private long paintedRevision;
+    private Func<bool>? checkAccess;
 
     internal LayoutTree LayoutTree { get; } = new();
     public Renderable Root { get; }
-    public bool IsDirty => revision != paintedRevision;
+    public bool IsDirty { get { VerifyAccess(); return revision != paintedRevision; } }
+
+    internal void AcquireExecution(Func<bool> access)
+    {
+        lock (nodes)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (checkAccess is not null) throw new InvalidOperationException("The context already belongs to a running host.");
+            checkAccess = access;
+        }
+    }
+
+    internal void ReleaseExecution()
+    {
+        lock (nodes) checkAccess = null;
+    }
+
+    internal void VerifyAccess()
+    {
+        Func<bool>? access = Volatile.Read(ref checkAccess);
+        if (access is not null && !access())
+            throw new InvalidOperationException("Use CliRenderer.Post or InvokeAsync to access a running tree.");
+    }
 
     public RenderContext()
     {
@@ -31,6 +54,7 @@ public sealed class RenderContext : IDisposable
 
     internal void CheckMutable()
     {
+        VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
         if (painting) throw new InvalidOperationException("Tree and style mutations are not allowed during a render pass.");
     }
@@ -49,6 +73,7 @@ public sealed class RenderContext : IDisposable
 
     public void RequestRender()
     {
+        VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
         revision++;
     }

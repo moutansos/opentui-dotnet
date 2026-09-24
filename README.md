@@ -52,6 +52,11 @@ See [the sandbox guide](Bbt.OpenTui.Sandbox/README.md).
 
 ## Persistent UI trees
 
+`CliRenderer` hosts a persistent tree with serialized `Post`/`InvokeAsync` dispatch,
+async cancellation/shutdown, and explicit owned/borrowed resource rules. Use
+`new CliRenderer(width, height)` for memory output or `CliRenderer.CreateTerminal()`
+for terminal output. See the [host lifecycle and example](Bbt.OpenTui/Runtime/README.md).
+
 `RenderContext`, `Renderable`, `BoxRenderable`, and `TextRenderable` provide a persistent
 UI tree with native Yoga layout, wrapped text measurement, clipping, and inherited opacity.
 Update properties and call `context.Render(renderer)` to paint synchronously in headless

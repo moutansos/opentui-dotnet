@@ -1,3 +1,4 @@
+#nullable enable annotations
 using System.Net.Http;
 using System.IO.Compression;
 using System.Formats.Tar;
