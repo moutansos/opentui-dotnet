@@ -15,7 +15,9 @@ public sealed unsafe class NativeEventSinkTests
         object state = typeof(NativeEventSink).GetField("state", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sink)!;
         Delegate callback = (Delegate)state.GetType().GetField("Callback", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
         Capture capture = callback.Method.CreateDelegate<Capture>(callback.Target);
-        object gate = state.GetType().GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
+        // Must be typed as Lock: reading it as object would take an unrelated
+        // monitor and never block the callback.
+        Lock gate = (Lock)state.GetType().GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(state)!;
 
         Exception? escaped = null;
         Thread thread = new(() =>
@@ -35,7 +37,7 @@ public sealed unsafe class NativeEventSinkTests
 
         try
         {
-            lock (gate)
+            using (gate.EnterScope())
             {
                 thread.Start();
                 Assert.IsTrue(
