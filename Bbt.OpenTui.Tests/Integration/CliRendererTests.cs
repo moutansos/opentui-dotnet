@@ -10,6 +10,30 @@ public sealed class CliRendererTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [TestMethod]
+    public async Task InputEofStopsHostAndReleasesResourcesDuringStartupOrWhileIdle()
+    {
+        foreach (bool immediate in new[] { true, false })
+        {
+            FakeInput input = new();
+            Renderer? backend = null;
+            if (immediate) input.End.SetResult();
+            await using CliRenderer host = new(() => backend = new(10, 2), null, () => input, true);
+            Task run = host.RunAsync();
+            if (!immediate)
+            {
+                await host.InvokeAsync(() => { }).WaitAsync(Timeout);
+                input.End.SetResult();
+            }
+            await run.WaitAsync(Timeout);
+            Assert.IsTrue(input.Finished);
+            Assert.IsTrue(input.Disposed);
+            if (immediate) Assert.IsNull(backend);
+            else Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
+            host.Root.Visible = false;
+        }
+    }
+
+    [TestMethod]
     public async Task NativeRestorationPrecedesInputLeaseReleaseOnStopAndFailure()
     {
         foreach (bool failHandler in new[] { false, true })

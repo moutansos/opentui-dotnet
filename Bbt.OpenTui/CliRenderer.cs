@@ -211,7 +211,11 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private async Task ObserveInputAsync(Task inputTask)
     {
-        try { await inputTask.ConfigureAwait(false); }
+        try
+        {
+            await inputTask.ConfigureAwait(false);
+            Stop(); // EOF/hangup ends the terminal session, including its owned modes.
+        }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
         catch (Exception error)
         {

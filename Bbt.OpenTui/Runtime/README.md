@@ -43,7 +43,7 @@ event/focus/widget design remains pending.
 | Created backend | Created at startup, disposed at the end of the run, including failures. |
 | `Root.Add`, `Remove`, node disposal | Existing tree semantics: add/reparent; detach without disposal; recursive subtree disposal. |
 | `RunAsync` | One run per host; acquires context execution immediately. Queued work may be submitted as soon as it returns. |
-| Cancellation / `Stop` | Normal completion after input joins and backend cleanup. Pending invocations are canceled; pending posts discarded. |
+| Cancellation / `Stop` / input EOF | Normal completion after input joins and backend cleanup. Pending invocations are canceled; pending posts discarded. |
 | Stopped host | Context remains usable on the caller's application thread. Start another host to run it again. |
 | `DisposeAsync` | Idempotent stop/join plus owned context disposal, also valid before startup. Observe run failures through `RunAsync`. |
 
