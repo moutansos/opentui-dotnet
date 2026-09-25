@@ -1,4 +1,5 @@
 #!/usr/bin/env dotnet-script
+#nullable enable annotations
 #r "nuget: System.CommandLine, 2.0.1"
 #load "native/Acquisition.csx"
 
@@ -33,6 +34,8 @@ root.SetAction(result =>
         if (t || c) Stage("Native tests", () => Run("dotnet", "test", "Bbt.OpenTui.Tests", "-c", "Release"));
         // Headless render of every demo; the interactive menu is verified by hand.
         if (t || c) Stage("Sandbox demos", () => Run("dotnet", "run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", "--", "--check"));
+        if (t || c) Stage("Hosted tree", () => Run("dotnet", "run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", "--", "--host-check"));
+        if (t || c) Stage("Host terminal lifecycle", () => Run("python3", "native/verify-host.py", "Bbt.OpenTui.Sandbox/bin/Release/net10.0/Bbt.OpenTui.Sandbox"));
         if (c) Stage("Acquisition checks", () => Run("dotnet", "script", "native/AcquisitionTests.csx"));
         if (p || c)
         {

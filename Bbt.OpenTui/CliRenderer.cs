@@ -1,0 +1,259 @@
+using System.Collections.Concurrent;
+using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Runtime;
+
+namespace Bbt.OpenTui;
+
+/// <summary>Hosts one persistent tree on a serialized UI thread. A host can be run once.</summary>
+public sealed class CliRenderer : IAsyncDisposable
+{
+    private readonly object gate = new();
+    private readonly BlockingCollection<Work> queue = new();
+    private readonly CancellationTokenSource stopping = new();
+    private readonly Func<Renderer> createRenderer;
+    private readonly Func<IHostInput>? createInput;
+    private readonly bool ownsContext, ownsRenderer;
+    private TaskCompletionSource? completion;
+    private Task? disposal;
+    private Renderer? renderer;
+    private bool accepting, disposed;
+    private int threadId;
+
+    /// <summary>Creates an owned context and memory backend. No terminal operations are performed.</summary>
+    public CliRenderer(int width, int height) : this(() => new Renderer(width, height), null, null, true) { }
+
+    /// <summary>Supplied resources are borrowed and must outlive the host, including asynchronous shutdown.</summary>
+    public CliRenderer(Renderer renderer, RenderContext? context = null)
+        : this(Borrow(renderer), context, null, false) { }
+
+    private static Func<Renderer> Borrow(Renderer renderer)
+    {
+        ArgumentNullException.ThrowIfNull(renderer);
+        return () => renderer;
+    }
+
+    internal CliRenderer(Func<Renderer> createRenderer, RenderContext? context,
+        Func<IHostInput>? createInput, bool ownsRenderer)
+    {
+        this.createRenderer = createRenderer;
+        this.createInput = createInput;
+        this.ownsRenderer = ownsRenderer;
+        ownsContext = context is null;
+        Context = context ?? new RenderContext();
+    }
+
+    /// <summary>Defers terminal setup until RunAsync. The native backend owns ANSI setup/restoration;
+    /// the managed input source owns stdin raw mode. Supported on Linux x64.</summary>
+    public static CliRenderer CreateTerminal(bool alternateScreen = true) => new(() =>
+    {
+        TerminalSize size = TerminalInput.GetSize();
+        return Renderer.CreateTerminal(size.Width, size.Height, alternateScreen);
+    }, null, () => new TerminalInput(TimeProvider.System), true);
+
+    public RenderContext Context { get; }
+    public Renderable Root => Context.Root;
+    public bool CheckAccess() => Environment.CurrentManagedThreadId == Volatile.Read(ref threadId);
+    public void VerifyAccess()
+    {
+        if (!CheckAccess()) throw new InvalidOperationException("This operation requires the host UI thread.");
+    }
+
+    /// <summary>Delivered on the UI thread after the backend is resized, before the next paint.
+    /// Includes initial dimensions. Handler failures stop the host and fault RunAsync.</summary>
+    public event EventHandler<TerminalSize>? Resized;
+    internal event Action<ReadOnlyMemory<byte>>? InputReceived;
+
+    /// <summary>Runs until Stop or cancellation. Cancellation is a normal stop. Startup, Post,
+    /// input and rendering failures fault the returned task after shutdown has completed.</summary>
+    public Task RunAsync(CancellationToken cancellationToken = default)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (completion is not null) throw new InvalidOperationException("A host can only run once.");
+            Context.AcquireExecution(CheckAccess);
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            accepting = true;
+            try
+            {
+                new Thread(() => Run(cancellationToken)) { IsBackground = true, Name = "OpenTUI UI" }.Start();
+            }
+            catch (Exception error)
+            {
+                accepting = false;
+                Context.ReleaseExecution();
+                completion.SetException(error);
+            }
+            return completion.Task;
+        }
+    }
+
+    /// <summary>Queues a synchronous callback. An unhandled exception stops the host.</summary>
+    public void Post(Action callback) => Enqueue(new(callback ?? throw new ArgumentNullException(nameof(callback)), null));
+
+    /// <summary>Queues a synchronous callback and observes its failure without stopping the host.
+    /// Perform asynchronous work outside the dispatcher, then dispatch the resulting tree mutation.</summary>
+    public Task InvokeAsync(Action callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        if (CheckAccess())
+        {
+            try { callback(); return Task.CompletedTask; }
+            catch (Exception error) { return Task.FromException(error); }
+        }
+        TaskCompletionSource result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(new(callback, result));
+        return result.Task;
+    }
+
+    private void Enqueue(Work work)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!accepting) throw new InvalidOperationException("The host is not running.");
+            queue.Add(work);
+        }
+    }
+
+    private void Deliver(Action callback)
+    {
+        lock (gate)
+            if (accepting && !stopping.IsCancellationRequested) queue.Add(new(callback, null));
+    }
+
+    /// <summary>Requests shutdown without disposing the context. Safe from any thread, including callbacks.</summary>
+    public void Stop()
+    {
+        lock (gate)
+        {
+            if (completion is null || completion.Task.IsCompleted) return;
+            accepting = false;
+            stopping.Cancel();
+        }
+    }
+
+    /// <summary>Marks the tree dirty on the UI thread. This lifecycle host paints after each dispatched callback.</summary>
+    public void RequestRender() { VerifyAccess(); Context.RequestRender(); }
+
+    public void Resize(int width, int height)
+    {
+        VerifyAccess();
+        renderer!.Resize(width, height);
+        Context.RequestRender();
+        Resized?.Invoke(this, new(width, height));
+    }
+
+    /// <summary>Copies the last committed native frame. Call through InvokeAsync while running.</summary>
+    public CellFrame CaptureFrame() { VerifyAccess(); return renderer!.CaptureFrame(); }
+
+    private void Run(CancellationToken cancellationToken)
+    {
+        Volatile.Write(ref threadId, Environment.CurrentManagedThreadId);
+        List<Exception> errors = [];
+        IHostInput? input = null;
+        Task? inputTask = null;
+        using CancellationTokenRegistration registration = cancellationToken.Register(Stop);
+        try
+        {
+            if (!stopping.IsCancellationRequested)
+            {
+                input = createInput?.Invoke();
+                if (input is not null)
+                    inputTask = ObserveInputAsync(input.RunAsync(
+                        bytes => { byte[] copy = bytes.ToArray(); Deliver(() => InputReceived?.Invoke(copy)); },
+                        size => Deliver(() => Resize(size.Width, size.Height)), stopping.Token));
+
+                stopping.Token.ThrowIfCancellationRequested();
+                renderer = createRenderer();
+                using (OptimizedBuffer buffer = renderer.NextBuffer)
+                    Resized?.Invoke(this, new(buffer.Width, buffer.Height));
+                Context.Render(renderer, force: true);
+
+                foreach (Work work in queue.GetConsumingEnumerable(stopping.Token))
+                {
+                    if (stopping.IsCancellationRequested)
+                    {
+                        work.Completion?.SetCanceled();
+                        break;
+                    }
+                    try { work.Callback(); work.Completion?.SetResult(); }
+                    catch (Exception error) when (work.Completion is not null) { work.Completion.SetException(error); }
+                    if (stopping.IsCancellationRequested) break;
+                    if (Context.IsDirty) Context.Render(renderer);
+                }
+            }
+        }
+        catch (OperationCanceledException error) when (stopping.IsCancellationRequested && error.CancellationToken == stopping.Token) { }
+        catch (Exception error) { errors.Add(error); }
+        finally
+        {
+            Stop();
+            if (inputTask is not null)
+            {
+                try { inputTask.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+                catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
+            }
+            // Keep the input source's terminal lease until native ANSI restoration finishes.
+            // Otherwise a new host can set up the terminal before this renderer tears it down.
+            try { if (ownsRenderer) renderer?.Dispose(); } catch (Exception error) { errors.Add(error); }
+            try { input?.Dispose(); } catch (Exception error) { errors.Add(error); }
+            renderer = null;
+            while (queue.TryTake(out Work? pending)) pending.Completion?.SetCanceled();
+            Context.ReleaseExecution();
+            Volatile.Write(ref threadId, 0);
+            if (errors.Count == 0) completion!.SetResult();
+            else completion!.SetException(errors);
+        }
+    }
+
+    private async Task ObserveInputAsync(Task inputTask)
+    {
+        try
+        {
+            await inputTask.ConfigureAwait(false);
+            Stop(); // EOF/hangup ends the terminal session, including its owned modes.
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            // Joining this task also joins failure notification; no detached continuation can
+            // access the queue or cancellation source after disposal.
+            Stop();
+            if (error is OperationCanceledException)
+                throw new IOException("The input source canceled unexpectedly.", error);
+            throw;
+        }
+    }
+
+    /// <summary>Stops and joins input/UI execution, then disposes owned resources. Call outside UI callbacks.
+    /// RunAsync remains the observer of run failures; disposal is idempotent.</summary>
+    public ValueTask DisposeAsync()
+    {
+        if (CheckAccess()) throw new InvalidOperationException("Call Stop in a UI callback and await disposal outside it.");
+        lock (gate)
+        {
+            disposed = true;
+            return new(disposal ??= DisposeCoreAsync());
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        Stop();
+        if (completion is not null)
+        {
+            try { await completion.Task.ConfigureAwait(false); } catch { /* Observed by RunAsync's caller. */ }
+        }
+        if (ownsContext) Context.Dispose();
+        queue.Dispose();
+        stopping.Dispose();
+    }
+
+    private sealed record Work(Action Callback, TaskCompletionSource? Completion);
+}
+
+/// <summary>Terminal dimensions in cells.</summary>
+public readonly record struct TerminalSize(int Width, int Height);

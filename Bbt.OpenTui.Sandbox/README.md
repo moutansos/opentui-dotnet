@@ -94,3 +94,10 @@ and `--ci`, so a broken demo fails the build rather than the terminal. The inter
 menu itself — key handling, alternate screen, terminal restoration on exit — is verified
 by running it. Check those by hand after changing `Menu`, `DemoHost`, or the terminal
 lifecycle.
+# Hosted-tree lifecycle check
+
+`dotnet run --project Bbt.OpenTui.Sandbox -- --host-check` runs the production
+`CliRenderer` with a native memory backend and a dispatched tree update.
+Add `--interactive` to run it in a terminal for two seconds; add `--fail-handler`
+to exercise startup-handler failure and terminal restoration. The automated PTY
+check lives in `native/verify-host.py` and runs under `build.csx -- --test`.

@@ -18,6 +18,7 @@ public class Renderable : BaseRenderable
     private float opacity = 1;
     private LayoutOptions layout = new();
     private Action<Renderable, OptimizedBuffer>? beforeRender, afterRender;
+    private CellRect bounds;
 
     protected LayoutNode LayoutNode { get; }
     public RenderContext Context { get; }
@@ -43,16 +44,16 @@ public class Renderable : BaseRenderable
         }
     }
 
-    public override Renderable? Parent => parent;
-    public override IReadOnlyList<Renderable> Children => childrenView;
+    public override Renderable? Parent { get { Context.VerifyAccess(); return parent; } }
+    public override IReadOnlyList<Renderable> Children { get { Context.VerifyAccess(); return childrenView; } }
     public override bool IsDisposed => disposed;
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
-    public CellRect Bounds { get; private set; }
+    public CellRect Bounds { get { Context.VerifyAccess(); return bounds; } private set => bounds = value; }
 
     public LayoutOptions Layout
     {
-        get => layout;
+        get { Check(); return layout; }
         set
         {
             CheckMutable();
@@ -65,7 +66,7 @@ public class Renderable : BaseRenderable
 
     public bool Visible
     {
-        get => visible;
+        get { Check(); return visible; }
         set
         {
             CheckMutable();
@@ -75,11 +76,11 @@ public class Renderable : BaseRenderable
         }
     }
 
-    public int ZIndex { get => zIndex; set => Set(ref zIndex, value); }
+    public int ZIndex { get { Check(); return zIndex; } set => Set(ref zIndex, value); }
 
     public float Opacity
     {
-        get => opacity;
+        get { Check(); return opacity; }
         set
         {
             CheckMutable();
@@ -122,7 +123,11 @@ public class Renderable : BaseRenderable
         }
     }
 
-    protected void Check() => ObjectDisposedException.ThrowIf(disposed, this);
+    protected void Check()
+    {
+        Context.VerifyAccess();
+        ObjectDisposedException.ThrowIf(disposed, this);
+    }
 
     protected void CheckMutable()
     {

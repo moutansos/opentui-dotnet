@@ -2,6 +2,8 @@ using Bbt.OpenTui;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Sandbox;
 
+if (args.Contains("--host-check")) return await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler"));
+
 IReadOnlyList<IDemo> demos = DemoCatalog.Discover();
 
 string? demoId = null;
