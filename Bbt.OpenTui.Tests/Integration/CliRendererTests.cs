@@ -10,6 +10,42 @@ public sealed class CliRendererTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [TestMethod]
+    public async Task NativeRestorationPrecedesInputLeaseReleaseOnStopAndFailure()
+    {
+        foreach (bool failHandler in new[] { false, true })
+        {
+            Renderer? backend = null;
+            FakeInput input = new();
+            await using CliRenderer next = new(10, 2);
+            Task? nextRun = null;
+            // A new terminal host can acquire ownership at input disposal. Check that
+            // no old native renderer remains to restore terminal modes underneath it.
+            input.OnDispose = () =>
+            {
+                Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
+                nextRun = next.RunAsync();
+            };
+            await using CliRenderer host = new(() => backend = new(10, 2), null, () => input, true);
+            if (failHandler) host.Resized += (_, _) => throw new IOException("handler failure");
+            Task run = host.RunAsync();
+            if (failHandler)
+                await Assert.ThrowsExactlyAsync<IOException>(() => run.WaitAsync(Timeout));
+            else
+            {
+                await host.InvokeAsync(() => { }).WaitAsync(Timeout);
+                host.Stop();
+                await run.WaitAsync(Timeout);
+            }
+            Assert.IsTrue(input.Finished);
+            Assert.IsTrue(input.Disposed);
+            Assert.IsNotNull(nextRun);
+            await next.InvokeAsync(() => next.CaptureFrame()).WaitAsync(Timeout);
+            next.Stop();
+            await nextRun.WaitAsync(Timeout);
+        }
+    }
+
+    [TestMethod]
     public async Task PaintAndInputStartupFailuresReleaseOwnership()
     {
         Renderer? backend = null;
@@ -211,6 +247,7 @@ public sealed class CliRendererTests
         public Action<ReadOnlyMemory<byte>>? Input;
         public Action<TerminalSize>? Resize;
         public bool Finished, Disposed;
+        public Action? OnDispose;
 
         public async Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
         {
@@ -223,6 +260,7 @@ public sealed class CliRendererTests
         public void Dispose()
         {
             Assert.IsTrue(Finished, "Dispose must follow the reader's completion.");
+            OnDispose?.Invoke();
             Disposed = true;
         }
     }

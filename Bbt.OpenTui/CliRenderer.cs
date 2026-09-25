@@ -196,8 +196,10 @@ public sealed class CliRenderer : IAsyncDisposable
                 catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
                 catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
             }
-            try { input?.Dispose(); } catch (Exception error) { errors.Add(error); }
+            // Keep the input source's terminal lease until native ANSI restoration finishes.
+            // Otherwise a new host can set up the terminal before this renderer tears it down.
             try { if (ownsRenderer) renderer?.Dispose(); } catch (Exception error) { errors.Add(error); }
+            try { input?.Dispose(); } catch (Exception error) { errors.Add(error); }
             renderer = null;
             while (queue.TryTake(out Work? pending)) pending.Completion?.SetCanceled();
             Context.ReleaseExecution();

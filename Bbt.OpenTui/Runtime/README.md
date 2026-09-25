@@ -79,8 +79,10 @@ stdin termios, enters raw mode, and polls raw bytes with bounded cancellable del
 It also samples terminal dimensions. It has a single-reader lease and injected
 `TimeProvider`; it never leaves a blocked stdin read behind. The native renderer
 owns ANSI setup/alternate screen and restoration through its existing disposal
-path. Shutdown cancels and joins input, restores termios, then disposes the native
-renderer. Native setup failure and managed callback failure use the same cleanup.
+path. Shutdown cancels and joins input, disposes the native renderer, then
+restores termios and releases the input source's terminal lease. This keeps a new
+host from acquiring the terminal before native restoration finishes. Native setup
+failure and managed callback failure use the same cleanup.
 
 Raw bytes enter one internal UI-thread input seam. Key/paste decoding and terminal
 protocol negotiation/routing are pending #38/#39; no public key events or automatic
