@@ -4,6 +4,11 @@ Behavioral reference: upstream OpenTUI [`ac753b48`](https://github.com/sst/opent
 Native ABI: the unchanged `native/opentui.lock.json` pin, OpenTUI 0.5.11 at
 `6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`. This is a functional subset, not full upstream class parity.
 
+The [imperative API decision](../../plans/003-imperative-api-contract.md) specifies
+how this tree composes with `CliRenderer`, its ownership/lifetime contract, and
+proposed input/focus APIs against the later fixed behavioral reference for #35.
+The APIs below describe the implemented foundational subset.
+
 ## Example
 
 ```csharp

@@ -52,6 +52,11 @@ See [the sandbox guide](Bbt.OpenTui.Sandbox/README.md).
 
 ## Persistent UI trees
 
+The [imperative API decision](plans/003-imperative-api-contract.md) defines ownership,
+dispatch, proposed typed input/focus contracts, and the supported upstream subset.
+Its [proposed application examples](plans/examples/imperative-api.md) illustrate a
+static screen, focused form, and custom renderable, with availability marked explicitly.
+
 `CliRenderer` hosts a persistent tree with serialized `Post`/`InvokeAsync` dispatch,
 async cancellation/shutdown, and explicit owned/borrowed resource rules. Use
 `new CliRenderer(width, height)` for memory output or `CliRenderer.CreateTerminal()`
