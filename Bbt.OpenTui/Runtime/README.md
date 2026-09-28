@@ -32,8 +32,10 @@ with native memory output, without terminal discovery, setup, or stdin reads.
 
 ## Ownership and lifetime decisions
 
-These are the implemented A2 subset of the API contract tracked in #35; its wider
-event/focus/widget design remains pending.
+These are the implemented A2 subset of the
+[imperative API contract](../../plans/003-imperative-api-contract.md) (#35).
+That decision specifies the proposed event/focus/widget design and illustrative
+examples; those wider APIs remain pending implementation.
 
 | Resource/operation | Contract |
 | --- | --- |
