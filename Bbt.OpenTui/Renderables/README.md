@@ -88,14 +88,20 @@ its content viewport. Clip and opacity stacks restore in `finally`, including wh
 before its children. Their buffer is frame-scoped: do not retain/dispose it, commit or resize
 its renderer, or leave custom drawing stacks unbalanced. Tree/style mutations and recursive
 context rendering during a hook throw; call `RequestRender` to retain invalidation for the
-next explicit frame instead. `RenderSelf` is the corresponding subclass drawing hook.
+next frame instead. `RenderSelf` is the corresponding subclass drawing hook.
 
 Content/style/tree mutations set context-wide `IsDirty` (also exposed on renderables).
 `Paint(buffer)` calculates and draws without clearing or committing. `Render(renderer, ... )`
 clears, paints, and commits, obtaining a fresh borrowed buffer each time. Both always perform
 a synchronous pass, including when clean, so external buffer/renderer resizing is reflected
 on the next call. Successful painting clears invalidation unless a hook requested another
-pass; failures and skipped commits leave it dirty. There is no automatic frame scheduler.
+pass; failures and skipped commits leave it dirty. When hosted by `CliRenderer`,
+invalidation automatically schedules paced frames and skipped-commit retries.
+`node.RequestLive()` and `node.AddFrameCallback(Action<TimeSpan>)` return independent
+disposable leases, active while attached and effectively visible. Frame callbacks
+run before layout and may mutate properties. Hidden/detached subtrees suspend their
+leases, showing/reattaching restores them, and disposal releases them permanently.
+See the [runtime scheduling contract](../Runtime/README.md#demand-driven-frames-and-animation).
 
 ## Upstream parity
 
@@ -110,7 +116,7 @@ pass; failures and skipped commits leave it dirty. There is no automatic frame s
 | Overflow | Visible and hidden clipping, including descendants and zero-size bounds | `scroll` omitted until scrolling/input behavior is implemented; hidden clips self as well as children |
 | `BoxRenderable` | Transparent default background, optional fill, single/double/rounded/heavy borders, individual sides, border/title colors, top/bottom titles and alignment | No custom border character arrays or focus-dependent border color |
 | `TextRenderable` | Mutable plain text, foreground/background/attributes, none/character/word wrapping, native intrinsic/constrained measurement, viewport resizing, wide/grapheme text | Leaf only; no styled text chunks, text-node composition, truncation, tab indicators, or renderable selection |
-| Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames, caller-controlled resize | No upstream live-request scheduling or terminal-size discovery |
+| Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
 | Interaction | — | Mouse dispatch, focus/input routing, cross-renderable selection, interactive widgets tracked as follow-on work; no placeholder APIs |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,

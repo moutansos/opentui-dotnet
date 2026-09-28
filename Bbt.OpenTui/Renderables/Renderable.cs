@@ -51,6 +51,24 @@ public class Renderable : BaseRenderable
     public override bool IsDirty => Context.IsDirty;
     public CellRect Bounds { get { Context.VerifyAccess(); return bounds; } private set => bounds = value; }
 
+    internal bool IsLiveEligible => !disposed && visible && (this == Context.Root || parent?.IsLiveEligible == true);
+
+    /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
+    public IDisposable RequestLive()
+    {
+        CheckMutable();
+        return Context.RegisterLive(this, null);
+    }
+
+    /// <summary>Runs before layout on each hosted frame while attached and effectively visible; also requests live frames.
+    /// Dispose the registration on the UI thread to remove it. Node disposal releases it automatically.</summary>
+    public IDisposable AddFrameCallback(Action<TimeSpan> callback)
+    {
+        CheckMutable();
+        ArgumentNullException.ThrowIfNull(callback);
+        return Context.RegisterLive(this, callback);
+    }
+
     public LayoutOptions Layout
     {
         get { Check(); return layout; }

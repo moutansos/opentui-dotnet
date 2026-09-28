@@ -51,8 +51,9 @@ context.Root.Add(message);    // Reattach without reconstructing it.
 ```
 
 The callback runs after the initial frame, so this does not depend on invocation
-completion being a presentation fence for a mutation. #37/#40's explicit frame
-observation must be used for tests that mutate and wait for a later frame.
+completion being a presentation fence for a mutation. Use `FrameRendered` with
+`Status == FrameStatus.Rendered` for mutations that wait for a later committed frame;
+the manual-clock hosted test driver supports deterministic advancement.
 
 ## 2. Focused form with explicit Tab and submission policy
 

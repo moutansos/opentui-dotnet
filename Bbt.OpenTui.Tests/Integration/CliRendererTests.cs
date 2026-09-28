@@ -95,6 +95,11 @@ public sealed class CliRendererTests
         host.Root.Add(text);
         Task run = host.RunAsync();
         CellFrame? frame = null;
+        TaskCompletionSource updated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.FrameRendered += (_, args) =>
+        {
+            if (args.Status == FrameStatus.Rendered && host.CaptureFrame().GetText(0, 0, 7) == "updated") updated.TrySetResult();
+        };
         int uiThread = 0;
         await host.InvokeAsync(() => { uiThread = Environment.CurrentManagedThreadId; frame = host.CaptureFrame(); }).WaitAsync(Timeout);
         Assert.AreEqual("initial", frame!.GetText(0, 0, 7));
@@ -114,6 +119,7 @@ public sealed class CliRendererTests
                 Assert.IsTrue(host.InvokeAsync(() => text.Opacity = 1).IsCompletedSuccessfully);
             });
         }).WaitAsync(Timeout);
+        await updated.Task.WaitAsync(Timeout);
         await host.InvokeAsync(() => frame = host.CaptureFrame()).WaitAsync(Timeout);
         Assert.AreEqual("updated", frame!.GetText(0, 0, 7));
         host.Stop();

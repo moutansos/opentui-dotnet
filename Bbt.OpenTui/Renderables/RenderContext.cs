@@ -11,6 +11,54 @@ public sealed class RenderContext : IDisposable
     private long revision = 1;
     private long paintedRevision;
     private Func<bool>? checkAccess;
+    private readonly List<LiveRegistration> live = [];
+
+    internal event Action? Invalidated;
+    internal bool HasLiveUpdates => live.Any(registration => registration.IsActive);
+
+    /// <summary>Requests continuous hosted frames until the returned lease is disposed. Release on the UI thread while hosted.</summary>
+    public IDisposable RequestLive() => RegisterLive(null, null);
+
+    internal IDisposable RegisterLive(Renderable? owner, Action<TimeSpan>? callback, object? lifetime = null)
+    {
+        CheckMutable();
+        LiveRegistration registration = new(this, owner, callback, lifetime ?? owner);
+        live.Add(registration);
+        Invalidated?.Invoke();
+        return registration;
+    }
+
+    internal void InvokeFrameCallbacks(TimeSpan elapsed, Func<bool> interrupted)
+    {
+        foreach (LiveRegistration registration in live.ToArray())
+        {
+            if (interrupted()) break;
+            if (registration.IsActive) registration.Callback?.Invoke(elapsed);
+        }
+    }
+
+    internal void ReleaseLive(object lifetime)
+    {
+        foreach (LiveRegistration registration in live.Where(item => ReferenceEquals(item.Lifetime, lifetime)).ToArray()) registration.Dispose();
+    }
+
+    private sealed class LiveRegistration(RenderContext context, Renderable? owner, Action<TimeSpan>? callback, object? lifetime) : IDisposable
+    {
+        private bool released;
+        internal Action<TimeSpan>? Callback { get; } = callback;
+        internal Renderable? Owner { get; } = owner;
+        internal object? Lifetime { get; } = lifetime;
+        internal bool IsActive => !released && (Owner is null || Owner.IsLiveEligible);
+
+        public void Dispose()
+        {
+            if (released) return;
+            context.VerifyAccess();
+            released = true;
+            context.live.Remove(this);
+            context.Invalidated?.Invoke();
+        }
+    }
 
     internal LayoutTree LayoutTree { get; } = new();
     public Renderable Root { get; }
@@ -67,6 +115,7 @@ public sealed class RenderContext : IDisposable
 
     internal void Unregister(Renderable renderable)
     {
+        ReleaseLive(renderable);
         nodes.Remove(renderable);
         RequestRender();
     }
@@ -76,6 +125,7 @@ public sealed class RenderContext : IDisposable
         VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
         revision++;
+        Invalidated?.Invoke();
     }
 
     /// <summary>Calculates layout and paints synchronously. The caller owns clearing and committing the supplied buffer.</summary>
@@ -108,6 +158,10 @@ public sealed class RenderContext : IDisposable
 
     /// <summary>Clears, lays out, paints and commits one frame, using the renderer's current dimensions.</summary>
     public FrameStatus Render(Renderer renderer, Color? background = null, bool force = false)
+        => Render(renderer, background, force, static (backend, forced) => backend.RenderOnce(forced));
+
+    // Inject only the commit outcome for backpressure tests; layout and painting still use production native wrappers.
+    internal FrameStatus Render(Renderer renderer, Color? background, bool force, Func<Renderer, bool, FrameStatus> commit)
     {
         CheckMutable();
         ArgumentNullException.ThrowIfNull(renderer);
@@ -120,7 +174,7 @@ public sealed class RenderContext : IDisposable
 
         try
         {
-            FrameStatus status = renderer.RenderOnce(force);
+            FrameStatus status = commit(renderer, force);
             if (status == FrameStatus.Skipped) RequestRender();
             return status;
         }
@@ -137,6 +191,7 @@ public sealed class RenderContext : IDisposable
 
         CheckMutable();
         foreach (Renderable node in nodes.ToArray()) node.Dispose();
+        foreach (LiveRegistration registration in live.ToArray()) registration.Dispose();
         LayoutTree.Dispose();
         disposed = true;
     }

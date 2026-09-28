@@ -58,7 +58,9 @@ Its [proposed application examples](plans/examples/imperative-api.md) illustrate
 static screen, focused form, and custom renderable, with availability marked explicitly.
 
 `CliRenderer` hosts a persistent tree with serialized `Post`/`InvokeAsync` dispatch,
-async cancellation/shutdown, and explicit owned/borrowed resource rules. Use
+async cancellation/shutdown, demand-driven frame scheduling, live animation callbacks,
+and explicit owned/borrowed resource rules. Static scenes remain idle; mutations
+coalesce at the configured target FPS. Use
 `new CliRenderer(width, height)` for memory output or `CliRenderer.CreateTerminal()`
 for terminal output. See the [host lifecycle and example](Bbt.OpenTui/Runtime/README.md).
 

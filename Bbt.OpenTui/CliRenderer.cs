@@ -14,6 +14,9 @@ public sealed class CliRenderer : IAsyncDisposable
     private readonly Func<Renderer> createRenderer;
     private readonly Func<IHostInput>? createInput;
     private readonly bool ownsContext, ownsRenderer;
+    private readonly CliRendererOptions options;
+    private readonly Func<Renderer, bool, FrameStatus> commit;
+    private FrameScheduler? scheduler;
     private TaskCompletionSource? completion;
     private Task? disposal;
     private Renderer? renderer;
@@ -21,11 +24,12 @@ public sealed class CliRenderer : IAsyncDisposable
     private int threadId;
 
     /// <summary>Creates an owned context and memory backend. No terminal operations are performed.</summary>
-    public CliRenderer(int width, int height) : this(() => new Renderer(width, height), null, null, true) { }
+    public CliRenderer(int width, int height, CliRendererOptions? options = null)
+        : this(() => new Renderer(width, height), null, null, true, options) { }
 
     /// <summary>Supplied resources are borrowed and must outlive the host, including asynchronous shutdown.</summary>
-    public CliRenderer(Renderer renderer, RenderContext? context = null)
-        : this(Borrow(renderer), context, null, false) { }
+    public CliRenderer(Renderer renderer, RenderContext? context = null, CliRendererOptions? options = null)
+        : this(Borrow(renderer), context, null, false, options) { }
 
     private static Func<Renderer> Borrow(Renderer renderer)
     {
@@ -34,8 +38,14 @@ public sealed class CliRenderer : IAsyncDisposable
     }
 
     internal CliRenderer(Func<Renderer> createRenderer, RenderContext? context,
-        Func<IHostInput>? createInput, bool ownsRenderer)
+        Func<IHostInput>? createInput, bool ownsRenderer, CliRendererOptions? options = null,
+        Func<Renderer, bool, FrameStatus>? commit = null)
     {
+        this.options = options ?? new();
+        ArgumentNullException.ThrowIfNull(this.options.TimeProvider);
+        ArgumentOutOfRangeException.ThrowIfLessThan(this.options.TargetFps, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(this.options.TargetFps, 1000);
+        this.commit = commit ?? (static (backend, force) => backend.RenderOnce(force));
         this.createRenderer = createRenderer;
         this.createInput = createInput;
         this.ownsRenderer = ownsRenderer;
@@ -45,11 +55,11 @@ public sealed class CliRenderer : IAsyncDisposable
 
     /// <summary>Defers terminal setup until RunAsync. The native backend owns ANSI setup/restoration;
     /// the managed input source owns stdin raw mode. Supported on Linux x64.</summary>
-    public static CliRenderer CreateTerminal(bool alternateScreen = true) => new(() =>
+    public static CliRenderer CreateTerminal(bool alternateScreen = true, CliRendererOptions? options = null) => new(() =>
     {
         TerminalSize size = TerminalInput.GetSize();
         return Renderer.CreateTerminal(size.Width, size.Height, alternateScreen);
-    }, null, () => new TerminalInput(TimeProvider.System), true);
+    }, null, () => new TerminalInput(options?.TimeProvider ?? TimeProvider.System), true, options);
 
     public RenderContext Context { get; }
     public Renderable Root => Context.Root;
@@ -62,6 +72,8 @@ public sealed class CliRenderer : IAsyncDisposable
     /// <summary>Delivered on the UI thread after the backend is resized, before the next paint.
     /// Includes initial dimensions. Handler failures stop the host and fault RunAsync.</summary>
     public event EventHandler<TerminalSize>? Resized;
+    /// <summary>Delivered on the UI thread after each scheduled native commit attempt. Does not request continuous frames.</summary>
+    public event EventHandler<FrameRenderedEventArgs>? FrameRendered;
     internal event Action<ReadOnlyMemory<byte>>? InputReceived;
 
     /// <summary>Runs until Stop or cancellation. Cancellation is a normal stop. Startup, Post,
@@ -134,7 +146,38 @@ public sealed class CliRenderer : IAsyncDisposable
         }
     }
 
-    /// <summary>Marks the tree dirty on the UI thread. This lifecycle host paints after each dispatched callback.</summary>
+    /// <summary>Starts continuous frames within the active run and resumes paused scheduling. Requires UI access.</summary>
+    public void Start() { VerifyAccess(); scheduler!.Start(); }
+
+    /// <summary>Suspends automatic frames and frame callbacks, retaining dirty state and live registrations. Dispatch and input continue.</summary>
+    public void Pause() { VerifyAccess(); scheduler!.Pause(); }
+
+    /// <summary>Resumes the previous demand-driven or explicitly started mode. Paused time is excluded from callback elapsed time.</summary>
+    public void Resume() { VerifyAccess(); scheduler!.Resume(); }
+
+    /// <summary>Requests continuous frames until the lease is disposed. Use before RunAsync or on the UI thread.</summary>
+    public IDisposable RequestLive() => RegisterLive(null);
+
+    /// <summary>Registers a synchronous pre-layout callback and requests live frames until its lease is disposed.
+    /// The first callback after idle/resume receives zero elapsed time. Use before RunAsync or on the UI thread.</summary>
+    public IDisposable AddFrameCallback(Action<TimeSpan> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return RegisterLive(callback);
+    }
+
+    private IDisposable RegisterLive(Action<TimeSpan>? callback)
+    {
+        Context.CheckMutable();
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (completion is not null && !accepting) throw new InvalidOperationException("The host is stopping or stopped.");
+            return Context.RegisterLive(null, callback, this);
+        }
+    }
+
+    /// <summary>Marks the tree dirty on the UI thread, coalescing mutations into a paced frame.</summary>
     public void RequestRender() { VerifyAccess(); Context.RequestRender(); }
 
     public void Resize(int width, int height)
@@ -167,9 +210,12 @@ public sealed class CliRenderer : IAsyncDisposable
 
                 stopping.Token.ThrowIfCancellationRequested();
                 renderer = createRenderer();
+                scheduler = new(Context, options, Deliver,
+                    force => Context.Render(renderer, null, force, commit),
+                    frame => FrameRendered?.Invoke(this, frame), () => stopping.IsCancellationRequested);
                 using (OptimizedBuffer buffer = renderer.NextBuffer)
                     Resized?.Invoke(this, new(buffer.Width, buffer.Height));
-                Context.Render(renderer, force: true);
+                scheduler.RenderInitial();
 
                 foreach (Work work in queue.GetConsumingEnumerable(stopping.Token))
                 {
@@ -181,7 +227,7 @@ public sealed class CliRenderer : IAsyncDisposable
                     try { work.Callback(); work.Completion?.SetResult(); }
                     catch (Exception error) when (work.Completion is not null) { work.Completion.SetException(error); }
                     if (stopping.IsCancellationRequested) break;
-                    if (Context.IsDirty) Context.Render(renderer);
+                    scheduler.UpdateSchedule();
                 }
             }
         }
@@ -190,6 +236,9 @@ public sealed class CliRenderer : IAsyncDisposable
         finally
         {
             Stop();
+            scheduler?.Dispose();
+            scheduler = null;
+            Context.ReleaseLive(this);
             if (inputTask is not null)
             {
                 try { inputTask.GetAwaiter().GetResult(); }
@@ -247,6 +296,7 @@ public sealed class CliRenderer : IAsyncDisposable
         {
             try { await completion.Task.ConfigureAwait(false); } catch { /* Observed by RunAsync's caller. */ }
         }
+        else Context.ReleaseLive(this);
         if (ownsContext) Context.Dispose();
         queue.Dispose();
         stopping.Dispose();

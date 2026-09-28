@@ -135,9 +135,9 @@ only after cleanup; cancellation is successful completion unless cleanup fails.
   awaits async I/O, catches its failures there, then dispatches results. Observe both
   the application work and run tasks, and cancel/join owned work during shutdown.
 - Invocation completion acknowledges execution, **not presentation**. A capture
-  returns the last committed frame, not a promise to paint first. A2 currently
-  paints dirty state between queued callbacks; future pacing must use the explicit
-  headless frame advancement/commit observation in #37/#40 instead of timing sleeps.
+  returns the last committed frame, not a promise to paint first. A3 coalesces dirty
+  state into paced frames; use `FrameRendered` commit observation and the manual-clock
+  headless driver rather than timing sleeps or dispatch barriers as presentation fences.
 
 The native global lock serializes ABI access; it is not the managed UI dispatcher.
 
@@ -179,8 +179,10 @@ not as a `RenderSelf` side effect. Input observes the last completed geometry/hi
 snapshot, revalidated against current eligibility; it never observes half-built
 geometry. Geometry callbacks may invalidate a bounded follow-up pass; no recursive
 layout or unbounded synchronous fixed-point loop. Paint remains mutation-free.
-Skipped commits retain dirtiness for a scheduled retry. Live updates, pacing and
-deterministic frame advancement are proposed in #37/#40, not A2 guarantees.
+Skipped commits retain dirtiness for a scheduled retry. **Implemented in A3 (#37):**
+pre-layout frame callbacks, live leases, monotonic-clock pacing, commit observation
+and a deterministic production-host driver. See the runtime guide for control and
+lease ownership semantics; the geometry/viewport phase remains proposed in #41.
 
 ## 6. Typed events and focus (proposed unless marked implemented)
 
@@ -287,7 +289,7 @@ implementation work. No row promises full parity with upstream's entire class.
 | Tree identity, add/remove/destroy | **Implemented:** ordered insert/reparent/remove, recursive `Dispose` | Immutable IDs; reference identity; duplicate-ID lookup returns first match. Remove detaches; context retains ownership; invalid operations throw. No separate nonrecursive destroy. |
 | Layout and style setters | **Implemented:** typed `LayoutOptions`, Yoga, box/text properties | One style authority; no CSS strings, logical edges/RTL, baseline callbacks or aspect ratio. Any future aliases forward to `Layout`. |
 | Paint hooks, visibility, z-index, opacity | **Implemented:** frame-scoped hooks, inherited clipping/opacity, stable paint order | Paint cannot mutate tree/style; `AfterRender` is before children. Full foundational subset is in the renderable guide. |
-| `requestRender`, live requests, frame events | **Implemented:** dirty invalidation and A2 initial/after-dispatch painting; **proposed:** #37 scheduling | Context-wide dirty state; no live/pacing/commit-observation parity until #37. |
+| `requestRender`, live requests, frame events | **Implemented:** coalesced/paced invalidation, disposable live leases and pre-layout callbacks, typed `FrameRendered`, pause/resume, skipped-commit retry | One target FPS cap, synchronous callbacks, monotonic `TimeProvider`; node leases suspend while hidden/detached. `Start` requests continuous frames; `Stop` retains single-run shutdown semantics. |
 | Renderer stop/destroy and terminal setup | **Implemented:** inert construction, one `RunAsync`, `Stop`, `DisposeAsync` | Explicit async join, deterministic ownership, one managed UI thread. No restart of the same host or automatic Ctrl+C policy. |
 | Key/paste decoding and terminal negotiation | **Proposed:** #38/#39 | A2 currently has an internal raw-byte seam only. Typed payloads, optional protocol fields; no public parser/event compatibility claimed yet. |
 | Focus and input interception | **Proposed:** #42, as specified above | Snapshot-at-entry and independent default cancellation; explicit Tab policy and fail-fast runtime event errors. |
