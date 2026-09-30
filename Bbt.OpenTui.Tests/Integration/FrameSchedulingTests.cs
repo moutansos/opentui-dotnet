@@ -101,6 +101,45 @@ public sealed class FrameSchedulingTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PauseResumeInsideActiveFrameResetsNextCallbackElapsedTime(bool pauseAfterCommit)
+    {
+        await using HostedRuntimeDriver driver = new();
+        List<TimeSpan> elapsed = [];
+        TaskCompletionSource resumedFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void PauseAndResume()
+        {
+            driver.Host.Pause();
+            driver.Clock.Advance(TimeSpan.FromSeconds(10));
+            driver.Host.Resume();
+        }
+
+        driver.Host.AddFrameCallback(delta =>
+        {
+            elapsed.Add(delta);
+            if (!pauseAfterCommit && elapsed.Count == 2) PauseAndResume();
+        });
+        driver.Host.FrameRendered += (_, frame) =>
+        {
+            if (pauseAfterCommit && frame.FrameId == 2) PauseAndResume();
+            if (frame.FrameId == 3) resumedFrame.SetResult();
+        };
+
+        await driver.StartAsync();
+        await driver.AdvanceAsync();
+        await resumedFrame.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await driver.DispatchAsync(() =>
+        {
+            CollectionAssert.AreEqual(new[] { TimeSpan.Zero, HostedRuntimeDriver.FrameInterval, TimeSpan.Zero }, elapsed);
+            Assert.AreEqual(TimeSpan.Zero, driver.Frames[^1].Elapsed);
+        });
+        await driver.AdvanceAsync();
+        await driver.DispatchAsync(() => Assert.AreEqual(HostedRuntimeDriver.FrameInterval, elapsed[^1]));
+    }
+
+    [TestMethod]
     public async Task StartKeepsFramesLiveAndStopEndsRunWithoutDisposingTree()
     {
         await using HostedRuntimeDriver driver = new();

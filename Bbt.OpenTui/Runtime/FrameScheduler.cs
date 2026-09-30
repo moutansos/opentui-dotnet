@@ -47,6 +47,8 @@ internal sealed class FrameScheduler : IDisposable
     internal void Pause()
     {
         paused = true;
+        // Pause/resume can happen inside an active frame, when UpdateSchedule is guarded.
+        lastCallback = null;
         UpdateSchedule();
     }
 
