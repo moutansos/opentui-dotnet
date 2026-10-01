@@ -32,7 +32,7 @@ with native memory output, without terminal discovery, setup, or stdin reads.
 
 ## Ownership and lifetime decisions
 
-These are the implemented A2/A3 subset of the
+These are the implemented A2/A3/A4a subset of the
 [imperative API contract](../../plans/003-imperative-api-contract.md) (#35).
 That decision specifies the proposed event/focus/widget design and illustrative
 examples; those wider APIs remain pending implementation.
@@ -151,9 +151,9 @@ restores termios and releases the input source's terminal lease. This keeps a ne
 host from acquiring the terminal before native restoration finishes. Native setup
 failure and managed callback failure use the same cleanup.
 
-Raw bytes enter one internal UI-thread input seam. Key/paste decoding and terminal
-protocol negotiation/routing are pending #38/#39; no public key events or automatic
-Ctrl+C handling are claimed yet. Use external cancellation or `Stop` for lifetime.
+Raw bytes enter one UI-thread key/paste decoder. Terminal protocol negotiation is
+pending #39, and focused widget routing is pending #42. There is no automatic Ctrl+C
+policy: subscribe to `KeyDown`, use external cancellation, or call `Stop` for lifetime.
 The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
 
@@ -166,8 +166,62 @@ injects skipped outcomes while retaining native layout/painting and successful
 commits. The pinned synchronous memory renderer does not naturally backpressure.
 `native/verify-host.py` runs the
 production terminal host in a PTY, verifies raw mode, output, cancellation and
-handler-failure shutdown, exact termios restoration and alternate-screen exit.
+handler-failure shutdown, exact termios restoration and alternate-screen exit. It also
+drives the public keyboard/paste screen (`--input-check`), sandbox menu and editor.
 It runs with the standard `--test`/`--ci` build targets.
+
+## Keyboard and paste input
+
+```csharp
+using Bbt.OpenTui.Input;
+
+host.KeyDown += (_, key) =>
+{
+    if (key.Key == "escape" ||
+        (key.Key == "c" && key.Modifiers.HasFlag(KeyModifiers.Control))) host.Stop();
+    else if (key.Text is not null) text.Content += key.Text;
+};
+host.Paste += (_, paste) => text.Content += paste.Text;
+```
+
+`KeyDown`, `KeyUp` and `Paste` use owned typed payloads on the same UI thread as
+tree updates. Host listener lists are snapshotted at event entry. `PreventDefault`
+does **not** skip user listeners; `StopPropagation` stops subsequent listeners.
+Both flags are independent and monotonic. There are no host default edits or
+focused recipients yet (`Target`/`CurrentTarget` are null). Handler failures from
+terminal input stop/fault the run after cleanup, like other runtime events.
+
+The legacy subset includes UTF-8 scalar text, ordinary/control keys, Alt-prefixed
+text, CSI/SS3 navigation, Shift-Tab, F1–F12, application keypad and xterm modifier
+bits (Shift/Alt/Control/Super/Hyper). `Key` uses lower-case names; CR is `enter`,
+LF is `linefeed`, uppercase ASCII has Shift plus its original `Text`. Text retains
+whole Unicode scalars (including supplementary characters); combining/ZWJ clusters
+can span multiple keys and are not claimed to be single physical key strokes.
+Raw byte input produces presses only, never invented repeats or releases. Normalized
+injection can deliver all three kinds. Enhanced keyboard/modifyOtherKeys protocols,
+mouse/focus routing and capability negotiation remain #39/#42/#43. Complete standard
+terminal replies/control strings are consumed, not treated as typing; unknown complete
+key sequences produce `Key == "unknown"` with their raw bytes.
+
+Bracketed paste produces exactly one `PasteEventArgs`, including empty paste,
+newlines and embedded escape bytes. Delimiters are excluded from owned `Bytes`;
+`Text` decodes their UTF-8 with replacement fallback. No synthetic keys, ANSI
+stripping, newline normalization or widget-level length limits are applied here.
+Native terminal setup/restoration continues to own bracketed-paste mode; no second
+managed terminal setup is introduced.
+
+| Boundary | Defined outcome |
+| --- | --- |
+| Read/chunk boundaries | No semantic effect; incomplete UTF-8 scalars and delimiters are retained. |
+| Escape ambiguity | After 25 ms inactivity (configurable `options.Input.EscapeTimeout`), emit Escape. An unfinished CSI/SS3 emits Escape then its literal suffix. Stale queued timers cannot split later input. |
+| Incomplete UTF-8 | Wait for bytes without an Escape timeout, including Alt+Unicode. EOF emits a replacement character with the original pending bytes. Invalid UTF-8 follows .NET scalar replacement behavior. |
+| EOF | Deliver previously queued bytes first, resolve pending Escape/UTF-8, emit unfinished paste once with `IsComplete == false`, then stop. |
+| Stop/cancellation/failure | Discard partial parser state, cancel timers and join the single input source. No partial paste is committed. |
+| Buffer limits | Default 256-byte escape sequence, 1 MiB paste plus at most a delimiter/scalar suffix. Configurable via `TerminalInputOptions`; overflow throws `IOException` and faults the terminal run, never silently truncates Unicode or splits a paste. |
+
+`HostedRuntimeDriver.InputAsync` accepts raw bytes or normalized payloads through
+internal production seams; normalized injection copies the payload and resets its
+dispatch flags. Its manual clock exercises Escape timeouts without sleeps.
 
 ## Upstream relationship
 
@@ -181,4 +235,8 @@ JavaScript frame callbacks become synchronous C# callbacks. One target FPS limit
 applies to both one-shot and continuous frames (no separate upstream `maxFps`).
 `Stop` retains A2's terminal shutdown meaning; `Start` controls continuous rendering
 within a run, rather than restarting a stopped host. Pause does not suspend terminal
-modes. Focus, routed input/events and `PreventDefault`/`StopPropagation` remain pending.
+modes. Key/paste payloads and independent cancellation flags are implemented;
+focused routing and widget defaults remain pending. Key naming adapts upstream
+`return` to `enter`, and all high-bit bytes are UTF-8 (not legacy 8-bit Alt encoding).
+Bounded buffering fails explicitly instead of truncating; EOF paste carries an
+explicit incomplete marker. The native pin is unchanged.

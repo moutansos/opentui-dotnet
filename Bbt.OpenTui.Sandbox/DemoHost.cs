@@ -1,5 +1,7 @@
-using Bbt.OpenTui.Rendering;
+using System.Collections.Concurrent;
+using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Sandbox;
 
@@ -9,27 +11,60 @@ namespace Bbt.OpenTui.Sandbox;
 /// </summary>
 public sealed class DemoHost : IDisposable
 {
-    private readonly Renderer renderer;
+    private readonly Renderer? renderer;
+    private readonly CliRenderer? runtime;
+    private readonly BlockingCollection<InputEventArgs> input = new();
+    private readonly Task? run;
+    private readonly Task? inputCompletion;
+    private Action<OptimizedBuffer>? drawFrame;
+    private TaskCompletionSource? presented;
+    private bool disposed;
     private int frameIndex;
     private int framesRemaining;
 
-    private DemoHost(Renderer renderer, bool interactive, int width, int height, int headlessFrames)
+    private DemoHost(Renderer? renderer, bool interactive, int width, int height, int headlessFrames)
     {
         this.renderer = renderer;
         framesRemaining = headlessFrames;
         IsInteractive = interactive;
         Width = width;
         Height = height;
-        renderer.SetBackground(Palette.Background);
+        renderer?.SetBackground(Palette.Background);
+        if (interactive)
+        {
+            runtime = CliRenderer.CreateTerminal();
+            runtime.KeyDown += (_, key) =>
+            {
+                if (key.Key == "c" && key.Modifiers.HasFlag(KeyModifiers.Control)) runtime.Stop();
+                else input.Add(key);
+            };
+            runtime.Paste += (_, paste) => input.Add(paste);
+            runtime.Resized += (_, size) => { Width = size.Width; Height = size.Height; };
+            // Legacy buffer demos await host commits; the host owns input, dispatch and terminal lifetime.
+            // New persistent screens use the same host's public tree/events (see KeyboardScreenCheck).
+            runtime.Root.BeforeRender += (_, buffer) =>
+            {
+                buffer.Clear(Palette.Background);
+                drawFrame?.Invoke(buffer);
+            };
+            runtime.FrameRendered += (_, frame) =>
+            {
+                if (frame.Status != FrameStatus.Rendered) return;
+                runtime.Pause();
+                presented?.TrySetResult();
+            };
+            run = runtime.RunAsync();
+            inputCompletion = CompleteInputAsync();
+            try { runtime.InvokeAsync(() => { }).GetAwaiter().GetResult(); }
+            catch { Dispose(); throw; }
+        }
     }
 
     /// <summary>Renders to the real terminal using native output and alternate-screen setup.</summary>
     public static DemoHost CreateTerminal()
     {
         (int width, int height) = TerminalSize();
-        DemoHost host = new(Renderer.CreateTerminal(width, height), true, width, height, 0);
-        host.DrainInput();
-        return host;
+        return new(null, true, width, height, 0);
     }
 
     /// <summary>Renders to native memory output: no terminal setup, probing, or console writes.</summary>
@@ -41,15 +76,30 @@ public sealed class DemoHost : IDisposable
     public int Height { get; private set; }
 
     /// <summary>Key that ended the last <see cref="NextFrame"/> loop, when one did.</summary>
-    public ConsoleKeyInfo? LastKey { get; private set; }
+    public KeyEventArgs? LastKey { get; private set; }
 
     /// <summary>Clears the next buffer, runs <paramref name="draw"/>, and commits one native frame.</summary>
     public FrameStatus Render(Action<OptimizedBuffer> draw)
     {
         ArgumentNullException.ThrowIfNull(draw);
 
-        SyncSize();
-        using (OptimizedBuffer next = renderer.NextBuffer)
+        // Memory output remains explicit; interactive output uses the host's tree paint hook.
+        if (runtime is not null)
+        {
+            TaskCompletionSource frame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            runtime.InvokeAsync(() =>
+            {
+                drawFrame = draw;
+                presented = frame;
+                runtime.RequestRender();
+                runtime.Resume();
+            }).GetAwaiter().GetResult();
+            Task.WhenAny(frame.Task, run!).GetAwaiter().GetResult();
+            if (!frame.Task.IsCompletedSuccessfully) run!.GetAwaiter().GetResult();
+            frameIndex++;
+            return FrameStatus.Rendered;
+        }
+        using (OptimizedBuffer next = renderer!.NextBuffer)
         {
             next.Clear(Palette.Background);
             draw(next);
@@ -64,34 +114,57 @@ public sealed class DemoHost : IDisposable
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        SyncSize();
-        FrameStatus status = context.Render(renderer, Palette.Background);
+        if (runtime is not null) return Render(context.Paint);
+
+        FrameStatus status = context.Render(renderer!, Palette.Background);
         frameIndex++;
 
         return status;
     }
 
     /// <summary>Immutable copy of the last committed frame.</summary>
-    public CellFrame Capture() => renderer.CaptureFrame();
+    public CellFrame Capture()
+    {
+        if (runtime is null) return renderer!.CaptureFrame();
+        CellFrame? frame = null;
+        runtime.InvokeAsync(() => frame = runtime.CaptureFrame()).GetAwaiter().GetResult();
+        return frame!;
+    }
 
-    public TerminalCapabilities Capabilities => renderer.Capabilities;
+    public TerminalCapabilities Capabilities
+    {
+        get
+        {
+            if (runtime is null) return renderer!.Capabilities;
+            TerminalCapabilities? capabilities = null;
+            runtime.InvokeAsync(() => capabilities = runtime.Capabilities).GetAwaiter().GetResult();
+            return capabilities!;
+        }
+    }
 
     /// <summary>Blocks for a key in the terminal; returns null headlessly so demos fall through.</summary>
-    public ConsoleKeyInfo? WaitForKey()
+    public KeyEventArgs? WaitForKey()
+    {
+        while (WaitForInput() is { } next)
+            if (next is KeyEventArgs key) return LastKey = key;
+        return null;
+    }
+
+    public InputEventArgs? WaitForInput()
     {
         if (!IsInteractive) return null;
-
-        LastKey = Console.ReadKey(intercept: true);
-        return LastKey;
+        try { return input.Take(); }
+        catch (InvalidOperationException) { run!.GetAwaiter().GetResult(); return null; }
     }
 
     /// <summary>Returns a pending key without blocking, or null when nothing is buffered.</summary>
-    public ConsoleKeyInfo? PollKey()
+    public KeyEventArgs? PollKey()
     {
-        if (!IsInteractive || !Console.KeyAvailable) return null;
-
-        LastKey = Console.ReadKey(intercept: true);
-        return LastKey;
+        if (!IsInteractive) return null;
+        while (input.TryTake(out InputEventArgs? next))
+            if (next is KeyEventArgs key) return LastKey = key;
+        if (input.IsCompleted) LastKey = null;
+        return null;
     }
 
     /// <summary>
@@ -104,13 +177,12 @@ public sealed class DemoHost : IDisposable
         if (!IsInteractive) return framesRemaining-- > 0;
         if (frameIndex > 0) Thread.Sleep(delay);
 
-        return PollKey() is null;
+        return PollKey() is null && !input.IsCompleted;
     }
 
     /// <summary>Renders a notice and returns false when the terminal is too small for a demo.</summary>
     public bool RequireSize(int width, int height)
     {
-        SyncSize();
         if (Width >= width && Height >= height) return true;
 
         Render(buffer =>
@@ -122,42 +194,16 @@ public sealed class DemoHost : IDisposable
         return false;
     }
 
-    /// <summary>
-    /// Discards terminal replies to the native capability queries sent during setup, so they are
-    /// not mistaken for keystrokes. Called once per terminal session; the pin has no managed
-    /// input dispatch yet.
-    /// </summary>
-    public void DrainInput()
+    private async Task CompleteInputAsync()
     {
-        if (!IsInteractive) return;
-
-        DateTime deadline = DateTime.UtcNow.AddMilliseconds(180);
-        while (DateTime.UtcNow < deadline)
-        {
-            while (Console.KeyAvailable)
-                Console.ReadKey(intercept: true);
-
-            Thread.Sleep(15);
-        }
-
-        LastKey = null;
-    }
-
-    private void SyncSize()
-    {
-        if (!IsInteractive) return;
-
-        (int width, int height) = TerminalSize();
-        if (width == Width && height == Height) return;
-
-        renderer.Resize(width, height);
-        Width = width;
-        Height = height;
+        try { await run!; }
+        catch { /* The blocking consumer/disposal observes the run failure. */ }
+        finally { input.CompleteAdding(); }
     }
 
     private static (int Width, int Height) TerminalSize()
     {
-        // The library never discovers ambient console dimensions; the host supplies them.
+        // Initial fallback only; CliRenderer supplies live dimensions after terminal startup.
         try
         {
             return (Math.Clamp(Console.WindowWidth, 20, 400), Math.Clamp(Console.WindowHeight, 8, 200));
@@ -168,5 +214,20 @@ public sealed class DemoHost : IDisposable
         }
     }
 
-    public void Dispose() => renderer.Dispose();
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        try
+        {
+            if (runtime is not null)
+            {
+                runtime.Stop();
+                runtime.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                inputCompletion!.GetAwaiter().GetResult();
+                run!.GetAwaiter().GetResult();
+            }
+        }
+        finally { renderer?.Dispose(); input.Dispose(); }
+    }
 }

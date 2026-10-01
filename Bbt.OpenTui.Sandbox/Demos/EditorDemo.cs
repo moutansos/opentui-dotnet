@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Text;
+using Bbt.OpenTui.Input;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
@@ -53,49 +54,49 @@ public sealed class EditorDemo : IDemo
         while (true)
         {
             Draw();
-            ConsoleKeyInfo? key = host.WaitForKey();
-            if (key is null || key.Value.Key == ConsoleKey.Escape) return;
+            InputEventArgs? input = host.WaitForInput();
+            if (input is null || input is KeyEventArgs { Key: "escape" }) return;
+            if (input is PasteEventArgs paste) { editor.Insert(paste.Text); status = "paste"; continue; }
 
-            ConsoleKeyInfo info = key.Value;
-            bool control = info.Modifiers.HasFlag(ConsoleModifiers.Control);
-            status = info.Key.ToString();
+            KeyEventArgs info = (KeyEventArgs)input;
+            bool control = info.Modifiers.HasFlag(KeyModifiers.Control);
+            status = info.Key;
 
             switch (info.Key)
             {
-                case ConsoleKey.Z when control:
+                case "z" when control:
                     editor.Undo();
                     break;
-                case ConsoleKey.Y when control:
+                case "y" when control:
                     editor.Redo();
                     break;
-                case ConsoleKey.W when control:
+                case "w" when control:
                     wrap = wrap == WrapMode.Word ? WrapMode.Character : WrapMode.Word;
                     view.SetWrapMode(wrap);
                     break;
-                case ConsoleKey.LeftArrow:
+                case "left":
                     editor.MoveLeft();
                     break;
-                case ConsoleKey.RightArrow:
+                case "right":
                     editor.MoveRight();
                     break;
-                case ConsoleKey.UpArrow:
+                case "up":
                     editor.MoveUp();
                     break;
-                case ConsoleKey.DownArrow:
+                case "down":
                     editor.MoveDown();
                     break;
-                case ConsoleKey.Backspace:
+                case "backspace":
                     editor.Backspace();
                     break;
-                case ConsoleKey.Delete:
+                case "delete":
                     editor.Delete();
                     break;
-                case ConsoleKey.Enter:
+                case "enter":
                     editor.NewLine();
                     break;
                 default:
-                    if (!control && !char.IsControl(info.KeyChar))
-                        editor.Insert(info.KeyChar.ToString());
+                    if (!control && info.Text is not null) editor.Insert(info.Text);
                     break;
             }
         }

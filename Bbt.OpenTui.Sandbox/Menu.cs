@@ -13,31 +13,31 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
         while (true)
         {
             Draw(host);
-            ConsoleKeyInfo? key = host.WaitForKey();
+            Input.KeyEventArgs? key = host.WaitForKey();
             if (key is null) return;
-            switch (key.Value.Key)
+            switch (key.Key)
             {
-                case ConsoleKey.Escape or ConsoleKey.Q:
+                case "escape" or "q":
                     return;
-                case ConsoleKey.UpArrow or ConsoleKey.K:
+                case "up" or "k":
                     Move(-1);
                     break;
-                case ConsoleKey.DownArrow or ConsoleKey.J:
+                case "down" or "j":
                     Move(1);
                     break;
-                case ConsoleKey.Home:
+                case "home":
                     selected = 0;
                     break;
-                case ConsoleKey.End:
+                case "end":
                     selected = demos.Count - 1;
                     break;
-                case ConsoleKey.Enter or ConsoleKey.Spacebar:
+                case "enter" or "space":
                     Launch(host, demos[selected]);
                     break;
                 default:
-                    if (key.Value.KeyChar is >= '1' and <= '9' && key.Value.KeyChar - '1' < demos.Count)
+                    if (key.Key is [>= '1' and <= '9'] && key.Key[0] - '1' < demos.Count)
                     {
-                        selected = key.Value.KeyChar - '1';
+                        selected = key.Key[0] - '1';
                         Launch(host, demos[selected]);
                     }
                     break;

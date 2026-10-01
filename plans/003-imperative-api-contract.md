@@ -212,6 +212,13 @@ target); current target is the publisher currently receiving the event. Flags ar
 monotonic for that dispatch; changing a retained payload after dispatch has no effect.
 The bytes/value data may be retained, but renderable references can later be disposed.
 
+**Implemented in A4a (#38):** host `KeyDown`, `KeyUp`, `Paste`, typed legacy
+payloads and independent cancellation flags, incremental UTF-8/escape parsing and
+bracketed paste, bounded buffering and deterministic EOF/timeout/cancellation.
+Host listeners snapshot at entry. Legacy bytes cannot report releases; normalized
+test injection can. Target/current-target remain null until #42 supplies focus
+routing and defaults. See the [input contract](../Bbt.OpenTui/Runtime/README.md#keyboard-and-paste-input).
+
 ### Keyboard/paste ordering and cancellation
 
 1. Snapshot the initial focus target and the host/target listener lists at dispatch
@@ -291,7 +298,7 @@ implementation work. No row promises full parity with upstream's entire class.
 | Paint hooks, visibility, z-index, opacity | **Implemented:** frame-scoped hooks, inherited clipping/opacity, stable paint order | Paint cannot mutate tree/style; `AfterRender` is before children. Full foundational subset is in the renderable guide. |
 | `requestRender`, live requests, frame events | **Implemented:** coalesced/paced invalidation, disposable live leases and pre-layout callbacks, typed `FrameRendered`, pause/resume, skipped-commit retry | One target FPS cap, synchronous callbacks, monotonic `TimeProvider`; node leases suspend while hidden/detached. `Start` requests continuous frames; `Stop` retains single-run shutdown semantics. |
 | Renderer stop/destroy and terminal setup | **Implemented:** inert construction, one `RunAsync`, `Stop`, `DisposeAsync` | Explicit async join, deterministic ownership, one managed UI thread. No restart of the same host or automatic Ctrl+C policy. |
-| Key/paste decoding and terminal negotiation | **Proposed:** #38/#39 | A2 currently has an internal raw-byte seam only. Typed payloads, optional protocol fields; no public parser/event compatibility claimed yet. |
+| Key/paste decoding and terminal negotiation | **Implemented:** #38 legacy UTF-8/CSI/SS3 keys, modifiers, typed host events and one logical bracketed paste; **proposed:** #39 extended protocols/negotiation | Bounded buffering, owned payloads, explicit Escape timeout and EOF/cancellation behavior; focus routing remains #42. No synthetic legacy releases or automatic Ctrl+C policy. |
 | Focus and input interception | **Proposed:** #42, as specified above | Snapshot-at-entry and independent default cancellation; explicit Tab policy and fail-fast runtime event errors. |
 | Lifecycle/layout notifications, hit routing | **Proposed:** #41/#43 | Explicit geometry phase, typed events, shared hit tree; no second widget layout engine. |
 | Select, editor, textarea, input | **Proposed:** #44–#47 | Reuse native `EditBuffer`/`EditorView`; C# event names and grapheme-counted field limits rather than upstream UTF-16 substring truncation. |

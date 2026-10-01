@@ -63,6 +63,9 @@ and explicit owned/borrowed resource rules. Static scenes remain idle; mutations
 coalesce at the configured target FPS. Use
 `new CliRenderer(width, height)` for memory output or `CliRenderer.CreateTerminal()`
 for terminal output. See the [host lifecycle and example](Bbt.OpenTui/Runtime/README.md).
+The same host delivers typed `KeyDown`/`KeyUp` and `Paste` events through an
+incremental UTF-8/escape decoder, with bounded buffering, explicit Escape timeout,
+one logical bracketed paste, and deterministic EOF/cancellation behavior.
 
 `RenderContext`, `Renderable`, `BoxRenderable`, and `TextRenderable` provide a persistent
 UI tree with native Yoga layout, wrapped text measurement, clipping, and inherited opacity.

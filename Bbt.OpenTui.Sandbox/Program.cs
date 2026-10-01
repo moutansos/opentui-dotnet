@@ -3,6 +3,7 @@ using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Sandbox;
 
 if (args.Contains("--host-check")) return await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler"));
+if (args.Contains("--input-check")) return await KeyboardScreenCheck.RunAsync();
 
 IReadOnlyList<IDemo> demos = DemoCatalog.Discover();
 
@@ -115,15 +116,7 @@ return 0;
 
 DemoHost Terminal()
 {
-    DemoHost created = DemoHost.CreateTerminal();
-    // Restore the terminal even when the session ends through Ctrl+C.
-    Console.CancelKeyPress += (_, eventArgs) =>
-    {
-        eventArgs.Cancel = false;
-        created.Dispose();
-    };
-
-    return created;
+    return DemoHost.CreateTerminal();
 }
 
 static int Number(string value) =>

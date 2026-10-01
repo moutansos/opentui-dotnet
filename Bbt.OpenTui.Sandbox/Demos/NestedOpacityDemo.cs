@@ -28,8 +28,8 @@ public sealed class NestedOpacityDemo : IDemo
         {
             if (!host.NextFrame(TimeSpan.FromMilliseconds(50)))
             {
-                if (!host.IsInteractive || host.LastKey is not { } key || key.Key == ConsoleKey.Escape) return;
-                HandleKey(key.KeyChar);
+                if (!host.IsInteractive || host.LastKey is not { } key || key.Key == "escape") return;
+                if (key.Key.Length == 1) HandleKey(key.Key[0]);
             }
 
             // Keep the first frame pristine; exercise all toggles, then animation in --check.
