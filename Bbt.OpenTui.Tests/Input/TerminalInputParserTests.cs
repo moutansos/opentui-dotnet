@@ -45,6 +45,23 @@ public sealed class TerminalInputParserTests
     }
 
     [TestMethod]
+    public void RxvtShiftArrowsRemainKeysAlongsideDeviceAttributeRepliesAtEverySplit()
+    {
+        byte[] bytes = "\x1b[a\x1b[b\x1b[c\x1b[d\x1b[0c\x1b[?1;2c"u8.ToArray();
+        for (int split = 0; split <= bytes.Length; split++)
+        {
+            List<InputEventArgs> events = [];
+            TerminalInputParser parser = new(new(), events.Add);
+            parser.Feed(bytes.AsSpan(0, split));
+            parser.Feed(bytes.AsSpan(split));
+            parser.Complete();
+            KeyEventArgs[] keys = events.Cast<KeyEventArgs>().ToArray();
+            CollectionAssert.AreEqual(new[] { "up", "down", "right", "left" }, keys.Select(key => key.Key).ToArray(), $"Split at {split}");
+            Assert.IsTrue(keys.All(key => key.Modifiers == KeyModifiers.Shift));
+        }
+    }
+
+    [TestMethod]
     public void TimeoutAndEofResolveEscapeAndIncompleteSequencesDeterministically()
     {
         foreach (bool eof in new[] { false, true })

@@ -249,7 +249,7 @@ public sealed class CliRenderer : IAsyncDisposable
         {
             if (!stopping.IsCancellationRequested)
             {
-                decoder = new(options.Input, options.TimeProvider, Deliver, DispatchInput);
+                decoder = new(options.Input, options.TimeProvider, Deliver, DispatchInput, () => stopping.IsCancellationRequested);
                 input = createInput?.Invoke();
                 if (input is not null)
                     inputTask = ObserveInputAsync(input.RunAsync(

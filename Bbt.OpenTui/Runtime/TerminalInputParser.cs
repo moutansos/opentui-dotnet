@@ -6,7 +6,7 @@ using Bbt.OpenTui.Input;
 namespace Bbt.OpenTui.Runtime;
 
 /// <summary>Incremental byte parser. Neither read boundaries nor UTF-16 code units are input events.</summary>
-internal sealed class TerminalInputParser(TerminalInputOptions options, Action<InputEventArgs> emit)
+internal sealed class TerminalInputParser(TerminalInputOptions options, Action<InputEventArgs> emit, Func<bool>? interrupted = null)
 {
     private enum State { Text, Escape, AltText, Csi, Ss3, ControlString, Mouse, Paste }
     private State state;
@@ -18,20 +18,28 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
 
     internal bool NeedsEscapeTimeout => state is State.Escape or State.Csi or State.Ss3 or State.ControlString or State.Mouse;
     internal int BufferedBytes => sequence.Count + scalar.Count + paste.Count + delimiter.Count;
+    private bool Interrupted => interrupted?.Invoke() == true;
 
     internal void Feed(ReadOnlySpan<byte> bytes)
     {
-        foreach (byte value in bytes) FeedByte(value);
+        foreach (byte value in bytes)
+        {
+            if (Interrupted) break;
+            FeedByte(value);
+        }
+        if (Interrupted) Reset();
     }
 
     private void FeedByte(byte value)
     {
+        if (Interrupted) return;
         if (state == State.Paste) { PasteByte(value); return; }
         if (state is State.Text or State.AltText)
         {
             if (value == 27)
             {
                 FlushScalar();
+                if (Interrupted) return;
                 sequence.Add(value);
                 state = State.Escape;
             }
@@ -49,6 +57,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
             {
                 case 27:
                     EmitEscape();
+                    if (Interrupted) return;
                     sequence.Add(value);
                     state = State.Escape;
                     return;
@@ -116,7 +125,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
 
     private void DecodeScalar()
     {
-        while (scalar.Count > 0)
+        while (scalar.Count > 0 && !Interrupted)
         {
             OperationStatus status = Rune.DecodeFromUtf8(CollectionsMarshal.AsSpan(scalar), out Rune rune, out int consumed);
             if (status == OperationStatus.NeedMoreData) return;
@@ -130,7 +139,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
 
     private void FlushScalar()
     {
-        if (scalar.Count > 0)
+        if (scalar.Count > 0 && !Interrupted)
         {
             byte[] raw = sequence.Concat(scalar).ToArray();
             emit(new KeyEventArgs("�", state == State.AltText ? KeyModifiers.Alt : KeyModifiers.None, "�", raw));
@@ -165,7 +174,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
 
     internal void ExpireEscape()
     {
-        if (!NeedsEscapeTimeout) return;
+        if (Interrupted || !NeedsEscapeTimeout) return;
         if (state is State.ControlString or State.Mouse)
         {
             emit(new KeyEventArgs("unknown", rawBytes: sequence.ToArray()));
@@ -187,6 +196,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
 
     internal void Complete()
     {
+        if (Interrupted) { Reset(); return; }
         if (state == State.Paste)
         {
             foreach (byte value in delimiter) AddPaste(value);

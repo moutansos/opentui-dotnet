@@ -10,7 +10,7 @@ import termios
 import time
 
 executable = os.path.abspath(sys.argv[1])
-for mode in ("cancel", "fail", "input", "menu", "editor"):
+for mode in ("cancel", "fail", "input", "input-delayed", "input-invalid", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "editor"):
     master, slave = pty.openpty()
     process = None
     try:
@@ -20,7 +20,12 @@ for mode in ("cancel", "fail", "input", "menu", "editor"):
             "cancel": ["--host-check", "--interactive"],
             "fail": ["--host-check", "--interactive", "--fail-handler"],
             "input": ["--input-check"],
+            "input-delayed": ["--input-check"],
+            "input-invalid": ["--input-check"],
             "menu": [],
+            "menu-stop": [],
+            "menu-editor-stop": [],
+            "menu-animation-stop": [],
             "editor": ["--demo", "editable-wrapped-text", "--interactive"],
         }[mode]
         process = subprocess.Popen(
@@ -31,6 +36,8 @@ for mode in ("cancel", "fail", "input", "menu", "editor"):
         output = bytearray()
         saw_raw = False
         sent_input = False
+        next_input = None
+        sent_stop = False
         deadline = time.monotonic() + 15
         while process.poll() is None:
             assert time.monotonic() < deadline, "Host failed to shut down"
@@ -38,24 +45,47 @@ for mode in ("cancel", "fail", "input", "menu", "editor"):
             saw_raw |= not bool(current[3] & (termios.ICANON | termios.ECHO))
             if select.select([master], [], [], 0.02)[0]:
                 output.extend(os.read(master, 65536))
-            ready = {"input": b"Input ready", "menu": b"Sandbox", "editor": b"edit buffer"}.get(mode)
+            ready = b"Input ready" if mode.startswith("input") else b"Sandbox" if mode.startswith("menu") else b"edit buffer" if mode == "editor" else None
             if ready and ready in output and not sent_input:
                 sent_input = True
-                if mode == "input":
+                if mode in ("input", "input-delayed"):
                     # Exercise the real byte source, including multibyte scalars, modified navigation,
                     # and bracketed paste split inside Unicode and both delimiters.
-                    for value in "A界\x1b[1;2B\x1b[200~paste😀\x1b[201~\r".encode():
+                    for value in ("A界\x1b[1;2B\x1b[200~paste😀\x1b[201~" + ("\r" if mode == "input" else "")).encode():
                         os.write(master, bytes([value]))
                         time.sleep(0.002)
+                    if mode == "input-delayed":
+                        next_input = time.monotonic() + 0.3
+                elif mode == "input-invalid":
+                    os.write(master, b"wrong")
+                    next_input = time.monotonic() + 0.3
                 elif mode == "menu":
                     os.write(master, b"\x1b[Bq")
+                elif mode == "menu-stop":
+                    os.write(master, b"\x1b[B\x03\x1b[" + b"1" * 300)
+                elif mode == "menu-editor-stop":
+                    os.write(master, b"4")
+                elif mode == "menu-animation-stop":
+                    os.write(master, b"2")
                 else:
                     os.write(master, "\x1b[200~界😀\x1b[201~".encode())
                     time.sleep(0.15)
                     os.write(master, b"\x1b")
+            if next_input is not None and time.monotonic() >= next_input:
+                os.write(master, b"\r")
+                next_input = None
+                deadline = time.monotonic() + 3 # A delayed submit must validate, not pass on 10s cancellation.
+            if not sent_stop and ((mode == "menu-editor-stop" and b"edit buffer" in output) or
+                                  (mode == "menu-animation-stop" and b"bounces" in output)):
+                os.write(master, b"\x03")
+                sent_stop = True
         while select.select([master], [], [], 0)[0]:
             output.extend(os.read(master, 65536))
-        assert process.returncode == 0, process.stderr.read().decode()
+        error = process.stderr.read().decode()
+        if mode == "input-invalid":
+            assert process.returncode == 1 and "Unexpected input:" in error, error
+        else:
+            assert process.returncode == 0, error
         assert termios.tcgetattr(slave) == before, "Host failed to restore stdin termios"
         assert b"\x1b[?1049h" in output, "Native alternate screen setup missing"
         assert b"\x1b[?1049l" in output, "Native alternate screen restoration missing"
@@ -65,8 +95,10 @@ for mode in ("cancel", "fail", "input", "menu", "editor"):
             # The sandbox independently verifies the complete updated native frame.
             if mode == "cancel":
                 assert b"Background dispa" in output and b"ch completed" in output, output
-            if mode in ("input", "menu", "editor"):
+            if ready:
                 assert sent_input, "Keyboard-driven screen never became ready"
+            if mode in ("menu-editor-stop", "menu-animation-stop"):
+                assert sent_stop, "Menu-launched demo never received Ctrl+C"
         print(f"Host PTY {mode} restoration passed")
     finally:
         if process is not None and process.poll() is None:

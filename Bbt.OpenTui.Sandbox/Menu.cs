@@ -10,7 +10,7 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
 
     public void Run(DemoHost host)
     {
-        while (true)
+        while (!host.SessionEnded)
         {
             Draw(host);
             Input.KeyEventArgs? key = host.WaitForKey();
@@ -55,6 +55,7 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
         }
         catch (Exception exception)
         {
+            if (host.SessionEnded) return; // Shutdown is session-wide, not a demo error screen.
             // A broken demo must not end the session or leave the terminal in an odd state.
             host.Render(buffer =>
             {

@@ -19,6 +19,7 @@ public sealed class DemoHost : IDisposable
     private Action<OptimizedBuffer>? drawFrame;
     private TaskCompletionSource? presented;
     private bool disposed;
+    private int ended;
     private int frameIndex;
     private int framesRemaining;
 
@@ -35,7 +36,11 @@ public sealed class DemoHost : IDisposable
             runtime = CliRenderer.CreateTerminal();
             runtime.KeyDown += (_, key) =>
             {
-                if (key.Key == "c" && key.Modifiers.HasFlag(KeyModifiers.Control)) runtime.Stop();
+                if (key.Key == "c" && key.Modifiers.HasFlag(KeyModifiers.Control))
+                {
+                    Volatile.Write(ref ended, 1);
+                    runtime.Stop();
+                }
                 else input.Add(key);
             };
             runtime.Paste += (_, paste) => input.Add(paste);
@@ -72,6 +77,7 @@ public sealed class DemoHost : IDisposable
         new(new Renderer(width, height), false, width, height, Math.Max(frames, 1));
 
     public bool IsInteractive { get; }
+    public bool SessionEnded => Volatile.Read(ref ended) != 0 || run?.IsCompleted == true;
     public int Width { get; private set; }
     public int Height { get; private set; }
 
@@ -86,16 +92,33 @@ public sealed class DemoHost : IDisposable
         // Memory output remains explicit; interactive output uses the host's tree paint hook.
         if (runtime is not null)
         {
+            if (SessionEnded) { run!.GetAwaiter().GetResult(); return FrameStatus.Skipped; }
             TaskCompletionSource frame = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            runtime.InvokeAsync(() =>
+            Task dispatch;
+            try
             {
-                drawFrame = draw;
-                presented = frame;
-                runtime.RequestRender();
-                runtime.Resume();
-            }).GetAwaiter().GetResult();
+                dispatch = runtime.InvokeAsync(() =>
+                {
+                    drawFrame = draw;
+                    presented = frame;
+                    runtime.RequestRender();
+                    runtime.Resume();
+                });
+            }
+            catch (InvalidOperationException)
+            {
+                // EOF or Ctrl+C can stop acceptance between the session check and enqueue.
+                run!.GetAwaiter().GetResult();
+                return FrameStatus.Skipped;
+            }
+            try { dispatch.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException)
+            {
+                run!.GetAwaiter().GetResult();
+                return FrameStatus.Skipped;
+            }
             Task.WhenAny(frame.Task, run!).GetAwaiter().GetResult();
-            if (!frame.Task.IsCompletedSuccessfully) run!.GetAwaiter().GetResult();
+            if (!frame.Task.IsCompletedSuccessfully) { run!.GetAwaiter().GetResult(); return FrameStatus.Skipped; }
             frameIndex++;
             return FrameStatus.Rendered;
         }
@@ -153,6 +176,7 @@ public sealed class DemoHost : IDisposable
     public InputEventArgs? WaitForInput()
     {
         if (!IsInteractive) return null;
+        if (SessionEnded) { run!.GetAwaiter().GetResult(); return null; }
         try { return input.Take(); }
         catch (InvalidOperationException) { run!.GetAwaiter().GetResult(); return null; }
     }
@@ -161,6 +185,7 @@ public sealed class DemoHost : IDisposable
     public KeyEventArgs? PollKey()
     {
         if (!IsInteractive) return null;
+        if (SessionEnded) { run!.GetAwaiter().GetResult(); LastKey = null; return null; }
         while (input.TryTake(out InputEventArgs? next))
             if (next is KeyEventArgs key) return LastKey = key;
         if (input.IsCompleted) LastKey = null;
@@ -177,7 +202,7 @@ public sealed class DemoHost : IDisposable
         if (!IsInteractive) return framesRemaining-- > 0;
         if (frameIndex > 0) Thread.Sleep(delay);
 
-        return PollKey() is null && !input.IsCompleted;
+        return PollKey() is null && !SessionEnded && !input.IsCompleted;
     }
 
     /// <summary>Renders a notice and returns false when the terminal is too small for a demo.</summary>

@@ -137,6 +137,33 @@ public sealed class HostedInputTests
         Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
     }
 
+    [TestMethod]
+    public async Task StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow()
+    {
+        foreach (bool cancel in new[] { false, true })
+        foreach (string tail in new[] { "\x1b[" + new string('1', 300), "\x1b[200~" + new string('x', 300) })
+        {
+            HoldingInput input = new();
+            using CancellationTokenSource cancellation = new();
+            await using CliRenderer host = new(() => new(20, 3), null, () => input, true,
+                new() { Input = new() { MaxPasteBytes = 8 } });
+            int events = 0;
+            host.KeyDown += (_, key) =>
+            {
+                events++;
+                Assert.AreEqual("c", key.Key);
+                if (cancel) cancellation.Cancel(); else host.Stop();
+            };
+            host.Paste += (_, _) => Assert.Fail("Paste after Stop must not be consumed");
+            Task run = host.RunAsync(cancellation.Token);
+            await host.InvokeAsync(() => { }).WaitAsync(Timeout);
+            input.Send!(Encoding.UTF8.GetBytes("\x03" + tail));
+            await run.WaitAsync(Timeout);
+            Assert.AreEqual(1, events);
+            Assert.IsTrue(input.Finished && input.Disposed);
+        }
+    }
+
     private sealed class EofInput(byte[] bytes) : IHostInput
     {
         internal bool Disposed;

@@ -37,7 +37,7 @@ internal static class LegacyKeyDecoder
         bool ss3 = sequence[1] == 'O';
         // Responses, focus and mouse reports are consumed, never simulated text keys.
         if (!ss3 && (body.StartsWith('?') || body.StartsWith('>') || body.StartsWith('<') ||
-            final is 'c' or 't' or 'y' or 'u' || (final == 'R' && body != "" && !body.StartsWith("1;")) ||
+            (final == 'c' && body != "") || final is 't' or 'y' or 'u' || (final == 'R' && body != "" && !body.StartsWith("1;")) ||
             (body == "" && final is 'I' or 'O') || (final == '~' && body == "201"))) return null;
 
         string[] parameters = body.Split(';');

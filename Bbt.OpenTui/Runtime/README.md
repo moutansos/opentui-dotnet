@@ -216,7 +216,7 @@ managed terminal setup is introduced.
 | Escape ambiguity | After 25 ms inactivity (configurable `options.Input.EscapeTimeout`), emit Escape. An unfinished CSI/SS3 emits Escape then its literal suffix. Stale queued timers cannot split later input. |
 | Incomplete UTF-8 | Wait for bytes without an Escape timeout, including Alt+Unicode. EOF emits a replacement character with the original pending bytes. Invalid UTF-8 follows .NET scalar replacement behavior. |
 | EOF | Deliver previously queued bytes first, resolve pending Escape/UTF-8, emit unfinished paste once with `IsComplete == false`, then stop. |
-| Stop/cancellation/failure | Discard partial parser state, cancel timers and join the single input source. No partial paste is committed. |
+| Stop/cancellation/failure | Stop consuming the current byte batch, discard partial parser state, cancel timers and join the single input source. No partial paste is committed, and bytes after a stopping handler cannot turn normal shutdown into a parser-overflow failure. |
 | Buffer limits | Default 256-byte escape sequence, 1 MiB paste plus at most a delimiter/scalar suffix. Configurable via `TerminalInputOptions`; overflow throws `IOException` and faults the terminal run, never silently truncates Unicode or splits a paste. |
 
 `HostedRuntimeDriver.InputAsync` accepts raw bytes or normalized payloads through

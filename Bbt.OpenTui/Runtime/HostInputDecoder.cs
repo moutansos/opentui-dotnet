@@ -4,9 +4,9 @@ namespace Bbt.OpenTui.Runtime;
 
 // Parser and timer actions execute on the UI dispatcher; stale timer work cannot split a later sequence.
 internal sealed class HostInputDecoder(TerminalInputOptions options, TimeProvider clock,
-    Action<Action> post, Action<InputEventArgs> emit) : IDisposable
+    Action<Action> post, Action<InputEventArgs> emit, Func<bool> interrupted) : IDisposable
 {
-    private readonly TerminalInputParser parser = new(options, emit);
+    private readonly TerminalInputParser parser = new(options, emit, interrupted);
     private ITimer? timer;
     private long version;
 
@@ -17,6 +17,7 @@ internal sealed class HostInputDecoder(TerminalInputOptions options, TimeProvide
     private void UpdateTimeout()
     {
         CancelTimer();
+        if (interrupted()) { parser.Reset(); return; }
         if (!parser.NeedsEscapeTimeout) return;
         long current = version;
         timer = clock.CreateTimer(_ => post(() =>

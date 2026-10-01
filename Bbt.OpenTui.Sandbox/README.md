@@ -95,7 +95,8 @@ disposes the whole tree when the demo ends. See the [renderable API and parity g
 
 `--check` renders every demo headlessly and runs in `dotnet script build.csx -- --test`
 and `--ci`, so a broken demo fails the build rather than the terminal. The interactive
-menu and editor are also driven in a PTY, checking raw input and terminal restoration.
+menu and editor are also driven in a PTY, checking raw input and terminal restoration,
+including Ctrl+C during menu-launched editor/animation demos and same-batch navigation/shutdown.
 # Hosted-tree lifecycle check
 
 `dotnet run --project Bbt.OpenTui.Sandbox -- --host-check` runs the production
@@ -105,3 +106,5 @@ to exercise startup-handler failure and terminal restoration. The automated PTY
 check lives in `native/verify-host.py` and runs under `build.csx -- --test`.
 It also runs `--input-check`, a public `CliRenderer`/persistent-tree keyboard and
 paste screen, splitting multibyte input and escape delimiters through the real stdin source.
+Delayed submission must still validate a committed frame; incorrect screen content is
+checked to fail rather than succeeding after cancellation.
