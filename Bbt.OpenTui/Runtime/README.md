@@ -32,7 +32,7 @@ with native memory output, without terminal discovery, setup, or stdin reads.
 
 ## Ownership and lifetime decisions
 
-These are the implemented A2 subset of the
+These are the implemented A2/A3 subset of the
 [imperative API contract](../../plans/003-imperative-api-contract.md) (#35).
 That decision specifies the proposed event/focus/widget design and illustrative
 examples; those wider APIs remain pending implementation.
@@ -64,15 +64,80 @@ native ABI calls; it does **not** dispatch managed tree operations.
   cleanup. Cleanup failures are also reported by that task.
 - `InvokeAsync(Action)` reports callback exceptions to its returned task and keeps
   the host running. On the UI thread it executes inline. Completion acknowledges
-  the callback, not presentation; a subsequent dispatched capture observes its frame.
+  the callback, not presentation. `CaptureFrame` returns the last committed frame;
+  observe `FrameRendered` with `Status == FrameStatus.Rendered` to wait for presentation.
 - Callbacks are synchronous: do not pass `async void` lambdas, block on work that
   needs the UI thread, or await host disposal inside a callback. Perform async I/O
   outside dispatch, then dispatch its result. Call `Stop` inside callbacks.
 - `Resized` runs on the UI thread with dimensions in cells, initially and after
   backend resize, before painting. `Resize` and `CaptureFrame` require UI access.
-- This lifecycle implementation paints the initial tree and dirty trees after
-  dispatched work. Frame pacing, animation/live updates, and skipped-frame retry
-  scheduling belong to #37. There is no second layout or render tree.
+- The initial frame precedes queued dispatch. Later mutations coalesce into a
+  scheduled frame. There is one UI dispatcher, layout tree and render pipeline.
+
+## Demand-driven frames and animation
+
+Pass `new CliRendererOptions { TargetFps = 30, TimeProvider = clock }` to either
+constructor or `CreateTerminal(options: ...)`. Defaults are 30 FPS and
+`TimeProvider.System`. `TargetFps` (1–1000) caps all scheduled attempts, including
+one-shot updates and skipped-commit retries. Monotonic timestamps measure elapsed
+time; one-shot timers wake the dispatcher. Timers round up to millisecond precision,
+so actual frame rate can be slightly lower than the target. A clean static tree
+has no frame timer or polling loop. Late frames do not trigger catch-up bursts.
+
+| Operation | Rendering contract within the single host run |
+| --- | --- |
+| `RunAsync` | Starts demand-driven rendering, including one initial frame. No `Start` call is needed for ordinary mutations. |
+| `Start` | UI-thread operation; explicitly requests continuous frames and resumes scheduling. Repeated calls are idempotent. |
+| `Pause` | UI-thread operation; suspends automatic painting and frame callbacks, cancels queued/timed frame work, preserves dirty state and live leases. Input and dispatch continue; terminal ownership is retained. |
+| `Resume` | UI-thread operation; restores demand-driven/live or explicitly started rendering. The next frame callback has zero elapsed time, excluding paused time. |
+| `Stop` / cancellation | Ends the run, joins input and cancels frame work. Does not dispose the context; the same host cannot restart. |
+| `DisposeAsync` | Stops/joins the run, releases host-owned leases and disposes owned resources. |
+
+`host.RequestLive()`, `context.RequestLive()` and `node.RequestLive()` return
+independent `IDisposable` leases. Dispose each lease to release only its own request;
+repeated disposal is harmless. Prefer leases for animations that should return to
+idle when finished. `host.AddFrameCallback(Action<TimeSpan>)` and
+`node.AddFrameCallback(Action<TimeSpan>)` also return leases and request live frames:
+
+```csharp
+TimeSpan animationTime = TimeSpan.Zero;
+IDisposable animation = text.AddFrameCallback(elapsed =>
+{
+    animationTime += elapsed;
+    text.Content = $"Elapsed: {animationTime.TotalSeconds:F1}s";
+});
+Task run = host.RunAsync(lifetime.Token);
+// Later, while running:
+await host.InvokeAsync(animation.Dispose);
+```
+
+Register before startup or through dispatch while running; release on the UI thread
+while hosted. Frame callbacks run synchronously in registration order before layout,
+so they may mutate the tree. They receive elapsed monotonic time since the previous
+frame attempt (zero on the first frame after idle/resume). Registrations added during
+callback delivery start next frame; removed registrations and ineligible/disposed
+nodes are skipped even if already in that frame's snapshot. Callback failures fault
+`RunAsync` after cleanup, like paint failures. `Stop` or `Pause` from a callback stops
+further callback delivery and prevents that attempt's paint.
+
+Node leases are active only when attached to `Context.Root` and visible through all
+ancestors. Hiding/detaching suspends them; showing/reattaching restores them. Node
+disposal releases them permanently, including descendants. Opacity and clipping do
+not change live eligibility. Host leases end with the host run; context/node leases
+belong to the context and survive a stopped borrowed host for use by a later host.
+
+`FrameRendered` is a typed observation event after each commit attempt, containing
+`FrameId`, `Elapsed` and `Status`; subscribing does not keep the host live. Capture
+from this event to observe committed cells. A skipped commit preserves dirty state
+and schedules one retry at the next allowed interval, continuing at that bounded
+rate until committed or stopped/paused. There are no overlapping frame passes;
+requests made during paint or commit observation remain pending for a later frame.
+Paint hooks remain mutation-free; use pre-layout frame callbacks for animation.
+
+Low-level `RenderContext.Paint`/`Render` and `Renderer.RenderOnce` remain explicit,
+synchronous operations without scheduling, suitable for headless use outside an
+active host. Their callers control clearing/commit as documented in the renderable
+guide. They do not run hosted frame callbacks or raise `FrameRendered`.
 
 ## Terminal lifecycle and test seams
 
@@ -94,7 +159,12 @@ separate low-level terminal renderer or console reader concurrently with the hos
 
 Internal backend/input factories let lifecycle tests inject input/startup failures
 while exercising the production host and native memory renderer; A5 can build its
-shared deterministic driver on these seams. `native/verify-host.py` runs the
+shared deterministic driver on these seams. `Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver`
+uses the production host and native memory backend with a manual `TimeProvider`;
+its frame advancement tests scheduling without sleeps. An internal commit delegate
+injects skipped outcomes while retaining native layout/painting and successful
+commits. The pinned synchronous memory renderer does not naturally backpressure.
+`native/verify-host.py` runs the
 production terminal host in a PTY, verifies raw mode, output, cancellation and
 handler-failure shutdown, exact termios restoration and alternate-screen exit.
 It runs with the standard `--test`/`--ci` build targets.
@@ -105,5 +175,10 @@ Upstream's imperative renderer/root/property model is preserved with C# naming,
 typed size payloads, explicit resource ownership and asynchronous shutdown. The
 native dependency remains OpenTUI 0.5.11 at the repository lock's commit, rather
 than the newer issue-reference commit. JavaScript event-loop semantics are adapted
-to one managed UI thread and explicit dispatch. Focus, routed input/events,
-`PreventDefault`/`StopPropagation`, and frame scheduling are later-stage work.
+to one managed UI thread and explicit dispatch. Against issue #37's fixed
+`4954312d` reference, live-request counters become ownership-safe leases and async
+JavaScript frame callbacks become synchronous C# callbacks. One target FPS limit
+applies to both one-shot and continuous frames (no separate upstream `maxFps`).
+`Stop` retains A2's terminal shutdown meaning; `Start` controls continuous rendering
+within a run, rather than restarting a stopped host. Pause does not suspend terminal
+modes. Focus, routed input/events and `PreventDefault`/`StopPropagation` remain pending.

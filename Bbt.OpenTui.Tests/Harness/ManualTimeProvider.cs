@@ -1,0 +1,70 @@
+namespace Bbt.OpenTui.Tests.Harness;
+
+/// <summary>Deterministic monotonic time. Advance fires due timers synchronously; UI work remains on the production dispatcher.</summary>
+internal sealed class ManualTimeProvider : TimeProvider
+{
+    private readonly object gate = new();
+    private readonly List<ManualTimer> timers = [];
+    private long timestamp;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() { lock (gate) return timestamp; }
+    internal int PendingTimers { get { lock (gate) return timers.Count(timer => timer.Due is not null); } }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        lock (gate)
+        {
+            ManualTimer timer = new(this, callback, state);
+            timers.Add(timer);
+            timer.Change(dueTime, period);
+            return timer;
+        }
+    }
+
+    internal void Advance(TimeSpan amount)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(amount, TimeSpan.Zero);
+        List<ManualTimer> due;
+        lock (gate)
+        {
+            timestamp += amount.Ticks;
+            due = timers.Where(timer => timer.Due <= timestamp).ToList();
+            foreach (ManualTimer timer in due)
+                timer.Due = timer.Period == Timeout.InfiniteTimeSpan ? null : timestamp + timer.Period.Ticks;
+        }
+        foreach (ManualTimer timer in due) timer.Fire();
+    }
+
+    private sealed class ManualTimer(ManualTimeProvider clock, TimerCallback callback, object? state) : ITimer
+    {
+        internal long? Due;
+        internal TimeSpan Period;
+        private bool disposed;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (clock.gate)
+            {
+                if (disposed) return false;
+                Due = dueTime == Timeout.InfiniteTimeSpan ? null : clock.timestamp + dueTime.Ticks;
+                Period = period;
+                return true;
+            }
+        }
+
+        internal void Fire() => callback(state);
+
+        public void Dispose()
+        {
+            lock (clock.gate)
+            {
+                disposed = true;
+                Due = null;
+                clock.timers.Remove(this);
+            }
+        }
+
+        public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+    }
+}
