@@ -10,7 +10,9 @@ import termios
 import time
 
 executable = os.path.abspath(sys.argv[1])
-for mode in ("cancel", "fail", "input", "input-delayed", "input-invalid", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "editor"):
+modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "editor")
+# Repeat early shutdown because it races constructor dispatch, capture and capability queries.
+for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
     master, slave = pty.openpty()
     process = None
     try:
@@ -27,6 +29,8 @@ for mode in ("cancel", "fail", "input", "input-delayed", "input-invalid", "menu"
             "menu-editor-stop": [],
             "menu-animation-stop": [],
             "editor": ["--demo", "editable-wrapped-text", "--interactive"],
+            "unicode-early-stop": ["--demo", "unicode-cells-and-inspection", "--interactive"],
+            "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
         }[mode]
         process = subprocess.Popen(
             [executable] + arguments,
@@ -38,12 +42,16 @@ for mode in ("cancel", "fail", "input", "input-delayed", "input-invalid", "menu"
         sent_input = False
         next_input = None
         sent_stop = False
+        early_stop = mode.endswith("early-stop")
         deadline = time.monotonic() + 15
         while process.poll() is None:
             assert time.monotonic() < deadline, "Host failed to shut down"
             current = termios.tcgetattr(slave)
             saw_raw |= not bool(current[3] & (termios.ICANON | termios.ECHO))
-            if select.select([master], [], [], 0.02)[0]:
+            if early_stop and saw_raw and not sent_stop:
+                os.write(master, b"\x03")
+                sent_stop = True
+            if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
                 output.extend(os.read(master, 65536))
             ready = b"Input ready" if mode.startswith("input") else b"Sandbox" if mode.startswith("menu") else b"edit buffer" if mode == "editor" else None
             if ready and ready in output and not sent_input:
@@ -97,8 +105,8 @@ for mode in ("cancel", "fail", "input", "input-delayed", "input-invalid", "menu"
                 assert b"Background dispa" in output and b"ch completed" in output, output
             if ready:
                 assert sent_input, "Keyboard-driven screen never became ready"
-            if mode in ("menu-editor-stop", "menu-animation-stop"):
-                assert sent_stop, "Menu-launched demo never received Ctrl+C"
+            if mode in ("menu-editor-stop", "menu-animation-stop") or early_stop:
+                assert sent_stop, "Demo never received Ctrl+C"
         print(f"Host PTY {mode} restoration passed")
     finally:
         if process is not None and process.poll() is None:

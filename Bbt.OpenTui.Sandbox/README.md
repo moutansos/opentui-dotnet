@@ -97,6 +97,10 @@ disposes the whole tree when the demo ends. See the [renderable API and parity g
 and `--ci`, so a broken demo fails the build rather than the terminal. The interactive
 menu and editor are also driven in a PTY, checking raw input and terminal restoration,
 including Ctrl+C during menu-launched editor/animation demos and same-batch navigation/shutdown.
+Repeated early-Ctrl+C checks cover standalone Unicode capture and native diagnostics
+queries, including shutdown racing a dispatcher enqueue. Query operations unwind a
+normally ended demo instead of returning invented frame/capability data; actual
+host failures still propagate.
 # Hosted-tree lifecycle check
 
 `dotnet run --project Bbt.OpenTui.Sandbox -- --host-check` runs the production

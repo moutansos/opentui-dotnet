@@ -53,6 +53,7 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
         {
             demo.Run(host);
         }
+        catch (DemoSessionEndedException) { /* Normal EOF/Ctrl+C while a demo queries the host. */ }
         catch (Exception exception)
         {
             if (host.SessionEnded) return; // Shutdown is session-wide, not a demo error screen.

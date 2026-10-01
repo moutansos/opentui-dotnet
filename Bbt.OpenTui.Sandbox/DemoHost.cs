@@ -60,7 +60,7 @@ public sealed class DemoHost : IDisposable
             };
             run = runtime.RunAsync();
             inputCompletion = CompleteInputAsync();
-            try { runtime.InvokeAsync(() => { }).GetAwaiter().GetResult(); }
+            try { Dispatch(() => { }); }
             catch { Dispose(); throw; }
         }
     }
@@ -92,31 +92,14 @@ public sealed class DemoHost : IDisposable
         // Memory output remains explicit; interactive output uses the host's tree paint hook.
         if (runtime is not null)
         {
-            if (SessionEnded) { run!.GetAwaiter().GetResult(); return FrameStatus.Skipped; }
             TaskCompletionSource frame = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task dispatch;
-            try
+            if (!Dispatch(() =>
             {
-                dispatch = runtime.InvokeAsync(() =>
-                {
-                    drawFrame = draw;
-                    presented = frame;
-                    runtime.RequestRender();
-                    runtime.Resume();
-                });
-            }
-            catch (InvalidOperationException)
-            {
-                // EOF or Ctrl+C can stop acceptance between the session check and enqueue.
-                run!.GetAwaiter().GetResult();
-                return FrameStatus.Skipped;
-            }
-            try { dispatch.GetAwaiter().GetResult(); }
-            catch (OperationCanceledException)
-            {
-                run!.GetAwaiter().GetResult();
-                return FrameStatus.Skipped;
-            }
+                drawFrame = draw;
+                presented = frame;
+                runtime.RequestRender();
+                runtime.Resume();
+            })) return FrameStatus.Skipped;
             Task.WhenAny(frame.Task, run!).GetAwaiter().GetResult();
             if (!frame.Task.IsCompletedSuccessfully) { run!.GetAwaiter().GetResult(); return FrameStatus.Skipped; }
             frameIndex++;
@@ -145,12 +128,34 @@ public sealed class DemoHost : IDisposable
         return status;
     }
 
+    // All interactive operations share one shutdown boundary. A rejected/canceled enqueue
+    // is normal only if the run itself completed normally; real run/callback failures survive.
+    private bool Dispatch(Action action)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (SessionEnded) { run!.GetAwaiter().GetResult(); return false; }
+        Task invocation;
+        try { invocation = runtime!.InvokeAsync(action); }
+        catch (InvalidOperationException)
+        {
+            run!.GetAwaiter().GetResult();
+            return false;
+        }
+        try { invocation.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) when (invocation.IsCanceled)
+        {
+            run!.GetAwaiter().GetResult();
+            return false;
+        }
+        return true;
+    }
+
     /// <summary>Immutable copy of the last committed frame.</summary>
     public CellFrame Capture()
     {
         if (runtime is null) return renderer!.CaptureFrame();
         CellFrame? frame = null;
-        runtime.InvokeAsync(() => frame = runtime.CaptureFrame()).GetAwaiter().GetResult();
+        if (!Dispatch(() => frame = runtime.CaptureFrame())) throw new DemoSessionEndedException();
         return frame!;
     }
 
@@ -160,7 +165,7 @@ public sealed class DemoHost : IDisposable
         {
             if (runtime is null) return renderer!.Capabilities;
             TerminalCapabilities? capabilities = null;
-            runtime.InvokeAsync(() => capabilities = runtime.Capabilities).GetAwaiter().GetResult();
+            if (!Dispatch(() => capabilities = runtime.Capabilities)) throw new DemoSessionEndedException();
             return capabilities!;
         }
     }
@@ -256,3 +261,7 @@ public sealed class DemoHost : IDisposable
         finally { renderer?.Dispose(); input.Dispose(); }
     }
 }
+
+// Read operations cannot invent a frame/capability result after shutdown. Unwind the
+// active demo through a dedicated signal, caught only by the sandbox session runners.
+internal sealed class DemoSessionEndedException : Exception;
