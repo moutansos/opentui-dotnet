@@ -208,6 +208,37 @@ public sealed class LifecycleTests
         paired.Visible = false;
         Assert.AreEqual(1, first);
         Assert.AreEqual(1, second);
+
+        Probe restored = new(context);
+        int restoredCleanups = 0;
+        context.Root.Add(restored);
+        restored.Track(() => restoredCleanups++);
+        restored.AttachmentChanged += (_, change) =>
+        {
+            if (change.Reason == AttachmentReason.Hidden) restored.Visible = true;
+        };
+        restored.Visible = false; // The handler shows it again, so cleanup runs and is then re-armed.
+        Assert.AreEqual(1, restoredCleanups);
+        Assert.IsTrue(restored.IsEffectivelyVisible);
+        restored.Visible = false;
+        Assert.AreEqual(2, restoredCleanups);
+
+        Probe hiddenParent = new(context) { Visible = false };
+        Probe moved = new(context);
+        context.Root.Add(hiddenParent);
+        context.Root.Add(moved);
+        int movedCleanups = 0;
+        moved.Track(() => movedCleanups++);
+        moved.AttachmentChanged += (_, change) =>
+        {
+            if (change.Reason == AttachmentReason.Removed) hiddenParent.Add(moved);
+        };
+        Assert.IsTrue(context.Root.Remove(moved));
+        Assert.IsFalse(moved.IsEffectivelyVisible);
+        Assert.AreEqual(1, movedCleanups);
+        hiddenParent.Visible = true;
+        moved.Visible = false;
+        Assert.AreEqual(2, movedCleanups);
     }
 
     [TestMethod]

@@ -15,6 +15,8 @@ public class Renderable : BaseRenderable
     private bool disposed;
     private bool visible = true;
     private bool attached;
+    private bool applyingVisibility;
+    private bool eligibilityArmed;
     private int zIndex;
     private float opacity = 1;
     private LayoutOptions layout = new();
@@ -104,13 +106,21 @@ public class Renderable : BaseRenderable
         {
             CheckMutable();
             if (visible == value) return;
-            bool wasVisible = IsEffectivelyVisibleCore;
-            LayoutNode.SetVisible(value);
-            Set(ref visible, value);
-            if (attached) NotifyVisibility(IsEffectivelyVisibleCore, includeSelf: true);
-            if (wasVisible == IsEffectivelyVisibleCore) return;
-            if (IsEffectivelyVisibleCore) RestoreRegistrations();
-            else SuspendRegistrations();
+            bool outermost = !applyingVisibility;
+            applyingVisibility = true;
+            try
+            {
+                LayoutNode.SetVisible(value);
+                Set(ref visible, value);
+                // Reconcile before handlers run. A handler that reverses the change reconciles
+                // again, instead of the outermost pass observing only the final value.
+                ApplyEligibility();
+                if (attached) NotifyVisibility(IsEffectivelyVisibleCore, includeSelf: true);
+            }
+            finally
+            {
+                if (outermost) applyingVisibility = false;
+            }
         }
     }
 
@@ -327,9 +337,8 @@ public class Renderable : BaseRenderable
     {
         LayoutNode.RemoveChild(child.LayoutNode);
         children.RemoveAt(ChildIndex(child));
-        bool wasVisible = child.IsEffectivelyVisibleCore;
         child.parent = null;
-        child.SetAttached(false, wasVisible);
+        child.SetAttached(false);
         child.ClearBounds();
     }
 
@@ -343,22 +352,31 @@ public class Renderable : BaseRenderable
         }
     }
 
-    private void SetAttached(bool value, bool? wasVisible = null)
+    private void SetAttached(bool value)
     {
         if (attached == value) return;
-        wasVisible ??= IsEffectivelyVisibleCore;
         attached = value;
         foreach (Renderable child in children.ToArray()) child.SetAttached(value);
-        // Re-read after descendants: a notification above may have reattached this node.
-        if (IsEffectivelyVisibleCore) RestoreSubtree();
-        else if (wasVisible == true) SuspendRegistrations();
+        ApplyEligibility();
+    }
+
+    private void ApplyEligibility()
+    {
+        // Handlers above may have shown or reparented this node. Reconcile cleanup with
+        // the tree as it is now, relative to the last reconciliation.
+        bool visibleNow = IsEffectivelyVisibleCore;
+        if (visibleNow) RestoreSubtree();
+        else if (eligibilityArmed) SuspendRegistrations();
+        eligibilityArmed = visibleNow;
     }
 
     private void RestoreSubtree()
     {
+        if (!IsEffectivelyVisibleCore || eligibilityArmed) return;
+        eligibilityArmed = true;
         RestoreRegistrations();
         foreach (Renderable child in children.ToArray())
-            if (!child.disposed && child.IsEffectivelyVisibleCore) child.RestoreSubtree();
+            if (!child.disposed) child.RestoreSubtree();
     }
 
     private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible)
