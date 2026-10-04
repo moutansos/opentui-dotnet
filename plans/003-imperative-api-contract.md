@@ -172,19 +172,20 @@ children, with inherited clip/opacity; `AfterRender` does not mean after descend
 or presentation. Tree/style mutation and recursive rendering are prohibited during
 paint. `RequestRender` during paint preserves invalidation for another pass.
 
-**Proposed phases (#37/#41):** dispatched updates/input → layout → geometry/viewport
-synchronization → paint and hit-grid build → native commit. Layout-dependent editor
-viewports and cursor geometry must be synchronized before consumers use that layout,
-not as a `RenderSelf` side effect. Input observes the last completed geometry/hit
-snapshot, revalidated against current eligibility; it never observes half-built
-geometry. Geometry callbacks may invalidate a bounded follow-up pass; no recursive
-layout or unbounded synchronous fixed-point loop. Paint remains mutation-free.
-Skipped commits retain dirtiness for a scheduled retry. **Implemented in A3 (#37):**
-pre-layout frame callbacks, live leases, monotonic-clock pacing, commit observation
-and a deterministic production-host driver. **Implemented in A5 (#40):** that driver
-delivers input, resize and EOF through the host's input-source seam. It also detects
-bounded idle versus live loops and captures frames. See the runtime guide for control,
-lease ownership and driver semantics; the geometry/viewport phase remains proposed in #41.
+**Implemented frame phases (#37/#41):** dispatched updates/input → pre-layout lifecycle
+passes → Yoga layout → geometry/viewport synchronization → paint → native commit.
+The hit grid built during paint remains #43. Layout-dependent viewports synchronize
+in the geometry phase, before paint and before input or cursor consumers can observe
+the frame; `RenderSelf` only draws. `TextRenderable` sets its native content viewport
+there. Geometry callbacks may invalidate one follow-up layout/geometry pass in the
+same frame. A request made during that follow-up stays dirty for a later frame;
+there is no recursive layout or unbounded synchronous fixed-point loop. Paint remains
+mutation-free. Skipped commits retain dirtiness for a scheduled retry. **Implemented
+in A3 (#37):** pre-layout frame callbacks, live leases, monotonic-clock pacing, commit
+observation and a deterministic production-host driver. **Implemented in A5 (#40):**
+that driver delivers input, resize and EOF through the host's input-source seam and
+detects bounded idle versus live loops. See the runtime guide for control and lease
+ownership, and the renderable guide for the lifecycle phase contract.
 
 ## 6. Typed events and focus (proposed unless marked implemented)
 
@@ -205,7 +206,7 @@ Notification events cannot cancel state changes that have already occurred.
 | Input `ValueChanged` | `ValueChangedEventArgs`: `OldValue`, `Value`, typed origin (user edit, paste, programmatic, undo/redo). Only effective value changes notify. |
 | Input `ValueCommitted` | `ValueCommittedEventArgs`: previous committed value, `Value`, reason (`Blur` or `Submit`). A changed commit baseline is stored before notification. |
 | Input `Submitted` | `SubmitEventArgs.Value`: accepted value snapshot. Enter commits changed value first, then notifies submission even if unchanged. |
-| Pointer/lifecycle events (#41/#43) | Typed payloads must identify target/current recipient, old/new geometry or attachment, buttons/modifiers and coordinates with the units above. Concrete event families are specified by those issues; no untyped catch-all event is introduced here. |
+| Renderable `AttachmentChanged`, `GeometryChanged` (**implemented**, #41) | `AttachmentChangedEventArgs` identifies the node, previous/new parent, typed reason and attachment/effective visibility. `GeometryChangedEventArgs` carries the previous and new absolute `CellRect`. Pointer routing remains #43. |
 
 Input payloads additionally expose nullable `Target`, `CurrentTarget`,
 `DefaultPrevented`, `PropagationStopped`, `PreventDefault()` and
@@ -302,7 +303,7 @@ implementation work. No row promises full parity with upstream's entire class.
 | Renderer stop/destroy and terminal setup | **Implemented:** inert construction, one `RunAsync`, `Stop`, `DisposeAsync` | Explicit async join, deterministic ownership, one managed UI thread. No restart of the same host or automatic Ctrl+C policy. |
 | Key/paste decoding and terminal negotiation | **Implemented:** #38 legacy UTF-8/CSI/SS3 keys, modifiers, typed host events and one logical bracketed paste; #39 native capability negotiation, kitty keyboard/modifyOtherKeys, host-level mouse and terminal focus events | Bounded buffering, owned payloads, explicit Escape timeout and EOF/cancellation behavior; enhanced keys only after negotiation; focus routing remains #42 and pointer routing #43. No synthetic legacy releases or automatic Ctrl+C policy. |
 | Focus and input interception | **Proposed:** #42, as specified above | Snapshot-at-entry and independent default cancellation; explicit Tab policy and fail-fast runtime event errors. |
-| Lifecycle/layout notifications, hit routing | **Proposed:** #41/#43 | Explicit geometry phase, typed events, shared hit tree; no second widget layout engine. |
+| Lifecycle/layout notifications, hit routing | **Implemented (#41):** attach/detach/show/hide/dispose notifications, pre-layout lifecycle passes, one bounded geometry follow-up and one registration cleanup path. **Proposed (#43):** shared hit tree and pointer routing | No second widget layout engine. Hit testing consumes the geometry snapshot rather than duplicating layout. |
 | Select, editor, textarea, input | **Proposed:** #44–#47 | Reuse native `EditBuffer`/`EditorView`; C# event names and grapheme-counted field limits rather than upstream UTF-16 substring truncation. |
 | Scroll, tabs, sliders | **Proposed:** #48–#51 | Geometry/input contracts extend the same tree; no current widget parity claim. |
 | Styled text and cross-renderable selection | **Proposed:** #52/#53 | Current `TextRenderable` is plain-text-only; native text/edit primitives are not a complete rich-widget API. |

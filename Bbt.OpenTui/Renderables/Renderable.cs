@@ -14,10 +14,13 @@ public class Renderable : BaseRenderable
     private Renderable? parent;
     private bool disposed;
     private bool visible = true;
+    private bool attached;
     private int zIndex;
     private float opacity = 1;
     private LayoutOptions layout = new();
     private Action<Renderable, OptimizedBuffer>? beforeRender, afterRender;
+    private EventHandler<AttachmentChangedEventArgs>? attachmentChanged;
+    private EventHandler<GeometryChangedEventArgs>? geometryChanged;
     private CellRect bounds;
 
     protected LayoutNode LayoutNode { get; }
@@ -51,7 +54,19 @@ public class Renderable : BaseRenderable
     public override bool IsDirty => Context.IsDirty;
     public CellRect Bounds { get { Context.VerifyAccess(); return bounds; } private set => bounds = value; }
 
-    internal bool IsLiveEligible => !disposed && visible && (this == Context.Root || parent?.IsLiveEligible == true);
+    internal bool IsLiveEligible => IsEffectivelyVisible;
+
+    /// <summary>Attached to the context root and visible through every ancestor. Opacity and clipping do not affect it.</summary>
+    public bool IsEffectivelyVisible
+    {
+        get
+        {
+            Context.VerifyAccess();
+            return IsEffectivelyVisibleCore;
+        }
+    }
+
+    private bool IsEffectivelyVisibleCore => !disposed && attached && visible && (this == Context.Root || parent?.IsEffectivelyVisibleCore == true);
 
     /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
     public IDisposable RequestLive()
@@ -89,9 +104,22 @@ public class Renderable : BaseRenderable
         {
             CheckMutable();
             if (visible == value) return;
+            bool wasVisible = IsEffectivelyVisibleCore;
             LayoutNode.SetVisible(value);
             Set(ref visible, value);
+            if (attached) NotifyVisibility(value, includeSelf: true);
+            if (wasVisible == IsEffectivelyVisibleCore) return;
+            if (IsEffectivelyVisibleCore) RestoreRegistrations();
+            else SuspendRegistrations();
         }
+    }
+
+    private void NotifyVisibility(bool shown, bool includeSelf)
+    {
+        if (includeSelf) NotifyAttachment(parent, parent, shown ? AttachmentReason.Shown : AttachmentReason.Hidden, shown && attached);
+        bool descendantsShown = shown && visible;
+        foreach (Renderable child in children.ToArray())
+            if (!child.disposed && child.visible) child.NotifyVisibility(descendantsShown, includeSelf: true);
     }
 
     public int ZIndex { get { Check(); return zIndex; } set => Set(ref zIndex, value); }
@@ -141,6 +169,67 @@ public class Renderable : BaseRenderable
         }
     }
 
+    /// <summary>Raised after an attach, detach, reparent or disposal changes whether this node reaches the context root.
+    /// Handlers observe the tree after the mutation. A disposed node can still deliver its own notification.</summary>
+    public event EventHandler<AttachmentChangedEventArgs> AttachmentChanged
+    {
+        add { Check(); attachmentChanged += value; }
+        remove { Check(); attachmentChanged -= value; }
+    }
+
+    /// <summary>Raised during geometry synchronization when this node's computed border box changes.
+    /// A handler may request another render; the current frame runs at most one follow-up layout.</summary>
+    public event EventHandler<GeometryChangedEventArgs> GeometryChanged
+    {
+        add { Check(); geometryChanged += value; }
+        remove { Check(); geometryChanged -= value; }
+    }
+
+    /// <summary>Participates in the pre-layout update phase while attached and effectively visible.
+    /// Registration is released automatically on disposal and is a no-op while already registered.</summary>
+    protected void RegisterLifecycle()
+    {
+        CheckMutable();
+        Context.RegisterLifecycle(this);
+    }
+
+    /// <summary>Leaves the pre-layout update phase. Safe during disposal and when not registered.</summary>
+    protected void UnregisterLifecycle()
+    {
+        Context.VerifyAccess();
+        Context.UnregisterLifecycle(this);
+    }
+
+    /// <summary>Registers cleanup shared by focus, capture and live-update state. It runs once when this node
+    /// stops being effectively visible and can be restored; disposal or <see cref="IDisposable.Dispose"/> releases it permanently.</summary>
+    protected IDisposable RegisterCleanup(Action release)
+    {
+        CheckMutable();
+        return Context.RegisterCleanup(this, release);
+    }
+
+    /// <summary>Runs registered cleanup because this node is no longer effectively visible. A later reattachment or showing may restore it.</summary>
+    protected void SuspendRegistrations()
+    {
+        Context.VerifyAccess();
+        Context.ReleaseRegistrations(this, permanent: false);
+    }
+
+    /// <summary>Allows suspended cleanup to run again the next time this node becomes ineligible.</summary>
+    protected void RestoreRegistrations()
+    {
+        Context.VerifyAccess();
+        Context.RestoreRegistrations(this);
+    }
+
+    /// <summary>Runs before layout for a registered, attached and effectively visible node. May update content that measurement reads.</summary>
+    protected virtual void OnLifecyclePass() { }
+
+    /// <summary>Runs after computed bounds change, before painting. Layout-dependent viewports belong here, not in <see cref="RenderSelf"/>.</summary>
+    protected virtual void OnGeometryChanged(GeometryChangedEventArgs change) { }
+
+    internal void RunLifecyclePass() => OnLifecyclePass();
+
     protected void Check()
     {
         Context.VerifyAccess();
@@ -186,12 +275,21 @@ public class Renderable : BaseRenderable
         Renderable? anchor = target < children.Count ? children[target] : null;
         if (child == anchor) return target;
 
-        child.parent?.Remove(child);
+        bool childWasAttached = child.attached;
+        Renderable? previousParent = child.parent;
+        child.parent?.DetachChild(child);
         int inserted = anchor is null ? children.Count : ChildIndex(anchor);
         LayoutNode.InsertChild(child.LayoutNode, inserted);
         children.Insert(inserted, child);
         child.parent = this;
+        bool nowAttached = IsAttachedToRoot;
+        child.SetAttached(nowAttached);
+        if (nowAttached && child.IsEffectivelyVisibleCore) child.RestoreRegistrations();
         RequestRender();
+        if (childWasAttached || nowAttached)
+            child.NotifyAttachment(previousParent, this, childWasAttached
+                ? nowAttached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
+                : AttachmentReason.Inserted, child.IsEffectivelyVisibleCore);
 
         return inserted;
     }
@@ -215,13 +313,71 @@ public class Renderable : BaseRenderable
         int index = ChildIndex(child);
         if (index < 0) return false;
 
-        LayoutNode.RemoveChild(child.LayoutNode);
-        children.RemoveAt(index);
-        child.parent = null;
-        child.ClearBounds();
+        bool wasAttached = child.attached;
+        DetachChild(child);
         RequestRender();
+        if (wasAttached) child.NotifyAttachment(this, null, AttachmentReason.Removed, effectivelyVisible: false);
 
         return true;
+    }
+
+    private void DetachChild(Renderable child)
+    {
+        LayoutNode.RemoveChild(child.LayoutNode);
+        children.RemoveAt(ChildIndex(child));
+        bool wasVisible = child.IsEffectivelyVisibleCore;
+        child.parent = null;
+        child.SetAttached(false, wasVisible);
+        child.ClearBounds();
+    }
+
+    private bool IsAttachedToRoot
+    {
+        get
+        {
+            for (Renderable? node = this; node is not null; node = node.parent)
+                if (node == Context.Root) return true;
+            return false;
+        }
+    }
+
+    private void SetAttached(bool value, bool? wasVisible = null)
+    {
+        if (attached == value) return;
+        wasVisible ??= IsEffectivelyVisibleCore;
+        attached = value;
+        foreach (Renderable child in children) child.SetAttached(value);
+        if (wasVisible != IsEffectivelyVisibleCore) ChangeEligibility(IsEffectivelyVisibleCore);
+    }
+
+    private void ChangeEligibility(bool eligible)
+    {
+        if (eligible) RestoreRegistrations();
+        else SuspendRegistrations();
+    }
+
+    private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible)
+    {
+        AttachmentChangedEventArgs change = new(this, previousParent, parent, reason, effectivelyVisible);
+        Notify(attachmentChanged, change);
+        if (reason is AttachmentReason.AncestorAttached or AttachmentReason.AncestorDetached
+            or AttachmentReason.Shown or AttachmentReason.Hidden) return;
+        AttachmentReason inherited = reason is AttachmentReason.Inserted or AttachmentReason.Reparented
+            ? AttachmentReason.AncestorAttached : AttachmentReason.AncestorDetached;
+        (Renderable Child, bool Visible)[] descendants = children
+            .Select(child => (child, child.IsEffectivelyVisibleCore)).ToArray();
+        foreach ((Renderable child, bool visible) in descendants)
+            if (!child.disposed) child.NotifyAttachment(child.parent, child.parent, inherited, visible);
+    }
+
+    private void Notify<T>(EventHandler<T>? handlers, T payload) where T : EventArgs
+    {
+        if (handlers is null) return;
+        foreach (EventHandler<T> handler in handlers.GetInvocationList())
+        {
+            handler(this, payload);
+            if (Context.IsDisposed) break;
+        }
     }
 
     private int ChildIndex(Renderable child) => children.FindIndex(candidate => ReferenceEquals(candidate, child));
@@ -250,11 +406,11 @@ public class Renderable : BaseRenderable
 
     private void ClearBounds()
     {
-        Bounds = default;
+        if (bounds != default) PublishGeometry(default);
         foreach (Renderable child in children) child.ClearBounds();
     }
 
-    internal void UpdateBounds(int x, int y)
+    internal void SynchronizeBounds(int x, int y)
     {
         if (!visible)
         {
@@ -263,13 +419,23 @@ public class Renderable : BaseRenderable
         }
 
         LayoutRect rect = LayoutNode.Layout;
-        Bounds = new(
+        CellRect next = new(
             checked(x + (int)MathF.Round(rect.Left)),
             checked(y + (int)MathF.Round(rect.Top)),
             Math.Max(0, (int)MathF.Round(rect.Width)),
             Math.Max(0, (int)MathF.Round(rect.Height)));
+        if (next != bounds) PublishGeometry(next);
 
-        foreach (Renderable child in children) child.UpdateBounds(Bounds.X, Bounds.Y);
+        foreach (Renderable child in children.ToArray())
+            if (!child.disposed) child.SynchronizeBounds(Bounds.X, Bounds.Y);
+    }
+
+    private void PublishGeometry(CellRect next)
+    {
+        GeometryChangedEventArgs change = new(this, bounds, next);
+        Bounds = next;
+        OnGeometryChanged(change);
+        if (!disposed) Notify(geometryChanged, change);
     }
 
     internal void SizeRoot(int width, int height)
@@ -278,7 +444,12 @@ public class Renderable : BaseRenderable
         LayoutNode.SetHeight(height);
     }
 
-    internal void AttachRoot() => Context.LayoutTree.Root.InsertChild(LayoutNode, 0);
+    internal void AttachRoot()
+    {
+        // The root cannot observe Context.Root during its own construction, so attachment starts here.
+        attached = true;
+        Context.LayoutTree.Root.InsertChild(LayoutNode, 0);
+    }
 
     internal void Paint(OptimizedBuffer buffer)
     {
@@ -321,12 +492,18 @@ public class Renderable : BaseRenderable
         if (disposed) return;
 
         CheckMutable();
-        parent?.Remove(this);
+        Renderable? previousParent = parent;
+        bool wasAttached = attached;
+        parent?.DetachChild(this);
+        if (wasAttached) NotifyAttachment(previousParent, null, AttachmentReason.Disposed, effectivelyVisible: false);
+        Context.ReleaseRegistrations(this, permanent: true);
         foreach (Renderable child in children.ToArray()) child.Dispose();
         DisposeResources();
         LayoutNode.Dispose();
-        Bounds = default;
+        if (bounds != default) Bounds = default;
         beforeRender = afterRender = null;
+        attachmentChanged = null;
+        geometryChanged = null;
         disposed = true;
         Context.Unregister(this);
     }

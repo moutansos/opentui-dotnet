@@ -91,7 +91,7 @@ context rendering during a hook throw; call `RequestRender` to retain invalidati
 next frame instead. `RenderSelf` is the corresponding subclass drawing hook.
 
 Content/style/tree mutations set context-wide `IsDirty` (also exposed on renderables).
-`Paint(buffer)` calculates and draws without clearing or committing. `Render(renderer, ... )`
+`Paint(buffer)` runs the frame phases below without clearing or committing. `Render(renderer, ... )`
 clears, paints, and commits, obtaining a fresh borrowed buffer each time. Both always perform
 a synchronous pass, including when clean, so external buffer/renderer resizing is reflected
 on the next call. Successful painting clears invalidation unless a hook requested another
@@ -103,12 +103,36 @@ run before layout and may mutate properties. Hidden/detached subtrees suspend th
 leases, showing/reattaching restores them, and disposal releases them permanently.
 See the [runtime scheduling contract](../Runtime/README.md#demand-driven-frames-and-animation).
 
+## Lifecycle and geometry phases
+
+Every `Paint`/`Render` pass uses one order: pre-layout lifecycle passes, Yoga calculation,
+geometry synchronization, then paint. There is no second layout engine.
+
+| Phase | What runs | What may change |
+| --- | --- | --- |
+| Update | `OnLifecyclePass` for nodes registered with `RegisterLifecycle`, in registration order, while attached and effectively visible | Content that measurement reads. A disposed, detached, hidden or unregistered node is skipped, including one removed earlier in the same pass. |
+| Layout | One Yoga calculation from the root at the buffer size | Computed layout only. Measurement callbacks still cannot mutate the tree. |
+| Geometry | `Bounds` is refreshed top-down. A changed border box calls `OnGeometryChanged`, then `GeometryChanged` | Layout-dependent native viewports. `TextRenderable` sets its content viewport here, so `RenderSelf` only draws. One `RequestRender` during this phase schedules a second update/layout/geometry pass; a request during that follow-up stays dirty for the next frame. |
+| Paint | Existing `BeforeRender`, `RenderSelf`, `AfterRender` and children | Drawing only. Tree, style and layout mutation still throws. `RequestRender` retains another frame. |
+
+`IsEffectivelyVisible` means attached to `Context.Root` and `Visible` through every ancestor.
+Opacity and clipping do not change it. `AttachmentChanged` reports the node, its previous and
+new parent, and why the transition happened: inserted, reparented, removed, shown, hidden,
+carried by an ancestor, or disposed. Notifications run after the tree mutation. Hiding does
+not detach a node, and reattachment does not restore anything automatically.
+
+`RegisterCleanup` is the one cleanup path for focus, capture and live-update state owned by a
+widget. The action runs once when the node stops being effectively visible. Showing or
+reattaching re-arms it without running it. Disposal runs it once more when it was armed, then
+drops it. Disposing the returned registration removes it early. The context also reaches
+registrations of detached nodes when it is disposed.
+
 ## Upstream parity
 
 | Area | Implemented | Deliberate differences / deferred |
 | --- | --- | --- |
 | `BaseRenderable` | Stable ID/number, parent/ordered children, direct and descendant lookup, invalidation | Immutable IDs; duplicate IDs return first match; no EventEmitter or placeholder input events |
-| Tree lifecycle | Add/insert/remove/reparent, cycle protection, recursive deterministic disposal | Invalid operations throw rather than warn; context owns detached nodes; no separate nonrecursive destroy |
+| Tree lifecycle | Add/insert/remove/reparent, typed attach/detach/show/hide/dispose notifications, pre-layout passes, geometry synchronization, one bounded follow-up, one registration cleanup path | Invalid operations throw rather than warn; context owns detached nodes; no separate nonrecursive destroy or hit grid |
 | `Renderable` | Visibility, z-index, opacity, computed bounds, before/after drawing hooks | Context-wide dirty state; drawing hooks cannot mutate tree/style; explicit synchronous rendering |
 | Dimensions | Points, percent, auto, min/max, flex basis | Min/max auto rejected; no intrinsic keyword dimensions or CSS strings |
 | Flex layout | Four directions, grow/shrink, wrapping/reverse wrapping, item/self/content alignment, justification | No baseline callback; invalid alignment/property combinations throw |
@@ -129,7 +153,7 @@ empty content, white foreground, transparent background, no attributes, and word
 
 ## Verification
 
-`RenderableTests` and `LayoutMutationTests` exercise production native layout/drawing,
+`RenderableTests`, `LifecycleTests` and `LayoutMutationTests` exercise production native layout/drawing,
 mutation atomicity, ownership, callback GC/error paths, resize, Unicode, paint order,
 clipping/opacity and borrowed frame lifetime. Run:
 

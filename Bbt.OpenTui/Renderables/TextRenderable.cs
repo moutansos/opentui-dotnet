@@ -115,16 +115,18 @@ public sealed class TextRenderable : Renderable
         return new(Constrain(result.MaximumWidth, width, widthMode), Constrain(result.LineCount, height, heightMode));
     }
 
+    protected override void OnGeometryChanged(GeometryChangedEventArgs change)
+    {
+        if (!change.SizeChanged || change.Bounds.Width <= 0 || change.Bounds.Height <= 0) return;
+        ContentViewport(change.Bounds, out int _, out int _, out int width, out int height);
+        if (width > 0 && height > 0) view.SetViewport(0, 0, width, height);
+    }
+
     protected override void RenderSelf(OptimizedBuffer buffer)
     {
-        int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
-        int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
-        int width = Bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right));
-        int height = Bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom));
+        ContentViewport(Bounds, out int x, out int y, out int width, out int height);
         if (width <= 0 || height <= 0) return;
 
-        int x = checked(Bounds.X + left), y = checked(Bounds.Y + top);
-        view.SetViewport(0, 0, width, height);
         buffer.PushClip(x, y, width, height);
         try
         {
@@ -134,6 +136,16 @@ public sealed class TextRenderable : Renderable
         {
             buffer.PopClip();
         }
+    }
+
+    private void ContentViewport(CellRect bounds, out int x, out int y, out int width, out int height)
+    {
+        int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
+        int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
+        width = bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right));
+        height = bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom));
+        x = checked(bounds.X + left);
+        y = checked(bounds.Y + top);
     }
 
     protected override void DisposeResources()
