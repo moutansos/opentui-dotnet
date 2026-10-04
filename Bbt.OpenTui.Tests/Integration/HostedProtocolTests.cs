@@ -121,6 +121,55 @@ public sealed class HostedProtocolTests
     }
 
     [TestMethod]
+    public async Task StartupRepliesSplitBySlowDeliveryAreNotTyping()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        List<string> keys = [];
+        driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b[?1004;"u8.ToArray());
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(100));
+        await driver.InputAsync("1$y\x1bP>|kit"u8.ToArray());
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(100));
+        await driver.InputAsync("ty(0.40.1)\x1b\\"u8.ToArray());
+        Assert.AreEqual(0, keys.Count, string.Join(",", keys));
+        await driver.DispatchAsync(() => Assert.IsTrue(driver.Host.Capabilities.FocusTracking && driver.Host.Capabilities.FromXtVersion));
+
+        // Once the startup window closes, an interrupted sequence resolves at the Escape timeout as before.
+        await driver.AdvanceAsync(new TerminalInputOptions().CapabilityTimeout);
+        await driver.InputAsync("\x1b[?"u8.ToArray());
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(25));
+        CollectionAssert.AreEqual(new[] { "escape", "[", "?" }, keys);
+    }
+
+    [TestMethod]
+    public async Task BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers()
+    {
+        ManualTimeProvider clock = new();
+        using Renderer renderer = Renderer.CreateMemoryTerminal(20, 3, KittyKeyboardFlags.None);
+        renderer.KittyKeyboardFlags = KittyKeyboardFlags.Disambiguate;
+        await using (HostedRuntimeDriver owned = new(terminal: true))
+        {
+            await owned.StartAsync();
+            Assert.AreEqual(1, owned.Clock.PendingTimers); // Capability window.
+            owned.Host.Stop();
+            await owned.Run!;
+            Assert.AreEqual(0, owned.Clock.PendingTimers);
+        }
+
+        await using CliRenderer host = new(renderer, options: new() { TimeProvider = clock, Input = new() { KittyKeyboard = KittyKeyboardFlags.EventTypes } });
+        List<string> keys = [];
+        host.KeyDown += (_, key) => keys.Add($"{key.Key}:{key.Modifiers}");
+        Task run = host.RunAsync();
+        await host.InvokeAsync(() => host.InjectInput("\x1b[1;2R"u8.ToArray()));
+        CollectionAssert.AreEqual(new[] { "f3:Shift" }, keys);
+        Assert.AreEqual(KittyKeyboardFlags.Disambiguate, renderer.KittyKeyboardFlags);
+        host.Stop();
+        await run;
+        Assert.AreEqual(0, clock.PendingTimers);
+    }
+
+    [TestMethod]
     public void MouseEventPayloadValidatesScrollDirectionAndCoordinates()
     {
         Assert.ThrowsExactly<ArgumentException>(() => new MouseEventArgs(MouseEventKind.Scroll, 0, 0));

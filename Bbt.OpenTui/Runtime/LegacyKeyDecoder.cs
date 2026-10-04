@@ -29,7 +29,7 @@ internal static class LegacyKeyDecoder
         return new(key, modifiers, text, raw);
     }
 
-    internal static KeyEventArgs? Decode(ReadOnlySpan<byte> raw)
+    internal static KeyEventArgs? Decode(ReadOnlySpan<byte> raw, int maxModifier = 32)
     {
         string sequence = Encoding.ASCII.GetString(raw);
         char final = sequence[^1];
@@ -44,7 +44,7 @@ internal static class LegacyKeyDecoder
         KeyModifiers modifiers = KeyModifiers.None;
         if (parameters.Length > 1)
         {
-            if (parameters.Length != 2 || !int.TryParse(parameters[1], out int modifier) || modifier is < 1 or > 256)
+            if (parameters.Length != 2 || !int.TryParse(parameters[1], out int modifier) || modifier < 1 || modifier > maxModifier)
                 return new("unknown", rawBytes: raw.ToArray());
             modifiers = (KeyModifiers)(modifier - 1);
         }

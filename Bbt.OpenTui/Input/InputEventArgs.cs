@@ -17,10 +17,14 @@ public abstract class InputEventArgs : EventArgs
     internal abstract InputEventArgs Copy();
 }
 
-/// <summary>Bit values match the xterm/kitty modifier encoding (parameter minus one).
-/// Meta, CapsLock and NumLock are only reported by the kitty keyboard protocol.</summary>
+/// <summary>Bit values match the xterm/kitty modifier encoding (parameter minus one). Meta is only reported
+/// by the kitty keyboard protocol. Lock keys are reported separately in <see cref="KeyEventArgs.Locks"/>.</summary>
 [Flags]
-public enum KeyModifiers { None = 0, Shift = 1, Alt = 2, Control = 4, Super = 8, Hyper = 16, Meta = 32, CapsLock = 64, NumLock = 128 }
+public enum KeyModifiers { None = 0, Shift = 1, Alt = 2, Control = 4, Super = 8, Hyper = 16, Meta = 32 }
+
+/// <summary>Lock state reported by the kitty keyboard protocol; not a modifier for shortcut matching.</summary>
+[Flags]
+public enum KeyLocks { None = 0, CapsLock = 1, NumLock = 2 }
 public enum KeyEventKind { Press, Repeat, Release }
 
 /// <summary>The wire encoding that produced an event.</summary>
@@ -33,7 +37,7 @@ public sealed class KeyEventArgs : InputEventArgs
 {
     public KeyEventArgs(string key, KeyModifiers modifiers = KeyModifiers.None, string? text = null,
         ReadOnlyMemory<byte> rawBytes = default, KeyEventKind kind = KeyEventKind.Press,
-        InputProtocol protocol = InputProtocol.Legacy)
+        InputProtocol protocol = InputProtocol.Legacy, KeyLocks locks = KeyLocks.None)
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
         Key = key;
@@ -42,6 +46,7 @@ public sealed class KeyEventArgs : InputEventArgs
         RawBytes = rawBytes.ToArray();
         Kind = kind;
         Protocol = protocol;
+        Locks = locks;
     }
 
     public string Key { get; }
@@ -51,7 +56,8 @@ public sealed class KeyEventArgs : InputEventArgs
     public string RawSequence => Encoding.UTF8.GetString(RawBytes.Span);
     public KeyEventKind Kind { get; }
     public InputProtocol Protocol { get; }
-    internal override InputEventArgs Copy() => new KeyEventArgs(Key, Modifiers, Text, RawBytes, Kind, Protocol);
+    public KeyLocks Locks { get; }
+    internal override InputEventArgs Copy() => new KeyEventArgs(Key, Modifiers, Text, RawBytes, Kind, Protocol, Locks);
 }
 
 /// <summary>One owned paste, never synthetic keys. Invalid UTF-8 is decoded with replacement characters.

@@ -22,6 +22,9 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     /// <summary>Outstanding startup cursor-position queries. While positive, CSI row;col R is a reply, not Shift+F3.</summary>
     internal int ExpectedCursorReports { get; set; }
 
+    /// <summary>Pending bytes can only be a terminal reply (control string or private CSI), not a typed key sequence.</summary>
+    internal bool PendingReply => state == State.ControlString ||
+        (state == State.Csi && sequence.Count >= 3 && sequence[2] is (byte)'?' or (byte)'>' or (byte)'=');
     internal bool NeedsEscapeTimeout => state is State.Escape or State.Csi or State.Ss3 or State.ControlString or State.Mouse;
     internal int BufferedBytes => sequence.Count + scalar.Count + paste.Count + delimiter.Count;
     private bool Interrupted => interrupted?.Invoke() == true;

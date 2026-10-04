@@ -50,11 +50,11 @@ internal static class EnhancedKeyDecoder
             // CSI number ; modifiers : event (~ or A–Z). Without an event type it is an ordinary xterm sequence.
             if (fields.Length != 2 || !fields[1].Contains(':')) return null;
             string[] modifierField = fields[1].Split(':');
-            if (modifierField.Length != 2 || !Modifiers(modifierField[0], out KeyModifiers modifiers) || !Kind(modifierField[1], out KeyEventKind kind))
+            if (modifierField.Length != 2 || !Modifiers(modifierField[0], out KeyModifiers modifiers, out KeyLocks locks) || !Kind(modifierField[1], out KeyEventKind kind))
                 return Unknown(raw);
-            KeyEventArgs? legacy = LegacyKeyDecoder.Decode(Encoding.ASCII.GetBytes($"\x1b[{fields[0]};{(int)modifiers + 1}{final}"));
+            KeyEventArgs? legacy = LegacyKeyDecoder.Decode(Encoding.ASCII.GetBytes($"\x1b[{fields[0]};{(int)modifiers + 1}{final}"), maxModifier: 64);
             if (legacy is null || legacy.Key == "unknown") return Unknown(raw);
-            return new(legacy.Key, legacy.Modifiers, kind == KeyEventKind.Release ? null : legacy.Text, raw.ToArray(), kind, InputProtocol.KittyKeyboard);
+            return new(legacy.Key, legacy.Modifiers, kind == KeyEventKind.Release ? null : legacy.Text, raw.ToArray(), kind, InputProtocol.KittyKeyboard, locks);
         }
 
         if (fields.Length > 3) return Unknown(raw);
@@ -63,11 +63,12 @@ internal static class EnhancedKeyDecoder
         int shifted = 0;
         if (codes.Length > 1 && codes[1].Length > 0 && !CodePoint(codes[1], allowZero: false, out shifted)) return Unknown(raw);
         KeyModifiers mods = KeyModifiers.None;
+        KeyLocks keyLocks = KeyLocks.None;
         KeyEventKind eventKind = KeyEventKind.Press;
         if (fields.Length > 1 && fields[1].Length > 0)
         {
             string[] modifierField = fields[1].Split(':');
-            if (modifierField.Length > 2 || !Modifiers(modifierField[0], out mods) ||
+            if (modifierField.Length > 2 || !Modifiers(modifierField[0], out mods, out keyLocks) ||
                 (modifierField.Length == 2 && !Kind(modifierField[1], out eventKind)))
                 return Unknown(raw);
         }
@@ -82,7 +83,7 @@ internal static class EnhancedKeyDecoder
             }
             text = builder.ToString();
         }
-        return Build(code, shifted, mods, eventKind, text, raw.ToArray(), InputProtocol.KittyKeyboard);
+        return Build(code, shifted, mods, keyLocks, eventKind, text, raw.ToArray(), InputProtocol.KittyKeyboard);
     }
 
     /// <summary>CSI 27 ; modifiers ; code ~ and the formatOtherKeys=1 form CSI code ; modifiers u. Presses only.</summary>
@@ -94,12 +95,12 @@ internal static class EnhancedKeyDecoder
         if (sequence[^1] == '~' && fields.Length == 3 && fields[0] == "27") (modifierField, codeField) = (fields[1], fields[2]);
         else if (sequence[^1] == 'u' && fields.Length == 2) (codeField, modifierField) = (fields[0], fields[1]);
         else return null;
-        if (!CodePoint(codeField, allowZero: false, out int code) || !Modifiers(modifierField, out KeyModifiers modifiers))
+        if (!CodePoint(codeField, allowZero: false, out int code) || !Modifiers(modifierField, out KeyModifiers modifiers, out _) || (int)modifiers > 31)
             return Unknown(raw);
-        return Build(code, 0, modifiers, KeyEventKind.Press, null, raw.ToArray(), InputProtocol.ModifyOtherKeys);
+        return Build(code, 0, modifiers, KeyLocks.None, KeyEventKind.Press, null, raw.ToArray(), InputProtocol.ModifyOtherKeys);
     }
 
-    private static KeyEventArgs Build(int code, int shifted, KeyModifiers modifiers, KeyEventKind kind, string? text, byte[] raw, InputProtocol protocol)
+    private static KeyEventArgs Build(int code, int shifted, KeyModifiers modifiers, KeyLocks locks, KeyEventKind kind, string? text, byte[] raw, InputProtocol protocol)
     {
         string key;
         bool printable = false;
@@ -110,10 +111,10 @@ internal static class EnhancedKeyDecoder
         }
         else if (code == 0)
         {
-            if (string.IsNullOrEmpty(text)) return new("unknown", modifiers, null, raw, kind, protocol);
+            if (string.IsNullOrEmpty(text)) return new("unknown", modifiers, null, raw, kind, protocol, locks);
             key = text;
         }
-        else if (code < 32 || code is >= 0x7f and < 0xa0 || !Rune.IsValid(code)) return new("unknown", modifiers, null, raw, kind, protocol);
+        else if (code < 32 || code is >= 0x7f and < 0xa0 || !Rune.IsValid(code)) return new("unknown", modifiers, null, raw, kind, protocol, locks);
         else
         {
             printable = true;
@@ -123,10 +124,11 @@ internal static class EnhancedKeyDecoder
         if (printable && text is null && (modifiers & (KeyModifiers.Control | KeyModifiers.Super | KeyModifiers.Hyper)) == 0)
         {
             text = char.ConvertFromUtf32(code);
-            if (modifiers.HasFlag(KeyModifiers.Shift))
-                text = shifted != 0 && Rune.IsValid(shifted) ? char.ConvertFromUtf32(shifted) : text.ToUpperInvariant();
+            bool shift = modifiers.HasFlag(KeyModifiers.Shift);
+            if (shift && shifted != 0 && Rune.IsValid(shifted)) text = char.ConvertFromUtf32(shifted);
+            else if (shift != locks.HasFlag(KeyLocks.CapsLock)) text = text.ToUpperInvariant();
         }
-        return new(key, modifiers, kind == KeyEventKind.Release ? null : text, raw, kind, protocol);
+        return new(key, modifiers, kind == KeyEventKind.Release ? null : text, raw, kind, protocol, locks);
     }
 
     private static KeyEventArgs Unknown(ReadOnlySpan<byte> raw) => new("unknown", rawBytes: raw.ToArray());
@@ -138,12 +140,14 @@ internal static class EnhancedKeyDecoder
             code <= 0x10ffff && (allowZero || code > 0);
     }
 
-    private static bool Modifiers(string value, out KeyModifiers modifiers)
+    private static bool Modifiers(string value, out KeyModifiers modifiers, out KeyLocks locks)
     {
         modifiers = KeyModifiers.None;
+        locks = KeyLocks.None;
         if (value.Length == 0) return true;
         if (value.Length > 3 || !value.All(char.IsAsciiDigit) || !int.TryParse(value, out int mask) || mask is < 1 or > 256) return false;
-        modifiers = (KeyModifiers)(mask - 1);
+        modifiers = (KeyModifiers)((mask - 1) & 63);
+        locks = (KeyLocks)((mask - 1) >> 6);
         return true;
     }
 

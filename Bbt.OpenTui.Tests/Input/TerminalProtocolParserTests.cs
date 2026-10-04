@@ -85,13 +85,28 @@ public sealed class TerminalProtocolParserTests
             "key:enter:Alt::Press:KittyKeyboard",
             "key:kp0:None:0:Press:KittyKeyboard",
             "key:a:None:å:Press:KittyKeyboard",
-            "key:a:CapsLock:a:Press:KittyKeyboard",
+            "key:a:None:A:Press:KittyKeyboard",
             "key:pageup:None::Release:KittyKeyboard",
             "key:leftshift:Shift::Press:KittyKeyboard",
             "key:up:Shift::Press:Legacy",
             "key:unknown:None::Press:KittyKeyboard",
             "key:unknown:None::Press:Legacy",
         }, events.Select(Describe).ToArray());
+        Assert.AreEqual(KeyLocks.CapsLock, ((KeyEventArgs)events[9]).Locks);
+        events.Clear();
+        parser.Feed("\x1b[99;133u\x1b[97;66u\x1b[1;33:1A"u8); // NumLock never changes shortcut matching.
+        CollectionAssert.AreEqual(new[] { "key:c:Control::Press:KittyKeyboard", "key:a:Shift:a:Press:KittyKeyboard", "key:up:Meta::Press:KittyKeyboard" },
+            events.Select(Describe).ToArray());
+        Assert.AreEqual(KeyLocks.NumLock, ((KeyEventArgs)events[0]).Locks);
+    }
+
+    [TestMethod]
+    public void LateRowOneCursorReportsKeepTheLegacyModifierLimit()
+    {
+        List<InputEventArgs> events = [];
+        TerminalInputParser parser = Create(events, kitty: false, cursorReports: 0);
+        parser.Feed("\x1b[1;40R\x1b[1;33A"u8);
+        CollectionAssert.AreEqual(new[] { "key:unknown:None::Press:Legacy", "key:unknown:None::Press:Legacy" }, events.Select(Describe).ToArray());
     }
 
     [TestMethod]

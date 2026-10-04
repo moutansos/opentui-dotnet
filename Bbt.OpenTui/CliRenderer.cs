@@ -87,7 +87,7 @@ public sealed class CliRenderer : IAsyncDisposable
     public event EventHandler<FrameRenderedEventArgs>? FrameRendered;
     /// <summary>Normalized presses/repeats, on the UI thread. PreventDefault does not stop listeners.</summary>
     public event EventHandler<KeyEventArgs>? KeyDown;
-    /// <summary>Normalized releases from injected events; legacy terminal bytes cannot report releases.</summary>
+    /// <summary>Normalized releases: kitty keyboard with EventTypes negotiated, or injected events. Legacy bytes cannot report releases.</summary>
     public event EventHandler<KeyEventArgs>? KeyUp;
     /// <summary>One logical bracketed paste, including complete Unicode text.</summary>
     public event EventHandler<PasteEventArgs>? Paste;
@@ -148,7 +148,7 @@ public sealed class CliRenderer : IAsyncDisposable
         TerminalCapabilities? previous = capabilities;
         RefreshProtocols();
         if (capabilities == previous) return;
-        Context.RequestRender(); // Width method and output features can change.
+        scheduler?.RequestFullRepaint(); // Detected output features (sync, explicit width…) change the encoding.
         CapabilitiesChanged?.Invoke(this, capabilities!);
     }
 
@@ -162,17 +162,24 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void StartProtocols()
     {
+        // A borrowed renderer keeps its own flags, and its startup queries were answered (or not) before this run.
         if (ownsRenderer) renderer!.KittyKeyboardFlags = options.Input.KittyKeyboard;
         RefreshProtocols();
         ApplyMouse();
-        if (!renderer!.TerminalSetup || options.Input.CapabilityTimeout <= TimeSpan.Zero) return;
-        // Native setup sends one cursor query plus two explicit-width probes.
+        if (!ownsRenderer || !renderer!.TerminalSetup || options.Input.CapabilityTimeout <= TimeSpan.Zero) return;
+        // Native setup sends one cursor query plus two explicit-width probes. The pin has no environment map,
+        // so the OPENTUI_FORCE_EXPLICIT_WIDTH override that skips the probes cannot apply.
         decoder!.Parser.ExpectedCursorReports = 3;
+        decoder.ReplyTimeout = ReplyTimeout;
         capabilityTimer = options.TimeProvider.CreateTimer(_ => Deliver(() =>
         {
-            if (decoder is not null) decoder.Parser.ExpectedCursorReports = 0;
+            if (decoder is null) return;
+            decoder.Parser.ExpectedCursorReports = 0;
+            decoder.ReplyTimeout = TimeSpan.Zero;
         }), null, options.Input.CapabilityTimeout, Timeout.InfiniteTimeSpan);
     }
+
+    internal static readonly TimeSpan ReplyTimeout = TimeSpan.FromMilliseconds(500);
 
     private void ApplyMouse()
     {
@@ -204,10 +211,11 @@ public sealed class CliRenderer : IAsyncDisposable
         }
     }
 
-    /// <summary>Kitty keyboard flags in effect after negotiation, or None (legacy/modifyOtherKeys). Requires UI access during a run.</summary>
+    /// <summary>The renderer's requested kitty flags once native reports support, otherwise None (legacy/modifyOtherKeys).
+    /// Only available on the UI thread while running.</summary>
     public KittyKeyboardFlags NegotiatedKittyKeyboard { get { VerifyAccess(); return negotiatedKitty; } }
 
-    /// <summary>Last reported terminal focus, or null before any focus report. Requires UI access during a run.</summary>
+    /// <summary>Last reported terminal focus, or null before any focus report. Only available on the UI thread while running.</summary>
     public bool? TerminalFocused { get { VerifyAccess(); return terminalFocused; } }
 
     private void NotifyInput<T>(EventHandler<T>? handlers, T input) where T : InputEventArgs
