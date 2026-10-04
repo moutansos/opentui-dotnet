@@ -116,8 +116,7 @@ public sealed class HostedInputTests
         await driver.InputAsync(new byte[] { 27 });
         Assert.AreEqual(1, driver.Clock.PendingTimers);
         await driver.InputAsync("[200~partial"u8.ToArray());
-        driver.Host.Stop();
-        await driver.Run!.WaitAsync(Timeout);
+        await driver.StopAsync();
         Assert.AreEqual(0, driver.Clock.PendingTimers);
         driver.Clock.Advance(TimeSpan.FromHours(1));
     }

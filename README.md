@@ -114,6 +114,10 @@ Reusable assertion-framework-independent helpers live in
 `Bbt.OpenTui.Tests/Harness`. `BufferHarness.Draw` and
 `RendererHarness.RenderOnce` invoke the production wrappers. `FrameSnapshot`
 offers cell/row/region access, structured serialization, and coordinate diffs.
+`HostedRuntimeDriver` runs the production `CliRenderer` headlessly with explicit
+dimensions and a manual clock. It covers raw and normalized input, resize, EOF,
+bounded run-until-idle, and frame capture without sleeps; see the
+[headless driver guide](Bbt.OpenTui/Runtime/README.md#deterministic-headless-driver).
 Golden updates are manual; tests do not rewrite expected output.
 
 ## Native upgrades

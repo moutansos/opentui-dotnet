@@ -114,6 +114,16 @@ public sealed class CliRenderer : IAsyncDisposable
 
     internal void CompleteInput() { VerifyAccess(); decoder!.Complete(); }
 
+    /// <summary>Pending frame work and dispatcher items queued behind the current callback. UI thread only while running.</summary>
+    internal (SchedulerState Scheduler, int QueuedWork) PendingWork
+    {
+        get
+        {
+            VerifyAccess();
+            return (scheduler!.State, queue.Count);
+        }
+    }
+
     private void DispatchInput(InputEventArgs input)
     {
         if (stopping.IsCancellationRequested) return;

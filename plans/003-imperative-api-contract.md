@@ -181,8 +181,10 @@ geometry. Geometry callbacks may invalidate a bounded follow-up pass; no recursi
 layout or unbounded synchronous fixed-point loop. Paint remains mutation-free.
 Skipped commits retain dirtiness for a scheduled retry. **Implemented in A3 (#37):**
 pre-layout frame callbacks, live leases, monotonic-clock pacing, commit observation
-and a deterministic production-host driver. See the runtime guide for control and
-lease ownership semantics; the geometry/viewport phase remains proposed in #41.
+and a deterministic production-host driver. **Implemented in A5 (#40):** that driver
+delivers input, resize and EOF through the host's input-source seam. It also detects
+bounded idle versus live loops and captures frames. See the runtime guide for control,
+lease ownership and driver semantics; the geometry/viewport phase remains proposed in #41.
 
 ## 6. Typed events and focus (proposed unless marked implemented)
 
@@ -320,7 +322,7 @@ implementation work. No row promises full parity with upstream's entire class.
 - #28 and runtime follow-ups can promote the static/custom examples to sandbox
   checks. Assert captured cells, ownership after stop/disposal and hook ordering
   through public operations, using production native wrappers and #40's shared
-  driver as it lands. Avoid duplicate mock trees or timer-dependent tests.
+  `HostedRuntimeDriver`. Avoid duplicate mock trees or timer-dependent tests.
 - This decision adds documentation only. Changes to shared rendering/widget
   behavior in later issues must run affected tests and sandbox/PTY checks. Keep
   the status table, examples and current API guides synchronized as proposals land.
