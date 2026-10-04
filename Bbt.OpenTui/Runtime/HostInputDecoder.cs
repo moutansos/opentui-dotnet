@@ -10,6 +10,12 @@ internal sealed class HostInputDecoder(TerminalInputOptions options, TimeProvide
     private ITimer? timer;
     private long version;
 
+    internal TerminalInputParser Parser => parser;
+
+    /// <summary>While startup replies are expected, an unfinished reply waits this long instead of the Escape timeout,
+    /// so replies split by a slow link are not resolved as typing. Zero disables the extension.</summary>
+    internal TimeSpan ReplyTimeout { get; set; }
+
     internal void Feed(ReadOnlySpan<byte> bytes) { parser.Feed(bytes); UpdateTimeout(); }
     internal void Complete() { CancelTimer(); parser.Complete(); }
 
@@ -20,12 +26,13 @@ internal sealed class HostInputDecoder(TerminalInputOptions options, TimeProvide
         if (interrupted()) { parser.Reset(); return; }
         if (!parser.NeedsEscapeTimeout) return;
         long current = version;
+        TimeSpan timeout = parser.PendingReply && ReplyTimeout > options.EscapeTimeout ? ReplyTimeout : options.EscapeTimeout;
         timer = clock.CreateTimer(_ => post(() =>
         {
             if (current != version) return;
             parser.ExpireEscape();
             UpdateTimeout();
-        }), null, options.EscapeTimeout, Timeout.InfiniteTimeSpan);
+        }), null, timeout, Timeout.InfiniteTimeSpan);
     }
 
     public void Dispose() { CancelTimer(); parser.Reset(); }

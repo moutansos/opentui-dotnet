@@ -9,7 +9,7 @@ public sealed class DiagnosticsDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(44, 14))
+        if (!host.RequireSize(44, 16))
         {
             Ui.WaitForExit(host);
             return;
@@ -28,6 +28,8 @@ public sealed class DiagnosticsDemo : IDemo
             ("ansi256", capabilities.Ansi256 ? "yes" : "no"),
             ("hyperlinks", capabilities.Hyperlinks ? "yes" : "no"),
             ("width method", capabilities.UnicodeWidthMethod == 0 ? "wcwidth" : "unicode"),
+            ("kitty keyboard", capabilities.KittyKeyboard ? "yes" : "no"),
+            ("focus / paste", $"{(capabilities.FocusTracking ? "yes" : "no")} / {(capabilities.BracketedPaste ? "yes" : "no")}"),
         ];
 
         host.Render(buffer =>
@@ -42,7 +44,7 @@ public sealed class DiagnosticsDemo : IDemo
                 buffer.DrawText(Ui.Fit(rows[i].Value, width - valueColumn), valueColumn, 3 + i, Palette.Text, Palette.Panel);
             }
             if (host.Height > rows.Length + 5)
-                buffer.DrawText(Ui.Fit("Capabilities stay unset until terminal query replies are fed back; that export is not bound yet.", host.Width - 2),
+                buffer.DrawText(Ui.Fit("Snapshot when opened; replies keep arriving. Run --protocol-check for live negotiation.", host.Width - 2),
                     1, rows.Length + 5, Palette.Muted);
         });
         Ui.WaitForExit(host);

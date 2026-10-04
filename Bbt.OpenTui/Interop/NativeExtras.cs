@@ -32,6 +32,30 @@ internal static partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void SetupTerminal(uint h, byte alternateScreen);
 
+    [LibraryImport(Library, EntryPoint = "processCapabilityResponse")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static unsafe partial void ProcessCapabilityResponse(uint h, byte* response, uint length);
+
+    [LibraryImport(Library, EntryPoint = "enableMouse")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EnableMouse(uint h, byte movement);
+
+    [LibraryImport(Library, EntryPoint = "disableMouse")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void DisableMouse(uint h);
+
+    [LibraryImport(Library, EntryPoint = "setKittyKeyboardFlags")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void SetKittyKeyboardFlags(uint h, byte flags);
+
+    [LibraryImport(Library, EntryPoint = "getKittyKeyboardFlags")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial byte GetKittyKeyboardFlags(uint h);
+
+    [LibraryImport(Library, EntryPoint = "restoreTerminalModes")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void RestoreTerminalModes(uint h);
+
     [LibraryImport(Library, EntryPoint = "yogaNodeCreateForOpenTUI")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial nint YogaCreate();

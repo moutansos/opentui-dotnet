@@ -55,7 +55,8 @@ public sealed class TerminalInputParserTests
             parser.Feed(bytes.AsSpan(0, split));
             parser.Feed(bytes.AsSpan(split));
             parser.Complete();
-            KeyEventArgs[] keys = events.Cast<KeyEventArgs>().ToArray();
+            KeyEventArgs[] keys = events.OfType<KeyEventArgs>().ToArray();
+            Assert.IsInstanceOfType<TerminalReplyEventArgs>(events[^1]);
             CollectionAssert.AreEqual(new[] { "up", "down", "right", "left" }, keys.Select(key => key.Key).ToArray(), $"Split at {split}");
             Assert.IsTrue(keys.All(key => key.Modifiers == KeyModifiers.Shift));
         }
@@ -143,9 +144,11 @@ public sealed class TerminalInputParserTests
         byte[] bytes = "\x1b[?1;2c\x1b[12;40R\x1b[4;20;10t\x1b[I\x1b[O\x1b[<0;1;2M\x1b[M !!\x1b]10;rgb:ff/ff/ff\x1b\\\x1bP1+rfoo\x1b\\\x1b[200~\x1b[201~\x1b[200~\x1b[200~\x1b\x1b[201~"u8.ToArray();
         foreach (byte value in bytes) parser.Feed(new byte[] { value });
         parser.Complete();
-        Assert.AreEqual(2, events.Count);
-        Assert.AreEqual("", ((PasteEventArgs)events[0]).Text);
-        Assert.AreEqual("\x1b[200~\x1b", ((PasteEventArgs)events[1]).Text);
+        Assert.IsFalse(events.OfType<KeyEventArgs>().Any());
+        PasteEventArgs[] pastes = events.OfType<PasteEventArgs>().ToArray();
+        Assert.AreEqual(2, pastes.Length);
+        Assert.AreEqual("", pastes[0].Text);
+        Assert.AreEqual("\x1b[200~\x1b", pastes[1].Text);
     }
 
     [TestMethod]
@@ -178,8 +181,11 @@ public sealed class TerminalInputParserTests
 
     private static string Describe(InputEventArgs input) => input switch
     {
-        KeyEventArgs key => $"key:{key.Key}:{key.Modifiers}:{key.Text}:{Convert.ToHexString(key.RawBytes.Span)}",
+        KeyEventArgs key => $"key:{key.Key}:{key.Modifiers}:{key.Text}:{key.Kind}:{key.Protocol}:{Convert.ToHexString(key.RawBytes.Span)}",
         PasteEventArgs paste => $"paste:{paste.Text}:{paste.IsComplete}:{Convert.ToHexString(paste.Bytes.Span)}",
+        MouseEventArgs mouse => $"mouse:{mouse.Kind}:{mouse.Button}:{mouse.X},{mouse.Y}:{mouse.Modifiers}:{mouse.Scroll}:{mouse.Protocol}",
+        TerminalFocusEventArgs focus => $"focus:{focus.IsFocused}",
+        TerminalReplyEventArgs reply => $"reply:{reply.Kind}:{Convert.ToHexString(reply.Bytes)}",
         _ => throw new AssertFailedException()
     };
 }

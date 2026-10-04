@@ -4,6 +4,7 @@ using Bbt.OpenTui.Sandbox;
 
 if (args.Contains("--host-check")) return await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler"));
 if (args.Contains("--input-check")) return await KeyboardScreenCheck.RunAsync();
+if (args.Contains("--protocol-check")) return await ProtocolScreenCheck.RunAsync(args.Contains("--verify"));
 
 IReadOnlyList<IDemo> demos = DemoCatalog.Discover();
 
@@ -132,6 +133,7 @@ static void Help() => Console.WriteLine("""
       --demo <id>                 render a demo headlessly and print the frame
       --demo <id> --interactive   run one demo in the terminal
       --check                     render every demo headlessly (CI smoke test)
+      --protocol-check            live terminal protocol diagnostic: capabilities, kitty keyboard, focus, mouse
       --frames <n>                headless frames to run (default 1)
       --width <n> --height <n>    headless frame size (default 80x24)
 

@@ -32,7 +32,7 @@ with native memory output, without terminal discovery, setup, or stdin reads.
 
 ## Ownership and lifetime decisions
 
-These are the implemented A2/A3/A4a subset of the
+These are the implemented A2/A3/A4a/A4b subset of the
 [imperative API contract](../../plans/003-imperative-api-contract.md) (#35).
 That decision specifies the proposed event/focus/widget design and illustrative
 examples; those wider APIs remain pending implementation.
@@ -151,8 +151,9 @@ restores termios and releases the input source's terminal lease. This keeps a ne
 host from acquiring the terminal before native restoration finishes. Native setup
 failure and managed callback failure use the same cleanup.
 
-Raw bytes enter one UI-thread key/paste decoder. Terminal protocol negotiation is
-pending #39, and focused widget routing is pending #42. There is no automatic Ctrl+C
+Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
+replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Focused widget
+routing is pending #42 and pointer routing to renderables #43. There is no automatic Ctrl+C
 policy: subscribe to `KeyDown`, use external cancellation, or call `Stop` for lifetime.
 The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
@@ -197,10 +198,9 @@ bits (Shift/Alt/Control/Super/Hyper). `Key` uses lower-case names; CR is `enter`
 LF is `linefeed`, uppercase ASCII has Shift plus its original `Text`. Text retains
 whole Unicode scalars (including supplementary characters); combining/ZWJ clusters
 can span multiple keys and are not claimed to be single physical key strokes.
-Raw byte input produces presses only, never invented repeats or releases. Normalized
-injection can deliver all three kinds. Enhanced keyboard/modifyOtherKeys protocols,
-mouse/focus routing and capability negotiation remain #39/#42/#43. Complete standard
-terminal replies/control strings are consumed, not treated as typing; unknown complete
+Legacy bytes produce presses only, never invented repeats or releases; those require
+the negotiated kitty protocol below. Normalized injection can deliver all three kinds.
+Complete terminal replies/control strings are never treated as typing; unknown complete
 key sequences produce `Key == "unknown"` with their raw bytes.
 
 Bracketed paste produces exactly one `PasteEventArgs`, including empty paste,
@@ -223,6 +223,48 @@ managed terminal setup is introduced.
 internal production seams; normalized injection copies the payload and resets its
 dispatch flags. Its manual clock exercises Escape timeouts without sleeps.
 
+## Terminal protocols, mouse and focus
+
+```csharp
+host.Mouse += (_, mouse) =>
+{
+    if (mouse.Kind == MouseEventKind.Scroll) Scroll(mouse.Scroll);
+    else if (mouse.Kind == MouseEventKind.Down && mouse.Button == MouseButton.Left) Click(mouse.X, mouse.Y);
+};
+host.TerminalFocusChanged += (_, focus) => dimmed = !focus.IsFocused;
+host.CapabilitiesChanged += (_, capabilities) => status.Content = capabilities.Name;
+```
+
+Requests are configured with `CliRendererOptions.Input` (`TerminalInputOptions`):
+`UseMouse` and `MouseMovement` (both default true), `KittyKeyboard` flags (default
+`Disambiguate | AlternateKeys`; add `EventTypes` for repeat/release) and
+`CapabilityTimeout` (5 s). Kitty flags apply to host-created renderers; a borrowed
+renderer keeps its own `Renderer.KittyKeyboardFlags`. The native renderer owns every
+mode change; the managed host never writes escape sequences itself.
+
+| Phase | Behavior |
+| --- | --- |
+| Start | `CreateTerminal` sets the kitty flags before native `setupTerminal`, which sends capability queries (XTVERSION, DECRQM, kitty `CSI ? u`, DA1, cursor/explicit-width probes) and enables xterm modifyOtherKeys. The host then enables mouse reporting when `UseMouse` is set. |
+| Replies | Complete DECRPM (`CSI ? … $ y`), kitty flags (`CSI ? n u`), DA1 (`CSI ? … c`), DCS (XTVERSION/XTGETTCAP), APC (kitty graphics) and OSC 99/1337 feature replies are passed whole to native `processCapabilityResponse`. Native then enables newly detected modes (bracketed paste, focus tracking, kitty keyboard) and may send follow-up queries. When the snapshot changes, the next frame is a forced full repaint and `CapabilitiesChanged` is raised. During the startup window an unfinished control string or private CSI (`CSI ?`/`>`/`=`) waits up to 500 ms rather than the Escape timeout, so replies split by a slow link are not typed. After the window, a reply split by more than the Escape timeout resolves like any interrupted sequence. |
+| Pending cursor reports | Native setup of a host-created renderer asks for three cursor positions (one cursor query plus two explicit-width probes; the pin has no environment map, so the override that skips probes cannot apply). Until three `CSI row;col R` replies arrive or `CapabilityTimeout` expires, they are capability replies; afterwards `CSI 1;n R` is Shift/Ctrl+F3 again. A Shift+F3 pressed during that window before the terminal answers is consumed. Memory hosts and borrowed renderers send no new queries and expect no replies. |
+| Kitty keyboard | `NegotiatedKittyKeyboard` is the renderer's requested flags once native reports support (native pushes exactly those), otherwise `None`. Only then are `CSI … u` and `CSI …;mods:event` sequences decoded as kitty keys, with `Repeat` (to `KeyDown`) and `Release` (to `KeyUp`), the Meta modifier, associated text and kitty key names (`kp0`, `leftshift`, `mediaplay`, …). Caps/Num Lock are reported in `KeyEventArgs.Locks`, not `Modifiers`, so shortcut matching is the same as on legacy terminals; Caps Lock uppercases synthesized text. |
+| Traditional terminals | Legacy keys keep working. xterm modifyOtherKeys (`CSI 27;m;c ~`, `CSI c;m u`) are decoded as presses with `Protocol == ModifyOtherKeys`. Event-type subparameters without negotiation produce `unknown`. |
+| Mouse | SGR (1006) and X10 reports become `MouseEventArgs`: zero-based cells, `Down`/`Up`/`Move`/`Drag`/`Scroll`, Left/Middle/Right, Shift/Alt/Control. Drag is motion while the decoder tracks an unreleased button. Coordinates are as reported (not clamped after resize). Setting `UseMouse` on the UI thread enables/disables reporting; disabled hosts drop mouse reports, including normalized injections, and clear button state. |
+| Terminal focus | `CSI I`/`CSI O` become deduplicated `TerminalFocusChanged` events (`TerminalFocused` holds the last state). Focus regained after a blur re-sends all active modes through native `restoreTerminalModes`, because some terminals drop them while unfocused. |
+| Resize / pause | No renegotiation or mode change. Pending cursor-report expectations and button state are retained. |
+| Stop / teardown | The parser's partial sequences and button state are discarded; the capability timer is disposed. Disposing the owned native renderer pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
+
+Unsupported or consumed without delivery: extended mouse buttons 8–11, wheel releases,
+SGR reports with zero coordinates, pixel mouse (1016) and urxvt (1015) encodings (the
+latter decodes as `unknown`), OSC 10/11 theme replies and color-scheme notifications,
+pixel-size (`CSI 4;h;w t`), DA2/DA3 and other `CSI >`/`CSI =` replies, kitty image
+transport replies (images are deferred) and other OSC/PM strings. Kitty alternate-key
+code points are used only for shifted text; base-layout codes are not exposed.
+
+`HostedRuntimeDriver(terminal: true)` runs native terminal setup against memory output,
+so tests feed real reply bytes through the production pipeline. `--protocol-check` is
+an interactive diagnostic; `native/verify-host.py` drives it as a fake kitty terminal.
+
 ## Upstream relationship
 
 Upstream's imperative renderer/root/property model is preserved with C# naming,
@@ -235,8 +277,11 @@ JavaScript frame callbacks become synchronous C# callbacks. One target FPS limit
 applies to both one-shot and continuous frames (no separate upstream `maxFps`).
 `Stop` retains A2's terminal shutdown meaning; `Start` controls continuous rendering
 within a run, rather than restarting a stopped host. Pause does not suspend terminal
-modes. Key/paste payloads and independent cancellation flags are implemented;
-focused routing and widget defaults remain pending. Key naming adapts upstream
+modes. Key/paste/mouse/focus payloads and independent cancellation flags are implemented;
+focused and pointer routing and widget defaults remain pending. Upstream reports kitty
+repeats as presses with a `repeated` flag; here they are `KeyEventKind.Repeat`.
+Upstream's `useKittyKeyboard` boolean becomes typed flags; mouse coordinates and
+modifier sets are typed rather than raw button codes. Key naming adapts upstream
 `return` to `enter`, and all high-bit bytes are UTF-8 (not legacy 8-bit Alt encoding).
 Bounded buffering fails explicitly instead of truncating; EOF paste carries an
 explicit incomplete marker. The native pin is unchanged.

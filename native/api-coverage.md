@@ -462,7 +462,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `destroyTextBuffer` | implemented | Text — `Text/TextBufferView.cs`, `Text/TextBuffer.cs` |
 | `destroyTextBufferView` | implemented | Text — `Text/TextBufferView.cs` |
 | `disableKittyKeyboard` | deferred | Renderer / native services — follow-on surface and behavior verification |
-| `disableMouse` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `disableMouse` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
 | `drawFrameBuffer` | implemented | Buffers — `Rendering/OptimizedBuffer.cs` |
 | `dumpBuffers` | deferred | Buffers — follow-on surface and behavior verification |
 | `dumpHitGrid` | deferred | Renderer / native services — follow-on surface and behavior verification |
@@ -561,7 +561,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `embeddedTerminalSetSelection` | deferred | Embedded terminal: deferred emulator integration — follow-on surface and behavior verification |
 | `embeddedTerminalWrite` | deferred | Embedded terminal: deferred emulator integration — follow-on surface and behavior verification |
 | `enableKittyKeyboard` | deferred | Renderer / native services — follow-on surface and behavior verification |
-| `enableMouse` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `enableMouse` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
 | `encodeUnicode` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `freeUnicode` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `getAllocatorStats` | deferred | Renderer / native services — follow-on surface and behavior verification |
@@ -574,7 +574,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `getCursorState` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `getHitGridDirty` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `getKittyImageTransport` | deferred | Images: deferred codecs/terminal transport — follow-on surface and behavior verification |
-| `getKittyKeyboardFlags` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `getKittyKeyboardFlags` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
 | `getNextBuffer` | implemented | Text — `Rendering/Renderer.cs` |
 | `getRenderStats` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `getSplitOutputOffset` | deferred | Renderer / native services — follow-on surface and behavior verification |
@@ -1776,7 +1776,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `nativeRenderableAttachYogaNode` | deferred | Layout — follow-on surface and behavior verification |
 | `nativeRenderableSetMeasureTarget` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `pollKittyImageTransport` | deferred | Images: deferred codecs/terminal transport — follow-on surface and behavior verification |
-| `processCapabilityResponse` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `processCapabilityResponse` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
 | `processKittyImageReply` | deferred | Images: deferred codecs/terminal transport — follow-on surface and behavior verification |
 | `queryPixelResolution` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `queryThemeColors` | deferred | Renderer / native services — follow-on surface and behavior verification |
@@ -1785,7 +1785,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `repaintSplitFooter` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `resetSplitScrollback` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `resizeRenderer` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
-| `restoreTerminalModes` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `restoreTerminalModes` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
 | `resumeRenderer` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `setBackgroundColor` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
 | `setClearOnShutdown` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
@@ -1795,7 +1795,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `setDebugOverlay` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `setHyperlinksCapability` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `setKittyImageTransport` | deferred | Images: deferred codecs/terminal transport — follow-on surface and behavior verification |
-| `setKittyKeyboardFlags` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `setKittyKeyboardFlags` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
 | `setLogCallback` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `setPendingSplitFooterTransition` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `setRenderOffset` | deferred | Renderer / native services — follow-on surface and behavior verification |

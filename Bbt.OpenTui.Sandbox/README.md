@@ -88,8 +88,9 @@ disposes the whole tree when the demo ends. See the [renderable API and parity g
   caller ownership and serialize property changes with completed paint calls.
 - `WaitForKey`/`PollKey` return `KeyEventArgs`. The editor uses `WaitForInput`, inserting
   supplementary Unicode text and a bracketed paste in one native editor operation.
-- Standard complete terminal replies are consumed by the parser, but capability negotiation
-  is not implemented yet (#39); terminal capabilities may remain unset.
+- Terminal replies are routed to native capability detection and never become keys. The
+  diagnostics demo shows a snapshot; `--protocol-check` is a live view of negotiated
+  capabilities, kitty keyboard flags, terminal focus and key/mouse events (Escape exits).
 
 ## Verification
 
@@ -108,6 +109,9 @@ host failures still propagate.
 Add `--interactive` to run it in a terminal for two seconds; add `--fail-handler`
 to exercise startup-handler failure and terminal restoration. The automated PTY
 check lives in `native/verify-host.py` and runs under `build.csx -- --test`.
+It also runs `--protocol-check --verify` as a fake kitty-capable terminal: it answers the
+startup queries, then checks negotiated kitty press/release, SGR mouse, wheel and focus
+events, focus-in mode restoration, and that every mode is reset on exit.
 It also runs `--input-check`, a public `CliRenderer`/persistent-tree keyboard and
 paste screen, splitting multibyte input and escape delimiters through the real stdin source.
 Delayed submission must still validate a committed frame; incorrect screen content is

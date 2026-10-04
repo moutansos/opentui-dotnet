@@ -10,7 +10,7 @@ import termios
 import time
 
 executable = os.path.abspath(sys.argv[1])
-modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "editor")
+modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "editor")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
 for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
     master, slave = pty.openpty()
@@ -24,6 +24,7 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
             "input": ["--input-check"],
             "input-delayed": ["--input-check"],
             "input-invalid": ["--input-check"],
+            "protocol": ["--protocol-check", "--verify"],
             "menu": [],
             "menu-stop": [],
             "menu-editor-stop": [],
@@ -43,6 +44,7 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
         next_input = None
         sent_stop = False
         early_stop = mode.endswith("early-stop")
+        replied = False
         deadline = time.monotonic() + 15
         while process.poll() is None:
             assert time.monotonic() < deadline, "Host failed to shut down"
@@ -53,6 +55,20 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
                 sent_stop = True
             if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
                 output.extend(os.read(master, 65536))
+            if mode == "protocol" and not replied and b"\x1b[?u" in output:
+                # Act as a kitty-compatible terminal: answer the startup queries, fragmented, including
+                # the three cursor reports, so negotiation runs through the real stdin source.
+                replied = True
+                for value in b"\x1b[?1004;1$y\x1b[?2004;2$y\x1b[1;1R\x1b[1;1R\x1b[1;1R\x1bP>|fake-term 1.0\x1b\\\x1b[?0u":
+                    os.write(master, bytes([value]))
+                    time.sleep(0.001)
+            if mode == "protocol" and replied and not sent_input and b"\x1b[>7u" in output and b"\x1b[?1004h" in output:
+                sent_input = True
+                restores_before = output.count(b"\x1b[?1006h")
+                for value in b"\x1b[97;5u\x1b[97;5:3u\x1b[<0;3;2M\x1b[<0;3;2m\x1b[<65;1;1M\x1b[O\x1b[I":
+                    os.write(master, bytes([value]))
+                    time.sleep(0.002)
+                next_input = time.monotonic() + 0.3
             ready = b"Input ready" if mode.startswith("input") else b"Sandbox" if mode.startswith("menu") else b"edit buffer" if mode == "editor" else None
             if ready and ready in output and not sent_input:
                 sent_input = True
@@ -105,6 +121,11 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
                 assert b"Background dispa" in output and b"ch completed" in output, output
             if ready:
                 assert sent_input, "Keyboard-driven screen never became ready"
+            if mode == "protocol":
+                assert sent_input, "Kitty keyboard/focus negotiation never reached the terminal"
+                assert output.count(b"\x1b[?1006h") > restores_before, "Focus-in did not restore terminal modes"
+                for restore in (b"\x1b[<u", b"\x1b[?1000l", b"\x1b[?1006l", b"\x1b[?1004l"):
+                    assert restore in output, f"Terminal mode not restored: {restore!r}"
             if mode in ("menu-editor-stop", "menu-animation-stop") or early_stop:
                 assert sent_stop, "Demo never received Ctrl+C"
         print(f"Host PTY {mode} restoration passed")

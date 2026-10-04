@@ -17,7 +17,7 @@ internal sealed class FrameScheduler : IDisposable
     private long? lastAttempt, lastCallback;
     private long frameId;
     private int generation;
-    private bool scheduled, rendering, paused, started, disposed;
+    private bool scheduled, rendering, paused, started, disposed, fullRepaint;
 
     internal FrameScheduler(RenderContext context, CliRendererOptions options, Action<Action> deliver,
         Func<bool, FrameStatus> render, Action<FrameRenderedEventArgs> completed, Func<bool> stopping)
@@ -36,6 +36,13 @@ internal sealed class FrameScheduler : IDisposable
     {
         CancelScheduled();
         RenderFrame(true);
+    }
+
+    /// <summary>Marks the tree dirty and forces the next committed frame to repaint every cell.</summary>
+    internal void RequestFullRepaint()
+    {
+        fullRepaint = true;
+        context.RequestRender();
     }
 
     internal void Start()
@@ -105,7 +112,8 @@ internal sealed class FrameScheduler : IDisposable
         {
             context.InvokeFrameCallbacks(elapsed, () => paused || stopping());
             if (paused || stopping()) return;
-            FrameStatus status = render(force);
+            FrameStatus status = render(force || fullRepaint);
+            if (status == FrameStatus.Rendered) fullRepaint = false;
             completed(new(++frameId, elapsed, status));
         }
         finally
