@@ -32,6 +32,9 @@ internal sealed class FrameScheduler : IDisposable
         context.Invalidated += UpdateSchedule;
     }
 
+    private bool Live => started || context.HasLiveUpdates;
+    internal SchedulerState State => new(frameId, context.IsDirty, Live, paused, scheduled);
+
     internal void RenderInitial()
     {
         CancelScheduled();
@@ -68,7 +71,7 @@ internal sealed class FrameScheduler : IDisposable
     internal void UpdateSchedule()
     {
         if (disposed || rendering) return;
-        bool live = started || context.HasLiveUpdates;
+        bool live = Live;
         if (!live || paused) lastCallback = null;
         if (paused || stopping() || (!context.IsDirty && !live))
         {
@@ -98,7 +101,7 @@ internal sealed class FrameScheduler : IDisposable
             UpdateSchedule();
             return;
         }
-        if (!paused && !stopping() && (context.IsDirty || started || context.HasLiveUpdates)) RenderFrame(false);
+        if (!paused && !stopping() && (context.IsDirty || Live)) RenderFrame(false);
         else UpdateSchedule();
     }
 
@@ -137,4 +140,12 @@ internal sealed class FrameScheduler : IDisposable
         context.Invalidated -= UpdateSchedule;
         CancelScheduled();
     }
+}
+
+/// <summary>UI-thread scheduler snapshot for diagnostics and the deterministic headless driver.
+/// <paramref name="HasScheduledFrame"/> covers both a pending pacing timer and an already queued tick.</summary>
+internal readonly record struct SchedulerState(long FrameId, bool IsDirty, bool IsLive, bool IsPaused, bool HasScheduledFrame)
+{
+    /// <summary>No frame attempt is scheduled or requested. Paused hosts are idle even when dirty or live.</summary>
+    internal bool IsIdle => !HasScheduledFrame && (IsPaused || !(IsDirty || IsLive));
 }

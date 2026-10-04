@@ -152,8 +152,7 @@ public sealed class HostedProtocolTests
         {
             await owned.StartAsync();
             Assert.AreEqual(1, owned.Clock.PendingTimers); // Capability window.
-            owned.Host.Stop();
-            await owned.Run!;
+            await owned.StopAsync();
             Assert.AreEqual(0, owned.Clock.PendingTimers);
         }
 

@@ -11,6 +11,16 @@ internal sealed class ManualTimeProvider : TimeProvider
     public override long GetTimestamp() { lock (gate) return timestamp; }
     internal int PendingTimers { get { lock (gate) return timers.Count(timer => timer.Due is not null); } }
 
+    /// <summary>Time until the earliest pending timer is due, or null when no timer is pending.</summary>
+    internal TimeSpan? UntilNextTimer
+    {
+        get
+        {
+            lock (gate)
+                return timers.Min(timer => timer.Due) is { } due ? TimeSpan.FromTicks(Math.Max(0, due - timestamp)) : null;
+        }
+    }
+
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         lock (gate)

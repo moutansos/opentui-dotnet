@@ -156,8 +156,7 @@ public sealed class FrameSchedulingTests
         await driver.DispatchAsync(() => Assert.AreEqual(3, driver.Frames.Count));
         await driver.DispatchAsync(driver.Host.Resume);
         await driver.DispatchAsync(() => Assert.AreEqual(4, driver.Frames.Count));
-        driver.Host.Stop();
-        await driver.Run!.WaitAsync(TimeSpan.FromSeconds(10));
+        await driver.StopAsync();
         Assert.AreEqual(0, driver.Clock.PendingTimers);
         driver.Host.Root.Visible = false;
         Assert.IsFalse(driver.Host.Root.IsDisposed);
@@ -225,7 +224,7 @@ public sealed class FrameSchedulingTests
     public async Task SkippedCommitsRetainDirtyStateAndRetryOncePerInterval()
     {
         int attempts = 0;
-        await using HostedRuntimeDriver driver = new((backend, force) =>
+        await using HostedRuntimeDriver driver = new(commit: (backend, force) =>
             ++attempts is 2 or 3 ? FrameStatus.Skipped : backend.RenderOnce(force));
         TextRenderable text = new(driver.Host.Context) { Content = "old" };
         driver.Host.Root.Add(text);
@@ -319,7 +318,7 @@ public sealed class FrameSchedulingTests
             entered.Set();
             if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
         };
-        Task run = driver.Host.RunAsync();
+        _ = driver.RunAsync();
         Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(10)));
         Task mutation = driver.Host.InvokeAsync(() => text.Content = "new");
         Assert.IsFalse(mutation.IsCompleted);
@@ -327,8 +326,7 @@ public sealed class FrameSchedulingTests
         await mutation.WaitAsync(TimeSpan.FromSeconds(10));
         await driver.AdvanceAsync();
         await driver.DispatchAsync(() => Assert.AreEqual("new", driver.Host.CaptureFrame().GetText(0, 0, 3)));
-        driver.Host.Stop();
-        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        await driver.StopAsync();
     }
 
     [TestMethod]
@@ -351,7 +349,7 @@ public sealed class FrameSchedulingTests
     {
         HostedRuntimeDriver? driver = null;
         int attempts = 0;
-        await using (driver = new((backend, force) =>
+        await using (driver = new(commit: (backend, force) =>
         {
             if (++attempts == 1) return FrameStatus.Skipped;
             FrameStatus status = backend.RenderOnce(force);

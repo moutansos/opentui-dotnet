@@ -159,12 +159,11 @@ The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
 
 Internal backend/input factories let lifecycle tests inject input/startup failures
-while exercising the production host and native memory renderer; A5 can build its
-shared deterministic driver on these seams. `Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver`
-uses the production host and native memory backend with a manual `TimeProvider`;
-its frame advancement tests scheduling without sleeps. An internal commit delegate
-injects skipped outcomes while retaining native layout/painting and successful
-commits. The pinned synchronous memory renderer does not naturally backpressure.
+while exercising the production host and native memory renderer. The
+[deterministic headless driver](#deterministic-headless-driver) is built on these
+seams. An internal commit delegate injects skipped outcomes while retaining native
+layout/painting and successful commits. The pinned synchronous memory renderer does
+not naturally backpressure.
 `native/verify-host.py` runs the
 production terminal host in a PTY, verifies raw mode, output, cancellation and
 handler-failure shutdown, exact termios restoration and alternate-screen exit. It also
@@ -219,8 +218,8 @@ managed terminal setup is introduced.
 | Stop/cancellation/failure | Stop consuming the current byte batch, discard partial parser state, cancel timers and join the single input source. No partial paste is committed, and bytes after a stopping handler cannot turn normal shutdown into a parser-overflow failure. |
 | Buffer limits | Default 256-byte escape sequence, 1 MiB paste plus at most a delimiter/scalar suffix. Configurable via `TerminalInputOptions`; overflow throws `IOException` and faults the terminal run, never silently truncates Unicode or splits a paste. |
 
-`HostedRuntimeDriver.InputAsync` accepts raw bytes or normalized payloads through
-internal production seams; normalized injection copies the payload and resets its
+`HostedRuntimeDriver.InputAsync` accepts raw bytes through the host's input-source
+seam or normalized payloads; normalized injection copies the payload and resets its
 dispatch flags. Its manual clock exercises Escape timeouts without sleeps.
 
 ## Terminal protocols, mouse and focus
@@ -264,6 +263,64 @@ code points are used only for shifted text; base-layout codes are not exposed.
 `HostedRuntimeDriver(terminal: true)` runs native terminal setup against memory output,
 so tests feed real reply bytes through the production pipeline. `--protocol-check` is
 an interactive diagnostic; `native/verify-host.py` drives it as a fake kitty terminal.
+
+## Deterministic headless driver
+
+`Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver` (#40) drives the production
+`CliRenderer`: its dispatcher, scheduler, input decoder, tree, Yoga layout and native
+memory renderer, with explicit dimensions and a manual `TimeProvider` (10 FPS, so one
+frame interval is 100 ms). It is a test harness, not a second runtime or a public
+package API. Runtime and widget tests use it instead of mock trees, sleeps or
+dispatch barriers as presentation fences.
+
+```csharp
+await using HostedRuntimeDriver driver = new(width: 24, height: 5);
+TextRenderable label = new(driver.Host.Context) { Content = "0" };
+driver.Host.Root.Add(label);
+driver.Host.KeyDown += (_, key) => { if (key.Key == "up") label.Content = "1"; };
+await driver.StartAsync();                     // Initial Resized, layout, paint and commit.
+await driver.InputAsync("\x1b[A");             // Raw bytes through the input source and decoder.
+Assert.AreEqual(1, await driver.RunUntilIdleAsync());
+FrameSnapshot frame = await driver.CaptureAsync();
+Assert.AreEqual("1", frame.GetText(0, 0, 1));
+await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), label.Bounds));
+```
+
+| Operation | Behavior |
+| --- | --- |
+| `StartAsync` | Starts the run; returns after startup, the initial `Resized` and the initial frame. |
+| `DispatchAsync` / `ReadAsync` | Runs a callback on the UI thread after previously queued work. A callback failure is reported to the caller and the host keeps running. Read tree state, geometry and `Frames` this way. |
+| `InputAsync(bytes or string)` | Raw terminal bytes (UTF-8 for a string) through the host's input source, as the terminal reader delivers them. |
+| `InputAsync(InputEventArgs)` | Routes a copy of a normalized payload like decoded input. |
+| `ResizeAsync` | Reports dimensions through the same input source: backend resize, `Resized`, then a repaint. |
+| `EndInputAsync` | Terminal EOF: queued bytes decode, pending Escape/UTF-8/paste resolve, the host stops and the run is joined. |
+| `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
+| `StateAsync` | Snapshot of the scheduler (`FrameId`, dirty, live, paused, scheduled), queued dispatcher items, pending timers and the next due time. |
+| `RunUntilIdleAsync(maxPasses)` | Advances time exactly to each next due timer until idle and returns the frame attempts made. A live loop or other work remaining after the bound (default 20 passes) throws `TimeoutException` with the state and last committed frame. A host that stops normally on the way is idle. |
+| `CaptureAsync` | `FrameSnapshot` of the last committed frame. It never paints pending changes. |
+| `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node; repeated disposal does nothing. |
+
+Every operation returns once the dispatcher is quiescent. Everything it caused at the
+current clock time has run, including follow-up work such as a frame that was already
+due. Only `AdvanceAsync` and `RunUntilIdleAsync` move time. So a mutation inside the
+pacing interval waits for the clock, while one made after an idle interval commits
+before the operation returns. Work that keeps requeueing itself throws `TimeoutException`
+after a bounded number of passes.
+
+Idle means no queued dispatcher work, no scheduled or requested frame and no pending
+timer. A paused host requests no frames, so it is idle even when dirty or live.
+Escape/reply timeouts and the terminal capability window are timers too, so
+`RunUntilIdleAsync` advances to them. A `terminal: true` driver therefore moves its
+clock by `CapabilityTimeout` the first time it settles.
+
+Failure boundaries match production. Input, resize, frame callback and paint failures
+stop the host and fault the run after cleanup. The driver operation that triggered the
+failure rethrows the run's failure rather than a cancellation, and so does any later
+operation. `DisposeAsync` rethrows a run failure that no operation observed, and any
+additional cleanup failures behind an observed one. If a handler stops the host
+normally (for example, Escape calls `Stop`), the operation that delivered the input
+completes normally. After a normal stop, operations that need the host throw
+`InvalidOperationException`.
 
 ## Upstream relationship
 
