@@ -12,7 +12,7 @@ public sealed class HeadlessDriverTests
     [TestMethod]
     public async Task StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically()
     {
-        HostedRuntimeDriver driver = new(16, 4);
+        await using HostedRuntimeDriver driver = new(16, 4);
         Color accent = Color.Rgb(255, 200, 0);
         List<string> log = [];
         int count = 0;
@@ -111,10 +111,11 @@ public sealed class HeadlessDriverTests
         Assert.AreEqual(HostedRuntimeDriver.FrameInterval, state.NextTimer);
 
         TimeoutException error = await Assert.ThrowsExactlyAsync<TimeoutException>(() => driver.RunUntilIdleAsync(maxPasses: 5));
-        StringAssert.Contains(error.Message, "IsLive = True");
+        StringAssert.Contains(error.Message, "not idle after 5 passes");
         StringAssert.Contains(error.Message, "tick 5");
         Assert.AreEqual(5, await driver.ReadAsync(() => callbacks));
         Assert.AreEqual(6, await driver.ReadAsync(() => driver.Frames.Count));
+        Assert.IsTrue((await driver.StateAsync()).Scheduler.IsLive);
 
         await driver.DispatchAsync(() => animation!.Dispose());
         Assert.AreEqual(0, await driver.RunUntilIdleAsync());
@@ -135,6 +136,50 @@ public sealed class HeadlessDriverTests
         Assert.AreEqual(8, await driver.ReadAsync(() => driver.Frames.Count));
         Assert.AreEqual("paused", (await driver.CaptureAsync()).GetText(0, 0, 6));
         Assert.AreEqual(5, await driver.ReadAsync(() => callbacks), "The released callback stays released.");
+    }
+
+    [TestMethod]
+    public async Task WorkAlreadyDueRunsWithinTheOperationThatCausedIt()
+    {
+        await using HostedRuntimeDriver driver = new(width: 24, height: 5);
+        TextRenderable label = new(driver.Host.Context) { Content = "0" };
+        driver.Host.Root.Add(label);
+        driver.Host.KeyDown += (_, key) => { if (key.Key == "up") label.Content = "1"; };
+        await driver.StartAsync();
+
+        // Inside the pacing interval, a mutation waits for the clock.
+        await driver.InputAsync("\x1b[A");
+        Assert.AreEqual(1, await driver.ReadAsync(() => driver.Frames.Count));
+        Assert.AreEqual(1, await driver.RunUntilIdleAsync());
+
+        // After an idle interval the frame is due immediately, so it commits before the operation returns.
+        await driver.AdvanceAsync();
+        await driver.InputAsync(new KeyEventArgs("x", text: "x"));
+        await driver.DispatchAsync(() => label.Content = "2");
+        Assert.AreEqual(3, await driver.ReadAsync(() => driver.Frames.Count));
+        Assert.AreEqual("2", (await driver.CaptureAsync()).GetText(0, 0, 1));
+        Assert.AreEqual(0, await driver.RunUntilIdleAsync());
+        Assert.AreEqual(TimeSpan.FromMilliseconds(200), driver.Clock.GetElapsedTime(0));
+    }
+
+    [TestMethod]
+    public async Task BoundedBusyLoopsThatAreNotLiveAreReported()
+    {
+        await using HostedRuntimeDriver skipped = new(commit: (_, _) => FrameStatus.Skipped);
+        await skipped.StartAsync();
+        DriverState state = await skipped.StateAsync();
+        Assert.IsTrue(state.Scheduler.IsDirty && !state.Scheduler.IsLive && state.Scheduler.HasScheduledFrame, state.ToString());
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => skipped.RunUntilIdleAsync(maxPasses: 3));
+        Assert.AreEqual(4, await skipped.ReadAsync(() => skipped.Frames.Count(frame => frame.Status == FrameStatus.Skipped)));
+
+        await using HostedRuntimeDriver reposting = new();
+        await reposting.StartAsync();
+        bool repost = true;
+        void Again() { if (repost) reposting.Host.Post(Again); }
+        TimeoutException error = await Assert.ThrowsExactlyAsync<TimeoutException>(() => reposting.DispatchAsync(Again));
+        StringAssert.Contains(error.Message, "still queued");
+        await reposting.DispatchAsync(() => repost = false);
+        Assert.IsTrue((await reposting.StateAsync()).IsIdle);
     }
 
     [TestMethod]
@@ -191,22 +236,34 @@ public sealed class HeadlessDriverTests
         Assert.AreEqual(0, driver.Clock.PendingTimers);
         Assert.ThrowsExactly<ObjectDisposedException>(() => driver.Backend!.CaptureFrame());
         Assert.AreEqual("alive", text.Content, "A stopped tree is usable on the caller's thread until disposal.");
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.InputAsync("y"));
+        await Assert.ThrowsExactlyAsync<IOException>(() => driver.InputAsync("y"), "Later operations report the run failure.");
         await Assert.ThrowsExactlyAsync<IOException>(driver.StopAsync);
     }
 
     [TestMethod]
-    public async Task PaintFailureDuringRunUntilIdleSurfacesTheRunFailure()
+    public async Task PaintFrameCallbackAndResizeFailuresSurfaceTheRunFailure()
     {
-        await using HostedRuntimeDriver driver = new();
-        TextRenderable text = new(driver.Host.Context) { Content = "ok" };
-        driver.Host.Root.Add(text);
+        await using HostedRuntimeDriver paint = new();
+        TextRenderable text = new(paint.Host.Context) { Content = "ok" };
+        paint.Host.Root.Add(text);
         text.BeforeRender += (_, _) => { if (text.Content == "fail") throw new IOException("paint failed"); };
-        await driver.StartAsync();
-        await driver.DispatchAsync(() => text.Content = "fail");
-        await Assert.ThrowsExactlyAsync<IOException>(() => driver.RunUntilIdleAsync());
-        Assert.AreEqual(0, driver.Clock.PendingTimers);
-        Assert.IsTrue(driver.InputDisposed);
+        await paint.StartAsync();
+        await paint.DispatchAsync(() => text.Content = "fail");
+        await Assert.ThrowsExactlyAsync<IOException>(() => paint.RunUntilIdleAsync());
+        Assert.AreEqual(0, paint.Clock.PendingTimers);
+        Assert.IsTrue(paint.InputDisposed);
+
+        await using HostedRuntimeDriver callback = new();
+        callback.Host.AddFrameCallback(elapsed => { if (elapsed > TimeSpan.Zero) throw new IOException("callback failed"); });
+        await callback.StartAsync();
+        await Assert.ThrowsExactlyAsync<IOException>(() => callback.RunUntilIdleAsync());
+        Assert.AreEqual(1, callback.Frames.Count, "The failing attempt is not committed.");
+
+        await using HostedRuntimeDriver resize = new();
+        resize.Host.Resized += (_, size) => { if (size.Width == 30) throw new IOException("resize failed"); };
+        await resize.StartAsync();
+        await Assert.ThrowsExactlyAsync<IOException>(() => resize.ResizeAsync(30, 4));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => resize.Backend!.CaptureFrame());
     }
 
     [TestMethod]
@@ -239,22 +296,38 @@ public sealed class HeadlessDriverTests
         await driver.StartAsync();
         await driver.InputAsync("aqz");
         CollectionAssert.AreEqual(new[] { "a", "q" }, keys, "Stop discards the rest of the batch.");
-        await driver.StopAsync();
-        Assert.IsTrue(driver.InputDisposed);
+        Assert.IsTrue(driver.InputDisposed, "The operation returns after the run has ended.");
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.InputAsync("b"));
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.DispatchAsync(() => { }));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.RunUntilIdleAsync());
+        await driver.StopAsync();
+
+        // A timeout that stops the host leaves RunUntilIdle idle rather than failing.
+        await using HostedRuntimeDriver escape = new();
+        escape.Host.KeyDown += (_, key) => { if (key.Key == "escape") escape.Host.Stop(); };
+        await escape.StartAsync();
+        await escape.InputAsync("\x1b");
+        Assert.AreEqual(0, await escape.RunUntilIdleAsync());
+        Assert.IsTrue(escape.InputDisposed);
+
+        // Stop requested outside the dispatcher rejects input deterministically instead of dropping it.
+        await using HostedRuntimeDriver external = new();
+        await external.StartAsync();
+        external.Host.Stop();
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => external.InputAsync("x"));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => external.ResizeAsync(10, 2));
     }
 
     [TestMethod]
     public async Task DisposalJoinsTheRunAndReleasesTheOwnedTreeLeasesAndTimers()
     {
-        HostedRuntimeDriver unstarted = new();
+        await using HostedRuntimeDriver unstarted = new();
         Renderable detached = new(unstarted.Host.Context);
         await unstarted.DisposeAsync();
         Assert.IsTrue(detached.IsDisposed);
         Assert.IsNull(unstarted.Backend, "An unused host never creates its backend.");
 
-        HostedRuntimeDriver driver = new();
+        await using HostedRuntimeDriver driver = new();
         TextRenderable text = new(driver.Host.Context);
         driver.Host.Root.Add(text);
         IDisposable animation = text.AddFrameCallback(_ => { });
@@ -269,5 +342,23 @@ public sealed class HeadlessDriverTests
         Assert.ThrowsExactly<ObjectDisposedException>(() => driver.Backend!.CaptureFrame());
         animation.Dispose();
         live.Dispose();
+    }
+
+    [TestMethod]
+    public async Task DisposalRethrowsAnUnobservedRunFailureOnce()
+    {
+        await using HostedRuntimeDriver driver = new();
+        TaskCompletionSource failing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.Host.AddFrameCallback(elapsed =>
+        {
+            if (elapsed == TimeSpan.Zero) return;
+            failing.SetResult();
+            throw new IOException("unobserved");
+        });
+        await driver.StartAsync();
+        driver.Clock.Advance(HostedRuntimeDriver.FrameInterval); // Outside the driver, so no operation observes the run.
+        await failing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsExactlyAsync<IOException>(() => driver.DisposeAsync().AsTask());
+        await driver.DisposeAsync();
     }
 }

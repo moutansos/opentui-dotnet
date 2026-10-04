@@ -161,9 +161,9 @@ separate low-level terminal renderer or console reader concurrently with the hos
 Internal backend/input factories let lifecycle tests inject input/startup failures
 while exercising the production host and native memory renderer. The
 [deterministic headless driver](#deterministic-headless-driver) is built on these
-seams. An internal commit delegate
-injects skipped outcomes while retaining native layout/painting and successful
-commits. The pinned synchronous memory renderer does not naturally backpressure.
+seams. An internal commit delegate injects skipped outcomes while retaining native
+layout/painting and successful commits. The pinned synchronous memory renderer does
+not naturally backpressure.
 `native/verify-host.py` runs the
 production terminal host in a PTY, verifies raw mode, output, cancellation and
 handler-failure shutdown, exact termios restoration and alternate-screen exit. It also
@@ -290,15 +290,22 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 | --- | --- |
 | `StartAsync` | Starts the run; returns after startup, the initial `Resized` and the initial frame. |
 | `DispatchAsync` / `ReadAsync` | Runs a callback on the UI thread after previously queued work. A callback failure is reported to the caller and the host keeps running. Read tree state, geometry and `Frames` this way. |
-| `InputAsync(bytes or string)` | Raw terminal bytes (UTF-8 for a string) through the host's input source, as the terminal reader delivers them, then drains the resulting work. |
+| `InputAsync(bytes or string)` | Raw terminal bytes (UTF-8 for a string) through the host's input source, as the terminal reader delivers them. |
 | `InputAsync(InputEventArgs)` | Routes a copy of a normalized payload like decoded input. |
-| `ResizeAsync` | Reports dimensions through the same input source: backend resize, `Resized`, then a scheduled repaint. |
+| `ResizeAsync` | Reports dimensions through the same input source: backend resize, `Resized`, then a repaint. |
 | `EndInputAsync` | Terminal EOF: queued bytes decode, pending Escape/UTF-8/paste resolve, the host stops and the run is joined. |
-| `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers, then drains their work. |
+| `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
 | `StateAsync` | Snapshot of the scheduler (`FrameId`, dirty, live, paused, scheduled), queued dispatcher items, pending timers and the next due time. |
-| `RunUntilIdleAsync(maxPasses)` | Drains work and advances time exactly to each next due timer until idle. Returns the frame attempts made. A live loop or other work remaining after the bound (default 20 passes) throws `TimeoutException` with the state and last committed frame. |
+| `RunUntilIdleAsync(maxPasses)` | Advances time exactly to each next due timer until idle and returns the frame attempts made. A live loop or other work remaining after the bound (default 20 passes) throws `TimeoutException` with the state and last committed frame. A host that stops normally on the way is idle. |
 | `CaptureAsync` | `FrameSnapshot` of the last committed frame. It never paints pending changes. |
-| `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node. |
+| `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node; repeated disposal does nothing. |
+
+Every operation returns once the dispatcher is quiescent. Everything it caused at the
+current clock time has run, including follow-up work such as a frame that was already
+due. Only `AdvanceAsync` and `RunUntilIdleAsync` move time. So a mutation inside the
+pacing interval waits for the clock, while one made after an idle interval commits
+before the operation returns. Work that keeps requeueing itself throws `TimeoutException`
+after a bounded number of passes.
 
 Idle means no queued dispatcher work, no scheduled or requested frame and no pending
 timer. A paused host requests no frames, so it is idle even when dirty or live.
@@ -308,10 +315,12 @@ clock by `CapabilityTimeout` the first time it settles.
 
 Failure boundaries match production. Input, resize, frame callback and paint failures
 stop the host and fault the run after cleanup. The driver operation that triggered the
-failure rethrows the run's failure rather than a cancellation. `DisposeAsync` rethrows
-a run failure that was not observed this way or through `StopAsync`. After the host
-stops, operations that need it throw. If a handler stops the host normally (for
-example, Escape calls `Stop`), the operation that delivered the input completes normally.
+failure rethrows the run's failure rather than a cancellation, and so does any later
+operation. `DisposeAsync` rethrows a run failure that no operation observed, and any
+additional cleanup failures behind an observed one. If a handler stops the host
+normally (for example, Escape calls `Stop`), the operation that delivered the input
+completes normally. After a normal stop, operations that need the host throw
+`InvalidOperationException`.
 
 ## Upstream relationship
 

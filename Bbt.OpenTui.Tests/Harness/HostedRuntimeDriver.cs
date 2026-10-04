@@ -15,7 +15,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private readonly DriverInput source = new();
     private Task? run;
-    private bool runObserved;
+    private bool runObserved, disposed;
 
     internal ManualTimeProvider Clock { get; } = new();
     internal CliRenderer Host { get; }
@@ -40,18 +40,15 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal async Task StartAsync()
     {
         run = Host.RunAsync();
-        await DispatchAsync(() => { });
+        await DrainAsync();
     }
 
-    /// <summary>Runs a callback on the UI thread after previously queued work. Its failure is reported here and the
-    /// host keeps running. If the host stops instead, a run failure is rethrown rather than reported as cancellation.</summary>
+    /// <summary>Runs a callback on the UI thread after previously queued work, then drains the work it caused.
+    /// A callback failure is reported here and the host keeps running.</summary>
     internal async Task DispatchAsync(Action action)
     {
-        Task invocation;
-        try { invocation = Host.InvokeAsync(action); }
-        catch (InvalidOperationException) when (run is not null) { await JoinAsync(); throw; }
-        try { await invocation.WaitAsync(Timeout); }
-        catch (OperationCanceledException) when (invocation.IsCanceled && run is not null) { await JoinAsync(); throw; }
+        try { await InvokeAsync(action); }
+        finally { await DrainAsync(); }
     }
 
     internal async Task<T> ReadAsync<T>(Func<T> read)
@@ -65,9 +62,9 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// handler failures stop the run, as for a terminal, and are rethrown here.</summary>
     internal async Task InputAsync(ReadOnlyMemory<byte> bytes)
     {
-        EnsureRunning();
+        await EnsureRunningAsync();
         source.Send(bytes);
-        await BarrierAsync();
+        await DrainAsync();
     }
 
     /// <summary>Delivers the UTF-8 encoding of <paramref name="text"/> as raw terminal bytes.</summary>
@@ -76,62 +73,69 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// <summary>Routes a copy of a normalized payload like decoded input, with the same failure boundary.</summary>
     internal async Task InputAsync(InputEventArgs input)
     {
-        EnsureRunning();
+        await EnsureRunningAsync();
         Host.Post(() => Host.InjectInput(input));
-        await BarrierAsync();
+        await DrainAsync();
     }
 
     /// <summary>Reports terminal dimensions through the input source, then drains the resize and Resized delivery.</summary>
     internal async Task ResizeAsync(int width, int height)
     {
-        EnsureRunning();
+        await EnsureRunningAsync();
         source.Resize(new(width, height));
-        await BarrierAsync();
+        await DrainAsync();
     }
 
     /// <summary>Ends input like terminal EOF: queued bytes are decoded, pending input resolves, and the host stops.
     /// Returns once the run has completed, rethrowing its failure.</summary>
     internal async Task EndInputAsync()
     {
-        EnsureRunning();
+        await EnsureRunningAsync();
         source.End();
         await JoinAsync();
     }
 
     /// <summary>Advances the manual clock on the UI thread, firing due timers, then drains the work they queued.</summary>
-    internal async Task AdvanceAsync(TimeSpan? amount = null)
+    internal Task AdvanceAsync(TimeSpan? amount = null) => DispatchAsync(() => Clock.Advance(amount ?? FrameInterval));
+
+    /// <summary>A UI-thread snapshot of pending work, taken once the dispatcher is quiescent.</summary>
+    internal async Task<DriverState> StateAsync()
     {
-        await DispatchAsync(() => Clock.Advance(amount ?? FrameInterval));
-        await BarrierAsync();
+        await DrainAsync();
+        DriverState state = default;
+        await InvokeAsync(() =>
+        {
+            (SchedulerState scheduler, int queued) = Host.PendingWork;
+            state = new(scheduler, queued, Clock.PendingTimers, Clock.UntilNextTimer);
+        });
+        return state;
     }
 
-    /// <summary>A UI-thread snapshot of pending work, taken after previously queued work.</summary>
-    internal Task<DriverState> StateAsync() => ReadAsync(() =>
-    {
-        (SchedulerState scheduler, int queued) = Host.PendingWork;
-        return new DriverState(scheduler, queued, Clock.PendingTimers, Clock.UntilNextTimer);
-    });
-
-    /// <summary>Drains queued work and advances the manual clock to each next due timer until no dispatcher work,
-    /// scheduled or requested frame, or timer remains. Returns the frame attempts made. A live loop, or work still
-    /// pending after <paramref name="maxPasses"/> passes, throws <see cref="TimeoutException"/> with diagnostics.</summary>
+    /// <summary>Advances the manual clock to each next due timer, draining the resulting work, until no dispatcher
+    /// work, scheduled or requested frame, or timer remains. Returns the frame attempts made. A host that stops
+    /// normally on the way is idle. A live loop, or work still pending after <paramref name="maxPasses"/> passes,
+    /// throws <see cref="TimeoutException"/> with diagnostics.</summary>
     internal async Task<int> RunUntilIdleAsync(int maxPasses = DefaultMaxPasses)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxPasses);
         DriverState state = await StateAsync();
         long first = state.Scheduler.FrameId;
-        for (int pass = 0; !state.IsIdle; pass++)
+        try
         {
-            if (pass == maxPasses)
+            for (int pass = 0; !state.IsIdle; pass++)
             {
-                string frame = (await CaptureAsync()).ToPlainText(trimTrailingSpaces: true);
-                throw new TimeoutException($"The host was not idle after {maxPasses} passes: {state}\nLast committed frame:\n{frame}");
+                if (pass == maxPasses)
+                {
+                    string frame = (await CaptureAsync()).ToPlainText(trimTrailingSpaces: true);
+                    throw new TimeoutException($"The host was not idle after {maxPasses} passes: {state}\nLast committed frame:\n{frame}");
+                }
+                if (state.NextTimer is { } due) await AdvanceAsync(due);
+                state = await StateAsync();
             }
-            // Queued work drains before the next snapshot; otherwise move time to the next due timer.
-            if (state.QueuedWork == 0 && state.NextTimer is { } due) await AdvanceAsync(due);
-            state = await StateAsync();
+            return checked((int)(state.Scheduler.FrameId - first));
         }
-        return checked((int)(state.Scheduler.FrameId - first));
+        // Frames records every attempt and is complete once the run has ended.
+        catch (Exception error) when (StoppedNormally(error)) { return checked((int)(Frames.Count - first)); }
     }
 
     /// <summary>Copies the last committed frame. It does not paint pending changes; see <see cref="RunUntilIdleAsync"/>.</summary>
@@ -150,26 +154,53 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         await (run ?? throw new InvalidOperationException("The driver was not started.")).WaitAsync(Timeout);
     }
 
-    // Waits for previously queued work. A normal stop drains it too; a failed run rethrows its failure.
-    private async Task BarrierAsync()
+    // When the host stops instead of running the callback, rethrows a run failure rather than a cancellation.
+    private async Task InvokeAsync(Action action)
     {
-        try { await DispatchAsync(() => { }); }
-        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException && run is { IsCompletedSuccessfully: true }) { }
+        Task invocation;
+        try { invocation = Host.InvokeAsync(action); }
+        catch (InvalidOperationException) when (run is not null) { await JoinAsync(); throw; }
+        try { await invocation.WaitAsync(Timeout); }
+        catch (OperationCanceledException) when (invocation.IsCanceled && run is not null) { await JoinAsync(); throw; }
     }
 
-    private void EnsureRunning()
+    // Waits until no dispatcher work is queued, including work queued by earlier work, such as an already due frame.
+    // Only manual clock advances release timed work, so every operation ends at the same deterministic point.
+    private async Task DrainAsync()
     {
-        if (run is null || run.IsCompleted) throw new InvalidOperationException("The driver's host is not running.");
+        try
+        {
+            int queued = 1;
+            for (int pass = 0; queued > 0; pass++)
+            {
+                if (pass == DefaultMaxPasses) throw new TimeoutException($"Dispatcher work was still queued after {DefaultMaxPasses} passes.");
+                await InvokeAsync(() => queued = Host.PendingWork.QueuedWork);
+            }
+        }
+        catch (Exception error) when (StoppedNormally(error)) { }
     }
 
-    /// <summary>Stops, joins and disposes the host and its owned context. A run failure that the test did not
-    /// observe through dispatch, input, EOF or <see cref="StopAsync"/> is rethrown.</summary>
+    private bool StoppedNormally(Exception error) =>
+        error is OperationCanceledException or InvalidOperationException && run is { IsCompletedSuccessfully: true };
+
+    private Task EnsureRunningAsync() =>
+        run is null ? throw new InvalidOperationException("The driver was not started.") : InvokeAsync(() => { });
+
+    /// <summary>Stops, joins and disposes the host and its owned context; repeated calls do nothing. Rethrows a run
+    /// failure that the test did not observe through an operation or <see cref="StopAsync"/>.</summary>
     public async ValueTask DisposeAsync()
     {
+        if (disposed) return;
+        disposed = true;
         Host.Stop();
         try { if (run is not null) await run.WaitAsync(Timeout); }
-        catch when (runObserved && run!.IsFaulted) { }
-        finally { await Host.DisposeAsync(); }
+        catch when (run!.IsFaulted)
+        {
+            // Awaiting a run reports only its first failure; report cleanup failures behind an observed one too.
+            if (run.Exception!.InnerExceptions.Count > 1) throw run.Exception;
+            if (!runObserved) throw;
+        }
+        finally { await Host.DisposeAsync().AsTask().WaitAsync(Timeout); }
     }
 
     // The host's run-scoped input source: the seam the terminal reader uses.

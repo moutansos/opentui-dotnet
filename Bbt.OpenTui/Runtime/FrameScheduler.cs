@@ -32,7 +32,8 @@ internal sealed class FrameScheduler : IDisposable
         context.Invalidated += UpdateSchedule;
     }
 
-    internal SchedulerState State => new(frameId, context.IsDirty, started || context.HasLiveUpdates, paused, scheduled);
+    private bool Live => started || context.HasLiveUpdates;
+    internal SchedulerState State => new(frameId, context.IsDirty, Live, paused, scheduled);
 
     internal void RenderInitial()
     {
@@ -70,7 +71,7 @@ internal sealed class FrameScheduler : IDisposable
     internal void UpdateSchedule()
     {
         if (disposed || rendering) return;
-        bool live = started || context.HasLiveUpdates;
+        bool live = Live;
         if (!live || paused) lastCallback = null;
         if (paused || stopping() || (!context.IsDirty && !live))
         {
@@ -100,7 +101,7 @@ internal sealed class FrameScheduler : IDisposable
             UpdateSchedule();
             return;
         }
-        if (!paused && !stopping() && (context.IsDirty || started || context.HasLiveUpdates)) RenderFrame(false);
+        if (!paused && !stopping() && (context.IsDirty || Live)) RenderFrame(false);
         else UpdateSchedule();
     }
 
