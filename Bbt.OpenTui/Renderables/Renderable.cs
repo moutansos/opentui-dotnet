@@ -107,19 +107,21 @@ public class Renderable : BaseRenderable
             bool wasVisible = IsEffectivelyVisibleCore;
             LayoutNode.SetVisible(value);
             Set(ref visible, value);
-            if (attached) NotifyVisibility(value, includeSelf: true);
+            if (attached) NotifyVisibility(IsEffectivelyVisibleCore, includeSelf: true);
             if (wasVisible == IsEffectivelyVisibleCore) return;
             if (IsEffectivelyVisibleCore) RestoreRegistrations();
             else SuspendRegistrations();
         }
     }
 
-    private void NotifyVisibility(bool shown, bool includeSelf)
+    private void NotifyVisibility(bool effectivelyVisible, bool includeSelf)
     {
-        if (includeSelf) NotifyAttachment(parent, parent, shown ? AttachmentReason.Shown : AttachmentReason.Hidden, shown && attached);
-        bool descendantsShown = shown && visible;
-        foreach (Renderable child in children.ToArray())
-            if (!child.disposed && child.visible) child.NotifyVisibility(descendantsShown, includeSelf: true);
+        if (includeSelf)
+            NotifyAttachment(parent, parent, effectivelyVisible ? AttachmentReason.Shown : AttachmentReason.Hidden, effectivelyVisible);
+        (Renderable Child, bool Visible)[] descendants = children
+            .Select(child => (child, effectivelyVisible && child.visible)).ToArray();
+        foreach ((Renderable child, bool visible) in descendants)
+            if (!child.disposed) child.NotifyVisibility(visible, includeSelf: true);
     }
 
     public int ZIndex { get { Check(); return zIndex; } set => Set(ref zIndex, value); }
@@ -284,7 +286,7 @@ public class Renderable : BaseRenderable
         child.parent = this;
         bool nowAttached = IsAttachedToRoot;
         child.SetAttached(nowAttached);
-        if (nowAttached && child.IsEffectivelyVisibleCore) child.RestoreRegistrations();
+        if (child.IsEffectivelyVisibleCore) child.RestoreRegistrations();
         RequestRender();
         if (childWasAttached || nowAttached)
             child.NotifyAttachment(previousParent, this, childWasAttached
@@ -346,14 +348,17 @@ public class Renderable : BaseRenderable
         if (attached == value) return;
         wasVisible ??= IsEffectivelyVisibleCore;
         attached = value;
-        foreach (Renderable child in children) child.SetAttached(value);
-        if (wasVisible != IsEffectivelyVisibleCore) ChangeEligibility(IsEffectivelyVisibleCore);
+        foreach (Renderable child in children.ToArray()) child.SetAttached(value);
+        // Re-read after descendants: a notification above may have reattached this node.
+        if (IsEffectivelyVisibleCore) RestoreSubtree();
+        else if (wasVisible == true) SuspendRegistrations();
     }
 
-    private void ChangeEligibility(bool eligible)
+    private void RestoreSubtree()
     {
-        if (eligible) RestoreRegistrations();
-        else SuspendRegistrations();
+        RestoreRegistrations();
+        foreach (Renderable child in children.ToArray())
+            if (!child.disposed && child.IsEffectivelyVisibleCore) child.RestoreSubtree();
     }
 
     private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible)

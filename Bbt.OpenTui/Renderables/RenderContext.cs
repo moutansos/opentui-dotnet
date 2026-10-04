@@ -162,8 +162,10 @@ public sealed class RenderContext : IDisposable
 
     internal void ReleaseRegistrations(Renderable owner, bool permanent)
     {
-        foreach (Registration registration in registrations.ToArray())
-            if (ReferenceEquals(registration.Owner, owner)) registration.Release(permanent);
+        // Snapshot membership, not indexes: a cleanup may dispose a later registration.
+        Registration[] owned = registrations.Where(registration => ReferenceEquals(registration.Owner, owner)).ToArray();
+        foreach (Registration registration in owned)
+            if (registrations.Contains(registration)) registration.Release(permanent);
     }
 
     internal void RestoreRegistrations(Renderable owner)
@@ -254,7 +256,9 @@ public sealed class RenderContext : IDisposable
         catch
         {
             followUpPasses = 0;
-            RequestRender();
+            // Disposal during the pass already invalidated the context. Requesting again would
+            // replace that failure, and the snapshot above must not count as a completed paint.
+            if (!disposed) RequestRender();
             throw;
         }
         finally

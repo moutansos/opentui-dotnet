@@ -167,6 +167,78 @@ public sealed class LifecycleTests
         Assert.IsTrue(child.IsDisposed);
     }
 
+    [TestMethod]
+    public void HiddenAncestorsAndReattachmentKeepVisibilityAndCleanupHonest()
+    {
+        using RenderContext context = new();
+        Probe parent = new(context);
+        Probe child = new(context);
+        parent.Add(child);
+        context.Root.Add(parent);
+        parent.Clear();
+        child.Clear();
+
+        parent.Visible = false;
+        Assert.IsFalse(child.Log.Single().IsEffectivelyVisible);
+        child.Visible = true; // Already visible beneath a hidden parent: no transition.
+        Assert.AreEqual(1, child.Log.Count);
+        child.Visible = false;
+        child.Visible = true;
+        Assert.IsFalse(child.Log[^1].IsEffectivelyVisible);
+        Assert.IsFalse(child.IsEffectivelyVisible);
+
+        parent.Visible = true;
+        int cleanups = 0;
+        parent.Track(() => cleanups++);
+        parent.AttachmentChanged += (_, change) =>
+        {
+            if (change.Reason == AttachmentReason.Removed) context.Root.Add(parent);
+        };
+        Assert.IsTrue(context.Root.Remove(parent));
+        Assert.IsTrue(parent.IsEffectivelyVisible);
+        parent.Visible = false;
+        Assert.AreEqual(2, cleanups); // The reattached registration was armed again.
+
+        int first = 0, second = 0;
+        Probe paired = new(context);
+        IDisposable? secondRegistration = null;
+        context.Root.Add(paired);
+        _ = paired.Track(() => { first++; secondRegistration!.Dispose(); });
+        secondRegistration = paired.Track(() => second++);
+        paired.Visible = false;
+        Assert.AreEqual(1, first);
+        Assert.AreEqual(1, second);
+    }
+
+    [TestMethod]
+    public void DisposingDuringGeometryStaysDirtyAndPaddingRefreshesTheViewport()
+    {
+        RenderContext context = new();
+        Probe box = new(context) { Layout = new() { Width = 4, Height = 1 } };
+        bool disposed = false;
+        box.GeometryChanged += (_, _) =>
+        {
+            if (!disposed) { disposed = true; context.Dispose(); }
+        };
+        context.Root.Add(box);
+
+        Assert.ThrowsExactly<ObjectDisposedException>(() => Paint(context));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => context.RequestRender());
+        Assert.IsTrue(box.IsDisposed);
+
+        using RenderContext padded = new();
+        TextRenderable text = new(padded) { Content = "hello world", Layout = new() { Width = 11 } };
+        padded.Root.Add(text);
+        CellFrame frame = Paint(padded, 12, 3);
+        Assert.AreEqual("hello world", frame.GetText(0, 0, 11));
+
+        text.Layout = text.Layout with { Padding = new(1) };
+        frame = Paint(padded, 12, 4);
+        Assert.AreEqual("hello", frame.GetText(1, 1, 5));
+        Assert.AreEqual("world", frame.GetText(1, 2, 5));
+        Assert.AreEqual(" ", frame[0, 1].Text);
+    }
+
     private static void PaintDuringMutation(RenderContext context, Renderable node)
     {
         node.BeforeRender += (_, _) => node.Layout = node.Layout with { Width = 1 };
@@ -194,7 +266,7 @@ public sealed class LifecycleTests
             RegisterLifecycle();
         }
 
-        public void Track(Action cleanup) => RegisterCleanup(cleanup);
+        public IDisposable Track(Action cleanup) => RegisterCleanup(cleanup);
         public void Clear() => Log.Clear();
         protected override void OnLifecyclePass() => Lifecycle?.Invoke();
     }
