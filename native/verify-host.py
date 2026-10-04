@@ -10,38 +10,104 @@ import termios
 import time
 
 executable = os.path.abspath(sys.argv[1])
-for fail in (False, True):
+modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "editor")
+# Repeat early shutdown because it races constructor dispatch, capture and capability queries.
+for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
     master, slave = pty.openpty()
     process = None
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         before = termios.tcgetattr(slave)
+        arguments = {
+            "cancel": ["--host-check", "--interactive"],
+            "fail": ["--host-check", "--interactive", "--fail-handler"],
+            "input": ["--input-check"],
+            "input-delayed": ["--input-check"],
+            "input-invalid": ["--input-check"],
+            "menu": [],
+            "menu-stop": [],
+            "menu-editor-stop": [],
+            "menu-animation-stop": [],
+            "editor": ["--demo", "editable-wrapped-text", "--interactive"],
+            "unicode-early-stop": ["--demo", "unicode-cells-and-inspection", "--interactive"],
+            "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
+        }[mode]
         process = subprocess.Popen(
-            [executable, "--host-check", "--interactive"] + (["--fail-handler"] if fail else []),
+            [executable] + arguments,
             stdin=slave, stdout=slave, stderr=subprocess.PIPE,
             env={**os.environ, "TERM": "xterm-256color"},
         )
         output = bytearray()
         saw_raw = False
+        sent_input = False
+        next_input = None
+        sent_stop = False
+        early_stop = mode.endswith("early-stop")
         deadline = time.monotonic() + 15
         while process.poll() is None:
             assert time.monotonic() < deadline, "Host failed to shut down"
             current = termios.tcgetattr(slave)
             saw_raw |= not bool(current[3] & (termios.ICANON | termios.ECHO))
-            if select.select([master], [], [], 0.02)[0]:
+            if early_stop and saw_raw and not sent_stop:
+                os.write(master, b"\x03")
+                sent_stop = True
+            if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
                 output.extend(os.read(master, 65536))
+            ready = b"Input ready" if mode.startswith("input") else b"Sandbox" if mode.startswith("menu") else b"edit buffer" if mode == "editor" else None
+            if ready and ready in output and not sent_input:
+                sent_input = True
+                if mode in ("input", "input-delayed"):
+                    # Exercise the real byte source, including multibyte scalars, modified navigation,
+                    # and bracketed paste split inside Unicode and both delimiters.
+                    for value in ("A界\x1b[1;2B\x1b[200~paste😀\x1b[201~" + ("\r" if mode == "input" else "")).encode():
+                        os.write(master, bytes([value]))
+                        time.sleep(0.002)
+                    if mode == "input-delayed":
+                        next_input = time.monotonic() + 0.3
+                elif mode == "input-invalid":
+                    os.write(master, b"wrong")
+                    next_input = time.monotonic() + 0.3
+                elif mode == "menu":
+                    os.write(master, b"\x1b[Bq")
+                elif mode == "menu-stop":
+                    os.write(master, b"\x1b[B\x03\x1b[" + b"1" * 300)
+                elif mode == "menu-editor-stop":
+                    os.write(master, b"4")
+                elif mode == "menu-animation-stop":
+                    os.write(master, b"2")
+                else:
+                    os.write(master, "\x1b[200~界😀\x1b[201~".encode())
+                    time.sleep(0.15)
+                    os.write(master, b"\x1b")
+            if next_input is not None and time.monotonic() >= next_input:
+                os.write(master, b"\r")
+                next_input = None
+                deadline = time.monotonic() + 3 # A delayed submit must validate, not pass on 10s cancellation.
+            if not sent_stop and ((mode == "menu-editor-stop" and b"edit buffer" in output) or
+                                  (mode == "menu-animation-stop" and b"bounces" in output)):
+                os.write(master, b"\x03")
+                sent_stop = True
         while select.select([master], [], [], 0)[0]:
             output.extend(os.read(master, 65536))
-        assert process.returncode == 0, process.stderr.read().decode()
+        error = process.stderr.read().decode()
+        if mode == "input-invalid":
+            assert process.returncode == 1 and "Unexpected input:" in error, error
+        else:
+            assert process.returncode == 0, error
         assert termios.tcgetattr(slave) == before, "Host failed to restore stdin termios"
         assert b"\x1b[?1049h" in output, "Native alternate screen setup missing"
         assert b"\x1b[?1049l" in output, "Native alternate screen restoration missing"
-        if not fail:
+        if mode != "fail":
             assert saw_raw, "Input reader never entered raw mode"
             # Native diff output can skip unchanged cells and insert cursor moves mid-word.
             # The sandbox independently verifies the complete updated native frame.
-            assert b"Background dispa" in output and b"ch completed" in output, output
-        print("Host PTY handler-failure restoration passed" if fail else "Host PTY cancellation restoration passed")
+            if mode == "cancel":
+                assert b"Background dispa" in output and b"ch completed" in output, output
+            if ready:
+                assert sent_input, "Keyboard-driven screen never became ready"
+            if mode in ("menu-editor-stop", "menu-animation-stop") or early_stop:
+                assert sent_stop, "Demo never received Ctrl+C"
+        print(f"Host PTY {mode} restoration passed")
     finally:
         if process is not None and process.poll() is None:
             process.kill()

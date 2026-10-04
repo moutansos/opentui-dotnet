@@ -46,6 +46,7 @@ public sealed class MyDemo : IDemo
 | `Render(context)` | lays out and paints a persistent renderable tree, including terminal resize; the demo owns/disposes the context |
 | `Capture()` | immutable `CellFrame` copy of the committed frame |
 | `WaitForKey()` / `PollKey()` | blocking and non-blocking input; both return null headlessly |
+| `WaitForInput()` | one typed key or logical paste; returns null headlessly or after EOF |
 | `NextFrame(delay)` | animation loop: runs until a key arrives, or a fixed budget headlessly |
 | `RequireSize(w, h)` | draws a notice and returns false when the terminal is too small |
 | `Width` / `Height` / `IsInteractive` / `Capabilities` | current frame size, mode and reported terminal capabilities |
@@ -61,7 +62,7 @@ while (true)
     host.Render(Draw);
     if (host.NextFrame(TimeSpan.FromMilliseconds(45))) continue;
     if (host.LastKey is not { } key) return;   // headless budget spent
-    if (key.KeyChar == 'g') gravity = !gravity;
+    if (key.Key == "g") gravity = !gravity;
     else return;                                // any other key goes back
 }
 ```
@@ -79,21 +80,27 @@ disposes the whole tree when the demo ends. See the [renderable API and parity g
 
 ## Notes on the interactive path
 
-- The sandbox supplies terminal dimensions from `Console`; the library never discovers them.
-  Resizing the window is picked up on the next frame.
-- Native terminal setup emits capability queries. Nothing consumes the replies yet, so
-  `DemoHost.DrainInput` discards them once at startup instead of treating them as keystrokes.
-  Reported capabilities therefore stay unset in terminal mode.
-- Input uses `System.Console`; the pin has no managed input dispatch. The native side only
-  writes ANSI, so the two do not fight over terminal modes.
+- Interactive sessions use `CliRenderer` for a single raw-byte input source, decoder,
+  dispatcher, dimension sampling and native terminal lifetime. There is no `Console.ReadKey`
+  reader or startup drain that can discard a user's typing. Ctrl+C is explicit sandbox policy.
+- Legacy buffer demos submit drawing through the host's root paint hook and await presentation;
+  headless demos keep their explicit native memory-rendering path. Legacy context demos retain
+  caller ownership and serialize property changes with completed paint calls.
+- `WaitForKey`/`PollKey` return `KeyEventArgs`. The editor uses `WaitForInput`, inserting
+  supplementary Unicode text and a bracketed paste in one native editor operation.
+- Standard complete terminal replies are consumed by the parser, but capability negotiation
+  is not implemented yet (#39); terminal capabilities may remain unset.
 
 ## Verification
 
 `--check` renders every demo headlessly and runs in `dotnet script build.csx -- --test`
 and `--ci`, so a broken demo fails the build rather than the terminal. The interactive
-menu itself — key handling, alternate screen, terminal restoration on exit — is verified
-by running it. Check those by hand after changing `Menu`, `DemoHost`, or the terminal
-lifecycle.
+menu and editor are also driven in a PTY, checking raw input and terminal restoration,
+including Ctrl+C during menu-launched editor/animation demos and same-batch navigation/shutdown.
+Repeated early-Ctrl+C checks cover standalone Unicode capture and native diagnostics
+queries, including shutdown racing a dispatcher enqueue. Query operations unwind a
+normally ended demo instead of returning invented frame/capability data; actual
+host failures still propagate.
 # Hosted-tree lifecycle check
 
 `dotnet run --project Bbt.OpenTui.Sandbox -- --host-check` runs the production
@@ -101,3 +108,7 @@ lifecycle.
 Add `--interactive` to run it in a terminal for two seconds; add `--fail-handler`
 to exercise startup-handler failure and terminal restoration. The automated PTY
 check lives in `native/verify-host.py` and runs under `build.csx -- --test`.
+It also runs `--input-check`, a public `CliRenderer`/persistent-tree keyboard and
+paste screen, splitting multibyte input and escape delimiters through the real stdin source.
+Delayed submission must still validate a committed frame; incorrect screen content is
+checked to fail rather than succeeding after cancellation.

@@ -85,22 +85,22 @@ public sealed class BouncingBallDemo : IDemo
             });
 
             if (host.NextFrame(TimeSpan.FromMilliseconds(45))) continue;
-            ConsoleKeyInfo? key = host.LastKey;
+            Input.KeyEventArgs? key = host.LastKey;
             if (key is null) return; // headless budget spent
 
-            switch (key.Value.KeyChar)
+            switch (key.Key)
             {
-                case 'g' or 'G':
+                case "g":
                     gravity = !gravity;
                     break;
-                case 'r' or 'R':
+                case "r":
                     balls.Clear();
                     wanted = defaultCount;
                     break;
-                case '+' or '=':
+                case "+" or "=":
                     wanted = Math.Min(wanted + 1, Hues.Length * 2);
                     break;
-                case '-' or '_':
+                case "-" or "_":
                     wanted = Math.Max(wanted - 1, 1);
                     break;
                 default:

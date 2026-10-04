@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Input;
 
 namespace Bbt.OpenTui.Tests.Harness;
 
@@ -25,6 +26,10 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     }
 
     internal Task DispatchAsync(Action action) => Host.InvokeAsync(action).WaitAsync(Timeout);
+
+    internal Task InputAsync(ReadOnlyMemory<byte> bytes) => DispatchAsync(() => Host.InjectInput(bytes));
+    internal Task InputAsync(InputEventArgs input) => DispatchAsync(() => Host.InjectInput(input));
+    internal Task EndInputAsync() => DispatchAsync(Host.CompleteInput);
 
     internal async Task AdvanceAsync(TimeSpan? amount = null)
     {

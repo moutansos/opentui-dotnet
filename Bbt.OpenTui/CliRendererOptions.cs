@@ -1,3 +1,5 @@
+using Bbt.OpenTui.Input;
+
 namespace Bbt.OpenTui;
 
 /// <summary>Immutable scheduling settings, shared by memory and terminal hosts.</summary>
@@ -8,4 +10,6 @@ public sealed record CliRendererOptions
 
     /// <summary>Monotonic timestamps and one-shot timers used for frame scheduling.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    public TerminalInputOptions Input { get; init; } = new();
 }

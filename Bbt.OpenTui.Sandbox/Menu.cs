@@ -10,34 +10,34 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
 
     public void Run(DemoHost host)
     {
-        while (true)
+        while (!host.SessionEnded)
         {
             Draw(host);
-            ConsoleKeyInfo? key = host.WaitForKey();
+            Input.KeyEventArgs? key = host.WaitForKey();
             if (key is null) return;
-            switch (key.Value.Key)
+            switch (key.Key)
             {
-                case ConsoleKey.Escape or ConsoleKey.Q:
+                case "escape" or "q":
                     return;
-                case ConsoleKey.UpArrow or ConsoleKey.K:
+                case "up" or "k":
                     Move(-1);
                     break;
-                case ConsoleKey.DownArrow or ConsoleKey.J:
+                case "down" or "j":
                     Move(1);
                     break;
-                case ConsoleKey.Home:
+                case "home":
                     selected = 0;
                     break;
-                case ConsoleKey.End:
+                case "end":
                     selected = demos.Count - 1;
                     break;
-                case ConsoleKey.Enter or ConsoleKey.Spacebar:
+                case "enter" or "space":
                     Launch(host, demos[selected]);
                     break;
                 default:
-                    if (key.Value.KeyChar is >= '1' and <= '9' && key.Value.KeyChar - '1' < demos.Count)
+                    if (key.Key is [>= '1' and <= '9'] && key.Key[0] - '1' < demos.Count)
                     {
-                        selected = key.Value.KeyChar - '1';
+                        selected = key.Key[0] - '1';
                         Launch(host, demos[selected]);
                     }
                     break;
@@ -53,8 +53,10 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
         {
             demo.Run(host);
         }
+        catch (DemoSessionEndedException) { /* Normal EOF/Ctrl+C while a demo queries the host. */ }
         catch (Exception exception)
         {
+            if (host.SessionEnded) return; // Shutdown is session-wide, not a demo error screen.
             // A broken demo must not end the session or leave the terminal in an odd state.
             host.Render(buffer =>
             {

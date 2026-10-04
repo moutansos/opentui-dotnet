@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Runtime;
@@ -17,6 +18,8 @@ public sealed class CliRenderer : IAsyncDisposable
     private readonly CliRendererOptions options;
     private readonly Func<Renderer, bool, FrameStatus> commit;
     private FrameScheduler? scheduler;
+    private HostInputDecoder? decoder;
+    private int receivedInput;
     private TaskCompletionSource? completion;
     private Task? disposal;
     private Renderer? renderer;
@@ -43,6 +46,8 @@ public sealed class CliRenderer : IAsyncDisposable
     {
         this.options = options ?? new();
         ArgumentNullException.ThrowIfNull(this.options.TimeProvider);
+        ArgumentNullException.ThrowIfNull(this.options.Input);
+        this.options.Input.Validate();
         ArgumentOutOfRangeException.ThrowIfLessThan(this.options.TargetFps, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(this.options.TargetFps, 1000);
         this.commit = commit ?? (static (backend, force) => backend.RenderOnce(force));
@@ -74,7 +79,46 @@ public sealed class CliRenderer : IAsyncDisposable
     public event EventHandler<TerminalSize>? Resized;
     /// <summary>Delivered on the UI thread after each scheduled native commit attempt. Does not request continuous frames.</summary>
     public event EventHandler<FrameRenderedEventArgs>? FrameRendered;
+    /// <summary>Normalized presses/repeats, on the UI thread. PreventDefault does not stop listeners.</summary>
+    public event EventHandler<KeyEventArgs>? KeyDown;
+    /// <summary>Normalized releases from injected events; legacy terminal bytes cannot report releases.</summary>
+    public event EventHandler<KeyEventArgs>? KeyUp;
+    /// <summary>One logical bracketed paste, including complete Unicode text.</summary>
+    public event EventHandler<PasteEventArgs>? Paste;
     internal event Action<ReadOnlyMemory<byte>>? InputReceived;
+
+    internal void InjectInput(ReadOnlyMemory<byte> bytes)
+    {
+        VerifyAccess();
+        InputReceived?.Invoke(bytes);
+        decoder!.Feed(bytes.Span);
+    }
+
+    internal void InjectInput(InputEventArgs input)
+    {
+        VerifyAccess();
+        DispatchInput(input.Copy());
+    }
+
+    internal void CompleteInput() { VerifyAccess(); decoder!.Complete(); }
+
+    private void DispatchInput(InputEventArgs input)
+    {
+        if (stopping.IsCancellationRequested) return;
+        if (input is KeyEventArgs key)
+            NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key);
+        else if (input is PasteEventArgs paste) NotifyInput(Paste, paste);
+    }
+
+    private void NotifyInput<T>(EventHandler<T>? handlers, T input) where T : InputEventArgs
+    {
+        if (handlers is null) return;
+        foreach (EventHandler<T> handler in handlers.GetInvocationList())
+        {
+            handler(this, input);
+            if (input.PropagationStopped || stopping.IsCancellationRequested) break;
+        }
+    }
 
     /// <summary>Runs until Stop or cancellation. Cancellation is a normal stop. Startup, Post,
     /// input and rendering failures fault the returned task after shutdown has completed.</summary>
@@ -191,6 +235,9 @@ public sealed class CliRenderer : IAsyncDisposable
     /// <summary>Copies the last committed native frame. Call through InvokeAsync while running.</summary>
     public CellFrame CaptureFrame() { VerifyAccess(); return renderer!.CaptureFrame(); }
 
+    /// <summary>Native backend capability snapshot. Requires UI access during a run.</summary>
+    public TerminalCapabilities Capabilities { get { VerifyAccess(); return renderer!.Capabilities; } }
+
     private void Run(CancellationToken cancellationToken)
     {
         Volatile.Write(ref threadId, Environment.CurrentManagedThreadId);
@@ -202,10 +249,16 @@ public sealed class CliRenderer : IAsyncDisposable
         {
             if (!stopping.IsCancellationRequested)
             {
+                decoder = new(options.Input, options.TimeProvider, Deliver, DispatchInput, () => stopping.IsCancellationRequested);
                 input = createInput?.Invoke();
                 if (input is not null)
                     inputTask = ObserveInputAsync(input.RunAsync(
-                        bytes => { byte[] copy = bytes.ToArray(); Deliver(() => InputReceived?.Invoke(copy)); },
+                        bytes =>
+                        {
+                            byte[] copy = bytes.ToArray();
+                            if (copy.Length > 0) Interlocked.Increment(ref receivedInput);
+                            Deliver(() => InjectInput(copy));
+                        },
                         size => Deliver(() => Resize(size.Width, size.Height)), stopping.Token));
 
                 stopping.Token.ThrowIfCancellationRequested();
@@ -236,6 +289,8 @@ public sealed class CliRenderer : IAsyncDisposable
         finally
         {
             Stop();
+            decoder?.Dispose();
+            decoder = null;
             scheduler?.Dispose();
             scheduler = null;
             Context.ReleaseLive(this);
@@ -263,7 +318,10 @@ public sealed class CliRenderer : IAsyncDisposable
         try
         {
             await inputTask.ConfigureAwait(false);
-            Stop(); // EOF/hangup ends the terminal session, including its owned modes.
+            // Preserve already queued bytes and flush incomplete input on the UI thread before EOF stops.
+            // Empty immediate EOF still avoids creating a terminal backend.
+            if (Volatile.Read(ref receivedInput) == 0) Stop();
+            else Deliver(() => { CompleteInput(); Stop(); });
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
         catch (Exception error)
