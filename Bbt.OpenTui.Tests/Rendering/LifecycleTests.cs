@@ -239,6 +239,25 @@ public sealed class LifecycleTests
         hiddenParent.Visible = true;
         moved.Visible = false;
         Assert.AreEqual(2, movedCleanups);
+
+        Probe carried = new(context);
+        Probe descendant = new(context);
+        moved.Visible = true;
+        hiddenParent.Visible = false;
+        context.Root.Add(carried);
+        carried.Add(descendant);
+        int carriedCleanups = 0;
+        carried.Track(() => carriedCleanups++);
+        descendant.AttachmentChanged += (_, change) =>
+        {
+            if (change.Reason == AttachmentReason.AncestorDetached) hiddenParent.Add(carried);
+        };
+        Assert.IsTrue(context.Root.Remove(carried));
+        Assert.IsFalse(carried.IsEffectivelyVisible);
+        Assert.AreEqual(1, carriedCleanups);
+        hiddenParent.Visible = true;
+        carried.Visible = false;
+        Assert.AreEqual(2, carriedCleanups);
     }
 
     [TestMethod]

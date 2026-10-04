@@ -391,6 +391,8 @@ public class Renderable : BaseRenderable
             .Select(child => (child, child.IsEffectivelyVisibleCore)).ToArray();
         foreach ((Renderable child, bool visible) in descendants)
             if (!child.disposed) child.NotifyAttachment(child.parent, child.parent, inherited, visible);
+        // A descendant handler may have moved this node while its detach was still walking.
+        ApplyEligibility();
     }
 
     private void Notify<T>(EventHandler<T>? handlers, T payload) where T : EventArgs
