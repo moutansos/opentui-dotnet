@@ -7,7 +7,8 @@ namespace Bbt.OpenTui.Tests.Harness;
 
 /// <summary>Drives the production host, dispatcher, scheduler, input decoder, tree, Yoga and native memory renderer
 /// with a manual clock. There are no wall-clock sleeps, terminal I/O or second runtime: raw bytes, resizes and EOF
-/// enter through the host's input-source seam, exactly as a terminal reader delivers them.</summary>
+/// enter through the host's input-source seam, exactly as a terminal reader delivers them. Call operations from the
+/// test, not from UI callbacks, where they run inline and cannot wait for queued work.</summary>
 internal sealed class HostedRuntimeDriver : IAsyncDisposable
 {
     internal const int DefaultMaxPasses = 20;
@@ -39,9 +40,12 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// <summary>Starts the run and returns after startup, the initial Resized event and the initial frame.</summary>
     internal async Task StartAsync()
     {
-        run = Host.RunAsync();
+        _ = RunAsync();
         await DrainAsync();
     }
+
+    /// <summary>Starts the run without waiting for startup, for tests that block it. Prefer <see cref="StartAsync"/>.</summary>
+    internal Task RunAsync() => run = Host.RunAsync();
 
     /// <summary>Runs a callback on the UI thread after previously queued work, then drains the work it caused.
     /// A callback failure is reported here and the host keeps running.</summary>

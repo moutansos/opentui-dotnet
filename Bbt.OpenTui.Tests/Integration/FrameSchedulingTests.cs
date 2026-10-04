@@ -318,7 +318,7 @@ public sealed class FrameSchedulingTests
             entered.Set();
             if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
         };
-        Task run = driver.Host.RunAsync();
+        _ = driver.RunAsync();
         Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(10)));
         Task mutation = driver.Host.InvokeAsync(() => text.Content = "new");
         Assert.IsFalse(mutation.IsCompleted);
@@ -326,8 +326,7 @@ public sealed class FrameSchedulingTests
         await mutation.WaitAsync(TimeSpan.FromSeconds(10));
         await driver.AdvanceAsync();
         await driver.DispatchAsync(() => Assert.AreEqual("new", driver.Host.CaptureFrame().GetText(0, 0, 3)));
-        driver.Host.Stop();
-        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        await driver.StopAsync();
     }
 
     [TestMethod]
