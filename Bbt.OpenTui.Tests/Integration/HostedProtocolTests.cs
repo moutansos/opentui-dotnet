@@ -1,0 +1,131 @@
+using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Tests.Harness;
+
+namespace Bbt.OpenTui.Tests.Integration;
+
+[TestClass]
+public sealed class HostedProtocolTests
+{
+    [TestMethod]
+    public async Task CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true,
+            input: new() { KittyKeyboard = KittyKeyboardFlags.Disambiguate | KittyKeyboardFlags.EventTypes });
+        List<string> log = [];
+        List<TerminalCapabilities> changes = [];
+        driver.Host.KeyDown += (_, key) => log.Add($"down:{key.Key}:{key.Modifiers}:{key.Kind}:{key.Protocol}");
+        driver.Host.KeyUp += (_, key) => log.Add($"up:{key.Key}:{key.Protocol}");
+        driver.Host.CapabilitiesChanged += (_, capabilities) =>
+        {
+            Assert.IsTrue(driver.Host.CheckAccess());
+            changes.Add(capabilities);
+        };
+        await driver.StartAsync();
+        await driver.DispatchAsync(() =>
+        {
+            Assert.AreEqual(KittyKeyboardFlags.None, driver.Host.NegotiatedKittyKeyboard);
+            Assert.IsFalse(driver.Host.Capabilities.KittyKeyboard);
+        });
+
+        // Before negotiation, enhanced reports are not trusted: modifyOtherKeys only, no releases.
+        await driver.InputAsync("\x1b[97;5u\x1b[97;5:3u"u8.ToArray());
+        CollectionAssert.AreEqual(new[] { "down:a:Control:Press:ModifyOtherKeys", "down:unknown:None:Press:Legacy" }, log);
+        log.Clear();
+
+        byte[] replies = "\x1b[?1004;1$y\x1b[?2004;2$y\x1bP>|kitty(0.40.1)\x1b\\\x1b[?0u"u8.ToArray();
+        foreach (byte value in replies) await driver.InputAsync(new[] { value });
+        Assert.AreEqual(0, log.Count, "Capability replies must not become keys");
+        Assert.IsNotEmpty(changes);
+        TerminalCapabilities negotiated = changes[^1];
+        Assert.IsTrue(negotiated.KittyKeyboard && negotiated.FocusTracking && negotiated.BracketedPaste && negotiated.FromXtVersion);
+        Assert.AreEqual("kitty", negotiated.Name);
+        await driver.DispatchAsync(() =>
+        {
+            Assert.AreEqual(KittyKeyboardFlags.Disambiguate | KittyKeyboardFlags.EventTypes, driver.Host.NegotiatedKittyKeyboard);
+            Assert.AreEqual(negotiated, driver.Host.Capabilities);
+        });
+
+        await driver.InputAsync("\x1b[97;5u\x1b[97;5:2u\x1b[97;5:3u\x1b[27u"u8.ToArray());
+        CollectionAssert.AreEqual(new[]
+        {
+            "down:a:Control:Press:KittyKeyboard", "down:a:Control:Repeat:KittyKeyboard", "up:a:KittyKeyboard", "down:escape:None:Press:KittyKeyboard",
+        }, log);
+    }
+
+    [TestMethod]
+    public async Task StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        List<string> keys = [];
+        driver.Host.KeyDown += (_, key) => keys.Add($"{key.Key}:{key.Modifiers}");
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b[5;1R\x1b[1;2R"u8.ToArray());
+        Assert.AreEqual(0, keys.Count);
+        await driver.AdvanceAsync(new TerminalInputOptions().CapabilityTimeout);
+        await driver.InputAsync("\x1b[1;2R"u8.ToArray());
+        CollectionAssert.AreEqual(new[] { "f3:Shift" }, keys);
+
+        // A memory host never sent queries, so the same bytes are always a key.
+        await using HostedRuntimeDriver memory = new();
+        List<string> memoryKeys = [];
+        memory.Host.KeyDown += (_, key) => memoryKeys.Add(key.Key);
+        await memory.StartAsync();
+        await memory.InputAsync("\x1b[1;2R"u8.ToArray());
+        CollectionAssert.AreEqual(new[] { "f3" }, memoryKeys);
+        Assert.AreEqual(0, memory.Clock.PendingTimers);
+    }
+
+    [TestMethod]
+    public async Task MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        List<string> log = [];
+        driver.Host.Mouse += (_, mouse) => log.Add($"{mouse.Kind}:{mouse.Button}:{mouse.X},{mouse.Y}:{mouse.Scroll}");
+        driver.Host.TerminalFocusChanged += (_, focus) => log.Add($"focus:{focus.IsFocused}");
+        driver.Host.KeyDown += (_, key) => log.Add($"key:{key.Key}");
+        Assert.IsTrue(driver.Host.UseMouse);
+        await driver.StartAsync();
+        await driver.DispatchAsync(() => Assert.IsNull(driver.Host.TerminalFocused));
+        byte[] bytes = "\x1b[I\x1b[I\x1b[<0;2;3M\x1b[<32;3;3M\x1b[<0;3;3m\x1b[O\x1b[<65;1;1Mx\x1b[I"u8.ToArray();
+        foreach (byte value in bytes) await driver.InputAsync(new[] { value });
+        CollectionAssert.AreEqual(new[]
+        {
+            "focus:True", "Down:Left:1,2:None", "Drag:Left:2,2:None", "Up:Left:2,2:None", "focus:False", "Scroll:None:0,0:Down", "key:x", "focus:True",
+        }, log);
+        await driver.DispatchAsync(() => Assert.IsTrue(driver.Host.TerminalFocused));
+
+        log.Clear();
+        await driver.DispatchAsync(() => driver.Host.UseMouse = false);
+        await driver.InputAsync("\x1b[<0;1;1My"u8.ToArray());
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 0, 0, MouseButton.Left));
+        CollectionAssert.AreEqual(new[] { "key:y" }, log);
+        await driver.DispatchAsync(() => driver.Host.UseMouse = true);
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Scroll, 4, 1, scroll: ScrollDirection.Up));
+        CollectionAssert.AreEqual(new[] { "key:y", "Scroll:None:4,1:Up" }, log);
+    }
+
+    [TestMethod]
+    public async Task MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning()
+    {
+        await using HostedRuntimeDriver driver = new(input: new() { UseMouse = false });
+        Assert.IsFalse(driver.Host.UseMouse);
+        driver.Host.UseMouse = true;
+        await driver.StartAsync();
+        Assert.ThrowsExactly<InvalidOperationException>(() => driver.Host.UseMouse = false);
+        Assert.ThrowsExactly<InvalidOperationException>(() => _ = driver.Host.NegotiatedKittyKeyboard);
+        List<MouseEventArgs> events = [];
+        driver.Host.Mouse += (_, mouse) => events.Add(mouse);
+        await driver.InputAsync("\x1b[<2;1;1M"u8.ToArray());
+        Assert.AreEqual(MouseButton.Right, events.Single().Button);
+    }
+
+    [TestMethod]
+    public void MouseEventPayloadValidatesScrollDirectionAndCoordinates()
+    {
+        Assert.ThrowsExactly<ArgumentException>(() => new MouseEventArgs(MouseEventKind.Scroll, 0, 0));
+        Assert.ThrowsExactly<ArgumentException>(() => new MouseEventArgs(MouseEventKind.Down, 0, 0, scroll: ScrollDirection.Up));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new MouseEventArgs(MouseEventKind.Move, -1, 0));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new CliRenderer(2, 2, new() { Input = new() { CapabilityTimeout = TimeSpan.FromMinutes(2) } }));
+    }
+}

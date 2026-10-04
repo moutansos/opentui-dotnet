@@ -13,9 +13,13 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal List<FrameRenderedEventArgs> Frames { get; } = [];
     internal Task? Run { get; private set; }
 
-    internal HostedRuntimeDriver(Func<Renderer, bool, FrameStatus>? commit = null)
+    /// <param name="terminal">Runs native terminal setup against memory output, so startup queries and
+    /// protocol negotiation follow the terminal path without touching a real terminal.</param>
+    internal HostedRuntimeDriver(Func<Renderer, bool, FrameStatus>? commit = null, bool terminal = false, TerminalInputOptions? input = null)
     {
-        Host = new(() => new(20, 3), null, null, true, new() { TimeProvider = Clock, TargetFps = 10 }, commit);
+        input ??= new();
+        Host = new(() => terminal ? Renderer.CreateMemoryTerminal(20, 3, input.KittyKeyboard) : new(20, 3), null, null, true,
+            new() { TimeProvider = Clock, TargetFps = 10, Input = input }, commit);
         Host.FrameRendered += (_, frame) => Frames.Add(frame);
     }
 

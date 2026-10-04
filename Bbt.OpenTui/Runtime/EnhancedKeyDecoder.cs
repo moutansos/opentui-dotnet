@@ -1,0 +1,155 @@
+using System.Text;
+using Bbt.OpenTui.Input;
+
+namespace Bbt.OpenTui.Runtime;
+
+/// <summary>Kitty keyboard (CSI … u, with event types) and xterm modifyOtherKeys (CSI 27;m;c ~) decoding.</summary>
+internal static class EnhancedKeyDecoder
+{
+    private static readonly Dictionary<int, string> Functional = BuildFunctional();
+    private static readonly Dictionary<string, string> KeypadText = new()
+    {
+        ["kp0"] = "0", ["kp1"] = "1", ["kp2"] = "2", ["kp3"] = "3", ["kp4"] = "4", ["kp5"] = "5", ["kp6"] = "6", ["kp7"] = "7",
+        ["kp8"] = "8", ["kp9"] = "9", ["kpdecimal"] = ".", ["kpdivide"] = "/", ["kpmultiply"] = "*", ["kpminus"] = "-",
+        ["kpplus"] = "+", ["kpequal"] = "=", ["kpseparator"] = ",",
+    };
+
+    private static Dictionary<int, string> BuildFunctional()
+    {
+        Dictionary<int, string> keys = new() { [27] = "escape", [13] = "enter", [9] = "tab", [127] = "backspace", [8] = "backspace" };
+        string[] names =
+        [
+            "escape", "enter", "tab", "backspace", "insert", "delete", "left", "right", "up", "down", "pageup", "pagedown",
+            "home", "end", "capslock", "scrolllock", "numlock", "printscreen", "pause", "menu",
+        ];
+        for (int i = 0; i < names.Length; i++) keys[57344 + i] = names[i];
+        for (int i = 1; i <= 35; i++) keys[57363 + i] = $"f{i}";
+        string[] keypad =
+        [
+            "kp0", "kp1", "kp2", "kp3", "kp4", "kp5", "kp6", "kp7", "kp8", "kp9", "kpdecimal", "kpdivide", "kpmultiply",
+            "kpminus", "kpplus", "kpenter", "kpequal", "kpseparator", "kpleft", "kpright", "kpup", "kpdown", "kppageup",
+            "kppagedown", "kphome", "kpend", "kpinsert", "kpdelete", "clear", "mediaplay", "mediapause", "mediaplaypause",
+            "mediareverse", "mediastop", "mediafastforward", "mediarewind", "medianext", "mediaprev", "mediarecord",
+            "volumedown", "volumeup", "mute", "leftshift", "leftctrl", "leftalt", "leftsuper", "lefthyper", "leftmeta",
+            "rightshift", "rightctrl", "rightalt", "rightsuper", "righthyper", "rightmeta", "iso_level3_shift", "iso_level5_shift",
+        ];
+        for (int i = 0; i < keypad.Length; i++) keys[57399 + i] = keypad[i];
+        return keys;
+    }
+
+    /// <summary>Returns null when the sequence is not an enhanced key encoding (legacy decoding applies).</summary>
+    internal static KeyEventArgs? Kitty(ReadOnlySpan<byte> raw)
+    {
+        string sequence = Encoding.ASCII.GetString(raw);
+        char final = sequence[^1];
+        string body = sequence[2..^1];
+        if (sequence[1] != '[' || body.Length == 0 || !char.IsAsciiDigit(body[0])) return null;
+        string[] fields = body.Split(';');
+        if (final != 'u')
+        {
+            // CSI number ; modifiers : event (~ or A–Z). Without an event type it is an ordinary xterm sequence.
+            if (fields.Length != 2 || !fields[1].Contains(':')) return null;
+            string[] modifierField = fields[1].Split(':');
+            if (modifierField.Length != 2 || !Modifiers(modifierField[0], out KeyModifiers modifiers) || !Kind(modifierField[1], out KeyEventKind kind))
+                return Unknown(raw);
+            KeyEventArgs? legacy = LegacyKeyDecoder.Decode(Encoding.ASCII.GetBytes($"\x1b[{fields[0]};{(int)modifiers + 1}{final}"));
+            if (legacy is null || legacy.Key == "unknown") return Unknown(raw);
+            return new(legacy.Key, legacy.Modifiers, kind == KeyEventKind.Release ? null : legacy.Text, raw.ToArray(), kind, InputProtocol.KittyKeyboard);
+        }
+
+        if (fields.Length > 3) return Unknown(raw);
+        string[] codes = fields[0].Split(':');
+        if (codes.Length > 3 || !CodePoint(codes[0], allowZero: true, out int code)) return Unknown(raw);
+        int shifted = 0;
+        if (codes.Length > 1 && codes[1].Length > 0 && !CodePoint(codes[1], allowZero: false, out shifted)) return Unknown(raw);
+        KeyModifiers mods = KeyModifiers.None;
+        KeyEventKind eventKind = KeyEventKind.Press;
+        if (fields.Length > 1 && fields[1].Length > 0)
+        {
+            string[] modifierField = fields[1].Split(':');
+            if (modifierField.Length > 2 || !Modifiers(modifierField[0], out mods) ||
+                (modifierField.Length == 2 && !Kind(modifierField[1], out eventKind)))
+                return Unknown(raw);
+        }
+        string? text = null;
+        if (fields.Length > 2 && fields[2].Length > 0)
+        {
+            StringBuilder builder = new();
+            foreach (string value in fields[2].Split(':'))
+            {
+                if (!CodePoint(value, allowZero: false, out int scalar) || !Rune.IsValid(scalar)) return Unknown(raw);
+                builder.Append(char.ConvertFromUtf32(scalar));
+            }
+            text = builder.ToString();
+        }
+        return Build(code, shifted, mods, eventKind, text, raw.ToArray(), InputProtocol.KittyKeyboard);
+    }
+
+    /// <summary>CSI 27 ; modifiers ; code ~ and the formatOtherKeys=1 form CSI code ; modifiers u. Presses only.</summary>
+    internal static KeyEventArgs? ModifyOtherKeys(ReadOnlySpan<byte> raw)
+    {
+        string sequence = Encoding.ASCII.GetString(raw);
+        string[] fields = sequence[2..^1].Split(';');
+        string codeField, modifierField;
+        if (sequence[^1] == '~' && fields.Length == 3 && fields[0] == "27") (modifierField, codeField) = (fields[1], fields[2]);
+        else if (sequence[^1] == 'u' && fields.Length == 2) (codeField, modifierField) = (fields[0], fields[1]);
+        else return null;
+        if (!CodePoint(codeField, allowZero: false, out int code) || !Modifiers(modifierField, out KeyModifiers modifiers))
+            return Unknown(raw);
+        return Build(code, 0, modifiers, KeyEventKind.Press, null, raw.ToArray(), InputProtocol.ModifyOtherKeys);
+    }
+
+    private static KeyEventArgs Build(int code, int shifted, KeyModifiers modifiers, KeyEventKind kind, string? text, byte[] raw, InputProtocol protocol)
+    {
+        string key;
+        bool printable = false;
+        if (Functional.TryGetValue(code, out string? name))
+        {
+            key = name;
+            text ??= KeypadText.GetValueOrDefault(name);
+        }
+        else if (code == 0)
+        {
+            if (string.IsNullOrEmpty(text)) return new("unknown", modifiers, null, raw, kind, protocol);
+            key = text;
+        }
+        else if (code < 32 || code is >= 0x7f and < 0xa0 || !Rune.IsValid(code)) return new("unknown", modifiers, null, raw, kind, protocol);
+        else
+        {
+            printable = true;
+            key = code == 32 ? "space" : char.ConvertFromUtf32(code);
+            if (code is >= 'A' and <= 'Z') { key = key.ToLowerInvariant(); modifiers |= KeyModifiers.Shift; }
+        }
+        if (printable && text is null && (modifiers & (KeyModifiers.Control | KeyModifiers.Super | KeyModifiers.Hyper)) == 0)
+        {
+            text = char.ConvertFromUtf32(code);
+            if (modifiers.HasFlag(KeyModifiers.Shift))
+                text = shifted != 0 && Rune.IsValid(shifted) ? char.ConvertFromUtf32(shifted) : text.ToUpperInvariant();
+        }
+        return new(key, modifiers, kind == KeyEventKind.Release ? null : text, raw, kind, protocol);
+    }
+
+    private static KeyEventArgs Unknown(ReadOnlySpan<byte> raw) => new("unknown", rawBytes: raw.ToArray());
+
+    private static bool CodePoint(string value, bool allowZero, out int code)
+    {
+        code = 0;
+        return value.Length is > 0 and <= 7 && value.All(char.IsAsciiDigit) && int.TryParse(value, out code) &&
+            code <= 0x10ffff && (allowZero || code > 0);
+    }
+
+    private static bool Modifiers(string value, out KeyModifiers modifiers)
+    {
+        modifiers = KeyModifiers.None;
+        if (value.Length == 0) return true;
+        if (value.Length > 3 || !value.All(char.IsAsciiDigit) || !int.TryParse(value, out int mask) || mask is < 1 or > 256) return false;
+        modifiers = (KeyModifiers)(mask - 1);
+        return true;
+    }
+
+    private static bool Kind(string value, out KeyEventKind kind)
+    {
+        kind = value switch { "" or "1" => KeyEventKind.Press, "2" => KeyEventKind.Repeat, "3" => KeyEventKind.Release, _ => (KeyEventKind)(-1) };
+        return kind >= 0;
+    }
+}

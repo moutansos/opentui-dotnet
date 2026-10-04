@@ -44,7 +44,7 @@ internal static class LegacyKeyDecoder
         KeyModifiers modifiers = KeyModifiers.None;
         if (parameters.Length > 1)
         {
-            if (parameters.Length != 2 || !int.TryParse(parameters[1], out int modifier) || modifier is < 1 or > 32)
+            if (parameters.Length != 2 || !int.TryParse(parameters[1], out int modifier) || modifier is < 1 or > 256)
                 return new("unknown", rawBytes: raw.ToArray());
             modifiers = (KeyModifiers)(modifier - 1);
         }

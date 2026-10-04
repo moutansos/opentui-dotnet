@@ -19,6 +19,11 @@ public sealed class CliRenderer : IAsyncDisposable
     private readonly Func<Renderer, bool, FrameStatus> commit;
     private FrameScheduler? scheduler;
     private HostInputDecoder? decoder;
+    private ITimer? capabilityTimer;
+    private TerminalCapabilities? capabilities;
+    private KittyKeyboardFlags negotiatedKitty;
+    private bool useMouse, mouseEnabled, restoreModesOnFocus;
+    private bool? terminalFocused;
     private int receivedInput;
     private TaskCompletionSource? completion;
     private Task? disposal;
@@ -54,6 +59,7 @@ public sealed class CliRenderer : IAsyncDisposable
         this.createRenderer = createRenderer;
         this.createInput = createInput;
         this.ownsRenderer = ownsRenderer;
+        useMouse = this.options.Input.UseMouse;
         ownsContext = context is null;
         Context = context ?? new RenderContext();
     }
@@ -63,7 +69,7 @@ public sealed class CliRenderer : IAsyncDisposable
     public static CliRenderer CreateTerminal(bool alternateScreen = true, CliRendererOptions? options = null) => new(() =>
     {
         TerminalSize size = TerminalInput.GetSize();
-        return Renderer.CreateTerminal(size.Width, size.Height, alternateScreen);
+        return Renderer.CreateTerminal(size.Width, size.Height, alternateScreen, options?.Input.KittyKeyboard ?? new TerminalInputOptions().KittyKeyboard);
     }, null, () => new TerminalInput(options?.TimeProvider ?? TimeProvider.System), true, options);
 
     public RenderContext Context { get; }
@@ -85,6 +91,12 @@ public sealed class CliRenderer : IAsyncDisposable
     public event EventHandler<KeyEventArgs>? KeyUp;
     /// <summary>One logical bracketed paste, including complete Unicode text.</summary>
     public event EventHandler<PasteEventArgs>? Paste;
+    /// <summary>Terminal mouse reports, on the UI thread, while <see cref="UseMouse"/> is true.</summary>
+    public event EventHandler<MouseEventArgs>? Mouse;
+    /// <summary>Terminal window focus changes (DEC mode 1004), deduplicated. Not widget focus.</summary>
+    public event EventHandler<TerminalFocusEventArgs>? TerminalFocusChanged;
+    /// <summary>Raised on the UI thread when a processed terminal reply changes the native capability snapshot.</summary>
+    public event EventHandler<TerminalCapabilities>? CapabilitiesChanged;
     internal event Action<ReadOnlyMemory<byte>>? InputReceived;
 
     internal void InjectInput(ReadOnlyMemory<byte> bytes)
@@ -105,10 +117,98 @@ public sealed class CliRenderer : IAsyncDisposable
     private void DispatchInput(InputEventArgs input)
     {
         if (stopping.IsCancellationRequested) return;
-        if (input is KeyEventArgs key)
-            NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key);
-        else if (input is PasteEventArgs paste) NotifyInput(Paste, paste);
+        switch (input)
+        {
+            case KeyEventArgs key: NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key); break;
+            case PasteEventArgs paste: NotifyInput(Paste, paste); break;
+            case MouseEventArgs mouse: if (useMouse) NotifyInput(Mouse, mouse); break;
+            case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
+            case TerminalReplyEventArgs reply: ProcessReply(reply); break;
+        }
     }
+
+    private void ChangeTerminalFocus(TerminalFocusEventArgs focus)
+    {
+        // Some terminals drop DEC private modes while unfocused; re-send them when focus returns.
+        if (!focus.IsFocused) restoreModesOnFocus = true;
+        else if (restoreModesOnFocus)
+        {
+            restoreModesOnFocus = false;
+            renderer?.RestoreTerminalModes();
+        }
+        if (terminalFocused == focus.IsFocused) return;
+        terminalFocused = focus.IsFocused;
+        NotifyInput(TerminalFocusChanged, focus);
+    }
+
+    private void ProcessReply(TerminalReplyEventArgs reply)
+    {
+        if (reply.Kind == TerminalReplyKind.Other || renderer is null) return;
+        renderer.ProcessCapabilityResponse(reply.Bytes);
+        TerminalCapabilities? previous = capabilities;
+        RefreshProtocols();
+        if (capabilities == previous) return;
+        Context.RequestRender(); // Width method and output features can change.
+        CapabilitiesChanged?.Invoke(this, capabilities!);
+    }
+
+    private void RefreshProtocols()
+    {
+        capabilities = renderer!.Capabilities;
+        // Native pushes kitty flags itself once support is detected; legacy terminals keep modifyOtherKeys.
+        negotiatedKitty = capabilities.KittyKeyboard ? renderer.KittyKeyboardFlags : KittyKeyboardFlags.None;
+        decoder!.Parser.KittyKeyboard = negotiatedKitty != KittyKeyboardFlags.None;
+    }
+
+    private void StartProtocols()
+    {
+        if (ownsRenderer) renderer!.KittyKeyboardFlags = options.Input.KittyKeyboard;
+        RefreshProtocols();
+        ApplyMouse();
+        if (!renderer!.TerminalSetup || options.Input.CapabilityTimeout <= TimeSpan.Zero) return;
+        // Native setup sends one cursor query plus two explicit-width probes.
+        decoder!.Parser.ExpectedCursorReports = 3;
+        capabilityTimer = options.TimeProvider.CreateTimer(_ => Deliver(() =>
+        {
+            if (decoder is not null) decoder.Parser.ExpectedCursorReports = 0;
+        }), null, options.Input.CapabilityTimeout, Timeout.InfiniteTimeSpan);
+    }
+
+    private void ApplyMouse()
+    {
+        if (renderer is null || useMouse == mouseEnabled) return;
+        if (useMouse) renderer.EnableMouse(options.Input.MouseMovement);
+        else
+        {
+            renderer.DisableMouse();
+            decoder?.Parser.ResetMouse();
+        }
+        mouseEnabled = useMouse;
+    }
+
+    /// <summary>Requests mouse reporting. Initially <c>options.Input.UseMouse</c>. Set before RunAsync or on the UI thread.
+    /// Disabling also clears the decoder's pressed-button state; reports already in flight are discarded.</summary>
+    public bool UseMouse
+    {
+        get => Volatile.Read(ref useMouse);
+        set
+        {
+            lock (gate)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (completion is null) { useMouse = value; return; }
+            }
+            VerifyAccess();
+            useMouse = value;
+            ApplyMouse();
+        }
+    }
+
+    /// <summary>Kitty keyboard flags in effect after negotiation, or None (legacy/modifyOtherKeys). Requires UI access during a run.</summary>
+    public KittyKeyboardFlags NegotiatedKittyKeyboard { get { VerifyAccess(); return negotiatedKitty; } }
+
+    /// <summary>Last reported terminal focus, or null before any focus report. Requires UI access during a run.</summary>
+    public bool? TerminalFocused { get { VerifyAccess(); return terminalFocused; } }
 
     private void NotifyInput<T>(EventHandler<T>? handlers, T input) where T : InputEventArgs
     {
@@ -263,6 +363,7 @@ public sealed class CliRenderer : IAsyncDisposable
 
                 stopping.Token.ThrowIfCancellationRequested();
                 renderer = createRenderer();
+                StartProtocols();
                 scheduler = new(Context, options, Deliver,
                     force => Context.Render(renderer, null, force, commit),
                     frame => FrameRendered?.Invoke(this, frame), () => stopping.IsCancellationRequested);
@@ -289,6 +390,8 @@ public sealed class CliRenderer : IAsyncDisposable
         finally
         {
             Stop();
+            capabilityTimer?.Dispose();
+            capabilityTimer = null;
             decoder?.Dispose();
             decoder = null;
             scheduler?.Dispose();
@@ -302,6 +405,8 @@ public sealed class CliRenderer : IAsyncDisposable
             }
             // Keep the input source's terminal lease until native ANSI restoration finishes.
             // Otherwise a new host can set up the terminal before this renderer tears it down.
+            // Owned native renderers reset every terminal mode on disposal; a borrowed one outlives this run.
+            try { if (!ownsRenderer && mouseEnabled) renderer?.DisableMouse(); } catch (Exception error) { errors.Add(error); }
             try { if (ownsRenderer) renderer?.Dispose(); } catch (Exception error) { errors.Add(error); }
             try { input?.Dispose(); } catch (Exception error) { errors.Add(error); }
             renderer = null;

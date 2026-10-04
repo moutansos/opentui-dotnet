@@ -10,6 +10,8 @@ internal sealed class HostInputDecoder(TerminalInputOptions options, TimeProvide
     private ITimer? timer;
     private long version;
 
+    internal TerminalInputParser Parser => parser;
+
     internal void Feed(ReadOnlySpan<byte> bytes) { parser.Feed(bytes); UpdateTimeout(); }
     internal void Complete() { CancelTimer(); parser.Complete(); }
 

@@ -17,13 +17,18 @@ public abstract class InputEventArgs : EventArgs
     internal abstract InputEventArgs Copy();
 }
 
+/// <summary>Bit values match the xterm/kitty modifier encoding (parameter minus one).
+/// Meta, CapsLock and NumLock are only reported by the kitty keyboard protocol.</summary>
 [Flags]
-public enum KeyModifiers { None = 0, Shift = 1, Alt = 2, Control = 4, Super = 8, Hyper = 16 }
+public enum KeyModifiers { None = 0, Shift = 1, Alt = 2, Control = 4, Super = 8, Hyper = 16, Meta = 32, CapsLock = 64, NumLock = 128 }
 public enum KeyEventKind { Press, Repeat, Release }
-public enum InputProtocol { Legacy, BracketedPaste }
+
+/// <summary>The wire encoding that produced an event.</summary>
+public enum InputProtocol { Legacy, BracketedPaste, ModifyOtherKeys, KittyKeyboard, SgrMouse, X10Mouse, FocusReporting }
 
 /// <summary>One normalized key. Text is a complete Unicode scalar when provided by legacy input;
-/// key names are lower-case (enter, escape, up, pageup, f1, etc.). Legacy input has no releases.</summary>
+/// key names are lower-case (enter, escape, up, pageup, f1, etc.). Legacy input has no releases;
+/// repeats and releases require a negotiated kitty keyboard protocol with event types.</summary>
 public sealed class KeyEventArgs : InputEventArgs
 {
     public KeyEventArgs(string key, KeyModifiers modifiers = KeyModifiers.None, string? text = null,
@@ -65,4 +70,67 @@ public sealed class PasteEventArgs : InputEventArgs
     public bool IsComplete { get; }
     public InputProtocol Protocol => InputProtocol.BracketedPaste;
     internal override InputEventArgs Copy() => new PasteEventArgs(Bytes, IsComplete);
+}
+
+public enum MouseEventKind { Down, Up, Move, Drag, Scroll }
+public enum MouseButton { None, Left, Middle, Right }
+public enum ScrollDirection { None, Up, Down, Left, Right }
+
+/// <summary>One terminal mouse report in zero-based terminal cells. Coordinates are reported as sent and
+/// are not clamped to the current size. Drag means motion while the decoder has an unreleased button.</summary>
+public sealed class MouseEventArgs : InputEventArgs
+{
+    public MouseEventArgs(MouseEventKind kind, int x, int y, MouseButton button = MouseButton.None,
+        KeyModifiers modifiers = KeyModifiers.None, ScrollDirection scroll = ScrollDirection.None,
+        ReadOnlyMemory<byte> rawBytes = default, InputProtocol protocol = InputProtocol.SgrMouse)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(x);
+        ArgumentOutOfRangeException.ThrowIfNegative(y);
+        if ((kind == MouseEventKind.Scroll) != (scroll != ScrollDirection.None))
+            throw new ArgumentException("Scroll events require a direction; other kinds must not have one.", nameof(scroll));
+        Kind = kind;
+        X = x;
+        Y = y;
+        Button = button;
+        Modifiers = modifiers;
+        Scroll = scroll;
+        RawBytes = rawBytes.ToArray();
+        Protocol = protocol;
+    }
+
+    public MouseEventKind Kind { get; }
+    public int X { get; }
+    public int Y { get; }
+    public MouseButton Button { get; }
+    /// <summary>Shift, Alt and Control only; terminals reserve other modifiers.</summary>
+    public KeyModifiers Modifiers { get; }
+    public ScrollDirection Scroll { get; }
+    public ReadOnlyMemory<byte> RawBytes { get; }
+    public InputProtocol Protocol { get; }
+    internal override InputEventArgs Copy() => new MouseEventArgs(Kind, X, Y, Button, Modifiers, Scroll, RawBytes, Protocol);
+}
+
+/// <summary>Terminal window focus (DEC mode 1004). This is not widget focus.</summary>
+public sealed class TerminalFocusEventArgs : InputEventArgs
+{
+    public TerminalFocusEventArgs(bool isFocused, ReadOnlyMemory<byte> rawBytes = default)
+    {
+        IsFocused = isFocused;
+        RawBytes = rawBytes.ToArray();
+    }
+
+    public bool IsFocused { get; }
+    public ReadOnlyMemory<byte> RawBytes { get; }
+    public InputProtocol Protocol => InputProtocol.FocusReporting;
+    internal override InputEventArgs Copy() => new TerminalFocusEventArgs(IsFocused, RawBytes);
+}
+
+internal enum TerminalReplyKind { Capability, CursorPosition, Other }
+
+/// <summary>An expected terminal report. Never delivered to application listeners.</summary>
+internal sealed class TerminalReplyEventArgs(TerminalReplyKind kind, byte[] bytes) : InputEventArgs
+{
+    internal TerminalReplyKind Kind { get; } = kind;
+    internal byte[] Bytes { get; } = bytes;
+    internal override InputEventArgs Copy() => new TerminalReplyEventArgs(Kind, Bytes.ToArray());
 }

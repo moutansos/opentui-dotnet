@@ -65,7 +65,10 @@ coalesce at the configured target FPS. Use
 for terminal output. See the [host lifecycle and example](Bbt.OpenTui/Runtime/README.md).
 The same host delivers typed `KeyDown`/`KeyUp` and `Paste` events through an
 incremental UTF-8/escape decoder, with bounded buffering, explicit Escape timeout,
-one logical bracketed paste, and deterministic EOF/cancellation behavior.
+one logical bracketed paste, and deterministic EOF/cancellation behavior. Terminal
+replies are fed to native capability detection; negotiated kitty keyboard events
+(repeat/release), SGR/X10 mouse reports and terminal focus arrive as typed `Mouse` and
+`TerminalFocusChanged` events. `--protocol-check` in the sandbox shows live negotiation.
 
 `RenderContext`, `Renderable`, `BoxRenderable`, and `TextRenderable` provide a persistent
 UI tree with native Yoga layout, wrapped text measurement, clipping, and inherited opacity.
