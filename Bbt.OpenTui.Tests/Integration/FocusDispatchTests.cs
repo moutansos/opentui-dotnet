@@ -141,8 +141,8 @@ public sealed class FocusDispatchTests
         await driver.DispatchAsync(() =>
         {
             child.Focus();
-            Assert.IsTrue(parent.HasFocusedDescendant);
-            Assert.IsFalse(child.HasFocusedDescendant);
+            Assert.IsTrue(parent.HasFocusedDescendant, "parent after focus");
+            Assert.IsFalse(child.HasFocusedDescendant, "child after focus");
         });
 
         await driver.DispatchAsync(() =>
@@ -244,9 +244,9 @@ public sealed class FocusDispatchTests
         {
             child.Focus();
             second.Add(child);
-            Assert.IsTrue(child.Focused);
-            Assert.IsFalse(first.HasFocusedDescendant);
-            Assert.IsTrue(second.HasFocusedDescendant);
+            Assert.IsTrue(child.Focused, "child focused after reparent");
+            Assert.IsFalse(first.HasFocusedDescendant, "old parent");
+            Assert.IsTrue(second.HasFocusedDescendant, "new parent");
             child.Blur();
             child.Blur();
         });
@@ -257,6 +257,62 @@ public sealed class FocusDispatchTests
             Assert.IsNull(driver.Host.Focused);
             Assert.IsFalse(second.HasFocusedDescendant);
         });
+    }
+
+    [TestMethod]
+    public void RemovingOrDisposingClearsAncestorFocusFlags()
+    {
+        using RenderContext context = new();
+        Field parent = new(context, "parent");
+        Field child = new(context, "child");
+        Field sibling = new(context, "sibling");
+        parent.Add(child);
+        context.Root.Add(parent);
+        context.Root.Add(sibling);
+        child.Focus();
+
+        Assert.IsTrue(parent.Remove(child));
+        Assert.IsFalse(child.Focused, "removed child");
+        Assert.IsFalse(parent.HasFocusedDescendant, "parent after remove");
+        Assert.IsFalse(context.Root.HasFocusedDescendant, "root after remove");
+
+        parent.Add(child);
+        child.Focus();
+        child.Dispose();
+        Assert.IsNull(context.Focused);
+        Assert.IsFalse(parent.HasFocusedDescendant);
+        Assert.IsFalse(context.Root.HasFocusedDescendant);
+
+        parent.Add(sibling);
+        sibling.Focus();
+        Assert.IsTrue(context.Root.HasFocusedDescendant, "root before parent dispose");
+        parent.Dispose();
+        Assert.IsTrue(sibling.IsDisposed, "sibling disposed with parent");
+        Assert.IsNull(context.Focused);
+        Assert.IsFalse(context.Root.HasFocusedDescendant, "root after parent dispose");
+    }
+
+    [TestMethod]
+    public void DisposingTheNewTargetDuringLostFocusDoesNotStickFocus()
+    {
+        using RenderContext context = new();
+        Field first = new(context, "first");
+        Field second = new(context, "second");
+        List<string> host = [];
+        context.Root.Add(first);
+        context.Root.Add(second);
+        context.WidgetFocusChanged += (_, change) => host.Add($"{change.Reason}:{change.Previous?.Id}->{change.Current?.Id}");
+        first.LostFocus += (_, _) => second.Dispose();
+        first.Focus();
+
+        second.Focus();
+
+        Assert.IsNull(context.Focused);
+        Assert.IsTrue(second.IsDisposed);
+        Assert.IsFalse(context.Root.HasFocusedDescendant);
+        CollectionAssert.AreEqual(new[] { "Explicit:->first", "Disposed:second->" }, host);
+        first.Focus();
+        Assert.AreSame(first, context.Focused);
     }
 
     [TestMethod]

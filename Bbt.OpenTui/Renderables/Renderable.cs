@@ -19,6 +19,8 @@ public class Renderable : BaseRenderable
     private bool applyingVisibility;
     private bool eligibilityArmed;
     private bool focusable, focused, hasFocusedDescendant;
+    private Renderable? focusParent;
+    private bool moving;
     private int zIndex;
     private float opacity = 1;
     private LayoutOptions layout = new();
@@ -73,7 +75,7 @@ public class Renderable : BaseRenderable
             CheckMutable();
             if (focusable == value) return;
             focusable = value;
-            if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable);
+            if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable, parent);
             RequestRender();
         }
     }
@@ -96,7 +98,7 @@ public class Renderable : BaseRenderable
     public void Blur()
     {
         CheckMutable();
-        if (focused) Context.ReleaseFocus(this, FocusChangeReason.Explicit);
+        if (focused) Context.ReleaseFocus(this, FocusChangeReason.Explicit, parent);
     }
 
     /// <summary>User key handlers for this node, delivered only while it is the original focused target.
@@ -452,10 +454,16 @@ public class Renderable : BaseRenderable
         bool childWasAttached = child.attached;
         Renderable? previousParent = child.parent;
         bool carriedFocus = child.HasFocusInSubtree;
-        if (carriedFocus)
-            for (Renderable? ancestor = child.parent; ancestor is not null; ancestor = ancestor.Parent as Renderable)
-                ancestor.SetFocusedDescendant(false);
-        child.parent?.DetachChild(child);
+        Renderable? carriedFrom = child.parent;
+        if (carriedFocus) child.moving = true;
+        try
+        {
+            child.parent?.DetachChild(child);
+        }
+        finally
+        {
+            child.moving = false;
+        }
         int inserted = anchor is null ? children.Count : ChildIndex(anchor);
         LayoutNode.InsertChild(child.LayoutNode, inserted);
         children.Insert(inserted, child);
@@ -464,7 +472,7 @@ public class Renderable : BaseRenderable
         child.SetAttached(nowAttached);
         if (child.IsEffectivelyVisibleCore) child.RestoreRegistrations();
         RequestRender();
-        if (carriedFocus) Context.RetargetFocusedAncestors();
+        if (carriedFocus) Context.MoveFocusedAncestors(carriedFrom, this);
         if (childWasAttached || nowAttached)
             child.NotifyAttachment(previousParent, this, childWasAttached
                 ? nowAttached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
@@ -493,9 +501,10 @@ public class Renderable : BaseRenderable
         if (index < 0) return false;
 
         bool wasAttached = child.attached;
+        Renderable? previousParent = child.parent;
         DetachChild(child);
         RequestRender();
-        if (wasAttached) child.NotifyAttachment(this, null, AttachmentReason.Removed, effectivelyVisible: false);
+        if (wasAttached) child.NotifyAttachment(previousParent, null, AttachmentReason.Removed, effectivelyVisible: false);
 
         return true;
     }
@@ -504,9 +513,13 @@ public class Renderable : BaseRenderable
     {
         LayoutNode.RemoveChild(child.LayoutNode);
         children.RemoveAt(ChildIndex(child));
+        // Parent is cleared before the subtree learns it is detached. Remember it so focus clearance
+        // can still walk the ancestors that displayed the focused descendant.
+        child.focusParent = child.parent;
         child.parent = null;
         child.SetAttached(false);
         child.ClearBounds();
+        child.focusParent = null;
     }
 
     private bool IsAttachedToRoot
@@ -533,9 +546,10 @@ public class Renderable : BaseRenderable
         // the tree as it is now, relative to the last reconciliation.
         bool visibleNow = IsEffectivelyVisibleCore;
         if (visibleNow) RestoreSubtree();
-        else
+        else if (!moving)
         {
             if (eligibilityArmed) SuspendRegistrations();
+            if (focused) Context.ReleaseFocus(this, IneligibleReason(), focusParent ?? parent);
             // Hiding does not walk attachment, so descendants must suspend their own registrations.
             // Detach already walks them; the second pass finds them disarmed.
             foreach (Renderable child in children.ToArray())
@@ -544,12 +558,34 @@ public class Renderable : BaseRenderable
         eligibilityArmed = visibleNow;
     }
 
-    private FocusChangeReason IneligibleReason()
+    private FocusChangeReason IneligibleReason() => DetachReason();
+
+    internal FocusChangeReason DetachReason()
     {
         if (disposing || disposed || HasDisposingAncestor()) return FocusChangeReason.Disposed;
         if (!attached) return FocusChangeReason.Detached;
         if (!focusable) return FocusChangeReason.Unfocusable;
         return FocusChangeReason.Hidden;
+    }
+
+    private void ReleaseFocusedDescendants()
+    {
+        foreach (Renderable child in children.ToArray())
+        {
+            child.ReleaseFocusedDescendants();
+            if (child.focused) Context.ReleaseFocus(child, FocusChangeReason.Disposed, child.parent);
+        }
+    }
+
+    private List<Renderable> Descendants()
+    {
+        List<Renderable> descendants = [];
+        foreach (Renderable child in children.ToArray())
+        {
+            descendants.Add(child);
+            descendants.AddRange(child.Descendants());
+        }
+        return descendants;
     }
 
     private bool HasDisposingAncestor()
@@ -572,7 +608,7 @@ public class Renderable : BaseRenderable
     {
         // Reparenting detaches only as an intermediate step and does not reach this method until the node
         // is back in its new parent, so focus survives a move that stays effectively visible.
-        if (focused && !IsEffectivelyVisibleCore) Context.ReleaseFocus(this, IneligibleReason());
+        // Detach clears focus from ApplyEligibility, using the parent captured before the unlink.
         AttachmentChangedEventArgs change = new(this, previousParent, parent, reason, effectivelyVisible);
         Notify(attachmentChanged, change);
         if (reason is AttachmentReason.AncestorAttached or AttachmentReason.AncestorDetached
@@ -710,9 +746,12 @@ public class Renderable : BaseRenderable
 
         CheckMutable();
         disposing = true;
+        foreach (Renderable node in Descendants()) node.disposing = true;
+        ReleaseFocusedDescendants();
         Renderable? previousParent = parent;
         bool wasAttached = attached;
         parent?.DetachChild(this);
+        foreach (Renderable node in Descendants()) node.disposing = false;
         if (wasAttached) NotifyAttachment(previousParent, null, AttachmentReason.Disposed, effectivelyVisible: false);
         Context.ReleaseRegistrations(this, permanent: true);
         foreach (Renderable child in children.ToArray()) child.Dispose();

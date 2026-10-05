@@ -207,31 +207,32 @@ public sealed class RenderContext : IDisposable
     internal void RequestFocus(Renderable target)
     {
         CheckMutable();
-        if (focusDepth > 0) focusQueue.Enqueue(new(target, FocusChangeReason.Explicit, Blur: false));
-        else RunTransition(target, FocusChangeReason.Explicit, blur: false);
+        if (focusDepth > 0) focusQueue.Enqueue(FocusRequest.Gain(target));
+        else RunTransition(FocusRequest.Gain(target));
     }
 
-    internal void ReleaseFocus(Renderable target, FocusChangeReason reason)
+    internal void ReleaseFocus(Renderable target, FocusChangeReason reason, Renderable? previousParent)
     {
         VerifyAccess();
         if (!ReferenceEquals(focused, target) && !target.Focused) return;
         if (focusDepth > 0)
         {
             // The tree can notice the same loss twice (dispose, then the transition's own revalidation).
-            // The first reason is the one that made the node ineligible.
+            // The first reason is the one that made the node ineligible. Keep the parent captured
+            // before the unlink so ancestor flags can still be cleared.
             if (focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target))) return;
-            focusQueue.Enqueue(new(target, reason, Blur: true));
+            focusQueue.Enqueue(FocusRequest.Loss(target, reason, previousParent));
         }
-        else RunTransition(target, reason, blur: true);
+        else RunTransition(FocusRequest.Loss(target, reason, previousParent));
     }
 
-    private void RunTransition(Renderable target, FocusChangeReason reason, bool blur)
+    private void RunTransition(FocusRequest request)
     {
         focusDepth++;
         try
         {
-            if (blur) Blur(target, reason);
-            else Focus(target, reason);
+            if (request.Blur) Blur(request.Target, request.Reason, request.PreviousParent);
+            else Focus(request.Target, request.Reason);
         }
         finally
         {
@@ -240,12 +241,12 @@ public sealed class RenderContext : IDisposable
         }
     }
 
-    private void Blur(Renderable target, FocusChangeReason reason)
+    private void Blur(Renderable target, FocusChangeReason reason, Renderable? previousParent)
     {
-        if (!ReferenceEquals(focused, target) || target.IsDisposed) return;
+        if (!ReferenceEquals(focused, target)) return;
         focused = null;
         target.SetFocused(false);
-        RetargetDescendants(target, null);
+        RetargetDescendants(previousParent, null);
         if (CommitsValue(reason)) target.CommitFocusValue(reason);
         FocusChangedEventArgs change = new(target, null, reason);
         target.NotifyFocus(change, gained: false);
@@ -259,8 +260,8 @@ public sealed class RenderContext : IDisposable
         if (previous is not null) previous.SetFocused(false);
         target.SetFocused(true);
         focused = target;
-        RetargetDescendants(previous, target);
-        previous?.RequestRender();
+        RetargetDescendants(previous?.Parent as Renderable, target.Parent as Renderable);
+        if (previous is { IsDisposed: false }) previous.RequestRender();
         target.RequestRender();
         FocusChangedEventArgs gained = new(previous, target, reason);
         if (previous is not null)
@@ -281,27 +282,34 @@ public sealed class RenderContext : IDisposable
         while (focusQueue.TryDequeue(out FocusRequest request))
         {
             if (request.Target.IsDisposed && !request.Blur) continue;
-            RunTransition(request.Target, request.Reason, request.Blur);
+            RunTransition(request);
         }
     }
 
     private static bool CommitsValue(FocusChangeReason reason) =>
         reason is FocusChangeReason.Explicit or FocusChangeReason.Hidden or FocusChangeReason.Detached;
 
-    /// <summary>Rebuilds ancestor flags after a focused subtree moves between parents.</summary>
-    internal void RetargetFocusedAncestors() => RetargetDescendants(null, focused);
+    /// <summary>Moves ancestor flags after a focused subtree is inserted under a new parent.</summary>
+    internal void MoveFocusedAncestors(Renderable? previousParent, Renderable newParent) =>
+        RetargetDescendants(previousParent, newParent);
 
-    private static void RetargetDescendants(Renderable? previous, Renderable? current)
+    private static void RetargetDescendants(Renderable? previousParent, Renderable? currentParent)
     {
         HashSet<Renderable> shared = new(ReferenceEqualityComparer.Instance);
-        for (Renderable? node = current?.Parent as Renderable; node is not null; node = node.Parent as Renderable)
+        for (Renderable? node = currentParent; node is not null; node = node.Parent as Renderable)
             shared.Add(node);
-        for (Renderable? node = previous?.Parent as Renderable; node is not null; node = node.Parent as Renderable)
+        for (Renderable? node = previousParent; node is not null; node = node.Parent as Renderable)
             if (!shared.Remove(node)) node.SetFocusedDescendant(false);
-        foreach (Renderable node in shared) node.SetFocusedDescendant(true);
+        foreach (Renderable node in shared)
+            if (!node.IsDisposed) node.SetFocusedDescendant(true);
     }
 
-    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur);
+    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, Renderable? PreviousParent, bool Blur)
+    {
+        internal static FocusRequest Gain(Renderable target) => new(target, FocusChangeReason.Explicit, null, false);
+        internal static FocusRequest Loss(Renderable target, FocusChangeReason reason, Renderable? previousParent) =>
+            new(target, reason, previousParent, true);
+    }
 
     internal void Register(Renderable renderable)
     {
