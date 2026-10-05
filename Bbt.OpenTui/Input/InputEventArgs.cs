@@ -11,7 +11,8 @@ public abstract class InputEventArgs : EventArgs
     public void PreventDefault() => DefaultPrevented = true;
     public void StopPropagation() => PropagationStopped = true;
 
-    // Focus routing is added by the focus contract; host-only delivery has no target.
+    /// <summary>The focused node snapshotted for this keyboard or paste event, or null when nothing eligible was focused.
+    /// Pointer targets are assigned by hit routing. A node focused while this event is being delivered is not the target.</summary>
     public Renderable? Target { get; internal set; }
     public Renderable? CurrentTarget { get; internal set; }
     internal abstract InputEventArgs Copy();

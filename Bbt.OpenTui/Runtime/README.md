@@ -32,10 +32,10 @@ with native memory output, without terminal discovery, setup, or stdin reads.
 
 ## Ownership and lifetime decisions
 
-These are the implemented A2/A3/A4a/A4b subset of the
+These are the implemented A2/A3/A4a/A4b/B2 subset of the
 [imperative API contract](../../plans/003-imperative-api-contract.md) (#35).
-That decision specifies the proposed event/focus/widget design and illustrative
-examples; those wider APIs remain pending implementation.
+That decision specifies the remaining widget design and illustrative examples;
+input widgets and pointer routing remain pending.
 
 | Resource/operation | Contract |
 | --- | --- |
@@ -154,9 +154,10 @@ host from acquiring the terminal before native restoration finishes. Native setu
 failure and managed callback failure use the same cleanup.
 
 Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
-replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Focused widget
-routing is pending #42 and pointer routing to renderables #43. There is no automatic Ctrl+C
-policy: subscribe to `KeyDown`, use external cancellation, or call `Stop` for lifetime.
+replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Keyboard and paste
+then follow the [focused target](#focus-and-keyboardpaste-dispatch). Pointer routing to
+renderables is pending #43. There is no automatic Ctrl+C or Tab policy: subscribe to
+`KeyDown`, use external cancellation, or call `Stop` for lifetime.
 The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
 
@@ -188,10 +189,11 @@ host.Paste += (_, paste) => text.Content += paste.Text;
 
 `KeyDown`, `KeyUp` and `Paste` use owned typed payloads on the same UI thread as
 tree updates. Host listener lists are snapshotted at event entry. `PreventDefault`
-does **not** skip user listeners; `StopPropagation` stops subsequent listeners.
-Both flags are independent and monotonic. There are no host default edits or
-focused recipients yet (`Target`/`CurrentTarget` are null). Handler failures from
-terminal input stop/fault the run after cleanup, like other runtime events.
+does **not** skip user listeners; `StopPropagation` stops subsequent listeners and
+the focused-target stage. Both flags are independent and monotonic. `Target` is the
+focused node frozen at entry, or null when none is eligible; `CurrentTarget` is that
+node only while its own handlers run. Handler failures from terminal input
+stop/fault the run after cleanup, like other runtime events.
 
 The legacy subset includes UTF-8 scalar text, ordinary/control keys, Alt-prefixed
 text, CSI/SS3 navigation, Shift-Tab, F1–F12, application keypad and xterm modifier
@@ -223,6 +225,55 @@ managed terminal setup is introduced.
 `HostedRuntimeDriver.InputAsync` accepts raw bytes through the host's input-source
 seam or normalized payloads; normalized injection copies the payload and resets its
 dispatch flags. Its manual clock exercises Escape timeouts without sleeps.
+
+## Focus and keyboard/paste dispatch
+
+```csharp
+Field name = new(host.Context) { Focusable = true };
+host.Root.Add(name);
+name.Focus(); // No-op when not focusable, hidden, detached, disposed or already focused.
+host.KeyDown += (_, key) =>
+{
+    if (key.Key != "tab") return;
+    key.PreventDefault();   // Suppresses the focused control's default, not its listeners.
+    key.StopPropagation();  // Also keeps this key from reaching the focused control.
+    other.Focus();          // The newly focused control does not receive this same key.
+};
+name.KeyDown += (_, key) => { if (key.Key == "enter") key.PreventDefault(); };
+```
+
+One context has one `Focused` target, also exposed by the host. `Focusable` defaults
+to false. `HasFocusedDescendant` is true on ancestors of that target, not on the
+target itself, and follows a reparent that stays effectively visible. `GotFocus` and
+`LostFocus` use the same `FocusChangedEventArgs` as host `FocusChanged`: previous,
+current and a reason (`Explicit`, `Hidden`, `Detached`, `Disposed`, `Unfocusable`).
+This is widget focus. `TerminalFocusChanged` remains the terminal window signal.
+
+| Transition | Observable result |
+| --- | --- |
+| `Focus` / `Blur` before `RunAsync` | Runs on the setup thread. Ineligible `Focus` and `Blur` of an unfocused node do nothing. |
+| A → B | Flags update first. Then A's `CommitFocusedValue` (focus is already false), A's `LostFocus`, B's `GotFocus`, and host `FocusChanged`. All observe the new target. |
+| Request during a notification | Queued until the current transition finishes, then revalidated. A node hidden or disposed in the meantime is skipped and never receives `GotFocus`. |
+| Hide, detach, dispose, or `Focusable = false` | Clears focus. Hide and detach commit; disposal and becoming unfocusable do not. Reattachment or showing does not restore focus. Reparenting within the visible tree keeps it. |
+| Ancestor hidden or disposed | The focused descendant is cleared too, and descendant cleanup registrations suspend. |
+
+Keyboard and paste do not bubble through ancestors, and Tab is not a built-in
+traversal. For one event:
+
+1. Snapshot the eligible focused node and the host listener list. Run host handlers.
+2. If propagation continues and that same node is still eligible and focused, run the
+   listener list captured at entry. Subscriptions added during the event wait.
+3. Revalidate after every callback. If the original node is no longer the focused
+   target, skip its remaining listeners and its default. The newly focused node does
+   not receive this event.
+4. Run `OnKeyDown` or `OnPaste` only when that stage was reached, the node is still
+   the target, and `DefaultPrevented` is false. `KeyUp` has no default. `StopPropagation`
+   from a target listener skips later target listeners but not a default already reached;
+   a handler that wants both calls both methods.
+
+`CommitFocusedValue(FocusChangeReason)` is the widget hook for a blur value commit.
+Input widgets (#47) use it; disposal and shutdown do not call it, so teardown is not
+a submission.
 
 ## Terminal protocols, mouse and focus
 
@@ -336,8 +387,11 @@ JavaScript frame callbacks become synchronous C# callbacks. One target FPS limit
 applies to both one-shot and continuous frames (no separate upstream `maxFps`).
 `Stop` retains A2's terminal shutdown meaning; `Start` controls continuous rendering
 within a run, rather than restarting a stopped host. Pause does not suspend terminal
-modes. Key/paste/mouse/focus payloads and independent cancellation flags are implemented;
-focused and pointer routing and widget defaults remain pending. Upstream reports kitty
+modes. Key/paste/mouse/terminal-focus payloads, independent cancellation flags and one
+focused keyboard/paste target are implemented. Pointer routing and widget editing
+defaults remain pending. A key that changes focus is not delivered again, which is
+the managed snapshot-at-entry rule rather than upstream's post-global handler
+snapshot. Upstream reports kitty
 repeats as presses with a `repeated` flag; here they are `KeyEventKind.Repeat`.
 Upstream's `useKittyKeyboard` boolean becomes typed flags; mouse coordinates and
 modifier sets are typed rather than raw button codes. Key naming adapts upstream

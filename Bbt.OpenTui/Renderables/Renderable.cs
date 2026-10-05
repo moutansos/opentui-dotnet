@@ -1,3 +1,4 @@
+using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
 
@@ -12,17 +13,21 @@ public class Renderable : BaseRenderable
     private readonly List<Renderable> children = [];
     private readonly IReadOnlyList<Renderable> childrenView;
     private Renderable? parent;
-    private bool disposed;
+    private bool disposed, disposing;
     private bool visible = true;
     private bool attached;
     private bool applyingVisibility;
     private bool eligibilityArmed;
+    private bool focusable, focused, hasFocusedDescendant;
     private int zIndex;
     private float opacity = 1;
     private LayoutOptions layout = new();
     private Action<Renderable, OptimizedBuffer>? beforeRender, afterRender;
     private EventHandler<AttachmentChangedEventArgs>? attachmentChanged;
     private EventHandler<GeometryChangedEventArgs>? geometryChanged;
+    private EventHandler<KeyEventArgs>? keyDown, keyUp;
+    private EventHandler<PasteEventArgs>? paste;
+    private EventHandler<FocusChangedEventArgs>? gotFocus, lostFocus;
     private CellRect bounds;
 
     protected LayoutNode LayoutNode { get; }
@@ -57,6 +62,163 @@ public class Renderable : BaseRenderable
     public CellRect Bounds { get { Context.VerifyAccess(); return bounds; } private set => bounds = value; }
 
     internal bool IsLiveEligible => IsEffectivelyVisible;
+
+    /// <summary>Whether this node may become the context's focused target. Defaults to false.
+    /// Clearing it while focused drops focus without a blur value commit.</summary>
+    public bool Focusable
+    {
+        get { Check(); return focusable; }
+        set
+        {
+            CheckMutable();
+            if (focusable == value) return;
+            focusable = value;
+            if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable);
+            RequestRender();
+        }
+    }
+
+    /// <summary>Whether this node is the context's single focused target. Read-only; use <see cref="Focus"/> and <see cref="Blur"/>.</summary>
+    public bool Focused { get { Check(); return focused; } }
+
+    /// <summary>Whether a descendant, not this node itself, is the focused target.</summary>
+    public bool HasFocusedDescendant { get { Check(); return hasFocusedDescendant; } }
+
+    /// <summary>Focuses this node when it is focusable, attached and effectively visible. Already focused or ineligible calls do nothing.
+    /// A request made during another focus notification is queued and revalidated.</summary>
+    public void Focus()
+    {
+        CheckMutable();
+        Context.RequestFocus(this);
+    }
+
+    /// <summary>Clears focus when this node is the focused target. A live unfocused node does nothing.</summary>
+    public void Blur()
+    {
+        CheckMutable();
+        if (focused) Context.ReleaseFocus(this, FocusChangeReason.Explicit);
+    }
+
+    /// <summary>User key handlers for this node, delivered only while it is the original focused target.
+    /// Subscription changes take effect on the next event. Tab is not handled here.</summary>
+    public event EventHandler<KeyEventArgs> KeyDown
+    {
+        add { Check(); keyDown += value; }
+        remove { Check(); keyDown -= value; }
+    }
+
+    /// <summary>User key-release handlers. There is no text-edit default for a release.</summary>
+    public event EventHandler<KeyEventArgs> KeyUp
+    {
+        add { Check(); keyUp += value; }
+        remove { Check(); keyUp -= value; }
+    }
+
+    /// <summary>User paste handlers for this node, delivered only while it is the original focused target.</summary>
+    public event EventHandler<PasteEventArgs> Paste
+    {
+        add { Check(); paste += value; }
+        remove { Check(); paste -= value; }
+    }
+
+    /// <summary>Raised after this node becomes the focused target. Observers see the updated focus state.</summary>
+    public event EventHandler<FocusChangedEventArgs> GotFocus
+    {
+        add { Check(); gotFocus += value; }
+        remove { Check(); gotFocus -= value; }
+    }
+
+    /// <summary>Raised after this node stops being the focused target, including hide, detach and disposal.</summary>
+    public event EventHandler<FocusChangedEventArgs> LostFocus
+    {
+        add { Check(); lostFocus += value; }
+        remove { Check(); lostFocus -= value; }
+    }
+
+    /// <summary>Runs for a key press or repeat after this node's public handlers, unless default was prevented.
+    /// Not called for a key that focused this node during the same dispatch, and not called for releases.</summary>
+    protected virtual void OnKeyDown(KeyEventArgs key) { }
+
+    /// <summary>Runs for one paste after this node's public handlers, unless default was prevented.</summary>
+    protected virtual void OnPaste(PasteEventArgs paste) { }
+
+    /// <summary>Runs before <see cref="LostFocus"/> when an explicit blur, hide or detach clears focus.
+    /// Disposal and making the node unfocusable do not commit. Input widgets override this to commit a changed value.
+    /// Focus has already moved, so <see cref="Focused"/> is false.</summary>
+    protected virtual void CommitFocusedValue(FocusChangeReason reason) { }
+
+    internal bool IsFocusEligible => focusable && IsEffectivelyVisibleCore && !disposing;
+
+    private bool HasFocusInSubtree => focused || children.Any(child => !child.disposed && child.HasFocusInSubtree);
+
+    internal void SetFocused(bool value) => focused = value;
+
+    internal void SetFocusedDescendant(bool value)
+    {
+        if (hasFocusedDescendant == value || disposed) return;
+        hasFocusedDescendant = value;
+        RequestRender();
+    }
+
+    internal void NotifyFocus(FocusChangedEventArgs change, bool gained)
+    {
+        // LostFocus still runs while disposing, before the node is actually disposed.
+        // GotFocus never does: a node torn down during this transition is skipped.
+        if (disposed || (disposing && gained)) return;
+        Notify(gained ? gotFocus : lostFocus, change);
+    }
+
+    internal void CommitFocusValue(FocusChangeReason reason)
+    {
+        if (!disposed && !disposing) CommitFocusedValue(reason);
+    }
+
+    /// <summary>Captures this node's user handlers before global dispatch. Changes during this event wait for the next one.</summary>
+    internal Delegate[]? CaptureInputHandlers(InputEventArgs input)
+    {
+        Delegate? handlers = input switch
+        {
+            KeyEventArgs key => key.Kind == KeyEventKind.Release ? keyUp : keyDown,
+            PasteEventArgs => paste,
+            _ => null
+        };
+        return handlers?.GetInvocationList();
+    }
+
+    /// <summary>Delivers one keyboard or paste event snapshotted for this node. Stops if this node
+    /// is no longer the original focused target. PreventDefault skips only the default; StopPropagation skips later listeners.</summary>
+    internal void DeliverInput(InputEventArgs input, Delegate[]? handlers, Func<bool> interrupted)
+    {
+        if (!IsCurrentTarget(input)) return;
+        input.CurrentTarget = this;
+        if (handlers is not null)
+        {
+            foreach (Delegate handler in handlers)
+            {
+                if (!IsCurrentTarget(input) || interrupted()) return;
+                switch (handler)
+                {
+                    case EventHandler<KeyEventArgs> keyHandler when input is KeyEventArgs key:
+                        keyHandler(this, key);
+                        break;
+                    case EventHandler<PasteEventArgs> pasteHandler when input is PasteEventArgs pasted:
+                        pasteHandler(this, pasted);
+                        break;
+                }
+                if (input.PropagationStopped) break;
+            }
+        }
+        if (!IsCurrentTarget(input) || input.DefaultPrevented || interrupted()) return;
+        switch (input)
+        {
+            case KeyEventArgs key when key.Kind != KeyEventKind.Release: OnKeyDown(key); break;
+            case PasteEventArgs pasted: OnPaste(pasted); break;
+        }
+    }
+
+    private bool IsCurrentTarget(InputEventArgs input) =>
+        !disposed && !disposing && focused && IsFocusEligible
+        && ReferenceEquals(Context.Focused, this) && ReferenceEquals(input.Target, this);
 
     /// <summary>Attached to the context root and visible through every ancestor. Opacity and clipping do not affect it.</summary>
     public bool IsEffectivelyVisible
@@ -289,6 +451,10 @@ public class Renderable : BaseRenderable
 
         bool childWasAttached = child.attached;
         Renderable? previousParent = child.parent;
+        bool carriedFocus = child.HasFocusInSubtree;
+        if (carriedFocus)
+            for (Renderable? ancestor = child.parent; ancestor is not null; ancestor = ancestor.Parent as Renderable)
+                ancestor.SetFocusedDescendant(false);
         child.parent?.DetachChild(child);
         int inserted = anchor is null ? children.Count : ChildIndex(anchor);
         LayoutNode.InsertChild(child.LayoutNode, inserted);
@@ -298,6 +464,7 @@ public class Renderable : BaseRenderable
         child.SetAttached(nowAttached);
         if (child.IsEffectivelyVisibleCore) child.RestoreRegistrations();
         RequestRender();
+        if (carriedFocus) Context.RetargetFocusedAncestors();
         if (childWasAttached || nowAttached)
             child.NotifyAttachment(previousParent, this, childWasAttached
                 ? nowAttached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
@@ -366,8 +533,30 @@ public class Renderable : BaseRenderable
         // the tree as it is now, relative to the last reconciliation.
         bool visibleNow = IsEffectivelyVisibleCore;
         if (visibleNow) RestoreSubtree();
-        else if (eligibilityArmed) SuspendRegistrations();
+        else
+        {
+            if (eligibilityArmed) SuspendRegistrations();
+            // Hiding does not walk attachment, so descendants must suspend their own registrations.
+            // Detach already walks them; the second pass finds them disarmed.
+            foreach (Renderable child in children.ToArray())
+                if (!child.disposed && !child.disposing) child.ApplyEligibility();
+        }
         eligibilityArmed = visibleNow;
+    }
+
+    private FocusChangeReason IneligibleReason()
+    {
+        if (disposing || disposed || HasDisposingAncestor()) return FocusChangeReason.Disposed;
+        if (!attached) return FocusChangeReason.Detached;
+        if (!focusable) return FocusChangeReason.Unfocusable;
+        return FocusChangeReason.Hidden;
+    }
+
+    private bool HasDisposingAncestor()
+    {
+        for (Renderable? node = parent; node is not null; node = node.parent)
+            if (node.disposing || node.disposed) return true;
+        return false;
     }
 
     private void RestoreSubtree()
@@ -381,6 +570,9 @@ public class Renderable : BaseRenderable
 
     private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible)
     {
+        // Reparenting detaches only as an intermediate step and does not reach this method until the node
+        // is back in its new parent, so focus survives a move that stays effectively visible.
+        if (focused && !IsEffectivelyVisibleCore) Context.ReleaseFocus(this, IneligibleReason());
         AttachmentChangedEventArgs change = new(this, previousParent, parent, reason, effectivelyVisible);
         Notify(attachmentChanged, change);
         if (reason is AttachmentReason.AncestorAttached or AttachmentReason.AncestorDetached
@@ -514,9 +706,10 @@ public class Renderable : BaseRenderable
 
     public override void Dispose()
     {
-        if (disposed) return;
+        if (disposed || disposing) return;
 
         CheckMutable();
+        disposing = true;
         Renderable? previousParent = parent;
         bool wasAttached = attached;
         parent?.DetachChild(this);
@@ -529,6 +722,9 @@ public class Renderable : BaseRenderable
         beforeRender = afterRender = null;
         attachmentChanged = null;
         geometryChanged = null;
+        keyDown = keyUp = null;
+        paste = null;
+        gotFocus = lostFocus = null;
         disposed = true;
         Context.Unregister(this);
     }

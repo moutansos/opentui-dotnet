@@ -48,7 +48,7 @@ CliRenderer (application host: lifetime, UI dispatch, input, scheduling)
   no host constructor overload or implicit context allocation is required.
 - Constructors register resources with the context, but do not attach them.
   `host.Root.Add(panel)` and `panel.Add(child)` establish the tree. Applications
-  mutate properties, call `Focus()`/`Blur()` (**proposed**), and request redraw via
+  mutate properties, call `Focus()`/`Blur()` (**implemented**, #42), and request redraw via
   `RequestRender()`. They do not recreate a render tree for each frame.
 - A future frontend uses these same public constructors, tree operations,
   properties, subscriptions and disposal. It may retain application state or diff
@@ -58,7 +58,7 @@ CliRenderer (application host: lifetime, UI dispatch, input, scheduling)
   `Check()`/`CheckMutable()` and `Set(ref field, value)` for state, and override
   `RenderSelf(OptimizedBuffer)` and `DisposeResources()` as needed. Proposed input
   defaults use protected `OnKeyDown(KeyEventArgs)` and `OnPaste(PasteEventArgs)`
-  overrides after public handlers; built-ins use the same hooks. Applications
+  overrides after public handlers (**implemented**, #42); built-ins use the same hooks. Applications
   and frontend adapters do not need internal registration APIs.
 
 ## 3. Ownership and lifetime
@@ -201,8 +201,8 @@ Notification events cannot cancel state changes that have already occurred.
 | Renderable `BeforeRender`, `AfterRender` (**implemented**) | Existing `Action<Renderable, OptimizedBuffer>` signatures remain frame-scoped drawing hooks. |
 | Host and renderable `KeyDown`, `KeyUp` | `KeyEventArgs`: normalized `Key` string (e.g. `"tab"`, `"enter"`, `"escape"`), typed modifier flags, event kind (press/repeat/release), text when provided, raw sequence and protocol source. Optional protocol fields remain optional; legacy terminals cannot synthesize reliable key releases. |
 | Host and renderable `Paste` | `PasteEventArgs`: owned read-only raw UTF-8 bytes, decoded `Text`, optional protocol metadata; one paste is not a series of synthetic keys. |
-| Host `FocusChanged` | `FocusChangedEventArgs`: nullable `Previous`/`Current` renderable references and typed reason (explicit, hidden, detached, disposed). Terminal focus is a separate signal, not widget focus. |
-| Renderable `GotFocus`, `LostFocus` | Same focus transition payload. `Focused` remains a read-only boolean property, avoiding a property/event naming collision. |
+| Host `FocusChanged` (**implemented**, #42) | `FocusChangedEventArgs`: nullable `Previous`/`Current` renderable references and typed reason (`Explicit`, `Hidden`, `Detached`, `Disposed`, `Unfocusable`). Terminal focus is a separate signal, not widget focus. |
+| Renderable `GotFocus`, `LostFocus` (**implemented**, #42) | Same focus transition payload. `Focused` remains a read-only boolean property, avoiding a property/event naming collision. |
 | Input `ValueChanged` | `ValueChangedEventArgs`: `OldValue`, `Value`, typed origin (user edit, paste, programmatic, undo/redo). Only effective value changes notify. |
 | Input `ValueCommitted` | `ValueCommittedEventArgs`: previous committed value, `Value`, reason (`Blur` or `Submit`). A changed commit baseline is stored before notification. |
 | Input `Submitted` | `SubmitEventArgs.Value`: accepted value snapshot. Enter commits changed value first, then notifies submission even if unchanged. |
@@ -219,8 +219,8 @@ The bytes/value data may be retained, but renderable references can later be dis
 payloads and independent cancellation flags, incremental UTF-8/escape parsing and
 bracketed paste, bounded buffering and deterministic EOF/timeout/cancellation.
 Host listeners snapshot at entry. Legacy bytes cannot report releases; normalized
-test injection can. Target/current-target remain null until #42 supplies focus
-routing and defaults. See the [input contract](../Bbt.OpenTui/Runtime/README.md#keyboard-and-paste-input).
+test injection can. **Implemented in B2 (#42):** one focused target, keyboard/paste
+routing and default hooks. See the [focus contract](../Bbt.OpenTui/Runtime/README.md#focus-and-keyboardpaste-dispatch).
 
 ### Keyboard/paste ordering and cancellation
 
@@ -255,7 +255,7 @@ section 4. These are explicit adaptations, not claims of exact event-loop parity
 
 ### Focus transitions and field commits
 
-- One context owns one focused target, exposed by the host; nodes expose
+**Implemented in B2 (#42).** One context owns one focused target, exposed by the host; nodes expose
   `Focusable`, `Focused`, `HasFocusedDescendant`, `Focus()` and `Blur()`.
   `Focus()` is a no-op when already focused or ineligible (not focusable, detached,
   effectively hidden); disposed-node access follows existing throwing semantics.
@@ -302,7 +302,7 @@ implementation work. No row promises full parity with upstream's entire class.
 | `requestRender`, live requests, frame events | **Implemented:** coalesced/paced invalidation, disposable live leases and pre-layout callbacks, typed `FrameRendered`, pause/resume, skipped-commit retry | One target FPS cap, synchronous callbacks, monotonic `TimeProvider`; node leases suspend while hidden/detached. `Start` requests continuous frames; `Stop` retains single-run shutdown semantics. |
 | Renderer stop/destroy and terminal setup | **Implemented:** inert construction, one `RunAsync`, `Stop`, `DisposeAsync` | Explicit async join, deterministic ownership, one managed UI thread. No restart of the same host or automatic Ctrl+C policy. |
 | Key/paste decoding and terminal negotiation | **Implemented:** #38 legacy UTF-8/CSI/SS3 keys, modifiers, typed host events and one logical bracketed paste; #39 native capability negotiation, kitty keyboard/modifyOtherKeys, host-level mouse and terminal focus events | Bounded buffering, owned payloads, explicit Escape timeout and EOF/cancellation behavior; enhanced keys only after negotiation; focus routing remains #42 and pointer routing #43. No synthetic legacy releases or automatic Ctrl+C policy. |
-| Focus and input interception | **Proposed:** #42, as specified above | Snapshot-at-entry and independent default cancellation; explicit Tab policy and fail-fast runtime event errors. |
+| Focus and input interception | **Implemented (#42):** one focused target, queued transitions, keyboard/paste snapshot routing and default hooks | Snapshot-at-entry and independent default cancellation; explicit Tab policy and fail-fast runtime event errors. `Unfocusable` is an additional clear reason. Pointer routing remains #43. |
 | Lifecycle/layout notifications, hit routing | **Implemented (#41):** attach/detach/show/hide/dispose notifications, pre-layout lifecycle passes, one bounded geometry follow-up and one registration cleanup path. **Proposed (#43):** shared hit tree and pointer routing | No second widget layout engine. Hit testing consumes the geometry snapshot rather than duplicating layout. |
 | Select, editor, textarea, input | **Proposed:** #44–#47 | Reuse native `EditBuffer`/`EditorView`; C# event names and grapheme-counted field limits rather than upstream UTF-16 substring truncation. |
 | Scroll, tabs, sliders | **Proposed:** #48–#51 | Geometry/input contracts extend the same tree; no current widget parity claim. |

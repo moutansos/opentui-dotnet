@@ -17,6 +17,7 @@ public sealed class CliRenderer : IAsyncDisposable
     private readonly bool ownsContext, ownsRenderer;
     private readonly CliRendererOptions options;
     private readonly Func<Renderer, bool, FrameStatus> commit;
+    private readonly EventHandler<FocusChangedEventArgs> focusChanged;
     private FrameScheduler? scheduler;
     private HostInputDecoder? decoder;
     private ITimer? capabilityTimer;
@@ -62,6 +63,8 @@ public sealed class CliRenderer : IAsyncDisposable
         useMouse = this.options.Input.UseMouse;
         ownsContext = context is null;
         Context = context ?? new RenderContext();
+        focusChanged = (_, change) => FocusChanged?.Invoke(this, change);
+        Context.WidgetFocusChanged += focusChanged;
     }
 
     /// <summary>Defers terminal setup until RunAsync. The native backend owns ANSI setup/restoration;
@@ -74,6 +77,8 @@ public sealed class CliRenderer : IAsyncDisposable
 
     public RenderContext Context { get; }
     public Renderable Root => Context.Root;
+    /// <summary>The context's single focused renderable, or null. Not terminal window focus.</summary>
+    public Renderable? Focused => Context.Focused;
     public bool CheckAccess() => Environment.CurrentManagedThreadId == Volatile.Read(ref threadId);
     public void VerifyAccess()
     {
@@ -95,6 +100,8 @@ public sealed class CliRenderer : IAsyncDisposable
     public event EventHandler<MouseEventArgs>? Mouse;
     /// <summary>Terminal window focus changes (DEC mode 1004), deduplicated. Not widget focus.</summary>
     public event EventHandler<TerminalFocusEventArgs>? TerminalFocusChanged;
+    /// <summary>The tree's focused renderable changed. Raised after the previous node's blur and the new node's focus notification.</summary>
+    public event EventHandler<FocusChangedEventArgs>? FocusChanged;
     /// <summary>Raised on the UI thread when a processed terminal reply changes the native capability snapshot.</summary>
     public event EventHandler<TerminalCapabilities>? CapabilitiesChanged;
     internal event Action<ReadOnlyMemory<byte>>? InputReceived;
@@ -230,12 +237,34 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void NotifyInput<T>(EventHandler<T>? handlers, T input) where T : InputEventArgs
     {
-        if (handlers is null) return;
-        foreach (EventHandler<T> handler in handlers.GetInvocationList())
+        // Keyboard and paste freeze their target and its listener list at entry. A focus change
+        // during delivery never receives this event, and PreventDefault does not skip listeners.
+        Renderable? target = input is KeyEventArgs or PasteEventArgs ? EligibleFocus() : null;
+        Delegate[]? widgetHandlers = target?.CaptureInputHandlers(input);
+        input.Target = target;
+        try
         {
-            handler(this, input);
-            if (input.PropagationStopped || stopping.IsCancellationRequested) break;
+            if (handlers is not null)
+            {
+                foreach (EventHandler<T> handler in handlers.GetInvocationList())
+                {
+                    handler(this, input);
+                    if (input.PropagationStopped || stopping.IsCancellationRequested) return;
+                }
+            }
+            if (target is not null && ReferenceEquals(Context.Focused, target) && target.IsFocusEligible)
+                target.DeliverInput(input, widgetHandlers, () => stopping.IsCancellationRequested);
         }
+        finally
+        {
+            input.CurrentTarget = null;
+        }
+    }
+
+    private Renderable? EligibleFocus()
+    {
+        Renderable? target = Context.Focused;
+        return target is not null && target.IsFocusEligible ? target : null;
     }
 
     /// <summary>Runs until Stop or cancellation. Cancellation is a normal stop. Startup, Post,
@@ -478,6 +507,7 @@ public sealed class CliRenderer : IAsyncDisposable
             try { await completion.Task.ConfigureAwait(false); } catch { /* Observed by RunAsync's caller. */ }
         }
         else Context.ReleaseLive(this);
+        Context.WidgetFocusChanged -= focusChanged;
         if (ownsContext) Context.Dispose();
         queue.Dispose();
         stopping.Dispose();

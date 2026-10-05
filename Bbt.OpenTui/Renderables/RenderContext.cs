@@ -16,8 +16,12 @@ public sealed class RenderContext : IDisposable
     private long paintedRevision;
     private Func<bool>? checkAccess;
     private readonly List<LiveRegistration> live = [];
+    private readonly Queue<FocusRequest> focusQueue = [];
+    private Renderable? focused;
+    private int focusDepth;
 
     internal event Action? Invalidated;
+    internal event EventHandler<FocusChangedEventArgs>? WidgetFocusChanged;
     internal bool HasLiveUpdates => live.Any(registration => registration.IsActive);
 
     /// <summary>Requests continuous hosted frames until the returned lease is disposed. Release on the UI thread while hosted.</summary>
@@ -92,6 +96,8 @@ public sealed class RenderContext : IDisposable
 
     internal LayoutTree LayoutTree { get; } = new();
     public Renderable Root { get; }
+    /// <summary>The single focused renderable, or null. The hosting <c>CliRenderer</c> exposes the same reference.</summary>
+    public Renderable? Focused { get { VerifyAccess(); return focused; } }
     public bool IsDirty { get { VerifyAccess(); return revision != paintedRevision; } }
     internal bool IsDisposed => disposed;
 
@@ -197,6 +203,105 @@ public sealed class RenderContext : IDisposable
             synchronizing = false;
         }
     }
+
+    internal void RequestFocus(Renderable target)
+    {
+        CheckMutable();
+        if (focusDepth > 0) focusQueue.Enqueue(new(target, FocusChangeReason.Explicit, Blur: false));
+        else RunTransition(target, FocusChangeReason.Explicit, blur: false);
+    }
+
+    internal void ReleaseFocus(Renderable target, FocusChangeReason reason)
+    {
+        VerifyAccess();
+        if (!ReferenceEquals(focused, target) && !target.Focused) return;
+        if (focusDepth > 0)
+        {
+            // The tree can notice the same loss twice (dispose, then the transition's own revalidation).
+            // The first reason is the one that made the node ineligible.
+            if (focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target))) return;
+            focusQueue.Enqueue(new(target, reason, Blur: true));
+        }
+        else RunTransition(target, reason, blur: true);
+    }
+
+    private void RunTransition(Renderable target, FocusChangeReason reason, bool blur)
+    {
+        focusDepth++;
+        try
+        {
+            if (blur) Blur(target, reason);
+            else Focus(target, reason);
+        }
+        finally
+        {
+            focusDepth--;
+            if (focusDepth == 0) DrainFocus();
+        }
+    }
+
+    private void Blur(Renderable target, FocusChangeReason reason)
+    {
+        if (!ReferenceEquals(focused, target) || target.IsDisposed) return;
+        focused = null;
+        target.SetFocused(false);
+        RetargetDescendants(target, null);
+        if (CommitsValue(reason)) target.CommitFocusValue(reason);
+        FocusChangedEventArgs change = new(target, null, reason);
+        target.NotifyFocus(change, gained: false);
+        WidgetFocusChanged?.Invoke(this, change);
+    }
+
+    private void Focus(Renderable target, FocusChangeReason reason)
+    {
+        if (ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed) return;
+        Renderable? previous = focused;
+        if (previous is not null) previous.SetFocused(false);
+        target.SetFocused(true);
+        focused = target;
+        RetargetDescendants(previous, target);
+        previous?.RequestRender();
+        target.RequestRender();
+        FocusChangedEventArgs gained = new(previous, target, reason);
+        if (previous is not null)
+        {
+            if (CommitsValue(reason)) previous.CommitFocusValue(reason);
+            previous.NotifyFocus(gained, gained: false);
+        }
+        // A notification may have disposed or hidden the node this transition just focused.
+        // Its own queued clear owns the host event, so this transition does not announce a target
+        // that is already gone.
+        if (!ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed) return;
+        target.NotifyFocus(gained, gained: true);
+        if (ReferenceEquals(focused, target)) WidgetFocusChanged?.Invoke(this, gained);
+    }
+
+    private void DrainFocus()
+    {
+        while (focusQueue.TryDequeue(out FocusRequest request))
+        {
+            if (request.Target.IsDisposed && !request.Blur) continue;
+            RunTransition(request.Target, request.Reason, request.Blur);
+        }
+    }
+
+    private static bool CommitsValue(FocusChangeReason reason) =>
+        reason is FocusChangeReason.Explicit or FocusChangeReason.Hidden or FocusChangeReason.Detached;
+
+    /// <summary>Rebuilds ancestor flags after a focused subtree moves between parents.</summary>
+    internal void RetargetFocusedAncestors() => RetargetDescendants(null, focused);
+
+    private static void RetargetDescendants(Renderable? previous, Renderable? current)
+    {
+        HashSet<Renderable> shared = new(ReferenceEqualityComparer.Instance);
+        for (Renderable? node = current?.Parent as Renderable; node is not null; node = node.Parent as Renderable)
+            shared.Add(node);
+        for (Renderable? node = previous?.Parent as Renderable; node is not null; node = node.Parent as Renderable)
+            if (!shared.Remove(node)) node.SetFocusedDescendant(false);
+        foreach (Renderable node in shared) node.SetFocusedDescendant(true);
+    }
+
+    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur);
 
     internal void Register(Renderable renderable)
     {
