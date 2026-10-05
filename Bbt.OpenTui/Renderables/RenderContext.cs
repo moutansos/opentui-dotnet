@@ -7,7 +7,11 @@ namespace Bbt.OpenTui.Renderables;
 public sealed class RenderContext : IDisposable
 {
     private readonly HashSet<Renderable> nodes = new(ReferenceEqualityComparer.Instance);
-    private bool disposed, painting;
+    private readonly List<Renderable> lifecycle = [];
+    private readonly List<Registration> registrations = [];
+    private bool disposed, painting, synchronizing;
+    private int followUpPasses;
+    private bool followUpConsumed;
     private long revision = 1;
     private long paintedRevision;
     private Func<bool>? checkAccess;
@@ -42,6 +46,32 @@ public sealed class RenderContext : IDisposable
         foreach (LiveRegistration registration in live.Where(item => ReferenceEquals(item.Lifetime, lifetime)).ToArray()) registration.Dispose();
     }
 
+    private sealed class Registration(RenderContext context, Renderable owner, Action release) : IDisposable
+    {
+        private bool released, suspended;
+        internal Renderable Owner { get; } = owner;
+
+        /// <summary>Runs the cleanup once. A permanent release also drops the registration;
+        /// a suspension can run it again only after <see cref="Restore"/>.</summary>
+        internal void Release(bool permanent)
+        {
+            if (released) return;
+            bool alreadySuspended = suspended;
+            if (permanent)
+            {
+                released = true;
+                context.registrations.Remove(this);
+            }
+            else if (alreadySuspended) return;
+            else suspended = true;
+            if (!alreadySuspended) release();
+        }
+
+        internal void Restore() => suspended = false;
+
+        public void Dispose() => Release(permanent: true);
+    }
+
     private sealed class LiveRegistration(RenderContext context, Renderable? owner, Action<TimeSpan>? callback, object? lifetime) : IDisposable
     {
         private bool released;
@@ -63,6 +93,7 @@ public sealed class RenderContext : IDisposable
     internal LayoutTree LayoutTree { get; } = new();
     public Renderable Root { get; }
     public bool IsDirty { get { VerifyAccess(); return revision != paintedRevision; } }
+    internal bool IsDisposed => disposed;
 
     internal void AcquireExecution(Func<bool> access)
     {
@@ -107,6 +138,66 @@ public sealed class RenderContext : IDisposable
         if (painting) throw new InvalidOperationException("Tree and style mutations are not allowed during a render pass.");
     }
 
+    /// <summary>True while computed bounds are being synchronized. Geometry callbacks may request one bounded follow-up pass.</summary>
+    internal bool IsSynchronizing => synchronizing;
+
+    internal void RegisterLifecycle(Renderable renderable)
+    {
+        CheckMutable();
+        if (!lifecycle.Contains(renderable)) lifecycle.Add(renderable);
+    }
+
+    internal void UnregisterLifecycle(Renderable renderable) => lifecycle.Remove(renderable);
+
+    /// <summary>Records one cleanup owned by a renderable. Focus, capture and live-update managers share this path:
+    /// hiding, detaching and disposal each run it once, and the registration removes itself.</summary>
+    internal IDisposable RegisterCleanup(Renderable owner, Action release)
+    {
+        CheckMutable();
+        ArgumentNullException.ThrowIfNull(release);
+        Registration registration = new(this, owner, release);
+        registrations.Add(registration);
+        return registration;
+    }
+
+    internal void ReleaseRegistrations(Renderable owner, bool permanent)
+    {
+        // Snapshot membership, not indexes: a cleanup may dispose a later registration.
+        Registration[] owned = registrations.Where(registration => ReferenceEquals(registration.Owner, owner)).ToArray();
+        foreach (Registration registration in owned)
+            if (registrations.Contains(registration)) registration.Release(permanent);
+    }
+
+    internal void RestoreRegistrations(Renderable owner)
+    {
+        foreach (Registration registration in registrations)
+            if (ReferenceEquals(registration.Owner, owner)) registration.Restore();
+    }
+
+    internal void RunLifecyclePasses()
+    {
+        foreach (Renderable renderable in lifecycle.ToArray())
+        {
+            if (!lifecycle.Contains(renderable) || renderable.IsDisposed || !renderable.IsEffectivelyVisible) continue;
+            renderable.RunLifecyclePass();
+        }
+    }
+
+    private void SynchronizeGeometry(int width, int height)
+    {
+        synchronizing = true;
+        try
+        {
+            Root.SizeRoot(width, height);
+            LayoutTree.Calculate(width, height);
+            Root.SynchronizeBounds(0, 0);
+        }
+        finally
+        {
+            synchronizing = false;
+        }
+    }
+
     internal void Register(Renderable renderable)
     {
         nodes.Add(renderable);
@@ -116,6 +207,7 @@ public sealed class RenderContext : IDisposable
     internal void Unregister(Renderable renderable)
     {
         ReleaseLive(renderable);
+        UnregisterLifecycle(renderable);
         nodes.Remove(renderable);
         RequestRender();
     }
@@ -125,6 +217,9 @@ public sealed class RenderContext : IDisposable
         VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
         revision++;
+        // The first geometry-phase request schedules the one allowed follow-up. A request
+        // during that follow-up is not consumed, so the frame stays dirty for a later pass.
+        if (synchronizing && !followUpConsumed) followUpPasses++;
         Invalidated?.Invoke();
     }
 
@@ -137,22 +232,40 @@ public sealed class RenderContext : IDisposable
 
         try
         {
-            Root.SizeRoot(buffer.Width, buffer.Height);
-            LayoutTree.Calculate(buffer.Width, buffer.Height);
-            Root.UpdateBounds(0, 0);
-            long current = revision;
+            // Update, layout, geometry, then paint. A geometry callback may schedule one
+            // follow-up of layout and geometry; a request during that follow-up stays dirty
+            // for a later frame instead of looping.
+            long settled = revision;
+            RunLifecyclePasses();
+            SynchronizeGeometry(buffer.Width, buffer.Height);
+            if (followUpPasses > 0)
+            {
+                followUpPasses = 0;
+                followUpConsumed = true;
+                settled = revision; // The request that scheduled this follow-up is satisfied by it.
+                RunLifecyclePasses();
+                SynchronizeGeometry(buffer.Width, buffer.Height);
+            }
+
+            // A request made while the follow-up was synchronizing stays dirty for a later frame.
+            long current = followUpConsumed ? settled : revision;
             painting = true;
             Root.Paint(buffer);
             paintedRevision = current;
         }
         catch
         {
-            RequestRender();
+            followUpPasses = 0;
+            // Disposal during the pass already invalidated the context. Requesting again would
+            // replace that failure, and the snapshot above must not count as a completed paint.
+            if (!disposed) RequestRender();
             throw;
         }
         finally
         {
             painting = false;
+            followUpPasses = 0;
+            followUpConsumed = false;
         }
     }
 

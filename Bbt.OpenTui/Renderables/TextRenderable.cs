@@ -115,16 +115,26 @@ public sealed class TextRenderable : Renderable
         return new(Constrain(result.MaximumWidth, width, widthMode), Constrain(result.LineCount, height, heightMode));
     }
 
+    private int viewportWidth, viewportHeight;
+
+    protected override void OnGeometryChanged(GeometryChangedEventArgs change)
+    {
+        // Padding changes the content box without changing the border box, and a collapsed
+        // box must replace the previous viewport before the next paint reads it.
+        ContentViewport(change.Bounds, out int _, out int _, out int width, out int height);
+        width = Math.Max(0, width);
+        height = Math.Max(0, height);
+        if (width == viewportWidth && height == viewportHeight) return;
+        viewportWidth = width;
+        viewportHeight = height;
+        if (width > 0 && height > 0) view.SetViewport(0, 0, width, height);
+    }
+
     protected override void RenderSelf(OptimizedBuffer buffer)
     {
-        int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
-        int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
-        int width = Bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right));
-        int height = Bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom));
+        ContentViewport(Bounds, out int x, out int y, out int width, out int height);
         if (width <= 0 || height <= 0) return;
 
-        int x = checked(Bounds.X + left), y = checked(Bounds.Y + top);
-        view.SetViewport(0, 0, width, height);
         buffer.PushClip(x, y, width, height);
         try
         {
@@ -134,6 +144,16 @@ public sealed class TextRenderable : Renderable
         {
             buffer.PopClip();
         }
+    }
+
+    private void ContentViewport(CellRect bounds, out int x, out int y, out int width, out int height)
+    {
+        int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
+        int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
+        width = bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right));
+        height = bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom));
+        x = checked(bounds.X + left);
+        y = checked(bounds.Y + top);
     }
 
     protected override void DisposeResources()

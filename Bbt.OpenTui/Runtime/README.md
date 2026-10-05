@@ -112,8 +112,8 @@ await host.InvokeAsync(animation.Dispose);
 ```
 
 Register before startup or through dispatch while running; release on the UI thread
-while hosted. Frame callbacks run synchronously in registration order before layout,
-so they may mutate the tree. They receive elapsed monotonic time since the previous
+while hosted. Frame callbacks run synchronously in registration order before the
+renderable lifecycle pass and layout, so they may mutate the tree. They receive elapsed monotonic time since the previous
 frame attempt (zero on the first frame after idle/resume). Registrations added during
 callback delivery start next frame; removed registrations and ineligible/disposed
 nodes are skipped even if already in that frame's snapshot. Callback failures fault
@@ -133,6 +133,8 @@ and schedules one retry at the next allowed interval, continuing at that bounded
 rate until committed or stopped/paused. There are no overlapping frame passes;
 requests made during paint or commit observation remain pending for a later frame.
 Paint hooks remain mutation-free; use pre-layout frame callbacks for animation.
+The renderable guide specifies the lifecycle pass and geometry phase that run
+between those callbacks and paint. A geometry callback gets one follow-up pass.
 
 Low-level `RenderContext.Paint`/`Render` and `Renderer.RenderOnce` remain explicit,
 synchronous operations without scheduling, suitable for headless use outside an
