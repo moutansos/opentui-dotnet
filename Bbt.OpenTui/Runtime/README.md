@@ -231,7 +231,7 @@ dispatch flags. Its manual clock exercises Escape timeouts without sleeps.
 ```csharp
 Field name = new(host.Context) { Focusable = true };
 host.Root.Add(name);
-name.Focus(); // No-op when not focusable, hidden, detached, disposed or already focused.
+name.Focus(); // No-op when not focusable, hidden, detached or already focused. Disposed throws.
 host.KeyDown += (_, key) =>
 {
     if (key.Key != "tab") return;
