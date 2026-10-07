@@ -16,8 +16,12 @@ public sealed class RenderContext : IDisposable
     private long paintedRevision;
     private Func<bool>? checkAccess;
     private readonly List<LiveRegistration> live = [];
+    private readonly Queue<FocusRequest> focusQueue = [];
+    private Renderable? focused;
+    private int focusDepth;
 
     internal event Action? Invalidated;
+    internal event EventHandler<FocusChangedEventArgs>? WidgetFocusChanged;
     internal bool HasLiveUpdates => live.Any(registration => registration.IsActive);
 
     /// <summary>Requests continuous hosted frames until the returned lease is disposed. Release on the UI thread while hosted.</summary>
@@ -92,6 +96,8 @@ public sealed class RenderContext : IDisposable
 
     internal LayoutTree LayoutTree { get; } = new();
     public Renderable Root { get; }
+    /// <summary>The single focused renderable, or null. The hosting <c>CliRenderer</c> exposes the same reference.</summary>
+    public Renderable? Focused { get { VerifyAccess(); return focused; } }
     public bool IsDirty { get { VerifyAccess(); return revision != paintedRevision; } }
     internal bool IsDisposed => disposed;
 
@@ -196,6 +202,113 @@ public sealed class RenderContext : IDisposable
         {
             synchronizing = false;
         }
+    }
+
+    internal void RequestFocus(Renderable target)
+    {
+        CheckMutable();
+        if (focusDepth > 0) focusQueue.Enqueue(FocusRequest.Gain(target));
+        else RunTransition(FocusRequest.Gain(target));
+    }
+
+    internal void ReleaseFocus(Renderable target, FocusChangeReason reason, Renderable? previousParent)
+    {
+        VerifyAccess();
+        if (!ReferenceEquals(focused, target) && !target.Focused) return;
+        if (focusDepth > 0)
+        {
+            // The tree can notice the same loss twice (dispose, then the transition's own revalidation).
+            // The first reason is the one that made the node ineligible. Keep the parent captured
+            // before the unlink so ancestor flags can still be cleared.
+            if (focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target))) return;
+            focusQueue.Enqueue(FocusRequest.Loss(target, reason, previousParent));
+        }
+        else RunTransition(FocusRequest.Loss(target, reason, previousParent));
+    }
+
+    private void RunTransition(FocusRequest request)
+    {
+        focusDepth++;
+        try
+        {
+            if (request.Blur) Blur(request.Target, request.Reason, request.PreviousParent);
+            else Focus(request.Target, request.Reason);
+        }
+        finally
+        {
+            focusDepth--;
+            if (focusDepth == 0) DrainFocus();
+        }
+    }
+
+    private void Blur(Renderable target, FocusChangeReason reason, Renderable? previousParent)
+    {
+        if (!ReferenceEquals(focused, target)) return;
+        focused = null;
+        target.SetFocused(false);
+        RetargetDescendants(previousParent, null);
+        if (CommitsValue(reason)) target.CommitFocusValue(reason);
+        FocusChangedEventArgs change = new(target, null, reason);
+        target.NotifyFocus(change, gained: false);
+        WidgetFocusChanged?.Invoke(this, change);
+    }
+
+    private void Focus(Renderable target, FocusChangeReason reason)
+    {
+        if (ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed) return;
+        Renderable? previous = focused;
+        if (previous is not null) previous.SetFocused(false);
+        target.SetFocused(true);
+        focused = target;
+        RetargetDescendants(previous?.Parent as Renderable, target.Parent as Renderable);
+        if (previous is { IsDisposed: false }) previous.RequestRender();
+        target.RequestRender();
+        FocusChangedEventArgs gained = new(previous, target, reason);
+        if (previous is not null)
+        {
+            if (CommitsValue(reason)) previous.CommitFocusValue(reason);
+            previous.NotifyFocus(gained, gained: false);
+        }
+        // A notification may have disposed or hidden the node this transition just focused.
+        // Its own queued clear owns the host event, so this transition does not announce a target
+        // that is already gone.
+        if (!ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed) return;
+        target.NotifyFocus(gained, gained: true);
+        if (ReferenceEquals(focused, target)) WidgetFocusChanged?.Invoke(this, gained);
+    }
+
+    private void DrainFocus()
+    {
+        while (focusQueue.TryDequeue(out FocusRequest request))
+        {
+            if (request.Target.IsDisposed && !request.Blur) continue;
+            RunTransition(request);
+        }
+    }
+
+    private static bool CommitsValue(FocusChangeReason reason) =>
+        reason is FocusChangeReason.Explicit or FocusChangeReason.Hidden or FocusChangeReason.Detached;
+
+    /// <summary>Moves ancestor flags after a focused subtree is inserted under a new parent.</summary>
+    internal void MoveFocusedAncestors(Renderable? previousParent, Renderable newParent) =>
+        RetargetDescendants(previousParent, newParent);
+
+    private static void RetargetDescendants(Renderable? previousParent, Renderable? currentParent)
+    {
+        HashSet<Renderable> shared = new(ReferenceEqualityComparer.Instance);
+        for (Renderable? node = currentParent; node is not null; node = node.Parent as Renderable)
+            shared.Add(node);
+        for (Renderable? node = previousParent; node is not null; node = node.Parent as Renderable)
+            if (!shared.Remove(node)) node.SetFocusedDescendant(false);
+        foreach (Renderable node in shared)
+            if (!node.IsDisposed) node.SetFocusedDescendant(true);
+    }
+
+    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, Renderable? PreviousParent, bool Blur)
+    {
+        internal static FocusRequest Gain(Renderable target) => new(target, FocusChangeReason.Explicit, null, false);
+        internal static FocusRequest Loss(Renderable target, FocusChangeReason reason, Renderable? previousParent) =>
+            new(target, reason, previousParent, true);
     }
 
     internal void Register(Renderable renderable)

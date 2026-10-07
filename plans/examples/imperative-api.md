@@ -57,7 +57,8 @@ the manual-clock hosted test driver supports deterministic advancement.
 
 ## 2. Focused form with explicit Tab and submission policy
 
-**Proposed; not currently compilable.** Requires #38/#42/#47. `InputRenderable`,
+**Proposed; not currently compilable.** Requires #47. Focus, `KeyDown` routing and
+cancellation from #38/#42 exist; `InputRenderable`,
 `KeyDown`, `Focus`, `Blur`, `ValueChanged`, `ValueCommitted`, `Submitted` and their
 payloads follow the decision. The host owns its context/backend and all three nodes.
 External cancellation limits the example lifetime even without keyboard input.
