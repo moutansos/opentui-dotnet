@@ -423,7 +423,6 @@ public sealed class CliRenderer : IAsyncDisposable
                 renderer = createRenderer();
                 StartProtocols();
                 pointers = new(Context, () => stopping.IsCancellationRequested);
-                Context.PointerReleased += () => pointers.CaptureEnded();
                 Context.HoverReleased += node => pointers.HoverEnded(node);
                 scheduler = new(Context, options, Deliver,
                     force => Context.Render(renderer, null, force, commit),

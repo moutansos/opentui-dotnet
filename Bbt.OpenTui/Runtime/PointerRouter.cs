@@ -33,7 +33,11 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         }
 
         bool moved = mouse.Kind is MouseEventKind.Move or MouseEventKind.Drag;
-        if (moved && !ReferenceEquals(hovered, hit)) Transition(hovered, hit, position, mouse, hit);
+        // Source is the drag owner when the crossing happens during a drag, and null for a plain move.
+        // The first drag both crosses and captures, so the owner is the node it lands on.
+        Renderable? crossing = Captured is { IsDisposed: false } held ? held
+            : mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left ? hit : null;
+        if (moved && !ReferenceEquals(hovered, hit)) Transition(hovered, hit, position, mouse, crossing);
 
         if (Captured is { } owner && !owner.IsDisposed)
         {
@@ -62,12 +66,10 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         NotifyHost(hostHandlers, mouse);
     }
 
-    /// <summary>Drops hover when the tree releases capture. Hide, detach and disposal clear capture
-    /// themselves, so showing the node again does not resume the drag or report a second enter.</summary>
-    internal void CaptureEnded() => hovered = null;
-
     /// <summary>Drops hover when the node under the pointer stops being effectively visible.
-    /// The next presented frame rechecks, so a reveal enters again instead of the stale node.</summary>
+    /// The next presented frame rechecks, so a reveal enters again instead of the stale node.
+    /// Releasing capture does not come through here: the release leaves hover on the owner so the
+    /// frame that publishes its hit region can leave or re-enter from there.</summary>
     internal void HoverEnded(Renderable node)
     {
         if (ReferenceEquals(hovered, node)) hovered = null;
@@ -81,7 +83,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         Renderable? hit = Hit(pointer);
         if (ReferenceEquals(hovered, hit)) return;
         MouseEventArgs synthetic = new(MouseEventKind.Move, pointer.X, pointer.Y, modifiers: modifiers);
-        Transition(hovered, hit, pointer, synthetic, hit);
+        Transition(hovered, hit, pointer, synthetic, null);
     }
 
     private void Release(Renderable owner, Renderable? hit, CellPoint position, MouseEventArgs mouse)
@@ -103,7 +105,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     private void Transition(Renderable? previous, Renderable? next, CellPoint position, MouseEventArgs mouse, Renderable? source)
     {
         if (previous is not null && !previous.IsDisposed && !ReferenceEquals(previous, context.CapturedCore))
-            Bubble(Pointer(PointerEventKind.Out, position, mouse, previous));
+            Bubble(Pointer(PointerEventKind.Out, position, mouse, previous, source));
         hovered = next;
         if (next is not null) Bubble(Pointer(PointerEventKind.Over, position, mouse, next, source));
     }

@@ -54,6 +54,7 @@ public sealed class PointerRoutingTests
             CollectionAssert.AreEqual(new[] { "drop@2,1" }, other.Events);
             Assert.AreEqual(new CellPoint(20, 2), source.DragPosition);
             Assert.AreSame(source, other.LastSource);
+            Assert.AreSame(source, source.LastSource);
             Assert.IsNull(driver.Host.Context.Captured);
         });
     }
@@ -240,7 +241,7 @@ public sealed class PointerRoutingTests
             LastLocal = pointer.LocalPosition;
             LastPosition = pointer.Position;
             if (pointer.Kind == PointerEventKind.Drag) DragPosition = pointer.Position;
-            LastSource = pointer.Source;
+            if (pointer.Source is not null) LastSource = pointer.Source;
         }
     }
 }
