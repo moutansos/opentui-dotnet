@@ -207,7 +207,7 @@ Notification events cannot cancel state changes that have already occurred.
 | Input `ValueCommitted` | `ValueCommittedEventArgs`: previous committed value, `Value`, reason (`Blur` or `Submit`). A changed commit baseline is stored before notification. |
 | Input `Submitted` | `SubmitEventArgs.Value`: accepted value snapshot. Enter commits changed value first, then notifies submission even if unchanged. |
 | Renderable `AttachmentChanged`, `GeometryChanged` (**implemented**, #41) | `AttachmentChangedEventArgs` identifies the node, previous/new parent, typed reason and attachment/effective visibility. `GeometryChangedEventArgs` carries the previous and new absolute `CellRect`. |
-| Select `SelectionChanged` (**implemented**, #44) | `SelectionChangedEventArgs<TValue>`: `PreviousIndex`, `Index` and the nullable typed `Option`. Raised after the index is stored, for navigation, assignment or a clamping option replacement. Only effective index changes notify. |
+| Select `SelectionChanged` (**implemented**, #44) | `SelectionChangedEventArgs<TValue>`: `PreviousIndex`, `Index` and the nullable typed `Option`. Raised after the state is stored, when navigation, assignment or option replacement changes the index or the selected option. Only effective changes notify. |
 | Select `ItemSelected` (**implemented**, #44) | `ItemSelectedEventArgs<TValue>`: `Index` and the typed `Option` that was activated. Activation never changes the selection, so the two events stay distinct. |
 
 **Typed option values (resolved for #44):** a select is generic over its option value,

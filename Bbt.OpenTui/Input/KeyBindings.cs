@@ -71,18 +71,23 @@ public sealed class KeyBindingMap<TAction> where TAction : notnull
 
         List<KeyBinding<TAction>> bindings = [];
         Dictionary<(string, KeyModifiers), int> positions = [];
-        foreach (KeyBinding<TAction> binding in defaults.Concat(overrides ?? []))
+        void Bind(IEnumerable<KeyBinding<TAction>> source, string parameter)
         {
-            if (binding is null) throw new ArgumentException("Key bindings cannot be null.", overrides is null ? nameof(defaults) : nameof(overrides));
-            (string, KeyModifiers) chord = (Canonical(binding.Key), binding.Modifiers);
-            if (positions.TryGetValue(chord, out int position)) bindings[position] = binding;
-            else
+            foreach (KeyBinding<TAction> binding in source)
             {
-                positions[chord] = bindings.Count;
-                bindings.Add(binding);
+                if (binding is null) throw new ArgumentException("Key bindings cannot be null.", parameter);
+                (string, KeyModifiers) chord = (Canonical(binding.Key), binding.Modifiers);
+                if (positions.TryGetValue(chord, out int position)) bindings[position] = binding;
+                else
+                {
+                    positions[chord] = bindings.Count;
+                    bindings.Add(binding);
+                }
+                actions[chord] = binding.Action;
             }
-            actions[chord] = binding.Action;
         }
+        Bind(defaults, nameof(defaults));
+        if (overrides is not null) Bind(overrides, nameof(overrides));
         Bindings = bindings.AsReadOnly();
     }
 

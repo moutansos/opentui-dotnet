@@ -91,6 +91,9 @@ public sealed class SelectRenderableTests
         Assert.AreEqual(5, select.Options.Count, "Options are an owned copy");
         Assert.ThrowsExactly<NotSupportedException>(() => ((IList<SelectOption<string>>)select.Options).Add(Sample()[0]));
         Assert.ThrowsExactly<ArgumentException>(() => select.Options = [null!]);
+        Assert.ThrowsExactly<ArgumentNullException>(() => new SelectOption<int>(null!, "", 0));
+        Assert.ThrowsExactly<ArgumentNullException>(() => Sample()[0] with { Description = null! });
+        Assert.ThrowsExactly<ArgumentNullException>(() => Sample()[0] with { Name = null! });
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => select.FastScrollStep = 0);
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => select.ItemSpacing = -1);
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => select.MoveDown(-1));
@@ -435,11 +438,15 @@ public sealed class SelectRenderableTests
         frame = await SettleAsync(driver);
         Assert.AreEqual(" ▶ Item 1", Text(frame, 0));
 
+        // A two-line track splits the window positions evenly between its lines.
         await driver.DispatchAsync(() => select.Layout = select.Layout with { Height = 2 });
+        frame = await SettleAsync(driver);
+        Assert.AreEqual(" ▶ Item 1", Text(frame, 0));
+        Assert.AreEqual("█", frame[19, 0].Text);
         await driver.InputAsync("\x1b[B");
         frame = await SettleAsync(driver);
         Assert.AreEqual(" ▶ Item 2", Text(frame, 0));
-        Assert.AreEqual("█", frame[19, 0].Text, "A two-line track uses both lines");
+        Assert.AreEqual("█", frame[19, 1].Text);
 
         await driver.InputAsync("\x1b[B");
         frame = await SettleAsync(driver);
@@ -507,7 +514,13 @@ public sealed class SelectRenderableTests
 
         await driver.DispatchAsync(() => select.Options = Sample());
         Assert.AreEqual("Option 1", await driver.ReadAsync(() => select.SelectedOption?.Name));
-        CollectionAssert.AreEqual(new[] { "0->2:Option 3", "2->1:New 2", "1->0:none" }, events, "actual: " + string.Join(", ", events));
+        await driver.DispatchAsync(() => select.Options = Sample()); // Equal records at the same index: no change.
+        await driver.DispatchAsync(() => select.Options = [new("Renamed", "Same index", "r"), .. Sample()]);
+        CollectionAssert.AreEqual(new[]
+        {
+            "0->2:Option 3", "2->1:New 2", "1->0:none",
+            "0->0:Option 1", "0->0:Renamed", // The index stayed at 0, but the selected option changed.
+        }, events, "actual: " + string.Join(", ", events));
     }
 
     [TestMethod]

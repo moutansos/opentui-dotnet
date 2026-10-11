@@ -10,6 +10,9 @@ import termios
 import time
 
 executable = os.path.abspath(sys.argv[1])
+# The menu sorts demos by title; find the select demo's row instead of assuming it.
+demo_ids = [line.split()[0] for line in subprocess.run([executable, "--list"], capture_output=True, text=True, check=True).stdout.splitlines() if line.strip()]
+select_row = demo_ids.index("select-menu")
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
 for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
@@ -95,8 +98,7 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
                 elif mode == "menu-animation-stop":
                     os.write(master, b"2")
                 elif mode == "menu-select":
-                    # End, Up, Up selects the select-menu demo in the catalog's sorted order.
-                    os.write(master, b"\x1b[F\x1b[A\x1b[A\r")
+                    os.write(master, b"\x1b[H" + b"\x1b[B" * select_row + b"\r")
                 else:
                     os.write(master, "\x1b[200~界😀\x1b[201~".encode())
                     time.sleep(0.15)
@@ -105,16 +107,21 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
                 os.write(master, b"\r")
                 next_input = None
                 deadline = time.monotonic() + 3 # A delayed submit must validate, not pass on 10s cancellation.
+            # The select demo: j j Shift+Down reach index 7; f blurs, so k is ignored; f refocuses; w wraps;
+            # j moves to Tools and Enter activates it. Activation recolours the whole status line, so its
+            # text is rewritten contiguously. Then d and s toggle display options, and q returns to a rebuilt menu.
             if mode == "menu-select" and select_stage == 0 and b"Key Controls" in output:
-                # Navigation, fast scroll, focus toggling, wrap, activation and display toggles on the
-                # widget-based demo, then q returns to a rebuilt menu screen.
                 select_stage = 1
-                os.write(master, b"jj\x1b[1;2Bfkfwj\rds")
-                time.sleep(0.2)
+                os.write(master, b"jj\x1b[1;2Bfkfwj\r")
+            if mode == "menu-select" and select_stage == 1 and b"ACTIVATED: Tools (tools)" in output:
+                select_stage = 2
+                os.write(master, b"ds")
+            if mode == "menu-select" and select_stage == 2 and b"Scroll indicator disabled" in output:
+                select_stage = 3
                 menu_marks = output.count(b"Sandbox")
                 os.write(master, b"q")
-            if mode == "menu-select" and select_stage == 1 and output.count(b"Sandbox") > menu_marks:
-                select_stage = 2
+            if mode == "menu-select" and select_stage == 3 and output.count(b"Sandbox") > menu_marks:
+                select_stage = 4
                 os.write(master, b"q")
             if not sent_stop and ((mode == "menu-editor-stop" and b"edit buffer" in output) or
                                   (mode == "menu-animation-stop" and b"bounces" in output)):
@@ -144,7 +151,7 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
                 for restore in (b"\x1b[<u", b"\x1b[?1000l", b"\x1b[?1006l", b"\x1b[?1004l"):
                     assert restore in output, f"Terminal mode not restored: {restore!r}"
             if mode == "menu-select":
-                assert select_stage == 2, "Select demo did not return to the menu"
+                assert select_stage == 4, f"Select demo flow stopped at stage {select_stage}"
             if mode in ("menu-editor-stop", "menu-animation-stop") or early_stop:
                 assert sent_stop, "Demo never received Ctrl+C"
         print(f"Host PTY {mode} restoration passed")

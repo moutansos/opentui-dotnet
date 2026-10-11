@@ -8,8 +8,11 @@ namespace Bbt.OpenTui.Renderables;
 /// <summary>One select entry. <see cref="Value"/> is the application's typed payload, returned with selection and activation events.</summary>
 public sealed record SelectOption<TValue>(string Name, string Description, TValue Value)
 {
-    public string Name { get; init; } = Name ?? throw new ArgumentNullException(nameof(Name));
-    public string Description { get; init; } = Description ?? throw new ArgumentNullException(nameof(Description));
+    public string Name { get; init => field = value ?? throw new ArgumentNullException(nameof(Name)); }
+        = Name ?? throw new ArgumentNullException(nameof(Name));
+
+    public string Description { get; init => field = value ?? throw new ArgumentNullException(nameof(Description)); }
+        = Description ?? throw new ArgumentNullException(nameof(Description));
 }
 
 /// <summary>Keyboard actions of <see cref="SelectRenderable{TValue}"/>: upstream <c>move-up</c>, <c>move-down</c>,
@@ -32,9 +35,13 @@ public static class SelectRenderable
         new("enter", SelectAction.SelectCurrent),
         new("linefeed", SelectAction.SelectCurrent),
     });
+
+    /// <summary>Maps are immutable, so selects without custom bindings or aliases share this one.</summary>
+    internal static KeyBindingMap<SelectAction> DefaultKeyMap { get; } = new(DefaultKeyBindings);
 }
 
-/// <summary>The selected index changed. Raised after the new index is stored and a render is requested.</summary>
+/// <summary>The selection changed: its index, or the option at an unchanged index after <c>Options</c> was replaced.
+/// Raised after the new state is stored and a render is requested.</summary>
 public sealed class SelectionChangedEventArgs<TValue> : EventArgs
 {
     internal SelectionChangedEventArgs(int previousIndex, int index, SelectOption<TValue>? option)
@@ -44,9 +51,10 @@ public sealed class SelectionChangedEventArgs<TValue> : EventArgs
         Option = option;
     }
 
+    /// <summary>The index before the change. Equal to <see cref="Index"/> when replacement changed only the option.</summary>
     public int PreviousIndex { get; }
     public int Index { get; }
-    /// <summary>The option now selected, or null when replacement left no options.</summary>
+    /// <summary>The option now selected, or null when there are no options.</summary>
     public SelectOption<TValue>? Option { get; }
 }
 
@@ -84,7 +92,7 @@ public class SelectRenderable<TValue> : Renderable
     private int itemSpacing, fastScrollStep = 5;
     private ReadOnlyCollection<KeyBinding<SelectAction>> keyBindings = ReadOnlyCollection<KeyBinding<SelectAction>>.Empty;
     private IReadOnlyDictionary<string, string> keyAliasMap = ReadOnlyDictionary<string, string>.Empty;
-    private KeyBindingMap<SelectAction> keyMap = new(SelectRenderable.DefaultKeyBindings);
+    private KeyBindingMap<SelectAction> keyMap = SelectRenderable.DefaultKeyMap;
     private EventHandler<SelectionChangedEventArgs<TValue>>? selectionChanged;
     private EventHandler<ItemSelectedEventArgs<TValue>>? itemSelected;
 
@@ -94,7 +102,8 @@ public class SelectRenderable<TValue> : Renderable
     protected override bool CanHaveChildren => false;
 
     /// <summary>An owned read-only copy of the assigned options. Replacement keeps a still-valid index and clamps it
-    /// otherwise (to 0 when empty). <see cref="SelectionChanged"/> is raised only when that changes the index.</summary>
+    /// otherwise (to 0 when empty). <see cref="SelectionChanged"/> is raised when that changes the index or the selected
+    /// option; an equal option at the same index raises nothing.</summary>
     public IReadOnlyList<SelectOption<TValue>> Options
     {
         get { Check(); return options; }
@@ -104,9 +113,10 @@ public class SelectRenderable<TValue> : Renderable
             ArgumentNullException.ThrowIfNull(value);
             SelectOption<TValue>[] copy = [.. value];
             if (copy.Any(option => option is null)) throw new ArgumentException("Options cannot contain null.", nameof(value));
+            SelectOption<TValue>? previous = Current;
             options = Array.AsReadOnly(copy);
             RequestRender();
-            ChangeSelection(Clamp(selectedIndex));
+            ChangeSelection(Clamp(selectedIndex), previous);
         }
     }
 
@@ -125,8 +135,8 @@ public class SelectRenderable<TValue> : Renderable
     /// <summary>The option at <see cref="SelectedIndex"/>, or null when there are no options.</summary>
     public SelectOption<TValue>? SelectedOption { get { Check(); return Current; } }
 
-    /// <summary>Raised after navigation, assignment or option replacement changes <see cref="SelectedIndex"/>.
-    /// Movement that stays on the same index, such as Up on the first option, raises nothing.</summary>
+    /// <summary>Raised after navigation, assignment or option replacement changes <see cref="SelectedIndex"/> or
+    /// <see cref="SelectedOption"/>. Movement that stays on the same index, such as Up on the first option, raises nothing.</summary>
     public event EventHandler<SelectionChangedEventArgs<TValue>> SelectionChanged
     {
         add { Check(); selectionChanged += value; }
@@ -263,11 +273,14 @@ public class SelectRenderable<TValue> : Renderable
 
     private int LinesPerItem => (showDescription ? 2 : 1) + itemSpacing;
 
-    private void ChangeSelection(int index)
+    private void ChangeSelection(int index) => ChangeSelection(index, Current);
+
+    /// <param name="previousOption">The selected option before a replacement; options are records, so equality is by value.</param>
+    private void ChangeSelection(int index, SelectOption<TValue>? previousOption)
     {
-        if (index == selectedIndex) return;
         int previous = selectedIndex;
         selectedIndex = index;
+        if (index == previous && Equals(previousOption, Current)) return;
         RequestRender();
         Raise(selectionChanged, new SelectionChangedEventArgs<TValue>(previous, index, Current));
     }
@@ -325,8 +338,10 @@ public class SelectRenderable<TValue> : Renderable
             if (showScrollIndicator && options.Count > visible)
             {
                 float progress = offset / (float)(options.Count - visible);
-                // Upstream's track leaves the first row free; a box too short for that track uses every row.
-                int thumb = height >= 3 ? 1 + (int)MathF.Floor(progress * (height - 2)) : (int)MathF.Floor(progress * (height - 1));
+                // Upstream's track leaves the first row free; a box too short for that track splits every row evenly.
+                int thumb = height >= 3
+                    ? 1 + (int)MathF.Floor(progress * (height - 2))
+                    : (int)MathF.Round(progress * (height - 1), MidpointRounding.AwayFromZero);
                 frame.Text("█", x + width - 1, y + Math.Clamp(thumb, 0, height - 1), ScrollIndicatorColor);
             }
         }

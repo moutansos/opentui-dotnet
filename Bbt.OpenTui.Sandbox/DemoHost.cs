@@ -42,7 +42,11 @@ public sealed class DemoHost : IDisposable
                     Volatile.Write(ref ended, 1);
                     runtime.Stop();
                 }
-                else if (tree is { HasExited: false }) tree.Deliver(key);
+                else if (tree is { HasExited: false })
+                {
+                    tree.Deliver(key);
+                    if (tree.HasExited) key.StopPropagation(); // The key that ended the screen is not also a widget action.
+                }
                 else
                 {
                     input.Add(key);
@@ -150,6 +154,8 @@ public sealed class DemoHost : IDisposable
     /// Shows a persistent tree until it calls <see cref="TreeSession.Exit"/> or the session ends, then disposes it.
     /// In the terminal the tree is built on the host's own context and UI thread, so the host routes keys, focus and
     /// paced frames to it. Headless runs build it on a private context and render one frame without input.
+    /// The build callback and the tree's handlers run on the UI thread: never call <see cref="Render(Action{OptimizedBuffer})"/>,
+    /// <see cref="WaitForKey"/> or <see cref="RunTree"/> from them, since those block on that same thread.
     /// </summary>
     public void RunTree(Action<TreeSession> build)
     {

@@ -98,7 +98,8 @@ public sealed class KeyBindingTests
         Assert.ThrowsExactly<ArgumentNullException>(() => new KeyBinding<Command>(null!, Command.Up));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new KeyBinding<Command>("a", (KeyModifiers)64, Command.Up));
         Assert.ThrowsExactly<ArgumentNullException>(() => new KeyBindingMap<Command>(null!));
-        Assert.ThrowsExactly<ArgumentException>(() => new KeyBindingMap<Command>([null!]));
+        Assert.AreEqual("defaults", Assert.ThrowsExactly<ArgumentException>(() => new KeyBindingMap<Command>([null!], [])).ParamName);
+        Assert.AreEqual("overrides", Assert.ThrowsExactly<ArgumentException>(() => new KeyBindingMap<Command>(Defaults, [null!])).ParamName);
         Assert.ThrowsExactly<ArgumentException>(() => new KeyBindingMap<Command>(Defaults, aliases: new Dictionary<string, string> { ["x"] = "" }));
         Assert.AreEqual(new KeyBinding<Command>("a", KeyModifiers.Alt, Command.Up), new KeyBinding<Command>("a", KeyModifiers.Alt, Command.Up));
     }
