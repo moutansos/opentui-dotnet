@@ -74,6 +74,9 @@ replies are fed to native capability detection; negotiated kitty keyboard events
 UI tree with native Yoga layout, wrapped text measurement, clipping, and inherited opacity.
 Update properties and call `context.Render(renderer)` to paint synchronously in headless
 or terminal mode. See the [API example, ownership rules, and upstream parity table](Bbt.OpenTui/Renderables/README.md).
+`SelectRenderable<TValue>` adds a focusable, keyboard-driven list with typed option values and
+separate `SelectionChanged`/`ItemSelected` events; `KeyBindingMap<TAction>` is the shared
+default/override/alias key map for widgets. The sandbox menu is built with it.
 
 The supported matrix is **linux-x64 / glibc**, currently the only runtime-tested
 platform. ELF imports require glibc 2.17 or newer; that oldest runtime is not yet

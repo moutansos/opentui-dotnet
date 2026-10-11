@@ -34,8 +34,9 @@ with native memory output, without terminal discovery, setup, or stdin reads.
 
 These are the implemented A2/A3/A4a/A4b/B2 subset of the
 [imperative API contract](../../plans/003-imperative-api-contract.md) (#35).
-That decision specifies the remaining widget design and illustrative examples;
-input widgets and pointer routing remain pending.
+That decision specifies the remaining widget design and illustrative examples.
+Pointer routing (#43) and the select widget with shared key bindings (#44) are implemented;
+text input widgets remain pending.
 
 | Resource/operation | Contract |
 | --- | --- |
@@ -273,7 +274,11 @@ traversal. For one event:
 
 `CommitFocusedValue(FocusChangeReason)` is the widget hook for a blur value commit.
 Input widgets (#47) use it; disposal and shutdown do not call it, so teardown is not
-a submission.
+a submission. Blur and focus both request a render, so focus-dependent styling repaints.
+
+Built-in widget defaults resolve keys through `KeyBindingMap<TAction>` in `OnKeyDown`, so the
+rules above decide whether a binding runs: `SelectRenderable` navigates and activates only as the
+original target with its default not prevented. See [select and key bindings](../Renderables/README.md#select-and-key-bindings).
 
 ## Terminal protocols, mouse and focus
 
@@ -418,8 +423,8 @@ applies to both one-shot and continuous frames (no separate upstream `maxFps`).
 `Stop` retains A2's terminal shutdown meaning; `Start` controls continuous rendering
 within a run, rather than restarting a stopped host. Pause does not suspend terminal
 modes. Key/paste/mouse/terminal-focus payloads, independent cancellation flags and one
-focused keyboard/paste target and pointer routing are implemented. Widget editing
-defaults remain pending. A key that changes focus is not delivered again, which is
+focused keyboard/paste target and pointer routing are implemented. Select navigation
+defaults are implemented; text editing defaults remain pending. A key that changes focus is not delivered again, which is
 the managed snapshot-at-entry rule rather than upstream's post-global handler
 snapshot. Upstream reports kitty
 repeats as presses with a `repeated` flag; here they are `KeyEventKind.Repeat`.

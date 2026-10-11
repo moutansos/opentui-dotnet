@@ -207,6 +207,15 @@ Notification events cannot cancel state changes that have already occurred.
 | Input `ValueCommitted` | `ValueCommittedEventArgs`: previous committed value, `Value`, reason (`Blur` or `Submit`). A changed commit baseline is stored before notification. |
 | Input `Submitted` | `SubmitEventArgs.Value`: accepted value snapshot. Enter commits changed value first, then notifies submission even if unchanged. |
 | Renderable `AttachmentChanged`, `GeometryChanged` (**implemented**, #41) | `AttachmentChangedEventArgs` identifies the node, previous/new parent, typed reason and attachment/effective visibility. `GeometryChangedEventArgs` carries the previous and new absolute `CellRect`. |
+| Select `SelectionChanged` (**implemented**, #44) | `SelectionChangedEventArgs<TValue>`: `PreviousIndex`, `Index` and the nullable typed `Option`. Raised after the index is stored, for navigation, assignment or a clamping option replacement. Only effective index changes notify. |
+| Select `ItemSelected` (**implemented**, #44) | `ItemSelectedEventArgs<TValue>`: `Index` and the typed `Option` that was activated. Activation never changes the selection, so the two events stay distinct. |
+
+**Typed option values (resolved for #44):** a select is generic over its option value,
+`SelectRenderable<TValue>` with immutable `SelectOption<TValue>(Name, Description, Value)` records,
+instead of upstream's untyped `value?: any`. Applications choose `TValue` (an id string, an enum, a
+domain object); events and `SelectedOption` return it without casts. Later option-bearing widgets
+(#50) follow the same shape. Shared widget key handling uses `KeyBindingMap<TAction>` with explicit
+defaults, overrides and aliases rather than string-named actions.
 
 Input payloads additionally expose nullable `Target`, `CurrentTarget`,
 `DefaultPrevented`, `PropagationStopped`, `PreventDefault()` and
@@ -304,7 +313,8 @@ implementation work. No row promises full parity with upstream's entire class.
 | Key/paste decoding and terminal negotiation | **Implemented:** #38 legacy UTF-8/CSI/SS3 keys, modifiers, typed host events and one logical bracketed paste; #39 native capability negotiation, kitty keyboard/modifyOtherKeys, host-level mouse and terminal focus events | Bounded buffering, owned payloads, explicit Escape timeout and EOF/cancellation behavior; enhanced keys only after negotiation. No synthetic legacy releases or automatic Ctrl+C policy. |
 | Focus and input interception | **Implemented (#42, #43):** one focused target, queued transitions, keyboard/paste snapshot routing, default hooks, and pointer bubbling with drag capture | Snapshot-at-entry and independent default cancellation; explicit Tab policy and fail-fast runtime event errors. `Unfocusable` is an additional clear reason. A wheel that misses the tree goes to the focused node. |
 | Lifecycle/layout notifications, hit routing | **Implemented (#41, #43):** attach/detach/show/hide/dispose notifications, pre-layout lifecycle passes, one bounded geometry follow-up, one registration cleanup path, and a hit grid published with the presented frame | No second widget layout engine. Hit testing consumes the geometry snapshot rather than duplicating layout. A skipped commit keeps the previous grid. |
-| Select, editor, textarea, input | **Proposed:** #44–#47 | Reuse native `EditBuffer`/`EditorView`; C# event names and grapheme-counted field limits rather than upstream UTF-16 substring truncation. |
+| Select and widget key bindings | **Implemented (#44):** `SelectRenderable<TValue>`, typed options and events, keyboard defaults, `KeyBindingMap<TAction>` defaults/overrides/aliases | Effective-change `SelectionChanged`, one clamping `SelectedIndex`, no ASCII fonts or kitty base-layout matching; see the [renderable guide](../Bbt.OpenTui/Renderables/README.md#select-and-key-bindings). |
+| Editor, textarea, input | **Proposed:** #45–#47 | Reuse native `EditBuffer`/`EditorView`; C# event names and grapheme-counted field limits rather than upstream UTF-16 substring truncation. |
 | Scroll, tabs, sliders | **Proposed:** #48–#51 | Geometry/input contracts extend the same tree; no current widget parity claim. |
 | Styled text and cross-renderable selection | **Proposed:** #52/#53 | Current `TextRenderable` is plain-text-only; native text/edit primitives are not a complete rich-widget API. |
 | JS EventEmitter, promises, React/Solid adapters | **Unsupported as APIs:** C# events, tasks and imperative primitives instead | Frontends may translate operations; no JSX/runtime dependency or public string event bus. |
