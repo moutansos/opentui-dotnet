@@ -579,9 +579,9 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `getRenderStats` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `getSplitOutputOffset` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `getTerminalCapabilities` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
-| `hitGridClearScissorRects` | deferred | Buffers — follow-on surface and behavior verification |
-| `hitGridPopScissorRect` | deferred | Buffers — follow-on surface and behavior verification |
-| `hitGridPushScissorRect` | deferred | Buffers — follow-on surface and behavior verification |
+| `hitGridClearScissorRects` | implemented | Buffers — `Rendering/Renderer.cs` |
+| `hitGridPopScissorRect` | implemented | Buffers — `Rendering/Renderer.cs` |
+| `hitGridPushScissorRect` | implemented | Buffers — `Rendering/Renderer.cs` |
 | `imageClone` | deferred | Images: deferred codecs/terminal transport — follow-on surface and behavior verification |
 | `imageComposite` | deferred | Images: deferred codecs/terminal transport — follow-on surface and behavior verification |
 | `imageCopyPixels` | deferred | Images: deferred codecs/terminal transport — follow-on surface and behavior verification |

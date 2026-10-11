@@ -135,6 +135,18 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void AddHit(uint h, int x, int y, uint w, uint height, uint id);
 
+    [LibraryImport(Library, EntryPoint = "hitGridPushScissorRect")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void PushHitClip(uint h, int x, int y, uint w, uint height);
+
+    [LibraryImport(Library, EntryPoint = "hitGridPopScissorRect")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void PopHitClip(uint h);
+
+    [LibraryImport(Library, EntryPoint = "hitGridClearScissorRects")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void ClearHitClips(uint h);
+
     [LibraryImport(Library, EntryPoint = "checkHit")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial uint Hit(uint h, uint x, uint y);

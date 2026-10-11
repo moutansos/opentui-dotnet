@@ -199,11 +199,31 @@ public sealed unsafe class Renderer : NativeResource
         lock (NativeRuntime.Gate) Native.AddHit(Id, x, y, (uint)width, (uint)height, id);
     }
 
+    /// <summary>Intersects later hit regions with this rectangle until <see cref="PopHitClip"/>.
+    /// Paint uses the same clip stack as drawing, so a child outside an ancestor's visible region is not a hit.</summary>
+    public void PushHitClip(int x, int y, int width, int height)
+    {
+        OptimizedBuffer.Dimensions(width, height);
+        lock (NativeRuntime.Gate) Native.PushHitClip(Id, x, y, (uint)width, (uint)height);
+    }
+
+    public void PopHitClip()
+    {
+        lock (NativeRuntime.Gate) Native.PopHitClip(Id);
+    }
+
+    /// <summary>Drops every pending hit clip. Called before a paint pass so a failed frame cannot leak clips into the next one.</summary>
+    public void ClearHitClips()
+    {
+        lock (NativeRuntime.Gate) Native.ClearHitClips(Id);
+    }
+
     public uint CheckHit(int x, int y)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(x); ArgumentOutOfRangeException.ThrowIfNegative(y);
         lock (NativeRuntime.Gate) return Native.Hit(Id, (uint)x, (uint)y);
     }
+
 }
 
 /// <summary>Native capability snapshot. Detected values change as terminal replies are processed.</summary>

@@ -1,0 +1,147 @@
+using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Renderables;
+
+namespace Bbt.OpenTui.Runtime;
+
+/// <summary>Routes one host's mouse reports through the hit grid committed with the last frame.
+/// Hover, capture and the last pointer live here; the renderable tree stays the only scene.</summary>
+internal sealed class PointerRouter(RenderContext context, Func<bool> interrupted)
+{
+    private Renderable? hovered;
+    private bool hasPointer;
+    private CellPoint pointer;
+    private KeyModifiers modifiers;
+
+    internal Renderable? Captured => context.CapturedCore;
+
+    internal void Dispatch(MouseEventArgs mouse, EventHandler<MouseEventArgs>? hostHandlers)
+    {
+        CellPoint position = new(mouse.X, mouse.Y);
+        pointer = position;
+        hasPointer = true;
+        modifiers = mouse.Modifiers;
+        Renderable? hit = Hit(position);
+
+        if (mouse.Kind == MouseEventKind.Scroll)
+        {
+            // The root covers the whole frame, so a wheel that lands on it is a miss and goes to the focused node.
+            Renderable? target = hit is null || ReferenceEquals(hit, context.Root) ? Focused() ?? hit : hit;
+            if (target is not null) Bubble(Pointer(PointerEventKind.Scroll, position, mouse, target));
+            NotifyHost(hostHandlers, mouse);
+            return;
+        }
+
+        bool moved = mouse.Kind is MouseEventKind.Move or MouseEventKind.Drag;
+        if (moved && !ReferenceEquals(hovered, hit)) Transition(hovered, hit, position, mouse, hit);
+
+        if (Captured is { } owner && !owner.IsDisposed)
+        {
+            if (mouse.Kind == MouseEventKind.Up) Release(owner, hit, position, mouse);
+            else Bubble(Pointer(Kind(mouse), position, mouse, owner));
+            NotifyHost(hostHandlers, mouse);
+            return;
+        }
+
+        if (hit is null)
+        {
+            hovered = null;
+            NotifyHost(hostHandlers, mouse);
+            return;
+        }
+
+        PointerEventArgs delivered = Pointer(Kind(mouse), position, mouse, hit);
+        Bubble(delivered);
+        // A left press captures the node it landed on, before any drag report. Later motion stays on
+        // that node, including outside its bounds, until the button comes up or the node leaves the tree.
+        if (mouse.Kind == MouseEventKind.Down && mouse.Button == MouseButton.Left && !hit.IsDisposed
+            && !delivered.DefaultPrevented)
+            context.SetCaptured(hit);
+        else if (mouse.Kind == MouseEventKind.Up) context.SetCaptured(null);
+        NotifyHost(hostHandlers, mouse);
+    }
+
+    /// <summary>Forgets hover parked on a capture the tree just released. Hide, detach and disposal clear capture
+    /// themselves, so showing the node again does not resume the drag.</summary>
+    internal void CaptureEnded() => hovered = null;
+
+    /// <summary>Re-reads the committed hit grid after a frame that changed it, so a mutation under a still
+    /// pointer produces the same enter/leave a move would. Capture suppresses this; the drag owns the pointer.</summary>
+    internal void Recheck()
+    {
+        if (!hasPointer || context.CapturedCore is not null) return;
+        Renderable? hit = Hit(pointer);
+        if (ReferenceEquals(hovered, hit)) return;
+        MouseEventArgs synthetic = new(MouseEventKind.Move, pointer.X, pointer.Y, modifiers: modifiers);
+        Transition(hovered, hit, pointer, synthetic, hit);
+    }
+
+    private void Release(Renderable owner, Renderable? hit, CellPoint position, MouseEventArgs mouse)
+    {
+        Bubble(Pointer(PointerEventKind.DragEnd, position, mouse, owner));
+        if (ReferenceEquals(context.CapturedCore, owner) && !owner.IsDisposed)
+            Bubble(Pointer(PointerEventKind.Up, position, mouse, owner));
+        if (hit is not null && ReferenceEquals(context.CapturedCore, owner))
+            Bubble(Pointer(PointerEventKind.Drop, position, mouse, hit, owner));
+        // Upstream leaves hover on the owner that was released, then asks for another frame so the
+        // omitted hit region is published again. The next committed frame rechecks the real hit.
+        hovered = owner.IsDisposed ? null : owner;
+        context.SetCaptured(null);
+        context.RequestRender();
+    }
+
+    private void Transition(Renderable? previous, Renderable? next, CellPoint position, MouseEventArgs mouse, Renderable? source)
+    {
+        if (previous is not null && !previous.IsDisposed && !ReferenceEquals(previous, context.CapturedCore))
+            Bubble(Pointer(PointerEventKind.Out, position, mouse, previous));
+        hovered = next;
+        if (next is not null) Bubble(Pointer(PointerEventKind.Over, position, mouse, next, source));
+    }
+
+    private void Bubble(PointerEventArgs pointer)
+    {
+        if (pointer.Target is not { } target || target.IsDisposed) return;
+        // The chain is snapshotted. A handler that removes a later ancestor drops that ancestor;
+        // a node inserted during delivery does not join this event.
+        foreach (Renderable node in target.AncestorChain().ToArray())
+        {
+            if (pointer.PropagationStopped || interrupted() || node.IsDisposed) return;
+            if (!target.AncestorChain().Contains(node)) return;
+            Delegate[]? handlers = node.CaptureInputHandlers(pointer);
+            pointer.CurrentTarget = node;
+            node.DeliverInput(pointer, handlers, interrupted);
+        }
+        pointer.CurrentTarget = null;
+    }
+
+    private Renderable? Hit(CellPoint position) =>
+        position.X < 0 || position.Y < 0 ? null : context.Hits.Hit(position);
+
+    private Renderable? Focused()
+    {
+        Renderable? focused = context.Focused;
+        return focused is not null && !focused.IsDisposed ? focused : null;
+    }
+
+    private static void NotifyHost(EventHandler<MouseEventArgs>? handlers, MouseEventArgs mouse)
+    {
+        if (handlers is null || mouse.PropagationStopped) return;
+        foreach (EventHandler<MouseEventArgs> handler in handlers.GetInvocationList())
+        {
+            handler(handler.Target, mouse);
+            if (mouse.PropagationStopped) return;
+        }
+    }
+
+    private static PointerEventArgs Pointer(PointerEventKind kind, CellPoint position, MouseEventArgs mouse,
+        Renderable target, Renderable? source = null) =>
+        new(kind, position, mouse.Button, mouse.Modifiers, mouse.Scroll, source, mouse) { Target = target };
+
+    private static PointerEventKind Kind(MouseEventArgs mouse) => mouse.Kind switch
+    {
+        MouseEventKind.Down => PointerEventKind.Down,
+        MouseEventKind.Up => PointerEventKind.Up,
+        MouseEventKind.Drag => PointerEventKind.Drag,
+        MouseEventKind.Scroll => PointerEventKind.Scroll,
+        _ => PointerEventKind.Move
+    };
+}

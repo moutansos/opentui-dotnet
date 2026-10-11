@@ -49,8 +49,9 @@ public sealed class DemoHost : IDisposable
             // New persistent screens use the same host's public tree/events (see KeyboardScreenCheck).
             runtime.Root.BeforeRender += (_, buffer) =>
             {
+                if (drawFrame is null) return; // A tree demo paints the renderables and requests its own frames.
                 buffer.Clear(Palette.Background);
-                drawFrame?.Invoke(buffer);
+                drawFrame(buffer);
             };
             runtime.FrameRendered += (_, frame) =>
             {
@@ -75,6 +76,9 @@ public sealed class DemoHost : IDisposable
     /// <summary>Renders to native memory output: no terminal setup, probing, or console writes.</summary>
     public static DemoHost CreateHeadless(int width, int height, int frames) =>
         new(new Renderer(width, height), false, width, height, Math.Max(frames, 1));
+
+    /// <summary>The interactive host. Null for a headless session, which has no tree or pointer routing.</summary>
+    public CliRenderer? Runtime => runtime;
 
     public bool IsInteractive { get; }
     public bool SessionEnded => Volatile.Read(ref ended) != 0 || run?.IsCompleted == true;

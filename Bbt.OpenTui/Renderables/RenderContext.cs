@@ -18,7 +18,12 @@ public sealed class RenderContext : IDisposable
     private readonly List<LiveRegistration> live = [];
     private readonly Queue<FocusRequest> focusQueue = [];
     private Renderable? focused;
+    private Renderable? captured;
     private int focusDepth;
+    private Renderer? hitRenderer;
+    private readonly HitGrid hits = new();
+    internal Renderer? HitRenderer => hitRenderer;
+    internal HitGrid Hits => hits;
 
     internal event Action? Invalidated;
     internal event EventHandler<FocusChangedEventArgs>? WidgetFocusChanged;
@@ -98,6 +103,10 @@ public sealed class RenderContext : IDisposable
     public Renderable Root { get; }
     /// <summary>The single focused renderable, or null. The hosting <c>CliRenderer</c> exposes the same reference.</summary>
     public Renderable? Focused { get { VerifyAccess(); return focused; } }
+    /// <summary>The node that owns the current drag, or null. Motion stays addressed to it until release,
+    /// and its hit region is omitted so the pointer can still identify what is underneath.</summary>
+    public Renderable? Captured { get { VerifyAccess(); return captured; } }
+    internal Renderable? CapturedCore => captured;
     public bool IsDirty { get { VerifyAccess(); return revision != paintedRevision; } }
     internal bool IsDisposed => disposed;
 
@@ -363,7 +372,9 @@ public sealed class RenderContext : IDisposable
             // A request made while the follow-up was synchronizing stays dirty for a later frame.
             long current = followUpConsumed ? settled : revision;
             painting = true;
-            Root.Paint(buffer);
+            hits.Begin();
+            hitRenderer?.ClearHitClips();
+            Root.Paint(buffer, hitRenderer);
             paintedRevision = current;
         }
         catch
@@ -392,16 +403,18 @@ public sealed class RenderContext : IDisposable
         CheckMutable();
         ArgumentNullException.ThrowIfNull(renderer);
 
-        using (OptimizedBuffer buffer = renderer.NextBuffer)
-        {
-            buffer.Clear(background ?? Color.Transparent);
-            Paint(buffer);
-        }
-
+        BindHits(renderer);
         try
         {
+            // The next buffer stays borrowed across the commit: releasing it first finalizes the frame
+            // and drops the hit regions this paint just published.
+            using OptimizedBuffer buffer = renderer.NextBuffer;
+            buffer.Clear(background ?? Color.Transparent);
+            Paint(buffer);
+
             FrameStatus status = commit(renderer, force);
             if (status == FrameStatus.Skipped) RequestRender();
+            else hits.Publish();
             return status;
         }
         catch
@@ -409,6 +422,28 @@ public sealed class RenderContext : IDisposable
             RequestRender();
             throw;
         }
+        finally { BindHits(null); }
+    }
+
+    /// <summary>Publishes this paint's hit regions to <paramref name="renderer"/>. Nested paints keep the outer binding,
+    /// and a null binding paints without touching a hit grid. The host binds its backend for every scheduled frame.</summary>
+    internal void BindHits(Renderer? renderer) => hitRenderer = renderer;
+
+    internal void SetCaptured(Renderable? renderable)
+    {
+        if (ReferenceEquals(captured, renderable)) return;
+        captured = renderable;
+        // The router drops hover that belonged to the owner. A later show does not resume the drag.
+        if (renderable is null) PointerReleased?.Invoke();
+    }
+
+    internal event Action? PointerReleased;
+
+    internal Renderable? FindByNumber(uint number)
+    {
+        foreach (Renderable node in nodes)
+            if (!node.IsDisposed && node.Num == number) return node;
+        return null;
     }
 
     public void Dispose()

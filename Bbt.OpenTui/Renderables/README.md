@@ -134,7 +134,7 @@ Focus uses the same eligibility rule but its own transition queue; see the
 | Area | Implemented | Deliberate differences / deferred |
 | --- | --- | --- |
 | `BaseRenderable` | Stable ID/number, parent/ordered children, direct and descendant lookup, invalidation | Immutable IDs; duplicate IDs return first match; no EventEmitter |
-| Tree lifecycle | Add/insert/remove/reparent, typed attach/detach/show/hide/dispose notifications, pre-layout passes, geometry synchronization, one bounded follow-up, one registration cleanup path | Invalid operations throw rather than warn; context owns detached nodes; no separate nonrecursive destroy or hit grid |
+| Tree lifecycle | Add/insert/remove/reparent, typed attach/detach/show/hide/dispose notifications, pre-layout passes, geometry synchronization, one bounded follow-up, one registration cleanup path, paint-order hit regions clipped by ancestor overflow | Invalid operations throw rather than warn; context owns detached nodes; no separate nonrecursive destroy |
 | `Renderable` | Visibility, z-index, opacity, computed bounds, before/after drawing hooks | Context-wide dirty state; drawing hooks cannot mutate tree/style; explicit synchronous rendering |
 | Dimensions | Points, percent, auto, min/max, flex basis | Min/max auto rejected; no intrinsic keyword dimensions or CSS strings |
 | Flex layout | Four directions, grow/shrink, wrapping/reverse wrapping, item/self/content alignment, justification | No baseline callback; invalid alignment/property combinations throw |
@@ -143,7 +143,7 @@ Focus uses the same eligibility rule but its own transition queue; see the
 | `BoxRenderable` | Transparent default background, optional fill, single/double/rounded/heavy borders, individual sides, border/title colors, top/bottom titles and alignment | No custom border character arrays or focus-dependent border color |
 | `TextRenderable` | Mutable plain text, foreground/background/attributes, none/character/word wrapping, native intrinsic/constrained measurement, viewport resizing, wide/grapheme text | Leaf only; no styled text chunks, text-node composition, truncation, tab indicators, or renderable selection |
 | Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
-| Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing and capture remain #43; editing defaults belong to the input widgets |
+| Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,
 stretch items, start justification/content alignment, relative positioning, visible overflow,
