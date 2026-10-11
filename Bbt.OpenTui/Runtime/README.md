@@ -155,8 +155,8 @@ failure and managed callback failure use the same cleanup.
 
 Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
 replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Keyboard and paste
-then follow the [focused target](#focus-and-keyboardpaste-dispatch). Pointer routing to
-renderables is pending #43. There is no automatic Ctrl+C or Tab policy: subscribe to
+then follow the [focused target](#focus-and-keyboardpaste-dispatch). Mouse reports follow the
+[hit grid](#pointer-routing). There is no automatic Ctrl+C or Tab policy: subscribe to
 `KeyDown`, use external cancellation, or call `Stop` for lifetime.
 The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
@@ -301,7 +301,7 @@ mode change; the managed host never writes escape sequences itself.
 | Pending cursor reports | Native setup of a host-created renderer asks for three cursor positions (one cursor query plus two explicit-width probes; the pin has no environment map, so the override that skips probes cannot apply). Until three `CSI row;col R` replies arrive or `CapabilityTimeout` expires, they are capability replies; afterwards `CSI 1;n R` is Shift/Ctrl+F3 again. A Shift+F3 pressed during that window before the terminal answers is consumed. Memory hosts and borrowed renderers send no new queries and expect no replies. |
 | Kitty keyboard | `NegotiatedKittyKeyboard` is the renderer's requested flags once native reports support (native pushes exactly those), otherwise `None`. Only then are `CSI … u` and `CSI …;mods:event` sequences decoded as kitty keys, with `Repeat` (to `KeyDown`) and `Release` (to `KeyUp`), the Meta modifier, associated text and kitty key names (`kp0`, `leftshift`, `mediaplay`, …). Caps/Num Lock are reported in `KeyEventArgs.Locks`, not `Modifiers`, so shortcut matching is the same as on legacy terminals; Caps Lock uppercases synthesized text. |
 | Traditional terminals | Legacy keys keep working. xterm modifyOtherKeys (`CSI 27;m;c ~`, `CSI c;m u`) are decoded as presses with `Protocol == ModifyOtherKeys`. Event-type subparameters without negotiation produce `unknown`. |
-| Mouse | SGR (1006) and X10 reports become `MouseEventArgs`: zero-based cells, `Down`/`Up`/`Move`/`Drag`/`Scroll`, Left/Middle/Right, Shift/Alt/Control. Drag is motion while the decoder tracks an unreleased button. Coordinates are as reported (not clamped after resize). Setting `UseMouse` on the UI thread enables/disables reporting; disabled hosts drop mouse reports, including normalized injections, and clear button state. |
+| Mouse | SGR (1006) and X10 reports become `MouseEventArgs`: zero-based cells, `Down`/`Up`/`Move`/`Drag`/`Scroll`, Left/Middle/Right, Shift/Alt/Control. Drag is motion while the decoder tracks an unreleased button. Coordinates are as reported (not clamped after resize). Setting `UseMouse` on the UI thread enables/disables reporting; disabled hosts drop mouse reports, including normalized injections, and clear button state. Delivery to renderables is the [pointer route](#pointer-routing). |
 | Terminal focus | `CSI I`/`CSI O` become deduplicated `TerminalFocusChanged` events (`TerminalFocused` holds the last state). Focus regained after a blur re-sends all active modes through native `restoreTerminalModes`, because some terminals drop them while unfocused. |
 | Resize / pause | No renegotiation or mode change. Pending cursor-report expectations and button state are retained. |
 | Stop / teardown | The parser's partial sequences and button state are discarded; the capability timer is disposed. Disposing the owned native renderer pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
@@ -316,6 +316,36 @@ code points are used only for shifted text; base-layout codes are not exposed.
 `HostedRuntimeDriver(terminal: true)` runs native terminal setup against memory output,
 so tests feed real reply bytes through the production pipeline. `--protocol-check` is
 an interactive diagnostic; `native/verify-host.py` drives it as a fake kitty terminal.
+
+## Pointer routing
+
+```csharp
+panel.PointerDown += (_, pointer) => grabbed = pointer.LocalPosition;
+panel.PointerDrag += (_, pointer) =>
+    panel.Layout = panel.Layout with
+    {
+        Inset = new() { Left = pointer.Position.X - grabbed.X, Top = pointer.Position.Y - grabbed.Y }
+    };
+```
+
+Paint builds hit regions in paint order, front-most last, and clips them to ancestor overflow. The grid
+replaces the one input reads only when that frame is presented; a skipped commit keeps the previous grid.
+A mouse report then resolves against the presented grid. `Position` is the absolute frame cell and
+`LocalPosition` is relative to the node whose handlers are running. Terminal coordinates were translated to
+zero-based cells once, at decode time.
+
+| Report | Delivery |
+| --- | --- |
+| Down, move | The hit node, then each ancestor. `StopPropagation` ends the walk; `PreventDefault` skips only `OnPointer`. |
+| First left drag | Captures the node under the pointer. Later drag reports stay on it, including outside its bounds. A press that never moves does not capture, and preventing the drag cancels it. |
+| Up while captured | `PointerDragEnd`, then `PointerUp`, on the capture owner, then `PointerDrop` on the node now under the pointer. |
+| Move or drag onto a different node | `PointerOut` on the node left, then `PointerOver` on the node entered. The capture owner does not get `PointerOut` while it holds the drag. |
+| Scroll | The hit node, or the focused node when the wheel lands on the root or misses the tree. |
+| After a presented frame | Hover is rechecked, so a mutation under a still pointer enters and leaves like a move. |
+
+Hiding, detaching or disposing the capture owner clears the capture, and showing it again does not resume the drag.
+The same eligibility walk releases hover. Host `Mouse` still fires for the terminal report, after the pointer route;
+`StopPropagation` there suppresses the host listeners only.
 
 ## Deterministic headless driver
 
@@ -388,7 +418,7 @@ applies to both one-shot and continuous frames (no separate upstream `maxFps`).
 `Stop` retains A2's terminal shutdown meaning; `Start` controls continuous rendering
 within a run, rather than restarting a stopped host. Pause does not suspend terminal
 modes. Key/paste/mouse/terminal-focus payloads, independent cancellation flags and one
-focused keyboard/paste target are implemented. Pointer routing and widget editing
+focused keyboard/paste target and pointer routing are implemented. Widget editing
 defaults remain pending. A key that changes focus is not delivered again, which is
 the managed snapshot-at-entry rule rather than upstream's post-global handler
 snapshot. Upstream reports kitty

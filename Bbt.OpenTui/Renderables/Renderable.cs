@@ -5,7 +5,16 @@ using Bbt.OpenTui.Rendering;
 namespace Bbt.OpenTui.Renderables;
 
 /// <summary>Absolute terminal-cell coordinates, distinct from Yoga points and text indices.</summary>
-public readonly record struct CellRect(int X, int Y, int Width, int Height);
+public readonly record struct CellRect(int X, int Y, int Width, int Height)
+{
+    /// <summary>True when the half-open cell range contains the point.</summary>
+    public bool Contains(CellPoint point) =>
+        point.X >= X && point.Y >= Y && point.X < X + Width && point.Y < Y + Height;
+}
+
+/// <summary>One terminal cell. Absolute frame coordinates and border-box-local coordinates are both this type;
+/// the property that carries it says which space it is in.</summary>
+public readonly record struct CellPoint(int X, int Y);
 
 /// <summary>A persistent layout node. Dispose recursively; Remove only detaches. Use on one application thread.</summary>
 public class Renderable : BaseRenderable
@@ -29,6 +38,8 @@ public class Renderable : BaseRenderable
     private EventHandler<GeometryChangedEventArgs>? geometryChanged;
     private EventHandler<KeyEventArgs>? keyDown, keyUp;
     private EventHandler<PasteEventArgs>? paste;
+    private EventHandler<PointerEventArgs>? pointerDown, pointerUp, pointerMove, pointerDrag, pointerDragEnd, pointerDrop;
+    private EventHandler<PointerEventArgs>? pointerOver, pointerOut, pointerScroll;
     private EventHandler<FocusChangedEventArgs>? gotFocus, lostFocus;
     private CellRect bounds;
 
@@ -123,6 +134,71 @@ public class Renderable : BaseRenderable
         remove { Check(); paste -= value; }
     }
 
+    /// <summary>A button press whose hit target is this node, or an ancestor while the event bubbles.
+    /// A drag captures the hit node, so later motion does not retarget until release.</summary>
+    public event EventHandler<PointerEventArgs> PointerDown
+    {
+        add { Check(); pointerDown += value; }
+        remove { Check(); pointerDown -= value; }
+    }
+
+    /// <summary>A button release. Under capture this follows <see cref="PointerDragEnd"/> on the capture owner.</summary>
+    public event EventHandler<PointerEventArgs> PointerUp
+    {
+        add { Check(); pointerUp += value; }
+        remove { Check(); pointerUp -= value; }
+    }
+
+    /// <summary>Motion with no button held, delivered to the node under the pointer.</summary>
+    public event EventHandler<PointerEventArgs> PointerMove
+    {
+        add { Check(); pointerMove += value; }
+        remove { Check(); pointerMove -= value; }
+    }
+
+    /// <summary>Motion while a button is held. Once captured, this stays on the capture owner even outside its bounds.</summary>
+    public event EventHandler<PointerEventArgs> PointerDrag
+    {
+        add { Check(); pointerDrag += value; }
+        remove { Check(); pointerDrag -= value; }
+    }
+
+    /// <summary>The release that ends a captured drag, delivered to the capture owner before <see cref="PointerUp"/>.</summary>
+    public event EventHandler<PointerEventArgs> PointerDragEnd
+    {
+        add { Check(); pointerDragEnd += value; }
+        remove { Check(); pointerDragEnd -= value; }
+    }
+
+    /// <summary>A captured release delivered to the node currently under the pointer, with <see cref="PointerEventArgs.Source"/>
+    /// set to the capture owner. Not raised when the release misses every node.</summary>
+    public event EventHandler<PointerEventArgs> PointerDrop
+    {
+        add { Check(); pointerDrop += value; }
+        remove { Check(); pointerDrop -= value; }
+    }
+
+    /// <summary>The pointer entered this node. Also raised for the node under a captured pointer when it changes.</summary>
+    public event EventHandler<PointerEventArgs> PointerOver
+    {
+        add { Check(); pointerOver += value; }
+        remove { Check(); pointerOver -= value; }
+    }
+
+    /// <summary>The pointer left this node. Not raised for the capture owner while it remains captured.</summary>
+    public event EventHandler<PointerEventArgs> PointerOut
+    {
+        add { Check(); pointerOut += value; }
+        remove { Check(); pointerOut -= value; }
+    }
+
+    /// <summary>A wheel report. Hits the node under the pointer, or the focused node when the wheel misses the tree.</summary>
+    public event EventHandler<PointerEventArgs> PointerScroll
+    {
+        add { Check(); pointerScroll += value; }
+        remove { Check(); pointerScroll -= value; }
+    }
+
     /// <summary>Raised after this node becomes the focused target. Observers see the updated focus state.</summary>
     public event EventHandler<FocusChangedEventArgs> GotFocus
     {
@@ -143,6 +219,10 @@ public class Renderable : BaseRenderable
 
     /// <summary>Runs for one paste after this node's public handlers, unless default was prevented.</summary>
     protected virtual void OnPaste(PasteEventArgs paste) { }
+
+    /// <summary>Runs for a pointer event after this node's public handlers of that phase, unless default was prevented.
+    /// A handler that stopped propagation still reaches this default; stopping it requires <see cref="InputEventArgs.PreventDefault"/>.</summary>
+    protected virtual void OnPointer(PointerEventArgs pointer) { }
 
     /// <summary>Runs before <see cref="LostFocus"/> when an explicit blur, hide or detach clears focus.
     /// Disposal and making the node unfocusable do not commit. Input widgets override this to commit a changed value.
@@ -182,6 +262,7 @@ public class Renderable : BaseRenderable
         {
             KeyEventArgs key => key.Kind == KeyEventKind.Release ? keyUp : keyDown,
             PasteEventArgs => paste,
+            PointerEventArgs pointer => PointerHandlers(pointer.Kind),
             _ => null
         };
         return handlers?.GetInvocationList();
@@ -206,6 +287,10 @@ public class Renderable : BaseRenderable
                     case EventHandler<PasteEventArgs> pasteHandler when input is PasteEventArgs pasted:
                         pasteHandler(this, pasted);
                         break;
+                    case EventHandler<PointerEventArgs> pointerHandler when input is PointerEventArgs pointer:
+                        pointer.LocalPosition = Local(pointer.Position);
+                        pointerHandler(this, pointer);
+                        break;
                 }
                 if (input.PropagationStopped) break;
             }
@@ -215,12 +300,41 @@ public class Renderable : BaseRenderable
         {
             case KeyEventArgs key when key.Kind != KeyEventKind.Release: OnKeyDown(key); break;
             case PasteEventArgs pasted: OnPaste(pasted); break;
+            case PointerEventArgs pointer:
+                pointer.LocalPosition = Local(pointer.Position);
+                OnPointer(pointer);
+                break;
         }
     }
 
+    private EventHandler<PointerEventArgs>? PointerHandlers(PointerEventKind kind) => kind switch
+    {
+        PointerEventKind.Down => pointerDown,
+        PointerEventKind.Up => pointerUp,
+        PointerEventKind.Move => pointerMove,
+        PointerEventKind.Drag => pointerDrag,
+        PointerEventKind.DragEnd => pointerDragEnd,
+        PointerEventKind.Drop => pointerDrop,
+        PointerEventKind.Over => pointerOver,
+        PointerEventKind.Out => pointerOut,
+        PointerEventKind.Scroll => pointerScroll,
+        _ => null
+    };
+
+    internal CellPoint Local(CellPoint position) => new(position.X - bounds.X, position.Y - bounds.Y);
+
+    /// <summary>Walks this node and its ancestors, root last. A node removed during delivery is absent from the next step.</summary>
+    internal IEnumerable<Renderable> AncestorChain()
+    {
+        for (Renderable? node = this; node is not null; node = node.parent)
+            yield return node;
+    }
+
     private bool IsCurrentTarget(InputEventArgs input) =>
-        !disposed && !disposing && focused && IsFocusEligible
-        && ReferenceEquals(Context.Focused, this) && ReferenceEquals(input.Target, this);
+        input is PointerEventArgs
+            ? !disposed && !disposing && ReferenceEquals(input.CurrentTarget, this)
+            : !disposed && !disposing && focused && IsFocusEligible
+                && ReferenceEquals(Context.Focused, this) && ReferenceEquals(input.Target, this);
 
     /// <summary>Attached to the context root and visible through every ancestor. Opacity and clipping do not affect it.</summary>
     public bool IsEffectivelyVisible
@@ -549,6 +663,8 @@ public class Renderable : BaseRenderable
         else if (!moving)
         {
             if (eligibilityArmed) SuspendRegistrations();
+            if (ReferenceEquals(Context.CapturedCore, this)) Context.SetCaptured(null);
+            Context.ReleaseHover(this);
             if (focused) Context.ReleaseFocus(this, IneligibleReason(), focusParent ?? parent);
             // Hiding does not walk attachment, so descendants must suspend their own registrations.
             // Detach already walks them; the second pass finds them disarmed.
@@ -704,7 +820,7 @@ public class Renderable : BaseRenderable
         Context.LayoutTree.Root.InsertChild(LayoutNode, 0);
     }
 
-    internal void Paint(OptimizedBuffer buffer)
+    internal void Paint(OptimizedBuffer buffer, Renderer? hits)
     {
         if (!visible || opacity == 0) return;
 
@@ -715,25 +831,46 @@ public class Renderable : BaseRenderable
 
         try
         {
-            if (clip) buffer.PushClip(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height);
+            if (clip)
+            {
+                buffer.PushClip(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height);
+                hits?.PushHitClip(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height);
+                Context.Hits.PushClip(Bounds);
+            }
 
             try
             {
                 beforeRender?.Invoke(this, buffer);
                 if (Bounds.Width > 0 && Bounds.Height > 0) RenderSelf(buffer);
                 afterRender?.Invoke(this, buffer);
-                // Stable paint ordering never changes Yoga's layout order.
-                foreach (Renderable child in children.OrderBy(child => child.ZIndex)) child.Paint(buffer);
+                // Sample after hooks: a hook may have moved the node, and the hit must match what was drawn.
+                PublishHit(hits);
+                // Stable paint ordering never changes Yoga's layout order. Later regions win the hit.
+                foreach (Renderable child in children.OrderBy(child => child.ZIndex)) child.Paint(buffer, hits);
             }
             finally
             {
-                if (clip) buffer.PopClip();
+                if (clip)
+                {
+                    buffer.PopClip();
+                    hits?.PopHitClip();
+                    Context.Hits.PopClip();
+                }
             }
         }
         finally
         {
             buffer.PopOpacity();
         }
+    }
+
+    private void PublishHit(Renderer? hits)
+    {
+        if (hits is null || Bounds.Width <= 0 || Bounds.Height <= 0 || Num > uint.MaxValue) return;
+        // The capture owner is omitted, matching upstream, so a drag can hit whatever is underneath it.
+        if (ReferenceEquals(Context.Captured, this)) return;
+        Context.Hits.Add(this, Bounds);
+        hits.AddHitRegion(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height, (uint)Num);
     }
 
     protected virtual void RenderSelf(OptimizedBuffer buffer) { }
@@ -763,6 +900,8 @@ public class Renderable : BaseRenderable
         geometryChanged = null;
         keyDown = keyUp = null;
         paste = null;
+        pointerDown = pointerUp = pointerMove = pointerDrag = pointerDragEnd = pointerDrop = null;
+        pointerOver = pointerOut = pointerScroll = null;
         gotFocus = lostFocus = null;
         disposed = true;
         Context.Unregister(this);

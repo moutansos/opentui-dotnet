@@ -25,6 +25,7 @@ public sealed class CliRenderer : IAsyncDisposable
     private KittyKeyboardFlags negotiatedKitty;
     private bool useMouse, mouseEnabled, restoreModesOnFocus;
     private bool? terminalFocused;
+    private PointerRouter? pointers;
     private int receivedInput;
     private TaskCompletionSource? completion;
     private Task? disposal;
@@ -138,7 +139,7 @@ public sealed class CliRenderer : IAsyncDisposable
         {
             case KeyEventArgs key: NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key); break;
             case PasteEventArgs paste: NotifyInput(Paste, paste); break;
-            case MouseEventArgs mouse: if (useMouse) NotifyInput(Mouse, mouse); break;
+            case MouseEventArgs mouse: if (useMouse) RoutePointer(mouse); break;
             case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
             case TerminalReplyEventArgs reply: ProcessReply(reply); break;
         }
@@ -234,6 +235,16 @@ public sealed class CliRenderer : IAsyncDisposable
 
     /// <summary>Last reported terminal focus, or null before any focus report. Only available on the UI thread while running.</summary>
     public bool? TerminalFocused { get { VerifyAccess(); return terminalFocused; } }
+
+    private void RoutePointer(MouseEventArgs mouse)
+    {
+        if (pointers is null || renderer is null) return;
+        // Hits come from the grid committed with the previous frame, so a mutation in this handler
+        // is visible to the next report rather than to the report that caused it.
+        Context.BindHits(renderer);
+        try { pointers.Dispatch(this, mouse, Mouse); }
+        finally { Context.BindHits(null); }
+    }
 
     private void NotifyInput<T>(EventHandler<T>? handlers, T input) where T : InputEventArgs
     {
@@ -411,9 +422,15 @@ public sealed class CliRenderer : IAsyncDisposable
                 stopping.Token.ThrowIfCancellationRequested();
                 renderer = createRenderer();
                 StartProtocols();
+                pointers = new(Context, () => stopping.IsCancellationRequested);
+                Context.HoverReleased += node => pointers.HoverEnded(node);
                 scheduler = new(Context, options, Deliver,
                     force => Context.Render(renderer, null, force, commit),
-                    frame => FrameRendered?.Invoke(this, frame), () => stopping.IsCancellationRequested);
+                    frame =>
+                    {
+                        if (frame.Status == FrameStatus.Rendered) pointers.Recheck();
+                        FrameRendered?.Invoke(this, frame);
+                    }, () => stopping.IsCancellationRequested);
                 using (OptimizedBuffer buffer = renderer.NextBuffer)
                     Resized?.Invoke(this, new(buffer.Width, buffer.Height));
                 scheduler.RenderInitial();

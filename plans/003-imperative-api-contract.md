@@ -174,7 +174,7 @@ paint. `RequestRender` during paint preserves invalidation for another pass.
 
 **Implemented frame phases (#37/#41):** dispatched updates/input → pre-layout lifecycle
 passes → Yoga layout → geometry/viewport synchronization → paint → native commit.
-The hit grid built during paint remains #43. Layout-dependent viewports synchronize
+The hit grid built during paint is implemented (#43). Layout-dependent viewports synchronize
 in the geometry phase, before paint and before input or cursor consumers can observe
 the frame; `RenderSelf` only draws. `TextRenderable` sets its native content viewport
 there. Geometry callbacks may invalidate one follow-up layout/geometry pass in the
@@ -206,7 +206,7 @@ Notification events cannot cancel state changes that have already occurred.
 | Input `ValueChanged` | `ValueChangedEventArgs`: `OldValue`, `Value`, typed origin (user edit, paste, programmatic, undo/redo). Only effective value changes notify. |
 | Input `ValueCommitted` | `ValueCommittedEventArgs`: previous committed value, `Value`, reason (`Blur` or `Submit`). A changed commit baseline is stored before notification. |
 | Input `Submitted` | `SubmitEventArgs.Value`: accepted value snapshot. Enter commits changed value first, then notifies submission even if unchanged. |
-| Renderable `AttachmentChanged`, `GeometryChanged` (**implemented**, #41) | `AttachmentChangedEventArgs` identifies the node, previous/new parent, typed reason and attachment/effective visibility. `GeometryChangedEventArgs` carries the previous and new absolute `CellRect`. Pointer routing remains #43. |
+| Renderable `AttachmentChanged`, `GeometryChanged` (**implemented**, #41) | `AttachmentChangedEventArgs` identifies the node, previous/new parent, typed reason and attachment/effective visibility. `GeometryChangedEventArgs` carries the previous and new absolute `CellRect`. |
 
 Input payloads additionally expose nullable `Target`, `CurrentTarget`,
 `DefaultPrevented`, `PropagationStopped`, `PreventDefault()` and
@@ -242,8 +242,8 @@ routing and default hooks. See the [focus contract](../Bbt.OpenTui/Runtime/READM
 user listeners and target delivery. `StopPropagation()` stops subsequent listeners
 and routing stages but does not itself cancel a default at a target already reached.
 Thus a global stop prevents reaching the widget at all, while a target handler that
-wants both effects calls both methods. Pointer routing must preserve this distinction
-when #43 defines its ancestor route and wheel handling.
+wants both effects calls both methods. Pointer routing preserves the distinction: a stop ends the
+ancestor walk, and a default already reached still runs unless `PreventDefault` was also called.
 
 **Deliberate managed differences:** at the reference revision, global
 `preventDefault` also skips internal renderable handlers, and their snapshot is
@@ -301,9 +301,9 @@ implementation work. No row promises full parity with upstream's entire class.
 | Paint hooks, visibility, z-index, opacity | **Implemented:** frame-scoped hooks, inherited clipping/opacity, stable paint order | Paint cannot mutate tree/style; `AfterRender` is before children. Full foundational subset is in the renderable guide. |
 | `requestRender`, live requests, frame events | **Implemented:** coalesced/paced invalidation, disposable live leases and pre-layout callbacks, typed `FrameRendered`, pause/resume, skipped-commit retry | One target FPS cap, synchronous callbacks, monotonic `TimeProvider`; node leases suspend while hidden/detached. `Start` requests continuous frames; `Stop` retains single-run shutdown semantics. |
 | Renderer stop/destroy and terminal setup | **Implemented:** inert construction, one `RunAsync`, `Stop`, `DisposeAsync` | Explicit async join, deterministic ownership, one managed UI thread. No restart of the same host or automatic Ctrl+C policy. |
-| Key/paste decoding and terminal negotiation | **Implemented:** #38 legacy UTF-8/CSI/SS3 keys, modifiers, typed host events and one logical bracketed paste; #39 native capability negotiation, kitty keyboard/modifyOtherKeys, host-level mouse and terminal focus events | Bounded buffering, owned payloads, explicit Escape timeout and EOF/cancellation behavior; enhanced keys only after negotiation; focus routing remains #42 and pointer routing #43. No synthetic legacy releases or automatic Ctrl+C policy. |
-| Focus and input interception | **Implemented (#42):** one focused target, queued transitions, keyboard/paste snapshot routing and default hooks | Snapshot-at-entry and independent default cancellation; explicit Tab policy and fail-fast runtime event errors. `Unfocusable` is an additional clear reason. Pointer routing remains #43. |
-| Lifecycle/layout notifications, hit routing | **Implemented (#41):** attach/detach/show/hide/dispose notifications, pre-layout lifecycle passes, one bounded geometry follow-up and one registration cleanup path. **Proposed (#43):** shared hit tree and pointer routing | No second widget layout engine. Hit testing consumes the geometry snapshot rather than duplicating layout. |
+| Key/paste decoding and terminal negotiation | **Implemented:** #38 legacy UTF-8/CSI/SS3 keys, modifiers, typed host events and one logical bracketed paste; #39 native capability negotiation, kitty keyboard/modifyOtherKeys, host-level mouse and terminal focus events | Bounded buffering, owned payloads, explicit Escape timeout and EOF/cancellation behavior; enhanced keys only after negotiation. No synthetic legacy releases or automatic Ctrl+C policy. |
+| Focus and input interception | **Implemented (#42, #43):** one focused target, queued transitions, keyboard/paste snapshot routing, default hooks, and pointer bubbling with drag capture | Snapshot-at-entry and independent default cancellation; explicit Tab policy and fail-fast runtime event errors. `Unfocusable` is an additional clear reason. A wheel that misses the tree goes to the focused node. |
+| Lifecycle/layout notifications, hit routing | **Implemented (#41, #43):** attach/detach/show/hide/dispose notifications, pre-layout lifecycle passes, one bounded geometry follow-up, one registration cleanup path, and a hit grid published with the presented frame | No second widget layout engine. Hit testing consumes the geometry snapshot rather than duplicating layout. A skipped commit keeps the previous grid. |
 | Select, editor, textarea, input | **Proposed:** #44–#47 | Reuse native `EditBuffer`/`EditorView`; C# event names and grapheme-counted field limits rather than upstream UTF-16 substring truncation. |
 | Scroll, tabs, sliders | **Proposed:** #48–#51 | Geometry/input contracts extend the same tree; no current widget parity claim. |
 | Styled text and cross-renderable selection | **Proposed:** #52/#53 | Current `TextRenderable` is plain-text-only; native text/edit primitives are not a complete rich-widget API. |
