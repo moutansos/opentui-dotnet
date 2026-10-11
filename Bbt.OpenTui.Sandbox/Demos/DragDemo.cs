@@ -54,14 +54,13 @@ public sealed class DragDemo : IDemo
 
         public Panel(RenderContext context) : base(context)
         {
-            PointerDown += (_, pointer) =>
-            {
-                dragging = true;
-                origin = pointer.LocalPosition;
-            };
             PointerDrag += (_, pointer) =>
             {
-                if (!dragging) return;
+                if (!dragging)
+                {
+                    dragging = true;
+                    origin = pointer.LocalPosition;
+                }
                 Layout = Layout with
                 {
                     Inset = new() { Left = pointer.Position.X - origin.X, Top = pointer.Position.Y - origin.Y }

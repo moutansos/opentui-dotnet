@@ -337,7 +337,7 @@ zero-based cells once, at decode time.
 | Report | Delivery |
 | --- | --- |
 | Down, move | The hit node, then each ancestor. `StopPropagation` ends the walk; `PreventDefault` skips only `OnPointer`. |
-| Left down | Also captures that node. Later drag reports stay on it, including outside its bounds. Preventing the down cancels the capture. |
+| First left drag | Captures the node under the pointer. Later drag reports stay on it, including outside its bounds. A press that never moves does not capture, and preventing the drag cancels it. |
 | Up while captured | `PointerDragEnd`, then `PointerUp`, on the capture owner, then `PointerDrop` on the node now under the pointer. |
 | Move or drag onto a different node | `PointerOut` on the node left, then `PointerOver` on the node entered. The capture owner does not get `PointerOut` while it holds the drag. |
 | Scroll | The hit node, or the focused node when the wheel lands on the root or misses the tree. |

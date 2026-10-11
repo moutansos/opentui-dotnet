@@ -664,6 +664,7 @@ public class Renderable : BaseRenderable
         {
             if (eligibilityArmed) SuspendRegistrations();
             if (ReferenceEquals(Context.CapturedCore, this)) Context.SetCaptured(null);
+            Context.ReleaseHover(this);
             if (focused) Context.ReleaseFocus(this, IneligibleReason(), focusParent ?? parent);
             // Hiding does not walk attachment, so descendants must suspend their own registrations.
             // Detach already walks them; the second pass finds them disarmed.

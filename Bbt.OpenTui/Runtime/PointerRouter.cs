@@ -24,7 +24,8 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
 
         if (mouse.Kind == MouseEventKind.Scroll)
         {
-            // The root covers the whole frame, so a wheel that lands on it is a miss and goes to the focused node.
+            // The root covers the frame, so a wheel on it is a miss and goes to the focused node.
+            // A wheel on any other region hits that region, focused or not.
             Renderable? target = hit is null || ReferenceEquals(hit, context.Root) ? Focused() ?? hit : hit;
             if (target is not null) Bubble(Pointer(PointerEventKind.Scroll, position, mouse, target));
             NotifyHost(hostHandlers, mouse);
@@ -51,18 +52,26 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
 
         PointerEventArgs delivered = Pointer(Kind(mouse), position, mouse, hit);
         Bubble(delivered);
-        // A left press captures the node it landed on, before any drag report. Later motion stays on
-        // that node, including outside its bounds, until the button comes up or the node leaves the tree.
-        if (mouse.Kind == MouseEventKind.Down && mouse.Button == MouseButton.Left && !hit.IsDisposed
+        // Capture starts on the first left drag, not the press: a click that never moves
+        // must not omit the node from the next hit grid. Later motion stays on the owner,
+        // including outside its bounds, until the button comes up or the node leaves the tree.
+        if (mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left && !hit.IsDisposed
             && !delivered.DefaultPrevented)
             context.SetCaptured(hit);
         else if (mouse.Kind == MouseEventKind.Up) context.SetCaptured(null);
         NotifyHost(hostHandlers, mouse);
     }
 
-    /// <summary>Forgets hover parked on a capture the tree just released. Hide, detach and disposal clear capture
-    /// themselves, so showing the node again does not resume the drag.</summary>
+    /// <summary>Drops hover when the tree releases capture. Hide, detach and disposal clear capture
+    /// themselves, so showing the node again does not resume the drag or report a second enter.</summary>
     internal void CaptureEnded() => hovered = null;
+
+    /// <summary>Drops hover when the node under the pointer stops being effectively visible.
+    /// The next presented frame rechecks, so a reveal enters again instead of the stale node.</summary>
+    internal void HoverEnded(Renderable node)
+    {
+        if (ReferenceEquals(hovered, node)) hovered = null;
+    }
 
     /// <summary>Re-reads the committed hit grid after a frame that changed it, so a mutation under a still
     /// pointer produces the same enter/leave a move would. Capture suppresses this; the drag owns the pointer.</summary>
@@ -77,11 +86,13 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
 
     private void Release(Renderable owner, Renderable? hit, CellPoint position, MouseEventArgs mouse)
     {
-        Bubble(Pointer(PointerEventKind.DragEnd, position, mouse, owner));
+        // Each phase is its own event. A stop during drag-end must not swallow the release or the drop,
+        // and the release bubbles from the owner the way the drag did.
+        Bubble(Event(PointerEventKind.DragEnd, position, mouse, owner));
         if (ReferenceEquals(context.CapturedCore, owner) && !owner.IsDisposed)
-            Bubble(Pointer(PointerEventKind.Up, position, mouse, owner));
+            Bubble(Event(PointerEventKind.Up, position, mouse, owner));
         if (hit is not null && ReferenceEquals(context.CapturedCore, owner))
-            Bubble(Pointer(PointerEventKind.Drop, position, mouse, hit, owner));
+            Bubble(Event(PointerEventKind.Drop, position, mouse, hit, owner));
         // Upstream leaves hover on the owner that was released, then asks for another frame so the
         // omitted hit region is published again. The next committed frame rechecks the real hit.
         hovered = owner.IsDisposed ? null : owner;
@@ -135,6 +146,12 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     private static PointerEventArgs Pointer(PointerEventKind kind, CellPoint position, MouseEventArgs mouse,
         Renderable target, Renderable? source = null) =>
         new(kind, position, mouse.Button, mouse.Modifiers, mouse.Scroll, source, mouse) { Target = target };
+
+    /// <summary>A derived phase (drag-end, release, drop) with its own cancellation flags.
+    /// Sharing the terminal report would let one phase's stop suppress the next.</summary>
+    private static PointerEventArgs Event(PointerEventKind kind, CellPoint position, MouseEventArgs mouse,
+        Renderable target, Renderable? source = null) =>
+        new(kind, position, mouse.Button, mouse.Modifiers, mouse.Scroll, source, null) { Target = target };
 
     private static PointerEventKind Kind(MouseEventArgs mouse) => mouse.Kind switch
     {

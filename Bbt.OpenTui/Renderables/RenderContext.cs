@@ -437,7 +437,10 @@ public sealed class RenderContext : IDisposable
         if (renderable is null) PointerReleased?.Invoke();
     }
 
+    internal void ReleaseHover(Renderable node) => HoverReleased?.Invoke(node);
+
     internal event Action? PointerReleased;
+    internal event Action<Renderable>? HoverReleased;
 
     internal Renderable? FindByNumber(uint number)
     {

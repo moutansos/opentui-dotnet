@@ -28,8 +28,8 @@ public sealed class PointerRoutingTests
         await driver.DispatchAsync(() =>
         {
             // A hit on the overlay reaches the overlay and then its parent; the covered panel is not the target.
-            CollectionAssert.AreEqual(new[] { "down", "move", "move", "over", "move" }, Names(front), string.Join(",", Names(front)));
-            CollectionAssert.AreEqual(new[] { "over", "out" }, back.Events);
+            CollectionAssert.AreEqual(new[] { "down", "over", "move" }, Names(front));
+            CollectionAssert.AreEqual(new[] { "over", "move", "move", "out" }, back.Events);
             Assert.IsEmpty(clipped.Events);
             Assert.AreEqual("down@1,1", front.Events[0]);
         });
@@ -44,12 +44,13 @@ public sealed class PointerRoutingTests
         await driver.StartAsync();
 
         await driver.InputAsync(Down(1, 1));
+        await driver.InputAsync(Drag(3, 1));
         await driver.InputAsync(Drag(20, 2));
         await driver.InputAsync(Up(14, 1));
 
         await driver.DispatchAsync(() =>
         {
-            CollectionAssert.AreEqual(new[] { "down@1,1", "drag@20,2", "drag-end", "up" }, source.Events);
+            CollectionAssert.AreEqual(new[] { "down@1,1", "over", "drag@3,1", "drag@20,2", "drag-end", "up" }, source.Events);
             CollectionAssert.AreEqual(new[] { "drop@2,1" }, other.Events);
             Assert.AreEqual(new CellPoint(20, 2), source.DragPosition);
             Assert.AreSame(source, other.LastSource);
@@ -76,8 +77,28 @@ public sealed class PointerRoutingTests
         {
             // Removing the owner ends capture. The frame that publishes the change rechecks hover,
             // and the next reports address the panel now under the pointer.
+            CollectionAssert.AreEqual(new[] { "down@1,1", "over", "drag@3,1" }, source.Events, "source " + string.Join(",", source.Events));
+            CollectionAssert.AreEqual(new[] { "over", "drag@2,1", "drag-end", "up", "drop@2,1" }, other.Events);
+            Assert.IsNull(driver.Host.Context.Captured);
+        });
+    }
+
+    [TestMethod]
+    public async Task HidingTheCaptureOwnerReleasesHover()
+    {
+        await using HostedRuntimeDriver driver = new(30, 12);
+        Panel source = PanelAt(driver, 0, 0, 8, 4);
+        await driver.StartAsync();
+        await driver.InputAsync(Down(1, 1));
+        await driver.InputAsync(Drag(3, 1));
+
+        await driver.DispatchAsync(() => source.Visible = false);
+        await driver.RunUntilIdleAsync();
+        await driver.InputAsync(Move(1, 1));
+
+        await driver.DispatchAsync(() =>
+        {
             CollectionAssert.AreEqual(new[] { "down@1,1", "over", "drag@3,1" }, source.Events);
-            CollectionAssert.AreEqual(new[] { "over", "drag@2,1", "up" }, other.Events);
             Assert.IsNull(driver.Host.Context.Captured);
         });
     }
@@ -101,7 +122,6 @@ public sealed class PointerRoutingTests
         await driver.DispatchAsync(() =>
         {
             CollectionAssert.AreEqual(new[] { "scroll:Down" }, panel.Events);
-            CollectionAssert.AreEqual(new[] { "scroll:Up" }, field.Scrolls);
             CollectionAssert.AreEqual(new[] { "scroll:Up" }, field.Scrolls);
         });
     }
