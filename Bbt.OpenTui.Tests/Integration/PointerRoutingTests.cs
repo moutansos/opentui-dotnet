@@ -165,6 +165,19 @@ public sealed class PointerRoutingTests
     }
 
     [TestMethod]
+    public async Task HostMouseSenderIsTheRenderer()
+    {
+        await using HostedRuntimeDriver driver = new(30, 12);
+        object? sender = null;
+        driver.Host.Mouse += (source, _) => sender = source;
+        await driver.StartAsync();
+
+        await driver.InputAsync(Move(1, 1));
+
+        Assert.AreSame(driver.Host, sender);
+    }
+
+    [TestMethod]
     public async Task AncestorStopAndDefaultAreIndependent()
     {
         await using HostedRuntimeDriver driver = new(30, 12);

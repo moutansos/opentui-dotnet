@@ -242,7 +242,7 @@ public sealed class CliRenderer : IAsyncDisposable
         // Hits come from the grid committed with the previous frame, so a mutation in this handler
         // is visible to the next report rather than to the report that caused it.
         Context.BindHits(renderer);
-        try { pointers.Dispatch(mouse, Mouse); }
+        try { pointers.Dispatch(this, mouse, Mouse); }
         finally { Context.BindHits(null); }
     }
 

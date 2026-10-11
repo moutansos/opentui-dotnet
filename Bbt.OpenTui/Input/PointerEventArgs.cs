@@ -32,9 +32,6 @@ public sealed class PointerEventArgs : InputEventArgs
     /// <summary>The terminal report this pointer event was derived from, when one exists. Null for hover transitions.</summary>
     public MouseEventArgs? Terminal { get; }
 
-    internal PointerEventArgs Retarget(PointerEventKind kind, Renderable? source = null) =>
-        new(kind, Position, Button, Modifiers, Scroll, source ?? Source, Terminal) { Target = Target };
-
     internal override InputEventArgs Copy() =>
         new PointerEventArgs(Kind, Position, Button, Modifiers, Scroll, Source, (MouseEventArgs?)Terminal?.Copy());
 }

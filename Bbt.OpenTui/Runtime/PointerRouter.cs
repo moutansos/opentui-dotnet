@@ -14,7 +14,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
 
     internal Renderable? Captured => context.CapturedCore;
 
-    internal void Dispatch(MouseEventArgs mouse, EventHandler<MouseEventArgs>? hostHandlers)
+    internal void Dispatch(object publisher, MouseEventArgs mouse, EventHandler<MouseEventArgs>? hostHandlers)
     {
         CellPoint position = new(mouse.X, mouse.Y);
         pointer = position;
@@ -28,7 +28,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
             // A wheel on any other region hits that region, focused or not.
             Renderable? target = hit is null || ReferenceEquals(hit, context.Root) ? Focused() ?? hit : hit;
             if (target is not null) Bubble(Pointer(PointerEventKind.Scroll, position, mouse, target));
-            NotifyHost(hostHandlers, mouse);
+            NotifyHost(publisher, hostHandlers, mouse);
             return;
         }
 
@@ -43,14 +43,14 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         {
             if (mouse.Kind == MouseEventKind.Up) Release(owner, hit, position, mouse);
             else Bubble(Pointer(Kind(mouse), position, mouse, owner));
-            NotifyHost(hostHandlers, mouse);
+            NotifyHost(publisher, hostHandlers, mouse);
             return;
         }
 
         if (hit is null)
         {
             hovered = null;
-            NotifyHost(hostHandlers, mouse);
+            NotifyHost(publisher, hostHandlers, mouse);
             return;
         }
 
@@ -63,7 +63,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
             && !delivered.DefaultPrevented)
             context.SetCaptured(hit);
         else if (mouse.Kind == MouseEventKind.Up) context.SetCaptured(null);
-        NotifyHost(hostHandlers, mouse);
+        NotifyHost(publisher, hostHandlers, mouse);
     }
 
     /// <summary>Drops hover when the node under the pointer stops being effectively visible.
@@ -135,12 +135,12 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         return focused is not null && !focused.IsDisposed ? focused : null;
     }
 
-    private static void NotifyHost(EventHandler<MouseEventArgs>? handlers, MouseEventArgs mouse)
+    private static void NotifyHost(object publisher, EventHandler<MouseEventArgs>? handlers, MouseEventArgs mouse)
     {
         if (handlers is null || mouse.PropagationStopped) return;
         foreach (EventHandler<MouseEventArgs> handler in handlers.GetInvocationList())
         {
-            handler(handler.Target, mouse);
+            handler(publisher, mouse);
             if (mouse.PropagationStopped) return;
         }
     }

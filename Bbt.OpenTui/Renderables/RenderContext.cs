@@ -22,7 +22,6 @@ public sealed class RenderContext : IDisposable
     private int focusDepth;
     private Renderer? hitRenderer;
     private readonly HitGrid hits = new();
-    internal Renderer? HitRenderer => hitRenderer;
     internal HitGrid Hits => hits;
 
     internal event Action? Invalidated;
@@ -433,21 +432,11 @@ public sealed class RenderContext : IDisposable
     {
         if (ReferenceEquals(captured, renderable)) return;
         captured = renderable;
-        // The router drops hover that belonged to the owner. A later show does not resume the drag.
-        if (renderable is null) PointerReleased?.Invoke();
     }
 
     internal void ReleaseHover(Renderable node) => HoverReleased?.Invoke(node);
 
-    internal event Action? PointerReleased;
     internal event Action<Renderable>? HoverReleased;
-
-    internal Renderable? FindByNumber(uint number)
-    {
-        foreach (Renderable node in nodes)
-            if (!node.IsDisposed && node.Num == number) return node;
-        return null;
-    }
 
     public void Dispose()
     {
