@@ -106,7 +106,7 @@ public void Run(DemoHost host) => host.RunTree(session =>
 ```
 
 While a screen is live its keys and pastes go to it, not to `WaitForKey`; Ctrl+C still ends the
-session. The key whose handler calls `Exit` does not also reach the focused widget. Keys typed after
+session. A key whose `session.KeyDown` handler calls `Exit` does not also reach the focused widget. Keys typed after
 `Exit` are queued for a following buffer demo; when another screen follows instead, they are
 discarded with any other leftover queued input, so type-ahead never reaches an unrelated demo later.
 The build callback and handlers run on the host UI thread, so they must not call `Render`,
