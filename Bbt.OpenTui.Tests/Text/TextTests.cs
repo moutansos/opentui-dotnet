@@ -159,4 +159,58 @@ public sealed class TextTests
 
         Assert.ThrowsExactly<ObjectDisposedException>(() => view.Draw(h.Buffer));
     }
+
+    [TestMethod]
+    public void LogicalAndVisualPositionsMapWideAndWrappedText()
+    {
+        using EditBuffer edit = new() { Text = "a界b wraps here" };
+        edit.Cursor = (0, 0);
+        edit.MoveRight();
+        edit.MoveRight();
+
+        LogicalCursor logical = edit.CursorPosition;
+        Assert.AreEqual(new LogicalCursor(0, 3, 3), logical, "界 is two columns and one grapheme");
+        Assert.AreEqual(new LogicalCursor(0, 15, 15), edit.EndOfLine, "End of line spans the whole unwrapped line");
+        Assert.IsTrue(edit.TryOffsetToPosition(3, out LogicalCursor mapped));
+        Assert.AreEqual(logical, mapped);
+        Assert.AreEqual(3u, edit.PositionToOffset(0, 3));
+        Assert.IsFalse(edit.TryOffsetToPosition(10_000, out _));
+        Assert.AreEqual(0u, edit.PositionToOffset(9, 9), "A position outside the buffer is not an offset");
+
+        using EditorView view = edit.CreateView(6, 2);
+        view.SetWrapMode(WrapMode.Word);
+        view.SetScrollMargin(0);
+
+        Assert.AreEqual(new EditorViewport(0, 0, 6, 2), view.Viewport);
+        Assert.AreEqual(2, view.VirtualLineCount);
+        Assert.AreEqual(3, view.TotalVirtualLineCount);
+        Assert.AreEqual(3u, view.Measure(6, 0).LineCount);
+        Assert.AreEqual(15u, view.Measure(0, 0).MaximumWidth, "Width zero measures the unwrapped line, counting 界 as two columns");
+
+        VisualCursor visual = view.VisualCursor;
+        Assert.AreEqual(0u, visual.VisualRow);
+        Assert.AreEqual(3u, visual.VisualColumn);
+        Assert.AreEqual(logical.Row, visual.LogicalRow);
+        Assert.AreEqual(logical.Column, visual.LogicalColumn);
+
+        edit.SetCursorByOffset(4);
+        view.MoveDownVisual();
+        visual = view.VisualCursor;
+        Assert.AreEqual(1u, visual.VisualRow, "The next wrapped line is still inside the viewport");
+        Assert.AreEqual(0u, visual.LogicalRow);
+        Assert.IsTrue(visual.LogicalColumn > logical.Column, "The caret advances into the wrapped part of the line");
+
+        edit.Cursor = (0, 0);
+        view.MoveDownVisual();
+        view.MoveDownVisual();
+        view.GotoVisualLineEnd();
+        visual = view.VisualCursor;
+        Assert.AreEqual(1u, visual.VisualRow, "Scrolling keeps the caret on the last visible row");
+        Assert.AreEqual(1, view.Viewport?.Y);
+        Assert.AreEqual(2, view.VirtualLineCount);
+        Assert.AreEqual(3, view.TotalVirtualLineCount);
+
+        Assert.AreEqual(visual.LogicalRow, view.VisualLineEnd.LogicalRow);
+        Assert.AreEqual(0u, view.VisualLineStart.VisualColumn);
+    }
 }

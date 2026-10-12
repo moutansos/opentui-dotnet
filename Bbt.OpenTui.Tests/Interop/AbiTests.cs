@@ -48,6 +48,8 @@ public sealed class AbiTests
         Size<NativeCapabilities>("CapabilitiesSize");
         Size<LayoutRect>("LayoutSize");
         Size<TextMeasurement>("MeasurementSize");
+        Size<LogicalCursor>("LogicalCursorSize");
+        Size<VisualCursor>("VisualCursorSize");
 
         Offset("CapabilitiesNameOffset", "Name");
         Offset("CapabilitiesVersionOffset", "Version");

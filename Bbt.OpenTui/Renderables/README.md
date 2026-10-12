@@ -200,6 +200,60 @@ Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the
 - No ASCII `font` option and no public `handleKeyPress`: focused dispatch calls the `OnKeyDown` default, and
   applications call `MoveUp`, `MoveDown` and `SelectCurrent` directly.
 
+## Edit buffer
+
+`EditBufferRenderable` (#45) is the shared editing foundation. It owns one native `EditBuffer` and one
+`EditorView`, participates in Yoga layout and focus, and scrolls its own viewport. Single-line and multiline
+editors reuse it; keyboard editing defaults, grapheme length limits and value commit/submit belong to those
+editors (#46/#47), not to this base.
+
+```csharp
+EditBufferRenderable editor = new(host.Context, "editor")
+{
+    Text = "Wide clusters such as 界 and wrapped words stay in one edit buffer.",
+    WrapMode = WrapMode.Word,          // None, Character or Word. Word is the default.
+    ScrollMargin = 0.2f,               // Fraction of the viewport kept clear around the caret. Native clamps to 0–0.5.
+    Foreground = Color.White,
+    Layout = new() { Width = LayoutValue.Percent(100), Height = 8 }
+};
+host.Root.Add(editor);
+editor.Changed += (_, change) => { /* Content or Cursor, after the native event is drained. */ };
+editor.Focus();
+editor.InsertText("more");             // Public editing. A focused descendant calls these; there is no key default here.
+```
+
+| Operation | Observable result |
+| --- | --- |
+| Layout | The content box (border box minus padding, like `TextRenderable`) becomes the native viewport during geometry synchronization. A collapsed box keeps the previous viewport. |
+| `Text`, `InsertText`, `NewLine`, `Backspace`, `Delete` | Edit the native document. A selection is deleted before an insertion or a backspace/delete. |
+| `MoveLeft`, `MoveRight` | One grapheme. `界` is one step and two columns. |
+| `MoveUp`, `MoveDown`, `MoveToLineStart`, `MoveToLineEnd` | One wrapped visual line, or an edge of the current wrapped line. The viewport scrolls to keep the caret inside `ScrollMargin`. |
+| `LogicalCursor` | Zero-based logical row, native display column and flattened display-column offset. |
+| `VisualCursor` | Viewport-relative visual row and column (row 0 is the first visible line), plus the logical position and offset. Reading it also scrolls the caret into view. |
+| `Changed` | Raised on the UI thread after drained native `eb_content-changed` / `eb_cursor-changed` events, or directly for a programmatic `Text` assignment. The payload names the kind; read `Text` and `VisualCursor` for the values. |
+| `PlaceCursor(renderer)` | While focused, effectively visible and inside the viewport and every clipping ancestor, places the terminal cursor on the caret. The renderer converts that zero-based cell to a one-based terminal position. Blur, hide, clip and `ShowCursor = false` hide it. Call it after painting. |
+| Disposal | Disconnects the native event sink and releases the view and the buffer exactly once. Either disposal makes the other throw `ObjectDisposedException`. |
+
+`Buffer` and `View` expose the same native editor for operations this layer does not wrap. The viewport size is
+owned by layout: set `WrapMode` and `ScrollMargin` on the renderable. A definite width measures as that width, so a
+percent-sized editor wraps instead of stretching to its longest line. `EditorView.Measure(0, …)` still reports the
+intrinsic unwrapped width.
+
+Offsets are native display columns in the buffer's flattened text, never UTF-16 indexes or UTF-8 byte counts.
+`EditBuffer.TryOffsetToPosition` returns false past the buffer; `PositionToOffset` returns 0 for a position that is
+not in it. `EditorView.Selection` is the half-open display-column range, or null when there is none.
+
+Deliberate differences from upstream `EditBufferRenderable.ts` at the #35 reference:
+
+- One C# `Changed` event with a `Content`/`Cursor` kind, drained on the UI thread before layout, instead of an
+  EventEmitter and constructor callbacks. The payload does not snapshot the text.
+- No keyboard editing defaults, selection gestures, word movement or value commit. Those are the textarea and input
+  editors. Tab traversal stays an application policy.
+- No syntax style, highlights, placeholders, tab indicators or cursor styles. The terminal cursor is placed explicitly
+  through `PlaceCursor` because the renderer has no cursor-style operation. `ShowCursor` only controls that placement.
+- Direct native drawing into the content box replaces upstream's private frame buffer. The editor is a leaf.
+- Native reports a content change for some caret-only moves. `Changed` forwards that classification.
+
 ## Upstream parity
 
 | Area | Implemented | Deliberate differences / deferred |
@@ -215,6 +269,7 @@ Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the
 | `TextRenderable` | Mutable plain text, foreground/background/attributes, none/character/word wrapping, native intrinsic/constrained measurement, viewport resizing, wide/grapheme text | Leaf only; no styled text chunks, text-node composition, truncation, tab indicators, or renderable selection |
 | Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
 | Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
+| `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax, selection gestures or cursor styles |
 | `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,
@@ -232,7 +287,8 @@ mutation atomicity, ownership, callback GC/error paths, resize, Unicode, paint o
 clipping/opacity and borrowed frame lifetime. `SelectRenderableTests` drive the select through the
 headless host with raw terminal bytes: navigation, selection versus activation, default interception,
 option replacement, scrolling at small heights, resize and a port of upstream's select-demo key flow.
-`KeyBindingTests` cover overrides, modifiers and aliases. Run:
+`KeyBindingTests` cover overrides, modifiers and aliases. `EditBufferRenderableTests` and the editor cases in
+`TextTests` drive the native editor through layout, resize, focus, wrapping, scrolling and disposal. Run:
 
 ```sh
 dotnet script build.csx -- --test

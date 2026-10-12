@@ -9,5 +9,7 @@
   "CapabilitiesVersionOffset": 40,
   "CapabilitiesTailOffset": 56,
   "MeasurementSize": 8,
-  "LayoutSize": 24
+  "LayoutSize": 24,
+  "LogicalCursorSize": 12,
+  "VisualCursorSize": 20
 }
