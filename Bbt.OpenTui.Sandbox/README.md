@@ -9,10 +9,14 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --list             # demo ids
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
 ```
 
-Menu keys: `↑`/`↓` or `j`/`k` move, `enter` runs, `1`-`9` jump straight to a demo, `q` quits.
+Menu keys: `↑`/`↓` or `j`/`k` move, `Shift`+`↑`/`↓` jump five, `home`/`end`, `enter` or `space`
+runs, `1`-`9` jump straight to a demo, `q` quits. The menu is a `SelectRenderable<IDemo>` on the
+host's persistent tree: the widget owns rows, scrolling and navigation; the menu only handles its
+`SelectionChanged` (detail panel) and `ItemSelected` (launch) events and a few host-level keys.
 
 ## Add a demo
 
@@ -44,6 +48,7 @@ public sealed class MyDemo : IDemo
 | --- | --- |
 | `Render(draw)` | clears the next buffer, runs `draw`, commits one native frame |
 | `Render(context)` | lays out and paints a persistent renderable tree, including terminal resize; the demo owns/disposes the context |
+| `RunTree(build)` | shows a persistent tree on the host's own context until the screen calls `Exit`; see below |
 | `Capture()` | immutable `CellFrame` copy of the committed frame |
 | `WaitForKey()` / `PollKey()` | blocking and non-blocking input; both return null headlessly |
 | `WaitForInput()` | one typed key or logical paste; returns null headlessly or after EOF |
@@ -78,6 +83,35 @@ Rules that keep a demo working in both modes:
 frame loop, and calls `host.Render(context)`. Its `using var context = new RenderContext()`
 disposes the whole tree when the demo ends. See the [renderable API and parity guide](../Bbt.OpenTui/Renderables/README.md).
 
+Interactive widgets need the host's focus and key routing, so they run with `RunTree`. The build
+callback runs on the host UI thread; create nodes with `session.Context` under `session.Screen`,
+subscribe host-level keys through `session.KeyDown`, focus a widget, and call `session.Exit()` to
+return. The screen and everything under it is disposed afterwards, and event handlers on those
+nodes go with it. Headless runs build the same tree on a private context and render it once, so
+script the same public calls when `session.IsInteractive` is false, as `SelectDemo` does:
+
+```csharp
+public void Run(DemoHost host) => host.RunTree(session =>
+{
+    SelectRenderable<string> select = new(session.Context)
+    {
+        Options = [new("One", "First", "1"), new("Two", "Second", "2")],
+        Layout = new() { Height = 6 }
+    };
+    session.Screen.Add(select);
+    select.ItemSelected += (_, item) => session.Exit();
+    session.KeyDown += (_, key) => { if (key.Key == "q") session.Exit(); };
+    select.Focus();
+});
+```
+
+While a screen is live its keys and pastes go to it, not to `WaitForKey`; Ctrl+C still ends the
+session. A key whose `session.KeyDown` handler calls `Exit` does not also reach the focused widget. Keys typed after
+`Exit` are queued for a following buffer demo; when another screen follows instead, they are
+discarded with any other leftover queued input, so type-ahead never reaches an unrelated demo later.
+The build callback and handlers run on the host UI thread, so they must not call `Render`,
+`WaitForKey` or `RunTree`: those wait for that same thread.
+
 ## Notes on the interactive path
 
 - Interactive sessions use `CliRenderer` for a single raw-byte input source, decoder,
@@ -98,6 +132,7 @@ disposes the whole tree when the demo ends. See the [renderable API and parity g
 and `--ci`, so a broken demo fails the build rather than the terminal. The interactive
 menu and editor are also driven in a PTY, checking raw input and terminal restoration,
 including Ctrl+C during menu-launched editor/animation demos and same-batch navigation/shutdown.
+`menu-select` navigates the menu to the select demo, drives its keys, and returns to a rebuilt menu.
 Repeated early-Ctrl+C checks cover standalone Unicode capture and native diagnostics
 queries, including shutdown racing a dispatcher enqueue. Query operations unwind a
 normally ended demo instead of returning invented frame/capability data; actual

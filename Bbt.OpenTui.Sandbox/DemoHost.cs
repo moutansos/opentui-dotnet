@@ -18,6 +18,7 @@ public sealed class DemoHost : IDisposable
     private readonly Task? inputCompletion;
     private Action<OptimizedBuffer>? drawFrame;
     private TaskCompletionSource? presented;
+    private TreeSession? tree;
     private bool disposed;
     private int ended;
     private int frameIndex;
@@ -41,9 +42,25 @@ public sealed class DemoHost : IDisposable
                     Volatile.Write(ref ended, 1);
                     runtime.Stop();
                 }
-                else input.Add(key);
+                else if (tree is { HasExited: false })
+                {
+                    tree.Deliver(key);
+                    if (tree.HasExited) key.StopPropagation(); // The key that ended the screen is not also a widget action.
+                }
+                else
+                {
+                    input.Add(key);
+                    // An exited screen stays attached until RunTree tears it down. Keys typed meanwhile
+                    // belong to whatever runs next, not to that screen's focused widget.
+                    if (tree is not null) key.StopPropagation();
+                }
             };
-            runtime.Paste += (_, paste) => input.Add(paste);
+            runtime.Paste += (_, paste) =>
+            {
+                if (tree is { HasExited: false }) return; // The focused widget of a live screen receives it.
+                input.Add(paste);
+                if (tree is not null) paste.StopPropagation();
+            };
             runtime.Resized += (_, size) => { Width = size.Width; Height = size.Height; };
             // Legacy buffer demos await host commits; the host owns input, dispatch and terminal lifetime.
             // New persistent screens use the same host's public tree/events (see KeyboardScreenCheck).
@@ -55,7 +72,8 @@ public sealed class DemoHost : IDisposable
             };
             runtime.FrameRendered += (_, frame) =>
             {
-                if (frame.Status != FrameStatus.Rendered) return;
+                // A persistent-tree screen keeps demand-driven frames; buffer demos present one frame per Render.
+                if (frame.Status != FrameStatus.Rendered || tree is not null) return;
                 runtime.Pause();
                 presented?.TrySetResult();
             };
@@ -130,6 +148,56 @@ public sealed class DemoHost : IDisposable
         frameIndex++;
 
         return status;
+    }
+
+    /// <summary>
+    /// Shows a persistent tree until it calls <see cref="TreeSession.Exit"/> or the session ends, then disposes it.
+    /// In the terminal the tree is built on the host's own context and UI thread, so the host routes keys, focus and
+    /// paced frames to it. Headless runs build it on a private context and render one frame without input.
+    /// The build callback and the tree's handlers run on the UI thread: never call <see cref="Render(Action{OptimizedBuffer})"/>,
+    /// <see cref="WaitForKey"/> or <see cref="RunTree"/> from them, since those block on that same thread.
+    /// </summary>
+    public void RunTree(Action<TreeSession> build)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+        if (runtime is null)
+        {
+            using RenderContext context = new();
+            TreeSession headless = new(context, interactive: false);
+            context.Root.Add(headless.Screen);
+            build(headless);
+            Render(context);
+            return;
+        }
+
+        TreeSession? session = null;
+        try
+        {
+            if (!Dispatch(() =>
+            {
+                // Input queued for buffer demos is stale once a screen takes over; never hand it to a later demo.
+                while (input.TryTake(out _)) { }
+                session = new(runtime.Context, interactive: true);
+                drawFrame = null;
+                tree = session;
+                runtime.Root.Add(session.Screen);
+                build(session);
+                runtime.Resume();
+            })) return;
+            Task.WhenAny(session!.Completion, run!).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            // Pausing keeps the emptied root from flashing before the next screen or buffer frame.
+            if (session is { } ending)
+                Dispatch(() =>
+                {
+                    tree = null;
+                    runtime.Pause();
+                    ending.Screen.Dispose();
+                });
+        }
+        if (SessionEnded) run!.GetAwaiter().GetResult();
     }
 
     // All interactive operations share one shutdown boundary. A rejected/canceled enqueue

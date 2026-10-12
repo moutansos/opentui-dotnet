@@ -255,6 +255,7 @@ public sealed class RenderContext : IDisposable
         focused = null;
         target.SetFocused(false);
         RetargetDescendants(previousParent, null);
+        RequestRender(); // Focus-dependent styling repaints even when no ancestor flag changed.
         if (CommitsValue(reason)) target.CommitFocusValue(reason);
         FocusChangedEventArgs change = new(target, null, reason);
         target.NotifyFocus(change, gained: false);

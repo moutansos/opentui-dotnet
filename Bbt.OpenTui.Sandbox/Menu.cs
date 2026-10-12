@@ -1,51 +1,144 @@
+using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Text;
 
 namespace Bbt.OpenTui.Sandbox;
 
-/// <summary>Interactive demo picker, drawn with the same native buffers the demos use.</summary>
+/// <summary>Interactive demo picker. The list is a <see cref="SelectRenderable{TValue}"/> on the host's persistent tree:
+/// the widget owns rows, scrolling and navigation keys; the menu only reacts to its typed events.</summary>
 public sealed class Menu(IReadOnlyList<IDemo> demos)
 {
     private int selected;
-    private int scroll;
 
     public void Run(DemoHost host)
     {
         while (!host.SessionEnded)
         {
-            Draw(host);
-            Input.KeyEventArgs? key = host.WaitForKey();
-            if (key is null) return;
-            switch (key.Key)
-            {
-                case "escape" or "q":
-                    return;
-                case "up" or "k":
-                    Move(-1);
-                    break;
-                case "down" or "j":
-                    Move(1);
-                    break;
-                case "home":
-                    selected = 0;
-                    break;
-                case "end":
-                    selected = demos.Count - 1;
-                    break;
-                case "enter" or "space":
-                    Launch(host, demos[selected]);
-                    break;
-                default:
-                    if (key.Key is [>= '1' and <= '9'] && key.Key[0] - '1' < demos.Count)
-                    {
-                        selected = key.Key[0] - '1';
-                        Launch(host, demos[selected]);
-                    }
-                    break;
-            }
+            IDemo? chosen = null;
+            host.RunTree(session => Build(session, demo => chosen = demo));
+            if (chosen is null) return; // q, Escape, Ctrl+C or end of input.
+            Launch(host, chosen);
         }
     }
 
-    private void Move(int delta) => selected = demos.Count == 0 ? 0 : (selected + delta + demos.Count) % demos.Count;
+    private void Build(TreeSession session, Action<IDemo> choose)
+    {
+        RenderContext context = session.Context;
+        BoxRenderable screen = session.Screen;
+
+        BoxRenderable titleBar = new(context)
+        {
+            BackgroundColor = Palette.Selection,
+            Layout = new() { FlexDirection = FlexDirection.Row, Height = 1 }
+        };
+        TextRenderable title = new(context)
+        {
+            Content = " Bbt.OpenTui Sandbox",
+            Foreground = Palette.Accent,
+            Attributes = TextAttributes.Bold,
+            WrapMode = WrapMode.None,
+            Layout = new() { FlexGrow = 1 }
+        };
+        TextRenderable size = new(context) { Foreground = Palette.Muted, WrapMode = WrapMode.None };
+        titleBar.Add(title);
+        titleBar.Add(size);
+
+        SelectRenderable<IDemo> list = new(context, "demos")
+        {
+            // Options before SelectedIndex: assignment clamps to the options present.
+            Options = demos.Select((demo, index) =>
+                new SelectOption<IDemo>($"{(index < 9 ? $"{index + 1}" : " ")} {demo.Title}", demo.Description, demo)).ToArray(),
+            SelectedIndex = selected,
+            ShowDescription = false,
+            ShowScrollIndicator = true,
+            WrapSelection = true,
+            BackgroundColor = Palette.Background,
+            FocusedBackgroundColor = Palette.Background,
+            TextColor = Palette.Muted,
+            FocusedTextColor = Palette.Muted,
+            SelectedBackgroundColor = Palette.Selection,
+            SelectedTextColor = Palette.Text,
+            KeyBindings = [new("space", SelectAction.SelectCurrent)],
+            Layout = new() { FlexGrow = 1, Margin = new() { Top = 1, Bottom = 1 } }
+        };
+
+        BoxRenderable about = new(context)
+        {
+            Title = " about ",
+            BorderColor = Palette.Border,
+            BackgroundColor = Palette.Panel,
+            Layout = new() { Height = 5, Padding = new() { Left = 1, Right = 1 } }
+        };
+        TextRenderable description = new(context) { Foreground = Palette.Text, Layout = new() { Height = 2 } };
+        TextRenderable id = new(context) { Foreground = Palette.Muted, WrapMode = WrapMode.None };
+        about.Add(description);
+        about.Add(id);
+
+        BoxRenderable footer = new(context) { BackgroundColor = Palette.Panel, Layout = new() { Height = 1 } };
+        footer.Add(new TextRenderable(context)
+        {
+            Content = $" ↑↓ move · enter run · 1-9 jump · q quit · native {NativeDiagnostics.Version} ",
+            Foreground = Palette.Muted,
+            WrapMode = WrapMode.None
+        });
+
+        screen.Add(titleBar);
+        screen.Add(list);
+        screen.Add(about);
+        screen.Add(footer);
+
+        void Describe(IDemo? demo)
+        {
+            description.Content = demo?.Description ?? "";
+            id.Content = demo is null ? "" : $"id: {demo.Id}";
+        }
+
+        Describe(list.SelectedOption?.Value);
+        list.SelectionChanged += (_, change) =>
+        {
+            selected = change.Index;
+            Describe(change.Option?.Value);
+        };
+        list.ItemSelected += (_, item) =>
+        {
+            selected = item.Index;
+            choose(item.Option.Value);
+            session.Exit();
+        };
+        // Geometry runs before paint, so the size label and the optional detail panel follow resizes in the same frame.
+        screen.GeometryChanged += (_, change) =>
+        {
+            size.Content = $"{change.Bounds.Width}x{change.Bounds.Height} ";
+            size.Visible = change.Bounds.Width > 30;
+            about.Visible = change.Bounds.Height >= 14 && change.Bounds.Width >= 40;
+        };
+        session.KeyDown += (_, key) =>
+        {
+            if ((key.Modifiers & ~KeyModifiers.Shift) != 0) return;
+            switch (key.Key)
+            {
+                case "escape" or "q":
+                    session.Exit();
+                    break;
+                case "home":
+                    list.SelectedIndex = 0;
+                    break;
+                case "end":
+                    list.SelectedIndex = list.Options.Count - 1;
+                    break;
+                default:
+                    if (key.Key is [>= '1' and <= '9'] && key.Key[0] - '1' < list.Options.Count)
+                    {
+                        list.SelectedIndex = key.Key[0] - '1';
+                        list.SelectCurrent();
+                    }
+                    break;
+            }
+        };
+        list.Focus();
+    }
 
     private static void Launch(DemoHost host, IDemo demo)
     {
@@ -63,76 +156,10 @@ public sealed class Menu(IReadOnlyList<IDemo> demos)
                 buffer.DrawBox(0, 0, host.Width, host.Height, Palette.Danger, Palette.Panel, title: $" {demo.Title} failed ");
                 string[] lines = $"{exception.GetType().Name}: {exception.Message}".Split('\n');
                 for (int line = 0; line < lines.Length && line < host.Height - 3; line++)
-                    buffer.DrawText(Fit(lines[line], host.Width - 4), 2, 2 + line, Palette.Text);
+                    buffer.DrawText(Ui.Fit(lines[line], host.Width - 4), 2, 2 + line, Palette.Text);
                 buffer.DrawText("press any key", 2, host.Height - 2, Palette.Muted);
             });
             host.WaitForKey();
         }
-    }
-
-    private void Draw(DemoHost host)
-    {
-        int width = host.Width, height = host.Height;
-        bool showDetail = height >= 14 && width >= 40;
-        int listTop = 2;
-        int listHeight = Math.Max(1, (showDetail ? height - 8 : height - 3) - listTop + 1);
-        if (selected < scroll) scroll = selected;
-        if (selected >= scroll + listHeight) scroll = selected - listHeight + 1;
-
-        host.Render(buffer =>
-        {
-            buffer.FillRect(0, 0, width, 1, Palette.Selection);
-            buffer.DrawText(Fit(" Bbt.OpenTui Sandbox", width), 0, 0, Palette.Accent, Palette.Selection, TextAttributes.Bold);
-            string size = $"{width}x{height} ";
-            if (width > 30) buffer.DrawText(size, width - size.Length, 0, Palette.Muted, Palette.Selection);
-
-            for (int row = 0; row < listHeight && scroll + row < demos.Count; row++)
-            {
-                int index = scroll + row;
-                bool active = index == selected;
-                int y = listTop + row;
-                if (active) buffer.FillRect(0, y, width, 1, Palette.Selection);
-                string number = index < 9 ? $"{index + 1}" : " ";
-                buffer.DrawText(active ? "▸" : " ", 1, y, Palette.Accent, active ? Palette.Selection : Palette.Background);
-                buffer.DrawText(Fit($"{number} {demos[index].Title}", width - 3), 3, y,
-                    active ? Palette.Text : Palette.Muted,
-                    active ? Palette.Selection : Palette.Background,
-                    active ? TextAttributes.Bold : TextAttributes.None);
-            }
-
-            if (demos.Count > listHeight)
-                buffer.DrawText($"{selected + 1}/{demos.Count}", Math.Max(0, width - 8), listTop + listHeight - 1, Palette.Muted);
-
-            if (showDetail && demos.Count > 0)
-            {
-                buffer.DrawBox(0, height - 6, width, 5, Palette.Border, Palette.Panel, title: " about ");
-                foreach ((string line, int offset) in Wrap(demos[selected].Description, width - 4).Select((line, offset) => (line, offset)).Take(2))
-                    buffer.DrawText(line, 2, height - 5 + offset, Palette.Text, Palette.Panel);
-                buffer.DrawText(Fit($"id: {demos[selected].Id}", width - 4), 2, height - 3, Palette.Muted, Palette.Panel);
-            }
-
-            string footer = $" ↑↓ move · enter run · 1-9 jump · q quit · native {NativeDiagnostics.Version} ";
-            buffer.FillRect(0, height - 1, width, 1, Palette.Panel);
-            buffer.DrawText(Fit(footer, width), 0, height - 1, Palette.Muted, Palette.Panel);
-        });
-    }
-
-    private static string Fit(string text, int width) => Ui.Fit(text, width);
-
-    private static IEnumerable<string> Wrap(string text, int width)
-    {
-        string line = "";
-        foreach (string word in text.Split(' '))
-        {
-            if (line.Length == 0) line = word;
-            else if (line.Length + 1 + word.Length <= width) line += " " + word;
-            else
-            {
-                yield return line;
-                line = word;
-            }
-        }
-
-        if (line.Length > 0) yield return Fit(line, width);
     }
 }

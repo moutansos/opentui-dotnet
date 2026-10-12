@@ -129,6 +129,77 @@ it early. The context also reaches registrations of detached nodes when it is di
 Focus uses the same eligibility rule but its own transition queue; see the
 [runtime focus contract](../Runtime/README.md#focus-and-keyboardpaste-dispatch).
 
+## Select and key bindings
+
+`SelectRenderable<TValue>` (#44) is a focusable list with one selected index. Options are immutable
+`SelectOption<TValue>(Name, Description, Value)` records, so events hand back the application's typed value.
+
+```csharp
+SelectRenderable<string> pages = new(host.Context, "pages")
+{
+    Options =
+    [
+        new("Home", "Navigate to the home page", "home"),
+        new("Settings", "Configure application preferences", "settings"),
+    ],
+    SelectedIndex = 1,                                  // After Options: assignment clamps to the options present.
+    ShowScrollIndicator = true,
+    KeyBindings = [new("space", SelectAction.SelectCurrent)],
+    Layout = new() { Width = 40, Height = 10 }          // No intrinsic size, as upstream.
+};
+host.Root.Add(pages);
+pages.SelectionChanged += (_, change) => status.Content = $"Moved to {change.Option?.Name}";
+pages.ItemSelected += (_, item) => Open(item.Option.Value); // string, no cast.
+pages.Focus();
+```
+
+| Operation | Observable result |
+| --- | --- |
+| Up/`k`, Down/`j` | Moves one option. At an end it stays, or with `WrapSelection` jumps to the other end. |
+| Shift+Up/Down | Moves `FastScrollStep` (5) options with the same end rule: overshooting jumps to the opposite end rather than wrapping modulo. |
+| Enter, Linefeed (keypad Enter through aliases) | `ItemSelected` with the selected index and option. The selection does not change. |
+| `SelectedIndex = n` | Clamps into range (0 when empty). `SelectionChanged` carries previous index, index and option when the index changes. |
+| `Options = list` | Stores an owned read-only copy. A still-valid index is kept, otherwise it clamps. `SelectionChanged` is raised when the index or the selected option changes (`PreviousIndex == Index` for the latter); an equal option at the same index raises nothing. |
+| No options | Index 0, `SelectedOption` null. Movement and `SelectCurrent` do nothing. |
+| Resize, padding, small heights | Each paint uses the current content box. `max(1, height / linesPerItem)` options are visible, centred on the selection. A box shorter than one option shows the selected name and clips the rest. |
+
+Keys reach the select only while it is the focused target, after host and select listeners. `PreventDefault`
+on either suppresses navigation and activation; a host `StopPropagation` keeps the key from the select entirely.
+Presses and repeats act; releases never do. `MoveUp`, `MoveDown` and `SelectCurrent` are the same operations
+for applications and frontends. The background fills the border box (`FocusedBackgroundColor` while focused);
+options draw with native text into the content box, inside inherited clip and opacity. Each row is a 1-cell margin,
+an optional `▶ ` gutter, the name, then the description line and `ItemSpacing` blank lines. The scroll thumb
+uses the last column; upstream leaves the first track row free, and a track shorter than three rows splits every row evenly.
+Native text origins are unsigned, so a name or description that starts above or left of the frame is omitted,
+while fills are trimmed.
+
+`KeyBindingMap<TAction>` is the shared keybinding-to-action utility for widgets. It takes explicit defaults,
+overrides and aliases (`KeyBinding<TAction>(key, modifiers, action)`). Modifiers match exactly; lock keys are
+ignored and uppercase letters arrive as the lower-case name plus Shift. An override replaces only the default
+with the same chord. Aliases map a name to its canonical `KeyEventArgs.Key` and apply to both bindings and
+incoming keys, with one lookup (no chains): `KeyAliases.Default` maps `return` and `kpenter` to `enter`, `esc`
+to `escape`, and keypad keys to their main-keyboard names. Custom aliases merge over the defaults; map a name
+to itself to disable one. Point a custom alias at a canonical name (`["s"] = "down"`), not at another alias.
+`SelectRenderable.DefaultKeyBindings` lists the select's defaults and `KeyMap` the effective map.
+
+Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the #35 reference:
+
+- Typed generic values instead of `value?: any`, and C# events with payload objects instead of emitter arguments.
+- `SelectionChanged` reports effective changes: upstream also emits for a blocked move, and emits nothing when
+  replacing options changes the selection. One clamping, notifying `SelectedIndex` replaces upstream's
+  `setSelectedIndex` (ignores invalid indices, always emits) plus its silent clamping setter.
+- Keys are named as the managed decoder names them (`enter`, not `return`). Upstream aliases only expand binding
+  names; here they also canonicalize incoming keys, so keypad keys match main-keyboard bindings and a custom alias
+  such as `["s"] = "down"` makes S navigate. Upstream's `{ enter: "return" }` example has no managed equivalent.
+- Modifiers match exactly over Shift, Alt, Control, Super, Hyper and Meta. Upstream compares ctrl, shift, meta
+  (its Alt) and super only. Kitty base-layout (`baseCode`) matching is unavailable because base-layout codes are
+  not exposed.
+- A box shorter than one option shows the clipped selected name; upstream draws nothing. The scroll thumb stays
+  inside the box at every height, and movement on an empty list stays at 0 instead of reaching -1.
+- Direct native drawing that honours padding replaces upstream's private frame buffer. The select is a leaf.
+- No ASCII `font` option and no public `handleKeyPress`: focused dispatch calls the `OnKeyDown` default, and
+  applications call `MoveUp`, `MoveDown` and `SelectCurrent` directly.
+
 ## Upstream parity
 
 | Area | Implemented | Deliberate differences / deferred |
@@ -144,6 +215,7 @@ Focus uses the same eligibility rule but its own transition queue; see the
 | `TextRenderable` | Mutable plain text, foreground/background/attributes, none/character/word wrapping, native intrinsic/constrained measurement, viewport resizing, wide/grapheme text | Leaf only; no styled text chunks, text-node composition, truncation, tab indicators, or renderable selection |
 | Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
 | Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
+| `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,
 stretch items, start justification/content alignment, relative positioning, visible overflow,
@@ -157,11 +229,15 @@ empty content, white foreground, transparent background, no attributes, and word
 
 `RenderableTests`, `LifecycleTests` and `LayoutMutationTests` exercise production native layout/drawing,
 mutation atomicity, ownership, callback GC/error paths, resize, Unicode, paint order,
-clipping/opacity and borrowed frame lifetime. Run:
+clipping/opacity and borrowed frame lifetime. `SelectRenderableTests` drive the select through the
+headless host with raw terminal bytes: navigation, selection versus activation, default interception,
+option replacement, scrolling at small heights, resize and a port of upstream's select-demo key flow.
+`KeyBindingTests` cover overrides, modifiers and aliases. Run:
 
 ```sh
 dotnet script build.csx -- --test
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 ```
 
 Native additions were checked against `packages/native/src/yoga.zig` and

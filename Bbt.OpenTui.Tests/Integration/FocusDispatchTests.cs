@@ -1,5 +1,6 @@
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
 
 namespace Bbt.OpenTui.Tests.Integration;
@@ -313,6 +314,23 @@ public sealed class FocusDispatchTests
         CollectionAssert.AreEqual(new[] { "Explicit:->first", "Disposed:second->" }, host);
         first.Focus();
         Assert.AreSame(first, context.Focused);
+    }
+
+    [TestMethod]
+    public void BlurInvalidatesEvenWithoutAnAncestorFlagChange()
+    {
+        using RenderContext context = new();
+        using OptimizedBuffer buffer = new(4, 2);
+        // The root has no ancestors, so only the blur itself can request the repaint of focus-dependent styling.
+        context.Root.Focusable = true;
+        context.Root.Focus();
+        context.Paint(buffer);
+        Assert.IsFalse(context.IsDirty);
+
+        context.Root.Blur();
+
+        Assert.IsFalse(context.Root.Focused);
+        Assert.IsTrue(context.IsDirty);
     }
 
     [TestMethod]
