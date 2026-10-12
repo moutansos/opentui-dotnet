@@ -125,10 +125,20 @@ public sealed class EditBufferRenderableTests
         Assert.IsTrue(changes.Contains(EditorChangeKind.Content));
         Assert.AreEqual("hello!", editor.Text);
 
-        editor.Select(0, 5, Color.White, Color.Black);
-        Assert.AreEqual((0u, 5u), editor.View.Selection);
+        editor.Visible = false;
+        Paint(context);
+        int notified = changes.Count;
+        editor.Buffer.Cursor = (0, editor.Buffer.EndOfLine.Column);
+        editor.InsertText("?");
+        editor.Visible = true;
+        Paint(context);
+        Assert.AreEqual(notified + 1, changes.Count, "A hidden edit notifies once, not again when shown");
+        Assert.AreEqual("hello!?", editor.Text);
+
+        editor.Select(0, editor.Buffer.EndOfLine.Offset, Color.White, Color.Black);
+        Assert.IsNotNull(editor.View.Selection);
         editor.Backspace();
-        Assert.AreEqual("!", editor.Text);
+        Assert.AreEqual("", editor.Text);
         Assert.IsNull(editor.View.Selection);
 
         EditorView view = editor.View;

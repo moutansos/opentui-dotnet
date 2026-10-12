@@ -68,7 +68,8 @@ public class EditBufferRenderable : Renderable
     protected override bool CanHaveChildren => false;
 
     /// <summary>The native document. Editing operations on it update this renderable once its events are drained,
-    /// which happens before layout and before <see cref="Changed"/> is raised.</summary>
+    /// which happens before layout and before <see cref="Changed"/> is raised. The renderable owns this buffer
+    /// and its view: disposing the buffer separately frees the view natively, so dispose the renderable instead.</summary>
     public EditBuffer Buffer { get { Check(); return edit; } }
 
     /// <summary>The native view. Its viewport is owned by layout: set <see cref="WrapMode"/> and <see cref="ScrollMargin"/>
@@ -323,10 +324,13 @@ public class EditBufferRenderable : Renderable
     {
         LayoutNode.MarkDirty();
         RequestRender();
-        Drain(kind);
+        // An edit made while the node cannot run its lifecycle pass must still notify now.
+        // The pass drains the same sink again, so this notification is not repeated there.
+        if (!IsEffectivelyVisible) Drain(kind);
     }
 
-    /// <summary>Drains native events before measurement and painting can observe the document.</summary>
+    /// <summary>Drains native events before measurement and painting can observe the document.
+    /// A hidden or detached editor has nothing to measure, so it notifies from the edit instead.</summary>
     protected override void OnLifecyclePass() => Drain(kind: null);
 
     private void Drain(EditorChangeKind? kind)
@@ -416,8 +420,8 @@ public class EditBufferRenderable : Renderable
 
     protected override void DisposeResources()
     {
-        // The view is a native child of the buffer, so it is released first and exactly once.
-        // The sink is released last: native destruction disconnects it before the delegate goes away.
+        // Drop the measure callback before the view it reads. The view is a native child of the
+        // buffer, so it is released first and exactly once.
         LayoutNode.SetMeasureFunc(null);
         view?.Dispose();
         edit?.Dispose();

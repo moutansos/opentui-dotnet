@@ -230,7 +230,7 @@ editor.InsertText("more");             // Public editing. A focused descendant c
 | `MoveUp`, `MoveDown`, `MoveToLineStart`, `MoveToLineEnd` | One wrapped visual line, or an edge of the current wrapped line. The viewport scrolls to keep the caret inside `ScrollMargin`. |
 | `LogicalCursor` | Zero-based logical row, native display column and flattened display-column offset. |
 | `VisualCursor` | Viewport-relative visual row and column (row 0 is the first visible line), plus the logical position and offset. Reading it also scrolls the caret into view. |
-| `Changed` | Raised on the UI thread after drained native `eb_content-changed` / `eb_cursor-changed` events, or directly for a programmatic `Text` assignment. The payload names the kind; read `Text` and `VisualCursor` for the values. |
+| `Changed` | Raised on the UI thread after drained native `eb_content-changed` / `eb_cursor-changed` events. An attached, visible editor drains during the pre-layout pass. A hidden or detached editor notifies from the edit itself, and that notification is not repeated when it is next shown. The payload names the kind; read `Text` and `VisualCursor` for the values. |
 | `PlaceCursor(renderer)` | While focused, effectively visible and inside the viewport and every clipping ancestor, places the terminal cursor on the caret. The renderer converts that zero-based cell to a one-based terminal position. Blur, hide, clip and `ShowCursor = false` hide it. Call it after painting. |
 | Disposal | Disconnects the native event sink and releases the view and the buffer exactly once. Either disposal makes the other throw `ObjectDisposedException`. |
 
