@@ -478,7 +478,6 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editBufferDeleteRange` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetCursor` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferGetCursorPosition` | implemented | Editing — `Text/EditBuffer.cs` |
-| `editBufferGetCursorPosition` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetEOL` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferGetId` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetLineStartOffset` | deferred | Editing — follow-on surface and behavior verification |

@@ -208,8 +208,7 @@ public class EditBufferRenderable : Renderable
     public void Backspace()
     {
         CheckMutable();
-        if (DeleteSelection()) return;
-        edit.Backspace();
+        if (!DeleteSelection()) edit.Backspace();
         Publish(EditorChangeKind.Content);
     }
 
@@ -217,8 +216,7 @@ public class EditBufferRenderable : Renderable
     public void Delete()
     {
         CheckMutable();
-        if (DeleteSelection()) return;
-        edit.Delete();
+        if (!DeleteSelection()) edit.Delete();
         Publish(EditorChangeKind.Content);
     }
 
