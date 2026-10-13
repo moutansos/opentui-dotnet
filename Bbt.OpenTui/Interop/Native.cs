@@ -264,6 +264,26 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void GetEditEol(uint h, LogicalCursor* cursor);
 
+    [LibraryImport(Library, EntryPoint = "editBufferGotoLine")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void GotoLine(uint h, uint line);
+
+    [LibraryImport(Library, EntryPoint = "editBufferDeleteLine")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void DeleteLine(uint h);
+
+    [LibraryImport(Library, EntryPoint = "editBufferDeleteRange")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void DeleteRange(uint h, uint startRow, uint startCol, uint endRow, uint endCol);
+
+    [LibraryImport(Library, EntryPoint = "editBufferGetNextWordBoundary")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void GetNextWordBoundary(uint h, LogicalCursor* cursor);
+
+    [LibraryImport(Library, EntryPoint = "editBufferGetPrevWordBoundary")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void GetPrevWordBoundary(uint h, LogicalCursor* cursor);
+
     [LibraryImport(Library, EntryPoint = "editBufferOffsetToPosition")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial byte OffsetToPosition(uint h, uint offset, LogicalCursor* cursor);
