@@ -105,7 +105,8 @@ runner-tested. ARM64, macOS, Windows and musl are not advertised by this package
   synchronous commits. It never calls terminal setup or starts a scheduler.
   Capture the current buffer after committing; the next buffer has been reset.
 - `TextBuffer`/`TextBufferView` and `EditBuffer`/`EditorView` provide native wrapping,
-  styles, selection and editing. `LayoutTree` owns Yoga nodes, including detached nodes,
+  styles, selection and editing. `EditBufferRenderable` owns one of each, sizes the viewport
+  from Yoga layout and scrolls the caret with focus. `LayoutTree` owns Yoga nodes, including detached nodes,
   with typed layout options and measurement callbacks. A
   `NativeEventSink` can be passed to an editor to queue native events for explicit
   draining. `Renderer.CreateTerminal` opts into terminal output/setup; the

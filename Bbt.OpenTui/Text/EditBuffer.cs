@@ -51,7 +51,62 @@ public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
             fixed (byte* p = bytes) Native.InsertText(Id, p, (uint)bytes.Length);
     }
 
-    /// <summary>Zero-based logical row and native display-column position.</summary>
+    /// <summary>Zero-based logical row, native display column and flattened display-column offset.</summary>
+    public LogicalCursor CursorPosition
+    {
+        get
+        {
+            lock (NativeRuntime.Gate)
+            {
+                LogicalCursor cursor;
+                Native.GetEditCursorPosition(Id, &cursor);
+                return cursor;
+            }
+        }
+    }
+
+    /// <summary>Logical end of the cursor's current line: row, display column and flattened offset.</summary>
+    public LogicalCursor EndOfLine
+    {
+        get
+        {
+            lock (NativeRuntime.Gate)
+            {
+                LogicalCursor cursor;
+                Native.GetEditEol(Id, &cursor);
+                return cursor;
+            }
+        }
+    }
+
+    /// <summary>Maps a flattened display-column offset to a logical position. Returns false when the offset
+    /// is past the buffer; the output is then zero and is not a position.</summary>
+    public bool TryOffsetToPosition(uint offset, out LogicalCursor position)
+    {
+        LogicalCursor cursor;
+        byte found;
+        lock (NativeRuntime.Gate)
+            found = Native.OffsetToPosition(Id, offset, &cursor);
+        position = cursor;
+        return found != 0;
+    }
+
+    /// <summary>Flattened display-column offset of a logical position, or 0 when the position is not in the buffer.</summary>
+    public uint PositionToOffset(uint row, uint column)
+    {
+        lock (NativeRuntime.Gate)
+            return Native.PositionToOffset(Id, row, column);
+    }
+
+    /// <summary>Moves the cursor to a flattened display-column offset, clamping through the native mapping.</summary>
+    public void SetCursorByOffset(uint offset)
+    {
+        lock (NativeRuntime.Gate)
+            Native.SetEditCursorByOffset(Id, offset);
+    }
+
+    /// <summary>Zero-based logical row and native display-column position. A wrapped visual row is a different coordinate space;
+    /// use <see cref="EditorView.VisualCursor"/> for that.</summary>
     public (uint Row, uint Column) Cursor
     {
         get

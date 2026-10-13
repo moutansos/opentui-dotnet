@@ -477,8 +477,8 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editBufferDeleteLine` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferDeleteRange` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetCursor` | implemented | Editing — `Text/EditBuffer.cs` |
-| `editBufferGetCursorPosition` | deferred | Editing — follow-on surface and behavior verification |
-| `editBufferGetEOL` | deferred | Editing — follow-on surface and behavior verification |
+| `editBufferGetCursorPosition` | implemented | Editing — `Text/EditBuffer.cs` |
+| `editBufferGetEOL` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferGetId` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetLineStartOffset` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetNextWordBoundary` | deferred | Editing — follow-on surface and behavior verification |
@@ -495,13 +495,13 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editBufferMoveCursorRight` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferMoveCursorUp` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferNewLine` | implemented | Editing — `Text/EditBuffer.cs` |
-| `editBufferOffsetToPosition` | deferred | Editing — follow-on surface and behavior verification |
-| `editBufferPositionToOffset` | deferred | Editing — follow-on surface and behavior verification |
+| `editBufferOffsetToPosition` | implemented | Editing — `Text/EditBuffer.cs` |
+| `editBufferPositionToOffset` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferRedo` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferReplaceText` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferReplaceTextFromMem` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferSetCursor` | implemented | Editing — `Text/EditBuffer.cs` |
-| `editBufferSetCursorByOffset` | deferred | Editing — follow-on surface and behavior verification |
+| `editBufferSetCursorByOffset` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferSetCursorToLineCol` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferSetTabWidth` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferSetText` | implemented | Editing — `Text/EditBuffer.cs` |
@@ -517,24 +517,24 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editorViewGetNextWordBoundary` | deferred | Editing — follow-on surface and behavior verification |
 | `editorViewGetPrevWordBoundary` | deferred | Editing — follow-on surface and behavior verification |
 | `editorViewGetSelectedTextBytes` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGetSelection` | deferred | Editing — follow-on surface and behavior verification |
+| `editorViewGetSelection` | implemented | Editing — `Text/EditorView.cs` |
 | `editorViewGetText` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGetTextBufferView` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGetTotalVirtualLineCount` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGetViewport` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGetVirtualLineCount` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGetVisualCursor` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGetVisualEOL` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGetVisualSOL` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewGotoVisualLineEnd` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewMoveDownVisual` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewMoveUpVisual` | deferred | Editing — follow-on surface and behavior verification |
+| `editorViewGetTextBufferView` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewGetTotalVirtualLineCount` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewGetViewport` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewGetVirtualLineCount` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewGetVisualCursor` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewGetVisualEOL` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewGetVisualSOL` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewGotoVisualLineEnd` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewMoveDownVisual` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewMoveUpVisual` | implemented | Editing — `Text/EditorView.cs` |
 | `editorViewResetLocalSelection` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewResetSelection` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewSetCursorByOffset` | deferred | Editing — follow-on surface and behavior verification |
+| `editorViewResetSelection` | implemented | Editing — `Text/EditorView.cs` |
+| `editorViewSetCursorByOffset` | implemented | Editing — `Text/EditorView.cs` |
 | `editorViewSetLocalSelection` | deferred | Editing — follow-on surface and behavior verification |
 | `editorViewSetPlaceholderStyledText` | deferred | Editing — follow-on surface and behavior verification |
-| `editorViewSetScrollMargin` | deferred | Editing — follow-on surface and behavior verification |
+| `editorViewSetScrollMargin` | implemented | Editing — `Text/EditorView.cs` |
 | `editorViewSetSelection` | implemented | Editing — `Text/EditorView.cs` |
 | `editorViewSetSelectionColors` | deferred | Editing — follow-on surface and behavior verification |
 | `editorViewSetSelectionInclusive` | deferred | Editing — follow-on surface and behavior verification |
@@ -542,7 +542,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editorViewSetTabIndicator` | deferred | Editing — follow-on surface and behavior verification |
 | `editorViewSetTabIndicatorColor` | deferred | Editing — follow-on surface and behavior verification |
 | `editorViewSetViewport` | implemented | Editing — `Text/EditorView.cs` |
-| `editorViewSetViewportSize` | deferred | Editing — follow-on surface and behavior verification |
+| `editorViewSetViewportSize` | implemented | Editing — `Text/EditorView.cs` |
 | `editorViewSetWrapMode` | implemented | Editing — `Text/EditorView.cs` |
 | `editorViewUpdateLocalSelection` | deferred | Editing — follow-on surface and behavior verification |
 | `editorViewUpdateSelection` | deferred | Editing — follow-on surface and behavior verification |

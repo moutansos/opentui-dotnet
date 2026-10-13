@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Bbt.OpenTui.Text;
 
 namespace Bbt.OpenTui.Interop;
 
@@ -255,6 +256,26 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void GetEditCursor(uint h, out uint row, out uint col);
 
+    [LibraryImport(Library, EntryPoint = "editBufferGetCursorPosition")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void GetEditCursorPosition(uint h, LogicalCursor* cursor);
+
+    [LibraryImport(Library, EntryPoint = "editBufferGetEOL")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void GetEditEol(uint h, LogicalCursor* cursor);
+
+    [LibraryImport(Library, EntryPoint = "editBufferOffsetToPosition")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial byte OffsetToPosition(uint h, uint offset, LogicalCursor* cursor);
+
+    [LibraryImport(Library, EntryPoint = "editBufferPositionToOffset")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint PositionToOffset(uint h, uint row, uint col);
+
+    [LibraryImport(Library, EntryPoint = "editBufferSetCursorByOffset")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void SetEditCursorByOffset(uint h, uint offset);
+
     [LibraryImport(Library, EntryPoint = "editBufferMoveCursorLeft")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void MoveLeft(uint h);
@@ -306,6 +327,66 @@ internal static unsafe partial class Native
     [LibraryImport(Library, EntryPoint = "editorViewSetViewport")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void EditorViewport(uint h, uint x, uint y, uint w, uint height, byte moveCursor);
+
+    [LibraryImport(Library, EntryPoint = "editorViewSetViewportSize")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorViewportSize(uint h, uint w, uint height);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGetViewport")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial byte EditorGetViewport(uint h, out uint x, out uint y, out uint w, out uint height);
+
+    [LibraryImport(Library, EntryPoint = "editorViewSetScrollMargin")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorScrollMargin(uint h, float margin);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGetVirtualLineCount")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint EditorVirtualLines(uint h);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGetTotalVirtualLineCount")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint EditorTotalVirtualLines(uint h);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGetTextBufferView")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint EditorTextView(uint h);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGetVisualCursor")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorVisualCursor(uint h, VisualCursor* cursor);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGetVisualSOL")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorVisualSol(uint h, VisualCursor* cursor);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGetVisualEOL")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorVisualEol(uint h, VisualCursor* cursor);
+
+    [LibraryImport(Library, EntryPoint = "editorViewMoveUpVisual")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorMoveUp(uint h);
+
+    [LibraryImport(Library, EntryPoint = "editorViewMoveDownVisual")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorMoveDown(uint h);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGotoVisualLineEnd")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorGotoVisualLineEnd(uint h);
+
+    [LibraryImport(Library, EntryPoint = "editorViewSetCursorByOffset")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void EditorCursorByOffset(uint h, uint offset);
+
+    [LibraryImport(Library, EntryPoint = "editorViewResetSelection")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void ResetEditorSelection(uint h);
+
+    [LibraryImport(Library, EntryPoint = "editorViewGetSelection")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong EditorGetSelection(uint h);
 
     [LibraryImport(Library, EntryPoint = "editorViewSetSelection")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

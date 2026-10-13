@@ -9,6 +9,9 @@ public enum WrapMode : byte { None, Character, Word }
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct TextMeasurement(uint LineCount, uint MaximumWidth);
 
+/// <summary>Content-cell origin of a viewport. Width and height are the viewport size in cells.</summary>
+public readonly record struct EditorViewport(int X, int Y, int Width, int Height);
+
 /// <summary>Owned native view retaining its text buffer. Parent disposal invalidates this view.</summary>
 public sealed unsafe class TextBufferView : NativeResource
 {
