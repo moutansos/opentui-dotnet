@@ -130,6 +130,33 @@ public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
     public void MoveUp() { lock (NativeRuntime.Gate) Native.MoveUp(Id); }
     public void MoveDown() { lock (NativeRuntime.Gate) Native.MoveDown(Id); }
     public void NewLine() { lock (NativeRuntime.Gate) Native.NewLine(Id); }
+
+    public void DeleteLine() { lock (NativeRuntime.Gate) Native.DeleteLine(Id); }
+
+    public void DeleteRange(uint startRow, uint startCol, uint endRow, uint endCol)
+    {
+        lock (NativeRuntime.Gate)
+            Native.DeleteRange(Id, startRow, startCol, endRow, endCol);
+    }
+
+    public void GotoLine(uint line) { lock (NativeRuntime.Gate) Native.GotoLine(Id, line); }
+
+    public LogicalCursor NextWordBoundary()
+    {
+        LogicalCursor cursor;
+        lock (NativeRuntime.Gate)
+            Native.GetNextWordBoundary(Id, &cursor);
+        return cursor;
+    }
+
+    public LogicalCursor PrevWordBoundary()
+    {
+        LogicalCursor cursor;
+        lock (NativeRuntime.Gate)
+            Native.GetPrevWordBoundary(Id, &cursor);
+        return cursor;
+    }
+
     public void Backspace() { lock (NativeRuntime.Gate) Native.Backspace(Id); }
     public void Delete() { lock (NativeRuntime.Gate) Native.Delete(Id); }
     public bool CanUndo { get { lock (NativeRuntime.Gate) return Native.CanUndo(Id) != 0; } }

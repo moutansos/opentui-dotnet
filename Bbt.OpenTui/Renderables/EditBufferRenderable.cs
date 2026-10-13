@@ -318,7 +318,7 @@ public class EditBufferRenderable : Renderable
         return true;
     }
 
-    private void Publish(EditorChangeKind kind)
+    protected void Publish(EditorChangeKind kind)
     {
         LayoutNode.MarkDirty();
         RequestRender();
