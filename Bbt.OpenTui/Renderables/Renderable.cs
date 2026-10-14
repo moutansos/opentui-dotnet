@@ -74,6 +74,10 @@ public class Renderable : BaseRenderable
     public override bool IsDirty => Context.IsDirty;
     public CellRect Bounds { get { Context.VerifyAccess(); return bounds; } private set => bounds = value; }
 
+    /// <summary>The rounded Yoga-computed layout rectangle for this node, before managed scrolling/presentation offsets.
+    /// Use this for extent calculations that cannot wait for the next geometry pass.</summary>
+    internal LayoutRect ComputedLayout => LayoutNode.Layout;
+
     internal bool IsLiveEligible => IsEffectivelyVisible;
 
     /// <summary>Whether this node may become the context's focused target. Defaults to false.
@@ -779,7 +783,7 @@ public class Renderable : BaseRenderable
         foreach (Renderable child in children) child.ClearBounds();
     }
 
-    internal void SynchronizeBounds(int x, int y)
+    internal virtual void SynchronizeBounds(int x, int y)
     {
         if (!visible)
         {
@@ -799,7 +803,7 @@ public class Renderable : BaseRenderable
             if (!child.disposed) child.SynchronizeBounds(Bounds.X, Bounds.Y);
     }
 
-    private void PublishGeometry(CellRect next)
+    protected void PublishGeometry(CellRect next)
     {
         GeometryChangedEventArgs change = new(this, bounds, next);
         Bounds = next;
