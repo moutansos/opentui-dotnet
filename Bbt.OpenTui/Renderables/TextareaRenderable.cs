@@ -63,6 +63,8 @@ public class TextareaRenderable : EditBufferRenderable
         public Color? FocusedTextColor { get; set; }
         public string? Placeholder { get; set; }
         public Color? PlaceholderColor { get; set; }
+        public Color? SelectionBackgroundColor { get; set; }
+        public Color? SelectionForegroundColor { get; set; }
         public IReadOnlyList<KeyBinding<TextareaAction>>? KeyBindings { get; set; }
         public IReadOnlyDictionary<string, string>? KeyAliasMap { get; set; }
         public Action<TextareaSubmitEventArgs>? OnSubmit { get; set; }
@@ -144,6 +146,8 @@ public class TextareaRenderable : EditBufferRenderable
     private Color focusedBackground;
     private string? placeholder;
     private Color placeholderColor;
+    private Color selectionBackground = Color.Rgb(0x26, 0x4f, 0x78);
+    private Color selectionForeground = Color.White;
     private bool initialValueSet;
     private EventHandler<TextareaSubmitEventArgs>? submitHandlers;
 
@@ -169,6 +173,8 @@ public class TextareaRenderable : EditBufferRenderable
         focusedBackground = options?.FocusedBackgroundColor ?? back;
         placeholder = options?.Placeholder;
         placeholderColor = options?.PlaceholderColor ?? Color.Rgb(0x66, 0x66, 0x66);
+        selectionBackground = options?.SelectionBackgroundColor ?? Color.Rgb(0x26, 0x4f, 0x78);
+        selectionForeground = options?.SelectionForegroundColor ?? Color.White;
 
         base.Foreground = text;
         base.Background = back;
@@ -347,6 +353,36 @@ public class TextareaRenderable : EditBufferRenderable
         }
     }
 
+    public Color SelectionBackgroundColor
+    {
+        get { Check(); return selectionBackground; }
+        set
+        {
+            CheckMutable();
+            if (selectionBackground == value) return;
+            selectionBackground = value;
+            RequestRender();
+        }
+    }
+
+    public Color SelectionForegroundColor
+    {
+        get { Check(); return selectionForeground; }
+        set
+        {
+            CheckMutable();
+            if (selectionForeground == value) return;
+            selectionForeground = value;
+            RequestRender();
+        }
+    }
+
+    public Color SelectionTextColor
+    {
+        get { Check(); return SelectionForegroundColor; }
+        set { SelectionForegroundColor = value; }
+    }
+
     // ---------- key bindings ----------
     public static KeyBindingMap<TextareaAction> DefaultKeyMap { get; } = new(DefaultKeyBindings);
 
@@ -423,7 +459,7 @@ public class TextareaRenderable : EditBufferRenderable
         }
         uint start = Math.Min(anchor, current);
         uint end = Math.Max(anchor, current);
-        View.Select(start, end, Color.Rgb(0x26, 0x4f, 0x78), Color.White);
+        View.Select(start, end, selectionBackground, selectionForeground);
         RequestRender();
     }
 
@@ -531,10 +567,21 @@ public class TextareaRenderable : EditBufferRenderable
         CheckMutable();
         if (!select && CollapseSelection(false)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
-        VisualCursor caret = View.VisualCursor;
+        LogicalCursor cursor = Buffer.CursorPosition;
         LogicalCursor eol = Buffer.EndOfLine;
-        // approximate upstream logical line end behavior
-        Buffer.Cursor = (eol.Row, eol.Column);
+        if (cursor.Column != eol.Column || cursor.Row == uint.MaxValue)
+        {
+            Buffer.Cursor = (eol.Row, eol.Column);
+        }
+        else
+        {
+            uint previousRow = cursor.Row;
+            Buffer.Cursor = (previousRow + 1, 0);
+            if (Buffer.CursorPosition.Row != previousRow + 1)
+            {
+                Buffer.Cursor = (eol.Row, eol.Column);
+            }
+        }
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
         else View.ClearSelection();
         return PublishCursor();
@@ -650,18 +697,18 @@ public class TextareaRenderable : EditBufferRenderable
     public new bool Backspace()
     {
         CheckMutable();
-        if (!DeleteSelection()) Buffer.Backspace();
+        if (!DeleteSelectionCore()) Buffer.Backspace();
         return PublishContent();
     }
 
     public new bool Delete()
     {
         CheckMutable();
-        if (!DeleteSelection()) Buffer.Delete();
+        if (!DeleteSelectionCore()) Buffer.Delete();
         return PublishContent();
     }
 
-    private bool DeleteSelection()
+    private bool DeleteSelectionCore()
     {
         (uint Start, uint End)? selection = View.Selection;
         if (selection is null || selection.Value.End <= selection.Value.Start) return false;
@@ -670,11 +717,18 @@ public class TextareaRenderable : EditBufferRenderable
         return true;
     }
 
+    public bool DeleteSelection()
+    {
+        if (!DeleteSelectionCore()) return false;
+        Publish(EditorChangeKind.Content);
+        return true;
+    }
+
     public new bool InsertText(string text)
     {
         CheckMutable();
         ArgumentNullException.ThrowIfNull(text);
-        if (DeleteSelection()) { }
+        if (DeleteSelectionCore()) { }
         else { }
         base.InsertText(text);
         return true;
@@ -683,7 +737,7 @@ public class TextareaRenderable : EditBufferRenderable
     public new bool NewLine()
     {
         CheckMutable();
-        DeleteSelection();
+        DeleteSelectionCore();
         base.NewLine();
         View.ClearSelection();
         return true;
@@ -692,7 +746,7 @@ public class TextareaRenderable : EditBufferRenderable
     public bool DeleteWordForward()
     {
         CheckMutable();
-        if (DeleteSelection()) return PublishContent();
+        if (DeleteSelectionCore()) return PublishContent();
         LogicalCursor current = Buffer.CursorPosition;
         LogicalCursor next = Buffer.NextWordBoundary();
         if (next.Offset > current.Offset)
@@ -706,7 +760,7 @@ public class TextareaRenderable : EditBufferRenderable
     public bool DeleteWordBackward()
     {
         CheckMutable();
-        if (DeleteSelection()) return PublishContent();
+        if (DeleteSelectionCore()) return PublishContent();
         LogicalCursor current = Buffer.CursorPosition;
         LogicalCursor previous = Buffer.PrevWordBoundary();
         if (previous.Offset < current.Offset)
@@ -799,4 +853,12 @@ public class TextareaRenderable : EditBufferRenderable
     public bool MoveCursorLineEnd(bool select = false) => GotoLineEnd(select);
     public bool DeleteCharacters() => Delete();
     public bool DeleteCharactersBackward() => Backspace();
+    public bool DeleteChar() => Delete();
+    public bool DeleteCharBackward() => Backspace();
+    public bool InsertChar(string text) => InsertText(text);
+    public void GotoLine(int line) { CheckMutable(); View.ClearSelection(); Buffer.GotoLine((uint)Math.Max(0, line)); Publish(EditorChangeKind.Cursor); }
+    public void GotoLine(uint line) { CheckMutable(); View.ClearSelection(); Buffer.GotoLine(line); Publish(EditorChangeKind.Cursor); }
+    public void GotoLineStart() { CheckMutable(); View.ClearSelection(); Buffer.Cursor = (Buffer.CursorPosition.Row, 0); Publish(EditorChangeKind.Cursor); }
+    public void GotoLineTextEnd() { CheckMutable(); View.ClearSelection(); LogicalCursor eol = Buffer.EndOfLine; Buffer.Cursor = (eol.Row, eol.Column); Publish(EditorChangeKind.Cursor); }
+    public bool HasSelection() => View.Selection is { } s && s.End > s.Start;
 }
