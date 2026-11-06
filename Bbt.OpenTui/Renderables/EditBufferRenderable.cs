@@ -85,8 +85,7 @@ public class EditBufferRenderable : Renderable
             CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             if (edit.Text == value) return;
-            edit.Text = value;
-            ApplyStyle();
+            ReplaceText(value);
             Publish(EditorChangeKind.Content);
         }
     }
@@ -312,6 +311,14 @@ public class EditBufferRenderable : Renderable
     }
 
     private void ApplyStyle() => edit.SetStyle(foreground, background, attributes);
+
+    /// <summary>Replaces the native text and restores style without publishing callbacks, so a specialization
+    /// can finish its caret/selection/constraint changes before notifying observers.</summary>
+    protected void ReplaceText(string value)
+    {
+        edit.Text = value;
+        ApplyStyle();
+    }
 
     private bool DeleteSelection()
     {

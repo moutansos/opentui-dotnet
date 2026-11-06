@@ -799,7 +799,9 @@ public class TextareaRenderable : EditBufferRenderable
         if (Text.Length != 0 || placeholderView is null || string.IsNullOrEmpty(placeholder)) return;
         ContentBox(Bounds, out int x, out int y, out int width, out int height);
         if (width <= 0 || height <= 0) return;
-        placeholderBuffer!.SetStyle(placeholderColor, base.Background);
+        // The editor has already painted the background. Repainting it here would blend it twice
+        // under inherited opacity, making placeholder cells darker/more opaque than adjacent cells.
+        placeholderBuffer!.SetStyle(placeholderColor, Color.Transparent);
         placeholderView.SetViewport(0, 0, width, height);
         buffer.PushClip(x, y, width, height);
         try { placeholderView.Draw(buffer, x, y); }

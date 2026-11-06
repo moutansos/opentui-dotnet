@@ -70,6 +70,18 @@ using (LayoutTree layout = new())
     text.Content = "updated";
     renderer.Resize(12, 6); context.Render(renderer, Color.Black);
     if (text.Bounds.Height != 1 || renderer.CaptureFrame().GetText(1, 1, 7) != "updated") throw new Exception("renderable resize");
+    InputRenderable input = new(context, new InputRenderable.InputOptions { Placeholder = "Name", MaxLength = 2 });
+    context.Root.Add(input);
+    int edits = 0;
+    input.InputChanged += (_, _) => edits++;
+    for (int i = 0; i < 300; i++) input.Value = i % 2 == 0 ? "👩‍💻界" : "e\u0301";
+    if (input.Value != "e\u0301" || edits != 300) throw new Exception("input replacement reuse");
+    input.InsertText("界X");
+    if (input.Value != "e\u0301界") throw new Exception("input grapheme limit");
+    input.MaxLength = 0;
+    input.Undo(); input.Redo();
+    if (input.Value != "" || !input.Submit()) throw new Exception("input constrained history");
+    context.Render(renderer, Color.Black);
 }
 Console.WriteLine("OK");
 return 0;

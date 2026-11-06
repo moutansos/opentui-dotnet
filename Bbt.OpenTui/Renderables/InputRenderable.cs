@@ -49,7 +49,7 @@ public class InputRenderable : TextareaRenderable
 
     private int minLength, maxLength = 1000;
     private string observedValue = "", committedValue = "";
-    private bool initializing = true, replacing;
+    private bool initializing = true;
     private EventHandler<InputValueEventArgs>? inputChanged, valueCommitted, enterPressed;
 
     public InputRenderable(RenderContext context, string? id = null) : this(context, id, null) { }
@@ -103,16 +103,10 @@ public class InputRenderable : TextareaRenderable
             ArgumentNullException.ThrowIfNull(value);
             string next = Truncate(Normalize(value), maxLength);
             if (base.Text == next) return;
-            replacing = true;
-            try
-            {
-                base.Text = next;
-                if (IsDisposed) return;
-                View.ClearSelection();
-                Buffer.Cursor = (0, Buffer.EndOfLine.Column);
-            }
-            finally { replacing = false; }
-            NotifyInput();
+            ReplaceText(next);
+            View.ClearSelection();
+            Buffer.Cursor = (0, Buffer.EndOfLine.Column);
+            Publish(EditorChangeKind.Content);
         }
     }
 
@@ -213,15 +207,17 @@ public class InputRenderable : TextareaRenderable
         if (text.Length == 0) return "";
         (uint start, uint end) = View.Selection is { } selection
             ? selection : (CursorOffset, CursorOffset);
-        string prefix = Buffer.GetTextRange(0, start);
-        string suffix = Buffer.GetTextRange(end, Buffer.EndOfLine.Offset);
+        string current = Value;
+        string prefix = current[..TextIndex(current, start)];
+        string suffix = current[TextIndex(current, end)..];
         if (Length(prefix + text + suffix) <= maxLength) return text;
 
         int[] boundaries = StringInfo.ParseCombiningCharacters(text);
         // Only the two splice boundaries can merge input clusters with existing clusters. Bound the
         // search by the limit, not by the size of an arbitrarily large paste. Count the resulting value
         // so a combining mark/ZWJ at a full input's caret is allowed when it extends an existing cluster.
-        int count = (int)Math.Min(boundaries.Length, (long)maxLength + 2);
+        int capacity = Math.Max(0, maxLength - Length(prefix + suffix));
+        int count = (int)Math.Min(boundaries.Length, (long)capacity + 2);
         for (; count > 0; count--)
         {
             string candidate = count == boundaries.Length ? text : text[..boundaries[count]];
@@ -230,10 +226,41 @@ public class InputRenderable : TextareaRenderable
         return "";
     }
 
+    private int TextIndex(string current, uint offset)
+    {
+        if (offset == 0) return 0;
+        string tail = Buffer.GetTextRange(offset, uint.MaxValue);
+        // Native ranges can omit zero-column chunks. Match the returned tail backwards into the
+        // complete document, then slice the original string: never reconstruct it from column ranges.
+        // This also follows native's snapping to the start of an intersected wide grapheme.
+        int index = current.Length;
+        for (int i = tail.Length - 1; i >= 0; i--)
+        {
+            while (index > 0 && current[index - 1] != tail[i]) index--;
+            if (index == 0) throw new InvalidOperationException("Native text range does not match the document.");
+            index--;
+        }
+        return index;
+    }
+
     protected override void Publish(EditorChangeKind kind)
     {
-        base.Publish(kind);
-        if (!IsDisposed && !replacing) NotifyInput();
+        // Native and .NET may segment a cross-insertion ZWJ sequence differently. Even deletion can
+        // increase our documented grapheme count. Repair before any observer sees the edit, and drop
+        // history so undo/redo cannot expose an out-of-bounds intermediate native document.
+        string current = Value;
+        string constrained = Truncate(Normalize(current), maxLength);
+        if (current != constrained)
+        {
+            uint caret = CursorOffset;
+            ReplaceText(constrained);
+            View.ClearSelection();
+            Buffer.SetCursorByOffset(Math.Min(caret, Buffer.EndOfLine.Offset));
+        }
+        // Snapshot and report the completed widget mutation before base.Publish can synchronously
+        // invoke reentrant Changed handlers for hidden/detached editors.
+        try { NotifyInput(); }
+        finally { if (!IsDisposed) base.Publish(kind); }
     }
 
     private void NotifyInput()
@@ -259,7 +286,8 @@ public class InputRenderable : TextareaRenderable
     {
         CheckMutable();
         string current = Value;
-        if (Length(current) < minLength) return false;
+        int length = Length(current);
+        if (length < minLength || length > maxLength) return false;
         Commit(current);
         if (IsDisposed) return true;
         Raise(enterPressed, new(current));

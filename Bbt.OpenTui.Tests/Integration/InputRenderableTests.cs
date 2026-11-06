@@ -1,4 +1,5 @@
 using System.Text;
+using System.Globalization;
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
@@ -461,5 +462,171 @@ public sealed class InputRenderableTests
         await driver.ResizeAsync(6, 6);
         await driver.RunUntilIdleAsync();
         Assert.AreEqual("界\n👩‍💻", await driver.ReadAsync(() => textarea.Text));
+    }
+
+    [TestMethod]
+    public void HundredsOfReplacementsReuseNativeStorageAndKeepTheEditorAndViewAlive()
+    {
+        using RenderContext context = new();
+        InputRenderable input = new(context);
+        EditBuffer buffer = input.Buffer;
+        EditorView view = input.View;
+        for (int i = 0; i < 600; i++)
+        {
+            input.Value = $"{i}界👩‍💻";
+            Assert.AreEqual($"{i}界👩‍💻", input.Value);
+            input.InsertText("!");
+            input.Undo();
+            Assert.AreEqual($"{i}界👩‍💻", input.Value);
+        }
+        Assert.AreSame(buffer, input.Buffer);
+        Assert.AreSame(view, input.View);
+        input.MaxLength = 0;
+        Assert.AreEqual("", input.Value);
+        input.Undo();
+        input.Redo();
+        Assert.AreEqual("", input.Value);
+        Assert.IsTrue(input.Submit());
+        input.MaxLength = 100;
+        input.InsertText("still editable");
+        Assert.AreEqual("still editable", input.Value);
+    }
+
+    [TestMethod]
+    public void NativeEditBufferReplacementSurvivesCollectionsAndHundredsOfUpdates()
+    {
+        using EditBuffer buffer = new();
+        using EditorView view = buffer.CreateView(12, 2);
+        for (int i = 0; i < 400; i++)
+        {
+            buffer.Text = $"{i}界\n👩‍💻";
+            if (i % 50 == 0) GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            Assert.AreEqual($"{i}界\n👩‍💻", buffer.Text);
+            Assert.IsFalse(buffer.CanUndo);
+            buffer.GotoLine(uint.MaxValue);
+            buffer.Insert("!");
+            buffer.Undo();
+            Assert.AreEqual($"{i}界\n👩‍💻", buffer.Text);
+        }
+        buffer.Text = "";
+        Assert.AreEqual("", buffer.Text);
+        buffer.Insert("new");
+        Assert.AreEqual("new", buffer.Text);
+        buffer.Undo();
+        Assert.AreEqual("", buffer.Text);
+        _ = view.VisualCursor;
+    }
+
+    [TestMethod]
+    public void ZeroColumnCharactersAreIncludedInLengthChecksWithoutBeingLost()
+    {
+        using RenderContext context = new();
+        foreach (string format in new[] { "\u200B", "\u2060", "\u200E", "\uFEFF" })
+        {
+            InputRenderable input = new(context, new InputRenderable.InputOptions { Value = format, MaxLength = 1 });
+            input.InsertText("X");
+            Assert.AreEqual(format, input.Value, "A zero-column cluster consumes the maximum");
+            bool atStart = input.CursorOffset == 0;
+            input.MaxLength = 2;
+            input.InsertText("X");
+            Assert.AreEqual(atStart ? "X" + format : format + "X", input.Value, "Insertion preserves format text at its native boundary");
+            input.MaxLength = 3;
+            input.Value = "a" + format + "b";
+            input.Buffer.Cursor = (0, 1);
+            input.InsertText("X");
+            Assert.AreEqual("a" + format + "b", input.Value, "Mid-document formats cannot disappear from the candidate");
+            input.MaxLength = 4;
+            input.InsertText("X");
+            Assert.AreEqual(atStart ? "a" + format + "Xb" : "aX" + format + "b", input.Value);
+            input.Select(1, 2, Color.White, Color.Black);
+            input.InsertText("YZ");
+            Assert.IsTrue(StringInfo.ParseCombiningCharacters(input.Value).Length <= 4);
+            if (atStart) StringAssert.Contains(input.Value, format);
+        }
+    }
+
+    [TestMethod]
+    public void SegmentationChangingDeletesAndHistoryCannotExceedMaximum()
+    {
+        using RenderContext context = new();
+        Action<InputRenderable>[] deletes =
+        [
+            input => input.Backspace(), input => input.DeleteToLineStart(), input => input.DeleteWordBackward(),
+            input => ((EditBufferRenderable)input).Backspace(),
+        ];
+        foreach (Action<InputRenderable> delete in deletes)
+        {
+            InputRenderable input = new(context, new InputRenderable.InputOptions { Value = "👩", MaxLength = 1 });
+            List<string> values = [];
+            input.InputChanged += (_, value) =>
+            {
+                Assert.IsTrue(StringInfo.ParseCombiningCharacters(value.Value).Length <= input.MaxLength,
+                    "Observers never see an out-of-bounds native intermediate");
+                values.Add(value.Value);
+            };
+            input.InsertText("\u200D💻");
+            Assert.AreEqual("👩‍💻", input.Value);
+            input.MoveLeft();
+            delete(input);
+            Assert.IsTrue(StringInfo.ParseCombiningCharacters(input.Value).Length <= 1);
+            string repaired = input.Value;
+            input.Undo();
+            input.Redo();
+            Assert.AreEqual(repaired, input.Value, "Constraint repair clears unsafe history");
+            Assert.IsTrue(input.Submit());
+        }
+    }
+
+    [TestMethod]
+    public void LargeRejectedPasteAllocationsAreBoundedByAvailableCapacity()
+    {
+        using RenderContext context = new();
+        InputRenderable input = new(context, new InputRenderable.InputOptions { Value = new string('a', 20_000), MaxLength = 20_000 });
+        input.InsertText("b"); // Warm up native and managed paths.
+        string paste = new('b', 20_000);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        input.InsertText(paste);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.AreEqual(new string('a', 20_000), input.Value);
+        Assert.IsLessThan(10_000_000L, allocated, $"Rejected paste allocated {allocated} bytes; do not rescan one candidate per MaxLength");
+    }
+
+    [TestMethod]
+    public void ReentrantNativeChangedHandlersSeeEveryCompletedInputSnapshotInEveryVisibilityState()
+    {
+        foreach (string state in new[] { "detached", "hidden", "visible" })
+        foreach (bool replacement in new[] { false, true })
+        {
+            using RenderContext context = new();
+            InputRenderable input = new(context);
+            if (state != "detached") context.Root.Add(input);
+            if (state == "hidden") input.Visible = false;
+            List<string> values = [];
+            input.Changed += (_, _) => { if (input.Value == "a") input.Value = "b"; };
+            input.InputChanged += (_, value) => values.Add(value.Value);
+            if (replacement) input.Value = "a";
+            else input.InsertText("a");
+            Paint(context);
+            CollectionAssert.AreEqual(new[] { "a", "b" }, values, $"{state}, replacement={replacement}");
+        }
+    }
+
+    [TestMethod]
+    public void PlaceholderBackgroundIsCompositedOnlyOnceUnderInheritedOpacity()
+    {
+        using RenderContext context = new();
+        Renderable panel = new(context) { Opacity = 0.5f };
+        InputRenderable input = new(context, new InputRenderable.InputOptions
+        {
+            BackgroundColor = Color.Rgb(200, 0, 0), Placeholder = "X",
+        }) { Layout = new() { Width = 4 } };
+        context.Root.Add(panel);
+        panel.Add(input);
+        CellFrame placeholder = Paint(context);
+        Assert.AreEqual((byte)100, placeholder[0, 0].Background.Red);
+        Assert.AreEqual(placeholder[1, 0].Background, placeholder[0, 0].Background);
+        input.Value = "X";
+        CellFrame text = Paint(context);
+        Assert.AreEqual(text[0, 0].Background, placeholder[0, 0].Background);
     }
 }

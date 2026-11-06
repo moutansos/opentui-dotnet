@@ -1,14 +1,31 @@
 using System.Text;
+using System.Runtime.InteropServices;
 using Bbt.OpenTui.Interop;
 
 namespace Bbt.OpenTui.Text;
 
-public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
-    NativeResource(Create(events), Native.DestroyEdit)
+public sealed unsafe class EditBuffer : NativeResource
 {
+    private sealed class ReplacementMemory
+    {
+        internal GCHandle Pin;
+        internal byte? Slot;
+        internal void Clear() { if (Pin.IsAllocated) Pin.Free(); }
+    }
+
     // Retain the sink until this editor is collected. Explicit sink disposal safely
     // disconnects consumers in native destroyEventSink; editing remains available.
-    private readonly NativeEventSink? events = events;
+    private readonly NativeEventSink? events;
+    private readonly ReplacementMemory replacement;
+
+    public EditBuffer(NativeEventSink? events = null) : this(events, new()) { }
+
+    private EditBuffer(NativeEventSink? events, ReplacementMemory replacement)
+        : base(Create(events), h => { Native.DestroyEdit(h); replacement.Clear(); })
+    {
+        this.events = events;
+        this.replacement = replacement;
+    }
 
     private static uint Create(NativeEventSink? events)
     {
@@ -33,7 +50,37 @@ public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
             byte[] bytes = Encoding.UTF8.GetBytes(value);
 
             lock (NativeRuntime.Gate)
-                fixed (byte* p = bytes) Native.SetEditText(Id, p, (uint)bytes.Length);
+            {
+                uint id = Id, text = Native.EditTextBuffer(id);
+                GCHandle pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+                try
+                {
+                    // Do not reset the text registry: the native editor retains its own AddBuffer
+                    // pointer in it. Drop rope/history references before reusing our one borrowed slot.
+                    Native.ClearEditHistory(id);
+                    Native.ClearEdit(id);
+                    byte* p = (byte*)pin.AddrOfPinnedObject();
+                    if (replacement.Slot is { } slot)
+                    {
+                        if (Native.ReplaceTextMemory(text, slot, p, (uint)bytes.Length, 0) == 0)
+                            throw new InvalidOperationException("Native edit-buffer replacement failed.");
+                    }
+                    else
+                    {
+                        ushort registered = Native.RegisterTextMemory(text, p, (uint)bytes.Length, 0);
+                        if (registered == ushort.MaxValue)
+                            throw new InvalidOperationException("Native edit-buffer memory registry is full.");
+                        replacement.Slot = checked((byte)registered);
+                    }
+                    replacement.Clear();
+                    replacement.Pin = pin;
+                    pin = default;
+                    Native.SetEditTextFromMemory(id, replacement.Slot.Value);
+                    if (TextBuffer.ReadText(text) != Encoding.UTF8.GetString(bytes))
+                        throw new InvalidOperationException("Native edit-buffer replacement did not store the requested text.");
+                }
+                finally { if (pin.IsAllocated) pin.Free(); }
+            }
         }
     }
 
