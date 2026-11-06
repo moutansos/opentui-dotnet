@@ -36,7 +36,8 @@ public sealed unsafe class EditBuffer : NativeResource
         }
     }
 
-    /// <summary>Borrowed text storage; use editing operations to mutate an edit buffer.</summary>
+    /// <summary>Document text. Replacement reuses retained native storage, clears undo/redo and resets
+    /// the caret. CRLF and CR logical line breaks are serialized as LF, matching the native parser.</summary>
     public string Text
     {
         get
@@ -47,7 +48,9 @@ public sealed unsafe class EditBuffer : NativeResource
         set
         {
             ArgumentNullException.ThrowIfNull(value);
-            byte[] bytes = Encoding.UTF8.GetBytes(value);
+            // Match the pinned native text parser: CRLF and lone CR are logical line breaks,
+            // and plain-text read-back serializes every logical break as LF.
+            byte[] bytes = Encoding.UTF8.GetBytes(value.Replace("\r\n", "\n").Replace('\r', '\n'));
 
             lock (NativeRuntime.Gate)
             {

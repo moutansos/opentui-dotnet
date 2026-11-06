@@ -719,7 +719,7 @@ public class TextareaRenderable : EditBufferRenderable
         return PublishContent();
     }
 
-    public bool Redo()
+    public virtual bool Redo()
     {
         CheckMutable();
         View.ClearSelection();

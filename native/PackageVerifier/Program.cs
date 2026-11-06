@@ -81,6 +81,16 @@ using (LayoutTree layout = new())
     input.MaxLength = 0;
     input.Undo(); input.Redo();
     if (input.Value != "" || !input.Submit()) throw new Exception("input constrained history");
+    input.MaxLength = 3;
+    input.Value = "ab";
+    input.InsertText("\u200B");
+    input.Select(1, 2, Color.Black, Color.White);
+    input.InsertText("XY");
+    if (input.Value != "aX\u200B" || !input.Buffer.CanUndo) throw new Exception("input zero-column suffix");
+    input.InsertText("ignored");
+    if (input.Redo() || input.Value != "aX\u200B") throw new Exception("input rejected trial redo");
+    edit.Text = "a\r\nb\rc\nd";
+    if (edit.Text != "a\nb\nc\nd") throw new Exception("editor newline replacement");
     context.Render(renderer, Color.Black);
 }
 Console.WriteLine("OK");

@@ -191,8 +191,7 @@ public class EditBufferRenderable : Renderable
         ArgumentNullException.ThrowIfNull(text);
         text = PrepareInsertion(text);
         if (text.Length == 0) return;
-        DeleteSelection();
-        edit.Insert(text);
+        InsertPreparedText(text);
         Publish(EditorChangeKind.Content);
     }
 
@@ -330,6 +329,13 @@ public class EditBufferRenderable : Renderable
 
     /// <summary>Specializations may normalize or reject inserted text before a selection is deleted.</summary>
     protected virtual string PrepareInsertion(string text) => text;
+
+    /// <summary>Applies a prepared insertion through this editor's authoritative native state.</summary>
+    protected virtual void InsertPreparedText(string text)
+    {
+        DeleteSelection();
+        edit.Insert(text);
+    }
 
     protected virtual bool AllowsNewLine => true;
 

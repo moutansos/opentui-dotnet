@@ -201,46 +201,63 @@ public class InputRenderable : TextareaRenderable
 
     protected override bool AllowsNewLine => false;
 
-    protected override string PrepareInsertion(string text)
-    {
-        text = Normalize(text);
-        if (text.Length == 0) return "";
-        (uint start, uint end) = View.Selection is { } selection
-            ? selection : (CursorOffset, CursorOffset);
-        string current = Value;
-        string prefix = current[..TextIndex(current, start)];
-        string suffix = current[TextIndex(current, end)..];
-        if (Length(prefix + text + suffix) <= maxLength) return text;
+    protected override string PrepareInsertion(string text) => Normalize(text);
 
+    protected override void InsertPreparedText(string text)
+    {
+        (uint Start, uint End)? selection = View.Selection;
+        uint caret = CursorOffset;
+        string original = Value;
+        if (selection is not null)
+        {
+            View.DeleteSelection();
+            View.ClearSelection();
+        }
+        string remaining = Value;
         int[] boundaries = StringInfo.ParseCombiningCharacters(text);
-        // Only the two splice boundaries can merge input clusters with existing clusters. Bound the
-        // search by the limit, not by the size of an arbitrarily large paste. Count the resulting value
-        // so a combining mark/ZWJ at a full input's caret is allowed when it extends an existing cluster.
-        int capacity = Math.Max(0, maxLength - Length(prefix + suffix));
+        // Only the splice boundaries can merge incoming clusters with existing ones. Trial the bounded
+        // candidate in the SAME native editor, then inspect its complete text. Display-column ranges
+        // cannot locate all zero-column chunk boundaries, so never use them to predict/construct a splice.
+        int capacity = Math.Max(0, maxLength - Length(remaining));
         int count = (int)Math.Min(boundaries.Length, (long)capacity + 2);
         for (; count > 0; count--)
         {
             string candidate = count == boundaries.Length ? text : text[..boundaries[count]];
-            if (Length(prefix + candidate + suffix) <= maxLength) return candidate;
+            Buffer.Insert(candidate);
+            if (Length(Value) <= maxLength) return;
+            Buffer.Undo(); // No callbacks/layout can observe the oversized trial.
+            if (Value != remaining) throw new InvalidOperationException("Native input insertion could not be rolled back.");
         }
-        return "";
+        if (remaining != original)
+        {
+            Buffer.Undo();
+            if (Value != original) throw new InvalidOperationException("Native input selection deletion could not be rolled back.");
+        }
+        Buffer.SetCursorByOffset(caret);
+        if (selection is { } range) Select(range.Start, range.End, Color.Rgb(0x26, 0x4f, 0x78), Color.White);
     }
 
-    private int TextIndex(string current, uint offset)
+    /// <summary>Replays valid native history. Returns false without changing text when the redo branch
+    /// is an oversized insertion trial; rejected nonempty insertions can replace the native redo branch.</summary>
+    public override bool Redo()
     {
-        if (offset == 0) return 0;
-        string tail = Buffer.GetTextRange(offset, uint.MaxValue);
-        // Native ranges can omit zero-column chunks. Match the returned tail backwards into the
-        // complete document, then slice the original string: never reconstruct it from column ranges.
-        // This also follows native's snapping to the start of an intersected wide grapheme.
-        int index = current.Length;
-        for (int i = tail.Length - 1; i >= 0; i--)
+        CheckMutable();
+        uint caret = CursorOffset;
+        string previous = Value;
+        Buffer.Redo();
+        if (Length(Value) > maxLength)
         {
-            while (index > 0 && current[index - 1] != tail[i]) index--;
-            if (index == 0) throw new InvalidOperationException("Native text range does not match the document.");
-            index--;
+            // An undone trial may be the native redo branch. Keep valid history, but do not expose
+            // that trial or truncate an unrelated suffix when applications invoke the widget action.
+            Buffer.Undo();
+            if (Value != previous) throw new InvalidOperationException("Native input redo could not be rolled back.");
+            Buffer.SetCursorByOffset(caret);
+            Publish(EditorChangeKind.Content);
+            return false;
         }
-        return index;
+        View.ClearSelection();
+        Publish(EditorChangeKind.Content);
+        return true;
     }
 
     protected override void Publish(EditorChangeKind kind)

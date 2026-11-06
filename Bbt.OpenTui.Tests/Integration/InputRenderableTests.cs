@@ -629,4 +629,101 @@ public sealed class InputRenderableTests
         CellFrame text = Paint(context);
         Assert.AreEqual(text[0, 0].Background, placeholder[0, 0].Background);
     }
+
+    [TestMethod]
+    public void SharedEditorReplacementNormalizesMixedNativeLineEndingsWithoutFailingPublication()
+    {
+        using EditBuffer buffer = new();
+        using RenderContext context = new();
+        TextareaRenderable textarea = new(context);
+        int changes = 0;
+        textarea.Changed += (_, _) => changes++;
+        foreach ((string source, string expected) in new[]
+        {
+            ("a\r\nb", "a\nb"), ("c\rd", "c\nd"), ("e\nf", "e\nf"),
+            ("a\r\nb\rc\nd\r\n", "a\nb\nc\nd\n"), ("\r\n\r\n", "\n\n"),
+        })
+        {
+            buffer.Text = source;
+            Assert.AreEqual(expected, buffer.Text);
+            int before = changes;
+            textarea.Text = source;
+            Assert.AreEqual(expected, textarea.Text);
+            Assert.AreEqual(before + 1, changes, "Successful native replacement still publishes the shared editor change");
+            textarea.InsertText("X");
+            Assert.IsTrue(textarea.Text.Contains('X'));
+        }
+    }
+
+    [TestMethod]
+    public void SeparatelyInsertedTrailingZeroColumnChunksPreserveSuffixesAndSafeHistory()
+    {
+        using RenderContext context = new();
+        InputRenderable input = new(context, new InputRenderable.InputOptions { Value = "ab", MaxLength = 3 });
+        input.InsertText("\u200B");
+        input.Select(1, 2, Color.Black, Color.White);
+        input.InsertText("XY");
+        Assert.AreEqual("aX\u200B", input.Value, "Only b is selected; unselected zero-column suffix must survive truncation");
+        Assert.IsTrue(input.Buffer.CanUndo, "A correctly limited insertion must not require destructive post-edit repair");
+        input.Undo();
+        Assert.AreEqual("a\u200B", input.Value);
+        input.Undo();
+        Assert.AreEqual("ab\u200B", input.Value);
+        input.Redo();
+        input.Redo();
+        Assert.AreEqual("aX\u200B", input.Value);
+
+        input.MaxLength = 2;
+        input.Value = "a";
+        input.InsertText("\u200B");
+        input.InsertText("\u0301");
+        Assert.AreEqual("a\u0301\u200B", input.Value, "A valid continuation before an invisible trailing chunk fits");
+        Assert.IsTrue(input.Buffer.CanUndo);
+        input.Undo();
+        Assert.AreEqual("a\u200B", input.Value);
+        input.Redo();
+        Assert.AreEqual("a\u0301\u200B", input.Value);
+    }
+
+    [TestMethod]
+    public void NativeChunkBoundariesDoNotRequireManagedDisplayColumnSpliceGuesses()
+    {
+        using RenderContext context = new();
+        foreach ((string initial, string inserted, uint column) in new[]
+        {
+            ("ab", "\u200B", 2u), ("\u200Ba", "\u200B", 0u), ("a\u200B", "\u2060", 1u),
+            ("\u200B\u200B", "\u2060", 0u), ("a\u2060b", "\u200B", 1u), ("界\u200B", "\u200B", 2u),
+        })
+        {
+            InputRenderable input = new(context, new InputRenderable.InputOptions { Value = initial });
+            input.Buffer.Cursor = (0, column);
+            input.InsertText(inserted);
+            string before = input.Value;
+            input.MaxLength = StringInfo.ParseCombiningCharacters(before).Length;
+            input.Buffer.Cursor = (0, column);
+            input.InsertText("XY");
+            Assert.AreEqual(before, input.Value, "Full field rejects input without dropping invisible chunks");
+            Assert.IsFalse(input.Redo(), "Redo of an oversized native trial is rejected, not truncated");
+            Assert.AreEqual(before, input.Value);
+        }
+    }
+
+    [TestMethod]
+    public void RejectedTrialsDoNotDestroyValidUndoHistoryOrPublishIntermediateValues()
+    {
+        using RenderContext context = new();
+        InputRenderable input = new(context, new InputRenderable.InputOptions { MaxLength = 2 });
+        List<string> values = [];
+        input.InputChanged += (_, value) => values.Add(value.Value);
+        input.InsertText("a");
+        input.InsertText("b");
+        input.InsertText("XYZ");
+        Assert.AreEqual("ab", input.Value);
+        Assert.IsFalse(input.Redo());
+        input.Undo();
+        Assert.AreEqual("a", input.Value);
+        input.Redo();
+        Assert.AreEqual("ab", input.Value);
+        CollectionAssert.AreEqual(new[] { "a", "ab", "a", "ab" }, values);
+    }
 }
