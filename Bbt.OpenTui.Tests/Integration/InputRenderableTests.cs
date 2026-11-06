@@ -726,4 +726,35 @@ public sealed class InputRenderableTests
         Assert.AreEqual("ab", input.Value);
         CollectionAssert.AreEqual(new[] { "a", "ab", "a", "ab" }, values);
     }
+
+    [TestMethod]
+    public void RejectedSelectionReplacementNeverExposesItsTemporaryDeletionThroughRedo()
+    {
+        using RenderContext context = new();
+        InputRenderable input = new(context, new InputRenderable.InputOptions { Value = "👩", MaxLength = 1 });
+        input.InsertText("\u200D💻");
+        input.Select(2, 4, Color.Black, Color.White);
+        List<string> values = [];
+        input.InputChanged += (_, value) => values.Add(value.Value);
+        input.InsertText("X");
+        Assert.AreEqual("👩‍💻", input.Value);
+        Assert.AreEqual((2u, 4u), input.View.Selection);
+        Assert.IsFalse(input.Redo());
+        Assert.IsFalse(((TextareaRenderable)input).Redo());
+        Assert.AreEqual("👩‍💻", input.Value);
+        Assert.AreEqual((2u, 4u), input.View.Selection);
+        Assert.AreEqual(0, values.Count, "Rejected internal deletion/insertion checkpoints never become widget edits");
+        input.Undo();
+        Assert.AreEqual("👩", input.Value);
+        Assert.IsTrue(input.Redo());
+        Assert.AreEqual("👩‍💻", input.Value);
+        Assert.IsFalse(input.Redo(), "Valid history can replay up to, but not across, the rejected operation boundary");
+        CollectionAssert.AreEqual(new[] { "👩", "👩‍💻" }, values);
+        input.Value = "a";
+        input.MaxLength = 2;
+        input.InsertText("b");
+        input.Undo();
+        Assert.IsTrue(input.Redo(), "A new replacement/edit resets the rejected-operation boundary");
+        Assert.AreEqual("ab", input.Value);
+    }
 }

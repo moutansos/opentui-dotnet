@@ -50,6 +50,9 @@ public class InputRenderable : TextareaRenderable
     private int minLength, maxLength = 1000;
     private string observedValue = "", committedValue = "";
     private bool initializing = true;
+    // Number of legitimate redo checkpoints before the rejected operation's internal branch.
+    // Null means there is no rejected-operation boundary. Native owns all actual history/text.
+    private int? redoStepsBeforeRejected;
     private EventHandler<InputValueEventArgs>? inputChanged, valueCommitted, enterPressed;
 
     public InputRenderable(RenderContext context, string? id = null) : this(context, id, null) { }
@@ -103,6 +106,7 @@ public class InputRenderable : TextareaRenderable
             ArgumentNullException.ThrowIfNull(value);
             string next = Truncate(Normalize(value), maxLength);
             if (base.Text == next) return;
+            redoStepsBeforeRejected = null;
             ReplaceText(next);
             View.ClearSelection();
             Buffer.Cursor = (0, Buffer.EndOfLine.Column);
@@ -171,6 +175,7 @@ public class InputRenderable : TextareaRenderable
             if (reduced)
             {
                 Buffer.ClearHistory();
+                redoStepsBeforeRejected = null;
                 Value = Value;
             }
         }
@@ -224,7 +229,11 @@ public class InputRenderable : TextareaRenderable
         {
             string candidate = count == boundaries.Length ? text : text[..boundaries[count]];
             Buffer.Insert(candidate);
-            if (Length(Value) <= maxLength) return;
+            if (Length(Value) <= maxLength)
+            {
+                redoStepsBeforeRejected = null;
+                return;
+            }
             Buffer.Undo(); // No callbacks/layout can observe the oversized trial.
             if (Value != remaining) throw new InvalidOperationException("Native input insertion could not be rolled back.");
         }
@@ -235,15 +244,31 @@ public class InputRenderable : TextareaRenderable
         }
         Buffer.SetCursorByOffset(caret);
         if (selection is { } range) Select(range.Start, range.End, Color.Rgb(0x26, 0x4f, 0x78), Color.White);
+        redoStepsBeforeRejected = 0;
     }
 
-    /// <summary>Replays valid native history. Returns false without changing text when the redo branch
-    /// is an oversized insertion trial; rejected nonempty insertions can replace the native redo branch.</summary>
+    public override bool Undo()
+    {
+        CheckMutable();
+        View.ClearSelection();
+        if (Buffer.CanUndo)
+        {
+            Buffer.Undo();
+            if (redoStepsBeforeRejected is { } steps) redoStepsBeforeRejected = steps + 1;
+        }
+        Publish(EditorChangeKind.Content);
+        return true;
+    }
+
+    /// <summary>Replays valid native history. Returns false without changing text/selection at a rejected
+    /// operation's redo boundary; neither trial insertions nor temporary selection deletions are exposed.</summary>
     public override bool Redo()
     {
         CheckMutable();
+        if (redoStepsBeforeRejected == 0) return false;
         uint caret = CursorOffset;
         string previous = Value;
+        bool canRedo = Buffer.CanRedo;
         Buffer.Redo();
         if (Length(Value) > maxLength)
         {
@@ -252,9 +277,11 @@ public class InputRenderable : TextareaRenderable
             Buffer.Undo();
             if (Value != previous) throw new InvalidOperationException("Native input redo could not be rolled back.");
             Buffer.SetCursorByOffset(caret);
+            redoStepsBeforeRejected = 0;
             Publish(EditorChangeKind.Content);
             return false;
         }
+        if (canRedo && redoStepsBeforeRejected is { } steps) redoStepsBeforeRejected = steps - 1;
         View.ClearSelection();
         Publish(EditorChangeKind.Content);
         return true;
@@ -271,9 +298,13 @@ public class InputRenderable : TextareaRenderable
         {
             uint caret = CursorOffset;
             ReplaceText(constrained);
+            redoStepsBeforeRejected = null;
             View.ClearSelection();
             Buffer.SetCursorByOffset(Math.Min(caret, Buffer.EndOfLine.Offset));
         }
+        // Any new native edit (including a no-op deletion checkpoint) replaces its redo branch.
+        // Movement leaves it intact. History traversal maintains the boundary count above.
+        if (!Buffer.CanRedo) redoStepsBeforeRejected = null;
         // Snapshot and report the completed widget mutation before base.Publish can synchronously
         // invoke reentrant Changed handlers for hidden/detached editors.
         try { NotifyInput(); }

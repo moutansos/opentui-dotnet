@@ -711,7 +711,7 @@ public class TextareaRenderable : EditBufferRenderable
         return PublishContent();
     }
 
-    public bool Undo()
+    public virtual bool Undo()
     {
         CheckMutable();
         View.ClearSelection();

@@ -89,6 +89,12 @@ using (LayoutTree layout = new())
     if (input.Value != "aX\u200B" || !input.Buffer.CanUndo) throw new Exception("input zero-column suffix");
     input.InsertText("ignored");
     if (input.Redo() || input.Value != "aX\u200B") throw new Exception("input rejected trial redo");
+    input.Value = "👩";
+    input.MaxLength = 1;
+    input.InsertText("\u200D💻");
+    input.Select(2, 4, Color.Black, Color.White);
+    input.InsertText("X");
+    if (input.Redo() || input.Value != "👩‍💻") throw new Exception("input rejected replacement redo");
     edit.Text = "a\r\nb\rc\nd";
     if (edit.Text != "a\nb\nc\nd") throw new Exception("editor newline replacement");
     context.Render(renderer, Color.Black);
