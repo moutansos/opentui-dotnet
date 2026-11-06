@@ -470,7 +470,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editBufferCanRedo` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferCanUndo` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferClear` | deferred | Editing — follow-on surface and behavior verification |
-| `editBufferClearHistory` | deferred | Editing — follow-on surface and behavior verification |
+| `editBufferClearHistory` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferDebugLogRope` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferDeleteChar` | implemented | Editing — `Text/EditBuffer.cs`, `Text/EditorView.cs` |
 | `editBufferDeleteCharBackward` | implemented | Editing — `Text/EditBuffer.cs` |
@@ -485,7 +485,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editBufferGetPrevWordBoundary` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetText` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetTextBuffer` | implemented | Editing — `Text/EditBuffer.cs` |
-| `editBufferGetTextRange` | deferred | Editing — follow-on surface and behavior verification |
+| `editBufferGetTextRange` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferGetTextRangeByCoords` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGotoLine` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferInsertChar` | deferred | Editing — follow-on surface and behavior verification |

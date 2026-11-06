@@ -368,7 +368,7 @@ public class Renderable : BaseRenderable
         return Context.RegisterLive(this, callback);
     }
 
-    public LayoutOptions Layout
+    public virtual LayoutOptions Layout
     {
         get { Check(); return layout; }
         set

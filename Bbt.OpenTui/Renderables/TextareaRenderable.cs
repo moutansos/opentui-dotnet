@@ -146,6 +146,8 @@ public class TextareaRenderable : EditBufferRenderable
     private Color placeholderColor;
     private bool initialValueSet;
     private EventHandler<TextareaSubmitEventArgs>? submitHandlers;
+    private TextBuffer? placeholderBuffer;
+    private TextBufferView? placeholderView;
 
     private readonly Dictionary<TextareaAction, Func<bool>> actionHandlers;
     private IReadOnlyList<KeyBinding<TextareaAction>> keyBindings = Array.Empty<KeyBinding<TextareaAction>>();
@@ -169,6 +171,7 @@ public class TextareaRenderable : EditBufferRenderable
         focusedBackground = options?.FocusedBackgroundColor ?? back;
         placeholder = options?.Placeholder;
         placeholderColor = options?.PlaceholderColor ?? Color.Rgb(0x66, 0x66, 0x66);
+        UpdatePlaceholder();
 
         base.Foreground = text;
         base.Background = back;
@@ -229,25 +232,16 @@ public class TextareaRenderable : EditBufferRenderable
         }
 
         UpdateColors();
+        GotFocus += (_, _) => UpdateColors();
+        LostFocus += (_, _) => UpdateColors();
     }
 
     // ---------- colors ----------
     private void UpdateColors()
     {
+        if (IsDisposed) return;
         base.Background = Focused ? focusedBackground : unfocusedBackground;
         base.Foreground = Focused ? focusedForeground : unfocusedForeground;
-    }
-
-    public new void Focus()
-    {
-        base.Focus();
-        UpdateColors();
-    }
-
-    public new void Blur()
-    {
-        base.Blur();
-        if (!IsDisposed) UpdateColors();
     }
 
     // shadow properties for unfocused colors
@@ -323,7 +317,7 @@ public class TextareaRenderable : EditBufferRenderable
         set { FocusedBackground = value; }
     }
 
-    public string? Placeholder
+    public virtual string? Placeholder
     {
         get { Check(); return placeholder; }
         set
@@ -331,6 +325,7 @@ public class TextareaRenderable : EditBufferRenderable
             CheckMutable();
             if (placeholder == value) return;
             placeholder = value;
+            UpdatePlaceholder();
             RequestRender();
         }
     }
@@ -350,6 +345,8 @@ public class TextareaRenderable : EditBufferRenderable
     // ---------- key bindings ----------
     public static KeyBindingMap<TextareaAction> DefaultKeyMap { get; } = new(DefaultKeyBindings);
 
+    protected virtual IReadOnlyList<KeyBinding<TextareaAction>> EditingDefaults => DefaultKeyBindings;
+
     public IReadOnlyList<KeyBinding<TextareaAction>> KeyBindings
     {
         get { Check(); return keyBindings; }
@@ -358,7 +355,7 @@ public class TextareaRenderable : EditBufferRenderable
             CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             KeyBinding<TextareaAction>[] copy = [.. value];
-            keyMap = new(DefaultKeyBindings, copy, keyAliasMap);
+            keyMap = new(EditingDefaults, copy, keyAliasMap);
             keyBindings = Array.AsReadOnly(copy);
         }
     }
@@ -371,14 +368,14 @@ public class TextareaRenderable : EditBufferRenderable
             CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             Dictionary<string, string> copy = new(value, StringComparer.Ordinal);
-            keyMap = new(DefaultKeyBindings, keyBindings, copy);
+            keyMap = new(EditingDefaults, keyBindings, copy);
             keyAliasMap = copy.AsReadOnly();
         }
     }
 
     public KeyBindingMap<TextareaAction> KeyMap { get { Check(); return keyMap; } }
 
-    public string? InitialValue
+    public virtual string? InitialValue
     {
         get => Text;
         set
@@ -672,10 +669,6 @@ public class TextareaRenderable : EditBufferRenderable
 
     public new bool InsertText(string text)
     {
-        CheckMutable();
-        ArgumentNullException.ThrowIfNull(text);
-        if (DeleteSelection()) { }
-        else { }
         base.InsertText(text);
         return true;
     }
@@ -683,6 +676,7 @@ public class TextareaRenderable : EditBufferRenderable
     public new bool NewLine()
     {
         CheckMutable();
+        if (!AllowsNewLine) return false;
         DeleteSelection();
         base.NewLine();
         View.ClearSelection();
@@ -733,7 +727,7 @@ public class TextareaRenderable : EditBufferRenderable
         return PublishContent();
     }
 
-    public bool Submit()
+    public virtual bool Submit()
     {
         CheckMutable();
         if (submitHandlers is not null)
@@ -786,6 +780,38 @@ public class TextareaRenderable : EditBufferRenderable
     protected override void OnPaste(PasteEventArgs paste)
     {
         InsertText(paste.Text);
+    }
+
+    private void UpdatePlaceholder()
+    {
+        if (placeholderBuffer is null && !string.IsNullOrEmpty(placeholder))
+        {
+            placeholderBuffer = new();
+            placeholderView = placeholderBuffer.CreateView();
+            placeholderView.SetWrapMode(WrapMode.None);
+        }
+        if (placeholderBuffer is not null) placeholderBuffer.Text = placeholder ?? "";
+    }
+
+    protected override void RenderSelf(OptimizedBuffer buffer)
+    {
+        base.RenderSelf(buffer);
+        if (Text.Length != 0 || placeholderView is null || string.IsNullOrEmpty(placeholder)) return;
+        ContentBox(Bounds, out int x, out int y, out int width, out int height);
+        if (width <= 0 || height <= 0) return;
+        placeholderBuffer!.SetStyle(placeholderColor, base.Background);
+        placeholderView.SetViewport(0, 0, width, height);
+        buffer.PushClip(x, y, width, height);
+        try { placeholderView.Draw(buffer, x, y); }
+        finally { buffer.PopClip(); }
+    }
+
+    protected override void DisposeResources()
+    {
+        placeholderView?.Dispose();
+        placeholderBuffer?.Dispose();
+        submitHandlers = null;
+        base.DisposeResources();
     }
 
     // expose public alias

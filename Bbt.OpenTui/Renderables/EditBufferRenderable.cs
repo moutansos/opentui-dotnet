@@ -77,7 +77,7 @@ public class EditBufferRenderable : Renderable
     public EditorView View { get { Check(); return view; } }
 
     /// <summary>Document text. Assignment replaces the native document and resets its undo history.</summary>
-    public string Text
+    public virtual string Text
     {
         get { Check(); return edit.Text; }
         set
@@ -122,7 +122,7 @@ public class EditBufferRenderable : Renderable
     }
 
     /// <summary>How logical lines become visual lines. Changing it remeasures and repositions the caret.</summary>
-    public WrapMode WrapMode
+    public virtual WrapMode WrapMode
     {
         get { Check(); return wrapMode; }
         set
@@ -190,15 +190,18 @@ public class EditBufferRenderable : Renderable
     {
         CheckMutable();
         ArgumentNullException.ThrowIfNull(text);
+        text = PrepareInsertion(text);
+        if (text.Length == 0) return;
         DeleteSelection();
         edit.Insert(text);
         Publish(EditorChangeKind.Content);
     }
 
-    /// <summary>Inserts a line break at the caret. A single-line editor overrides this to submit instead.</summary>
+    /// <summary>Inserts a line break at the caret. Single-line editors disable it with AllowsNewLine.</summary>
     public virtual void NewLine()
     {
         CheckMutable();
+        if (!AllowsNewLine) return;
         DeleteSelection();
         edit.NewLine();
         Publish(EditorChangeKind.Content);
@@ -318,7 +321,12 @@ public class EditBufferRenderable : Renderable
         return true;
     }
 
-    protected void Publish(EditorChangeKind kind)
+    /// <summary>Specializations may normalize or reject inserted text before a selection is deleted.</summary>
+    protected virtual string PrepareInsertion(string text) => text;
+
+    protected virtual bool AllowsNewLine => true;
+
+    protected virtual void Publish(EditorChangeKind kind)
     {
         LayoutNode.MarkDirty();
         RequestRender();
@@ -406,7 +414,7 @@ public class EditBufferRenderable : Renderable
         return false;
     }
 
-    private void ContentBox(CellRect bounds, out int x, out int y, out int width, out int height)
+    protected void ContentBox(CellRect bounds, out int x, out int y, out int width, out int height)
     {
         int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
         int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));

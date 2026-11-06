@@ -296,6 +296,14 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void SetEditCursorByOffset(uint h, uint offset);
 
+    [LibraryImport(Library, EntryPoint = "editBufferGetTextRange")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint EditTextRange(uint h, uint start, uint end, byte* output, uint length);
+
+    [LibraryImport(Library, EntryPoint = "editBufferClearHistory")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void ClearEditHistory(uint h);
+
     [LibraryImport(Library, EntryPoint = "editBufferMoveCursorLeft")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void MoveLeft(uint h);

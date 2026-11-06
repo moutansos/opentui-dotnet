@@ -105,6 +105,23 @@ public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
             Native.SetEditCursorByOffset(Id, offset);
     }
 
+    /// <summary>Copies a half-open range of native display-column offsets, not UTF-16 indexes.
+    /// Native clamps to the document and includes whole graphemes intersecting the range.
+    /// Never use these offsets as C# string indexes.</summary>
+    public string GetTextRange(uint start, uint end)
+    {
+        if (end < start) throw new ArgumentOutOfRangeException(nameof(end));
+        lock (NativeRuntime.Gate)
+        {
+            byte[] bytes = new byte[checked((int)Native.TextByteSize(Native.EditTextBuffer(Id)))];
+            fixed (byte* p = bytes)
+                return Encoding.UTF8.GetString(bytes, 0, checked((int)Native.EditTextRange(Id, start, end, p, (uint)bytes.Length)));
+        }
+    }
+
+    /// <summary>Discards undo and redo history without replacing the document or moving its caret.</summary>
+    public void ClearHistory() { lock (NativeRuntime.Gate) Native.ClearEditHistory(Id); }
+
     /// <summary>Zero-based logical row and native display-column position. A wrapped visual row is a different coordinate space;
     /// use <see cref="EditorView.VisualCursor"/> for that.</summary>
     public (uint Row, uint Column) Cursor

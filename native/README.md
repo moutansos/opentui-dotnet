@@ -37,6 +37,7 @@ The authoritative files are under `packages/native/src/` in the pinned source:
 | Graphemes | `grapheme.zig`: high flags distinguish start/continuation/image; right extent is bits 28–29, pool ID is never a code point |
 | Text | `text-buffer.zig` append registers borrowed memory (`owned=false`). The wrapper retains pinned UTF-8 arrays through native reset/destruction; reset precedes unpinning. The registry allows 255 chunks, then append throws rather than silently dropping text |
 | Editing | `edit-buffer.zig`: copied UTF-8; logical rows/display columns. Views are native owned children, destroyed by parent teardown |
+| Input length integration | `lib.zig:editBufferGetTextRange(u32,u32,u32,?[*]u8,u32) u32` copies a display-column range into caller-owned UTF-8 storage, including whole graphemes intersecting the range. Unlike the comment in `edit-buffer.zig`, the pinned binary includes a wide cluster when the range starts inside it. `editBufferClearHistory(u32) void` drops undo/redo without moving the caret. Both use the existing pin and are exercised through production wrappers in `InputRenderableTests`. |
 | Renderer buffers | Borrowed IDs; independent destroy is prohibited. Managed access invalidates at commit/resize/disposal |
 | Yoga | `yoga.zig`: actual pointers, C enum `u32`, float dimensions. `LayoutTree` owns nodes recursively; node wrappers retain the tree |
 | Events | `event-bus.zig`: C callback `(u8*,u32,u8*,u32)`. Rooted delegate copies bytes, queues events and contains exceptions; sink destroy disconnects editors before releasing delegate |

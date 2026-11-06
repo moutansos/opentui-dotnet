@@ -77,6 +77,9 @@ or terminal mode. See the [API example, ownership rules, and upstream parity tab
 `SelectRenderable<TValue>` adds a focusable, keyboard-driven list with typed option values and
 separate `SelectionChanged`/`ItemSelected` events; `KeyBindingMap<TAction>` is the shared
 default/override/alias key map for widgets. The sandbox menu is built with it.
+`InputRenderable` specializes `TextareaRenderable` for one-line forms with grapheme-safe length limits,
+placeholder/focus styling and distinct typed edit, commit and Enter events. The sandbox's `input-form` demo
+shows explicit focus switching and application validation; see the [input contract](Bbt.OpenTui/Renderables/README.md#single-line-input).
 
 The supported matrix is **linux-x64 / glibc**, currently the only runtime-tested
 platform. ELF imports require glibc 2.17 or newer; that oldest runtime is not yet
