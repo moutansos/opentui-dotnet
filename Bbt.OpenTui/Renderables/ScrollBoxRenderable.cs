@@ -108,7 +108,7 @@ public class ScrollBoxRenderable : BoxRenderable
             ResetWheel();
             stickyPending = false;
             VerticalScrollBar.ScrollPosition = value;
-            UpdatePinned();
+            if (!IsDisposed) UpdatePinned();
         }
     }
 
@@ -121,7 +121,7 @@ public class ScrollBoxRenderable : BoxRenderable
             ResetWheel();
             stickyPending = false;
             HorizontalScrollBar.ScrollPosition = value;
-            UpdatePinned();
+            if (!IsDisposed) UpdatePinned();
         }
     }
 
@@ -148,7 +148,7 @@ public class ScrollBoxRenderable : BoxRenderable
     public void ScrollTo(int left, int top)
     {
         ScrollLeft = left;
-        ScrollTop = top;
+        if (!IsDisposed) ScrollTop = top;
     }
 
     public void ScrollTo((int X, int Y) position) => ScrollTo(position.X, position.Y);
@@ -158,7 +158,7 @@ public class ScrollBoxRenderable : BoxRenderable
     public void ScrollBy(int x, int y)
     {
         ScrollLeft = AddClamped(ScrollLeft, x);
-        ScrollTop = AddClamped(ScrollTop, y);
+        if (!IsDisposed) ScrollTop = AddClamped(ScrollTop, y);
     }
 
     public void ScrollBy((int X, int Y) delta) => ScrollBy(delta.X, delta.Y);
@@ -176,6 +176,7 @@ public class ScrollBoxRenderable : BoxRenderable
             if (scrollX == value) return;
             scrollX = value;
             HorizontalScrollBar.SetAxisEnabled(value);
+            if (IsDisposed) return;
             ResetWheel();
             ApplyAxisConstraints();
             RequestRender();
@@ -193,6 +194,7 @@ public class ScrollBoxRenderable : BoxRenderable
             if (scrollY == value) return;
             scrollY = value;
             VerticalScrollBar.SetAxisEnabled(value);
+            if (IsDisposed) return;
             ResetWheel();
             ApplyAxisConstraints();
             RequestRender();
@@ -281,6 +283,27 @@ public class ScrollBoxRenderable : BoxRenderable
         remove { Check(); scrollChanged -= value; }
     }
 
+    internal IEnumerable<ScrollBarRenderable> AutomaticScrollBars
+    {
+        get
+        {
+            if (Viewport.IsDisposed || !Viewport.IsEffectivelyVisible) yield break;
+            if (scrollY && !VerticalScrollBar.IsDisposed && ReferenceEquals(VerticalScrollBar.Parent, this)
+                && VerticalScrollBar.Visibility == ScrollBarVisibility.Auto) yield return VerticalScrollBar;
+            if (scrollX && !HorizontalScrollBar.IsDisposed && ReferenceEquals(HorizontalScrollBar.Parent, Wrapper)
+                && HorizontalScrollBar.Parent.IsEffectivelyVisible
+                && HorizontalScrollBar.Visibility == ScrollBarVisibility.Auto) yield return HorizontalScrollBar;
+        }
+    }
+
+    internal bool NeedsScrollBar(ScrollBarRenderable bar)
+    {
+        LayoutRect viewport = Viewport.ComputedLayout, content = Content.ComputedLayout;
+        return bar.Orientation == ScrollOrientation.Vertical
+            ? MathF.Round(content.Height) > MathF.Round(viewport.Height)
+            : MathF.Round(content.Width) > MathF.Round(viewport.Width);
+    }
+
     internal override void SynchronizeBounds(int x, int y)
     {
         // Read the complete Yoga result, not partially synchronized Bounds. Resolve scroll before walking
@@ -310,8 +333,10 @@ public class ScrollBoxRenderable : BoxRenderable
             try
             {
                 ScrollChangeReason reason = stickyScroll && IsFollowing ? ScrollChangeReason.Sticky : ScrollChangeReason.Layout;
-                VerticalScrollBar.UpdateMetrics(sizeY, height, top, reason);
-                HorizontalScrollBar.UpdateMetrics(sizeX, width, left, reason);
+                VerticalScrollBar.UpdateMetrics(sizeY, height, top, reason, updateVisibility: false);
+                if (IsDisposed) return;
+                HorizontalScrollBar.UpdateMetrics(sizeX, width, left, reason, updateVisibility: false);
+                if (IsDisposed) return;
             }
             finally { updatingMetrics = false; }
             if (width > 0 && height > 0) stickyPending = false;
@@ -325,17 +350,17 @@ public class ScrollBoxRenderable : BoxRenderable
         if (!preserveEmpty || VerticalScrollBar.Maximum > 0)
         {
             pinnedTop = ScrollTop == 0;
-            pinnedBottom = ScrollTop == VerticalScrollBar.Maximum;
+            pinnedBottom = VerticalScrollBar.HasMetrics && ScrollTop == VerticalScrollBar.Maximum;
         }
         if (!preserveEmpty || HorizontalScrollBar.Maximum > 0)
         {
             pinnedLeft = ScrollLeft == 0;
-            pinnedRight = ScrollLeft == HorizontalScrollBar.Maximum;
+            pinnedRight = HorizontalScrollBar.HasMetrics && ScrollLeft == HorizontalScrollBar.Maximum;
         }
         // When content fits, the configured edge is still pinned and must follow later growth.
-        if (stickyScroll && VerticalScrollBar.Maximum == 0 && stickyStart is StickyEdge.Top or StickyEdge.Bottom)
+        if (stickyScroll && VerticalScrollBar.HasMetrics && VerticalScrollBar.Maximum == 0 && stickyStart is StickyEdge.Top or StickyEdge.Bottom)
             (pinnedTop, pinnedBottom) = (stickyStart == StickyEdge.Top, stickyStart == StickyEdge.Bottom);
-        if (stickyScroll && HorizontalScrollBar.Maximum == 0 && stickyStart is StickyEdge.Left or StickyEdge.Right)
+        if (stickyScroll && HorizontalScrollBar.HasMetrics && HorizontalScrollBar.Maximum == 0 && stickyStart is StickyEdge.Left or StickyEdge.Right)
             (pinnedLeft, pinnedRight) = (stickyStart == StickyEdge.Left, stickyStart == StickyEdge.Right);
     }
 
@@ -367,7 +392,7 @@ public class ScrollBoxRenderable : BoxRenderable
     internal bool TryScrollKey(KeyEventArgs key)
     {
         bool changed = (scrollY && VerticalScrollBar.TryScrollKey(key)) || (scrollX && HorizontalScrollBar.TryScrollKey(key));
-        if (changed) ResetWheel();
+        if (changed && !IsDisposed) ResetWheel();
         return changed;
     }
 
@@ -435,7 +460,10 @@ public class ScrollBoxRenderable : BoxRenderable
     {
         CheckMutable();
         ArgumentNullException.ThrowIfNull(child);
-        return ReferenceEquals(child.Parent, this) ? base.Remove(child) : Content.Remove(child);
+        if (ReferenceEquals(child.Parent, this)) return base.Remove(child);
+        if (ReferenceEquals(child.Parent, Wrapper)) return Wrapper.Remove(child);
+        if (ReferenceEquals(child.Parent, Viewport)) return Viewport.Remove(child);
+        return Content.Remove(child);
     }
 
     public override Renderable? GetRenderable(string id) => Content.GetRenderable(id);

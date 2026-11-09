@@ -270,6 +270,39 @@ public sealed class ScrollBoxRenderableTests
     }
 
     [TestMethod]
+    public void RemovingStructuralPartsUsesTheirActualParentAndSupportsReattachment()
+    {
+        using RenderContext context = new();
+        using Renderer renderer = new(20, 10);
+        ScrollBoxRenderable box = new(context) { ScrollX = true, Layout = new() { Width = 12, Height = 5 } };
+        TextRenderable child = new(context) { Content = "content", Layout = new() { Width = 30, Height = 20 } };
+        context.Root.Add(box);
+        box.Add(child);
+        context.Render(renderer);
+        Renderable[] parts = [box.HorizontalScrollBar, box.Viewport, box.Content];
+        foreach (Renderable part in parts)
+        {
+            Renderable parent = part.Parent!;
+            Assert.IsTrue(box.Remove(part), part.Id);
+            Assert.IsNull(part.Parent);
+            Assert.IsFalse(part.IsDisposed);
+            Assert.IsFalse(part.IsEffectivelyVisible);
+            Assert.AreEqual(default, part.Bounds);
+            Assert.IsFalse(box.Remove(part));
+            parent.Add(part);
+        }
+        context.Render(renderer);
+        Assert.AreSame(box.Content, child.Parent);
+        Assert.AreEqual(1, box.Children.Count);
+        Assert.IsTrue(box.Remove(child));
+        Assert.IsFalse(box.Remove(child));
+        Assert.IsTrue(box.Remove(box.VerticalScrollBar));
+        Assert.IsTrue(box.Remove(box.Wrapper));
+        Assert.IsNull(box.VerticalScrollBar.Parent);
+        Assert.IsNull(box.Wrapper.Parent);
+    }
+
+    [TestMethod]
     public void StandaloneScrollbarClampsNotifiesAndValidatesPublicOperations()
     {
         using RenderContext context = new();

@@ -72,6 +72,7 @@ public class ScrollBarRenderable : Renderable
     }
 
     public int Maximum { get { Check(); return Math.Max(0, scrollSize - viewportSize); } }
+    internal bool HasMetrics => hasMetrics;
     public int ScrollPosition
     {
         get { Check(); return position; }
@@ -156,13 +157,25 @@ public class ScrollBarRenderable : Renderable
         _ => scrollSize > viewportSize
     };
 
-    internal void UpdateMetrics(int size, int viewport, int? desired = null, ScrollChangeReason reason = ScrollChangeReason.Layout)
+    // Layout-only probes never change managed visibility/focus/capture. The context resolves all
+    // automatic gutters together using the same Yoga tree, then publishes only the final visibility.
+    internal void SetLayoutVisibility(bool value) => LayoutNode.SetVisible(value);
+
+    internal void ResolveAutoVisibility(bool value)
+    {
+        if (visibility == ScrollBarVisibility.Auto && axisEnabled) base.Visible = value;
+        else ApplyVisibility();
+    }
+
+    internal void UpdateMetrics(int size, int viewport, int? desired = null, ScrollChangeReason reason = ScrollChangeReason.Layout,
+        bool updateVisibility = true)
     {
         bool changed = scrollSize != size || viewportSize != viewport;
         scrollSize = size;
         viewportSize = viewport;
         hasMetrics = true;
-        ApplyVisibility();
+        if (updateVisibility) ApplyVisibility();
+        if (IsDisposed) return; // Automatic hiding can blur this bar and dispose its owning subtree.
         ChangePosition(desired ?? position, reason);
         if (changed && !IsDisposed) RequestRender();
     }
@@ -208,7 +221,11 @@ public class ScrollBarRenderable : Renderable
     {
         if (pointer.Kind == PointerEventKind.Down && pointer.Button == MouseButton.Left)
         {
+            pointer.StopPropagation();
             Focus();
+            // Focus handlers may hide, detach, dispose or move focus away from this bar.
+            // Never restore capture after the shared eligibility cleanup released it.
+            if (IsDisposed || !IsFocusEligible || !Focused) return;
             CellRect thumb = ThumbBounds;
             dragging = thumb.Contains(pointer.Position);
             dragOffset = Coordinate(pointer.Position) - Start(thumb);

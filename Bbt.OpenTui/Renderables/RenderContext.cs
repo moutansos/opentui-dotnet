@@ -203,12 +203,52 @@ public sealed class RenderContext : IDisposable
         try
         {
             Root.SizeRoot(width, height);
-            LayoutTree.Calculate(width, height);
+            CalculateScrollLayout(width, height);
             Root.SynchronizeBounds(0, 0);
         }
         finally
         {
             synchronizing = false;
+        }
+    }
+
+    private void CalculateScrollLayout(int width, int height)
+    {
+        // Start from the gutter-free layout so old gutters cannot sustain their own overflow after
+        // content shrinks (including text that wraps only because of the old vertical gutter).
+        // Each iteration adds at least one gutter, so this takes at most 1 + automatic-bar-count
+        // native calculations even for nested containers. No second tree, measurement model or
+        // public visibility/focus transitions are involved in these transient Yoga-only probes.
+        (ScrollBoxRenderable Box, ScrollBarRenderable Bar)[] automatic = nodes.OfType<ScrollBoxRenderable>()
+            .Where(box => !box.IsDisposed && box.IsEffectivelyVisible)
+            .SelectMany(box => box.AutomaticScrollBars.Select(bar => (box, bar))).ToArray();
+        HashSet<ScrollBarRenderable> shown = new(ReferenceEqualityComparer.Instance);
+        try
+        {
+            foreach ((_, ScrollBarRenderable bar) in automatic) bar.SetLayoutVisibility(false);
+            bool added;
+            do
+            {
+                LayoutTree.Calculate(width, height);
+                added = false;
+                foreach ((ScrollBoxRenderable box, ScrollBarRenderable bar) in automatic)
+                {
+                    if (shown.Contains(bar) || !box.NeedsScrollBar(bar)) continue;
+                    shown.Add(bar);
+                    bar.SetLayoutVisibility(true);
+                    added = true;
+                }
+            } while (added);
+
+            foreach ((ScrollBoxRenderable box, ScrollBarRenderable bar) in automatic)
+                if (!box.IsDisposed && !bar.IsDisposed) bar.ResolveAutoVisibility(shown.Contains(bar));
+        }
+        finally
+        {
+            // Restore native display even when a measurement fails, or visibility callbacks mutate
+            // the tree while the final result is published. No probe state may leak to a later frame.
+            foreach ((_, ScrollBarRenderable bar) in automatic)
+                if (!bar.IsDisposed) bar.SetLayoutVisibility(bar.Visible);
         }
     }
 
