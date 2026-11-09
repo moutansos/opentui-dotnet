@@ -89,18 +89,20 @@ public sealed class MouseEventArgs : InputEventArgs
 {
     public MouseEventArgs(MouseEventKind kind, int x, int y, MouseButton button = MouseButton.None,
         KeyModifiers modifiers = KeyModifiers.None, ScrollDirection scroll = ScrollDirection.None,
-        ReadOnlyMemory<byte> rawBytes = default, InputProtocol protocol = InputProtocol.SgrMouse)
+        ReadOnlyMemory<byte> rawBytes = default, InputProtocol protocol = InputProtocol.SgrMouse, double scrollDelta = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(x);
         ArgumentOutOfRangeException.ThrowIfNegative(y);
         if ((kind == MouseEventKind.Scroll) != (scroll != ScrollDirection.None))
             throw new ArgumentException("Scroll events require a direction; other kinds must not have one.", nameof(scroll));
+        if (!double.IsFinite(scrollDelta) || scrollDelta < 0) throw new ArgumentOutOfRangeException(nameof(scrollDelta));
         Kind = kind;
         X = x;
         Y = y;
         Button = button;
         Modifiers = modifiers;
         Scroll = scroll;
+        ScrollDelta = kind == MouseEventKind.Scroll ? scrollDelta : 0;
         RawBytes = rawBytes.ToArray();
         Protocol = protocol;
     }
@@ -112,9 +114,12 @@ public sealed class MouseEventArgs : InputEventArgs
     /// <summary>Shift, Alt and Control only; terminals reserve other modifiers.</summary>
     public KeyModifiers Modifiers { get; }
     public ScrollDirection Scroll { get; }
+    /// <summary>Nonnegative wheel magnitude. Terminal reports have magnitude 1; normalized input may be fractional.
+    /// Zero for reports other than scrolling.</summary>
+    public double ScrollDelta { get; }
     public ReadOnlyMemory<byte> RawBytes { get; }
     public InputProtocol Protocol { get; }
-    internal override InputEventArgs Copy() => new MouseEventArgs(Kind, X, Y, Button, Modifiers, Scroll, RawBytes, Protocol);
+    internal override InputEventArgs Copy() => new MouseEventArgs(Kind, X, Y, Button, Modifiers, Scroll, RawBytes, Protocol, ScrollDelta);
 }
 
 /// <summary>Terminal window focus (DEC mode 1004). This is not widget focus.</summary>

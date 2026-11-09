@@ -11,6 +11,8 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
 ```
 
@@ -25,6 +27,13 @@ host's persistent tree: the widget owns rows, scrolling and navigation; the menu
 Tab/Shift+Tab application-owned focus switching, Enter validation, Ctrl+R programmatic reset, and separate
 input/commit/activation feedback. Headless runs script edits, invalid/valid submissions and focus commits.
 It does not expose a password field: masked/secret input is not implemented.
+
+`scrollbox` ports nested scroll containers with both axes, clickable rows and real draggable
+scrollbars. Wheel reports pass to the outer box at an inner boundary; Shift+wheel scrolls
+horizontally. Tab switches keyboard focus. `sticky-streaming-log` appends measured text every
+half-second; scroll away to stop following and use End to resume. Space pauses generation,
+A appends once, C clears, and Escape returns. Both run through the hosted tree/widget API;
+headless runs build and render the same widgets without timers or terminal input.
 
 Create one file under `Demos/`. Discovery is automatic, so there is no list to update.
 

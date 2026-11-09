@@ -571,7 +571,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `getBufferWidthMethod` | deferred | Buffers — follow-on surface and behavior verification |
 | `getBuildOptions` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `getCurrentBuffer` | implemented | Buffers — `Rendering/Renderer.cs` |
-| `getCursorState` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `getCursorState` | implemented | Renderer / native services — `Rendering/Renderer.cs` (`Cursor` position/visibility; style/color snapshot deferred) |
 | `getHitGridDirty` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `getKittyImageTransport` | deferred | Images: deferred codecs/terminal transport — follow-on surface and behavior verification |
 | `getKittyKeyboardFlags` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
