@@ -344,6 +344,29 @@ public sealed class TabSelectRenderableTests
     }
 
     [TestMethod]
+    [DataRow("ab\u200Bcdef", "abcdef")]
+    [DataRow("ab\u2060cdef", "abcdef")]
+    [DataRow("\u0301abcdef", "abcdef")]
+    [DataRow("abcdef\u200B", "abcdef")]
+    [DataRow("\u200Babcdef", "abcdef")]
+    [DataRow("\u200B\u2060\u0301", "")]
+    public async Task ZeroColumnClustersCannotCorruptLabelsOrAdjacentSlots(string name, string visible)
+    {
+        await using HostedRuntimeDriver driver = new(width: 24, height: 5);
+        TabSelectRenderable<int> tabs = Attach(driver, count: 2);
+        tabs.Options = [new(name, name, 0), new("SECOND", "", 1)];
+        await driver.StartAsync();
+        FrameSnapshot frame = await driver.CaptureAsync();
+        Assert.AreEqual(visible.Length == 0 ? "         SECOND" : " abcdef  SECOND", Row(frame, 0));
+        Assert.AreEqual((" " + visible).TrimEnd(), Row(frame, 2));
+        Assert.AreEqual(" ", frame[7, 0].Text, "Name stays inside its six-cell text slot");
+        Assert.AreEqual(" ", frame[8, 0].Text, "The next tab's margin is untouched");
+        Assert.AreEqual(" ", frame[23, 2].Text, "Description retains its right margin");
+        Assert.AreEqual(name, await driver.ReadAsync(() => tabs.SelectedOption!.Name),
+            "Rendering must not mutate the application's option");
+    }
+
+    [TestMethod]
     public async Task PaddingAncestorClipOpacityAndOffscreenOriginsUseSharedDrawing()
     {
         await using HostedRuntimeDriver driver = new(width: 24, height: 7);

@@ -232,7 +232,7 @@ tabs.Focus();
 | `SelectionChanged` | Runs synchronously after state storage and render invalidation, never implicitly activates. Reentrant callbacks retain their payload snapshots. Disposal stops later listeners. |
 | `TabWidth` | Positive cell count, default 20. A tab reserves one cell on each side of its name. Invalid widths throw without mutation. |
 | Width, padding, resize | `max(1, contentWidth / TabWidth)` complete tab slots, centred on the active index and clamped to the options. When even one slot does not fit, the active tab uses the available width. A trailing partial slot is blank. No stored scroll state and no selection event on resize. |
-| Narrow names/descriptions | Cell-width ellipsis truncation uses the pinned native text measurement and .NET whole extended-grapheme cut points. Zero/negative text space draws nothing. Only the first physical line is used; tabs become spaces. |
+| Narrow names/descriptions | Cell-width ellipsis truncation uses the pinned native text measurement and .NET whole extended-grapheme cut points. Each label is clipped to its own text slot. Zero/negative text space draws nothing. Only the first physical line is used; tabs become spaces. Standalone clusters measuring zero columns (including format characters and leading combining marks) are omitted for display, without changing options/events; attached accents and ZWJ emoji remain intact. |
 | `ShowScrollArrows` | Defaults true. Overlays `‹`/`›` at the first/last content cell only when options are hidden on that side. At width 1, the right arrow wins if both apply. Turning arrows off reclaims those cells, not another tab slot. |
 | `ShowUnderline`, `ShowDescription` | Both default true. Intrinsic content height is 1 + underline + description rows (plus Yoga padding). Underline spans the active tab; description spans the strip. Flag changes remeasure the same Yoga leaf. Explicit height/min/max and flex constraints may clip rows; descriptions do not displace the underline. |
 | Focus/style | Transparent background, white text, focused background `#1a1a1a`, focused text white, selected background `#334455`, selected text `#ffff00`, selected description `#cccccc`. Background fills the border box; tab drawing stays in the padded content box and honours inherited clipping/opacity. |
@@ -249,6 +249,9 @@ instead of UTF-16 substring slicing; padding-aware direct drawing instead of a p
 intrinsic height that respects explicit application layout constraints instead of forcing height; no public
 `handleKeyPress`, mouse navigation or automatic content ownership. Text starting above/left of the frame is
 omitted under the same unsigned-origin convention as Select, while fills are trimmed.
+Labels use the existing native text view for both measurement and drawing, with per-slot clips. Standalone
+zero-column clusters are filtered for display because the pinned native drawing paths otherwise disagree
+with their measured widths. Normalized labels are cached only for the current options and dropped on replacement.
 
 The `tab-select` sandbox demo ports upstream's F/U/P/S/W controls and keyboard strip, adding an
 application-owned content panel updated on `SelectionChanged` and independent activation status.

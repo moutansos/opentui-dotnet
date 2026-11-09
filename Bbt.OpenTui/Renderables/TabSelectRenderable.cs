@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Text;
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
@@ -32,6 +33,7 @@ public class TabSelectRenderable<TValue> : Renderable
     private readonly OptionSelection<TValue> selection = new();
     private readonly TextBuffer text;
     private readonly TextBufferView view;
+    private readonly Dictionary<string, string> normalizedLabels = new(StringComparer.Ordinal);
     private int tabWidth = 20;
     private bool showDescription = true, showUnderline = true, showScrollArrows = true, wrapSelection;
     private Color backgroundColor = Color.Transparent, textColor = Color.White;
@@ -72,6 +74,7 @@ public class TabSelectRenderable<TValue> : Renderable
         {
             CheckMutable();
             SelectionChangedEventArgs<TValue>? change = selection.Replace(value);
+            normalizedLabels.Clear();
             RequestRender();
             NotifySelection(change);
         }
@@ -232,14 +235,14 @@ public class TabSelectRenderable<TValue> : Renderable
                 bool selected = offset + column == selection.Index;
                 Color nameColor = selected ? selectedTextColor : Focused ? focusedTextColor : textColor;
                 if (selected) frame.Fill(tabX, y, actualWidth, 1, selectedBackgroundColor);
-                frame.Text(Truncate(selection.Options[offset + column].Name, actualWidth - 2), tabX + 1, y, nameColor);
+                DrawLabel(frame, selection.Options[offset + column].Name, tabX + 1, y, actualWidth - 2, nameColor);
                 if (selected && showUnderline && height >= 2)
                     frame.Text(new string('▬', actualWidth), tabX, y + 1, nameColor, selectedBackgroundColor);
             }
 
             int descriptionRow = showUnderline ? 2 : 1;
             if (showDescription && height > descriptionRow)
-                frame.Text(Truncate(selection.Current!.Description, width - 2), x + 1, y + descriptionRow, selectedDescriptionColor);
+                DrawLabel(frame, selection.Current!.Description, x + 1, y + descriptionRow, width - 2, selectedDescriptionColor);
             if (showScrollArrows)
             {
                 if (offset > 0) frame.Text("‹", x, y, ScrollArrowColor);
@@ -249,14 +252,47 @@ public class TabSelectRenderable<TValue> : Renderable
         finally { buffer.PopClip(); }
     }
 
+    private void DrawLabel(WidgetFrame frame, string value, int x, int y, int width, Color color)
+    {
+        if (width <= 0 || x < 0 || y < 0 || x >= frame.Width || y >= frame.Height) return;
+        text.Text = Truncate(value, width);
+        text.SetStyle(color, Color.Transparent);
+        view.SetViewport(0, 0, width, 1);
+        // The text view uses the same native segmentation as measurement. DrawText's fast path at
+        // this pin mishandles standalone zero-column clusters; also contain every label to its slot.
+        frame.Buffer.PushClip(x, y, width, 1);
+        try { view.Draw(frame.Buffer, x, y); }
+        finally { frame.Buffer.PopClip(); }
+    }
+
+    private string NormalizeLabel(string value)
+    {
+        if (normalizedLabels.TryGetValue(value, out string? normalized)) return normalized;
+        string original = value;
+        int lineEnd = value.AsSpan().IndexOfAny("\r\n\v\f\u0085\u2028\u2029");
+        if (lineEnd >= 0) value = value[..lineEnd];
+        value = value.Replace('\t', ' ');
+        StringBuilder? filtered = null;
+        TextElementEnumerator elements = StringInfo.GetTextElementEnumerator(value);
+        while (elements.MoveNext())
+        {
+            string element = elements.GetTextElement();
+            // At this native pin standalone zero-column clusters have no drawable cell. Omit them
+            // before both truncation and painting, preserving combining/ZWJ clusters with a base.
+            if (element[0] is >= ' ' and <= '~' || MeasureWidth(element) > 0) filtered?.Append(element);
+            else filtered ??= new(value[..elements.ElementIndex]);
+        }
+        normalized = filtered?.ToString() ?? value;
+        normalizedLabels.Add(original, normalized); // Bounded by current options; replacement clears it.
+        return normalized;
+    }
+
     // Native measurement decides display width; StringInfo limits cuts to complete extended graphemes.
     // Binary search measures prefixes, never a second managed wcwidth table. Labels occupy one physical line.
     private string Truncate(string value, int width)
     {
         if (width <= 0 || value.Length == 0) return "";
-        int lineEnd = value.AsSpan().IndexOfAny("\r\n\v\f\u0085\u2028\u2029");
-        if (lineEnd >= 0) value = value[..lineEnd];
-        value = value.Replace('\t', ' ');
+        value = NormalizeLabel(value);
         if (MeasureWidth(value) <= width) return value;
         int[] starts = StringInfo.ParseCombiningCharacters(value);
         int low = 0, high = starts.Length;
@@ -280,6 +316,7 @@ public class TabSelectRenderable<TValue> : Renderable
     {
         selectionChanged = null;
         itemSelected = null;
+        normalizedLabels.Clear();
         LayoutNode.SetMeasureFunc(null);
         view?.Dispose();
         text?.Dispose();
