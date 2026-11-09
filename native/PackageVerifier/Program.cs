@@ -98,6 +98,27 @@ using (LayoutTree layout = new())
     edit.Text = "a\r\nb\rc\nd";
     if (edit.Text != "a\nb\nc\nd") throw new Exception("editor newline replacement");
     context.Render(renderer, Color.Black);
+    using RenderContext scrolling = new();
+    ScrollBoxRenderable scroll = new(scrolling)
+    {
+        StickyScroll = true, StickyStart = StickyEdge.Bottom,
+        Layout = new() { Width = 12, Height = 5 }
+    };
+    TextRenderable log = new(scrolling) { Content = string.Join('\n', Enumerable.Range(0, 20)), Layout = new() { FlexShrink = 0 } };
+    scroll.Add(log);
+    scrolling.Root.Add(scroll);
+    renderer.Resize(12, 6);
+    scrolling.Render(renderer, Color.Black);
+    if (scroll.ScrollTop != 15 || scroll.Viewport.Bounds.Width != 11) throw new Exception("scroll geometry");
+    log.Content += "\n20";
+    scrolling.Render(renderer, Color.Black);
+    if (scroll.ScrollTop != 16 || !scroll.IsFollowing) throw new Exception("sticky growth");
+    scroll.ScrollTop = 2;
+    log.Content += "\n21";
+    scrolling.Render(renderer, Color.Black);
+    if (scroll.ScrollTop != 2 || !scroll.HasManualScroll) throw new Exception("manual scroll");
+    renderer.SetCursor(3, 4, true);
+    if (renderer.Cursor != new CursorState(3, 4, true)) throw new Exception("native cursor snapshot");
 }
 Console.WriteLine("OK");
 return 0;
