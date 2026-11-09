@@ -254,6 +254,64 @@ Deliberate differences from upstream `EditBufferRenderable.ts` at the #35 refere
 - Direct native drawing into the content box replaces upstream's private frame buffer. The editor is a leaf.
 - Native reports a content change for some caret-only moves. `Changed` forwards that classification.
 
+## Single-line input
+
+`InputRenderable` (#47) specializes `TextareaRenderable`: the same native edit buffer/view, editing actions,
+selection, undo/redo, key map and focus pipeline, with one-row layout, no wrapping and no inserted newlines.
+Behavioral reference: [`Input.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/Input.ts).
+The native pin is unchanged.
+
+```csharp
+InputRenderable name = new(host.Context, "name", new()
+{
+    Value = "Ada 👩‍💻", Placeholder = "Your name", MinLength = 2, MaxLength = 50,
+    FocusedBackgroundColor = Color.Rgb(35, 55, 75)
+}) { Layout = new() { Width = 40 } };
+host.Root.Add(name);
+name.InputChanged += (_, edit) => status.Content = $"Editing: {edit.Value}";
+name.ValueCommitted += (_, commit) => SaveDraft(commit.Value);
+name.EnterPressed += (_, enter) => ValidateAndSubmit(enter.Value); // Application policy, not widget validation.
+name.Focus();
+```
+
+| Operation | Observable result |
+| --- | --- |
+| Construction | Empty value/placeholder, `MinLength = 0`, `MaxLength = 1000`. Initial value is normalized/truncated, with the caret at the native line end; no typed input event. |
+| `Value` / inherited `Text` assignment | Normalize, truncate at a whole grapheme, replace the document, clear selection/undo history and move the caret to its native line end. One synchronous `InputChanged` for an effective replacement. Assigning the same normalized value does nothing, including to selection/caret/history. `InitialValue` assignment is ignored; use `Value`. |
+| Typing / `InsertText` / paste | Remove CR, LF, VT, FF, NEL and Unicode line/paragraph separators (no spaces inserted). Paste also strips ANSI CSI/OSC/control-string sequences. Normalized-empty or rejected text leaves the selection intact. Paste is one insertion, never synthetic keys. |
+| Selection replacement | Limit the complete native result, not the pre-deletion length or lossy display-column range text. A full input can replace a selection or accept a combining/ZWJ continuation that extends an existing grapheme. Only a whole-grapheme prefix of inserted text is accepted. Bounded trials in the same native editor are undone before callbacks if oversized, preserving unselected zero-column suffixes and valid undo history. A rejected nonempty operation replaces the native redo branch; widget `Redo()` stops at that operation's history boundary, exposing neither trial insertions nor temporary selection deletions. Earlier valid edits can still be undone/redone. Normalized-empty input does not touch history. |
+| Length units | **.NET `StringInfo` extended grapheme clusters**, not UTF-16 units, Unicode scalars, UTF-8 bytes, or terminal cells. `e\u0301`, `👩‍💻`, `🇨🇦`, `👍🏽` each count as one. Boundaries follow the installed .NET Unicode data, which need not match native display segmentation. Caret/selection offsets still use native display columns. |
+| `MinLength`, `MaxLength` | Inclusive, nonnegative, with `MinLength <= MaxLength`; invalid updates throw without mutation. Zero maximum permits only empty text. Minimum blocks Submit only, not deletion/replacement or blur commit. Reducing maximum truncates the existing value if necessary and clears undo/redo history even if the current value fits, preventing history from restoring an oversized value. |
+| Segmentation-changing edits | Native may split a ZWJ sequence across insertions and allow a caret/delete inside one .NET grapheme. Every completed widget edit, including deletion/undo/redo, is normalized and truncated before observers run. If repairing such a native intermediate is necessary, selection/history are cleared and the caret is clamped to the repaired line. This exceptional repair may discard a suffix rather than expose an oversized value. |
+| Enter / Linefeed / keypad Enter / `Submit()` | Below minimum returns false with no commit or activation. Otherwise a changed value emits `ValueCommitted`, then every activation emits `EnterPressed`, then inherited `Submitted`. Enter does not insert a newline. |
+| Focus / blur | Focus records the current value as the session's baseline. Switching fields, explicit blur, hiding or detaching commits a changed value before `LostFocus`, even below minimum. No duplicate commit after Enter. Disposal and becoming unfocusable do not commit. Calling Blur while unfocused does nothing. |
+| Events | `InputChanged`, `ValueCommitted`, `EnterPressed` carry immutable value snapshots and run synchronously on the UI thread. Effective delete/undo/redo edits notify; caret movement and no-ops do not. Reentrant handlers may edit again; each payload keeps its original value. `InputChanged` runs after caret/selection/constraint updates and before inherited `Changed`, including when hidden/detached. Disposal stops later handlers/activation. Inherited `Changed` is still the coalesced, drained native signal and may classify caret-only movement as content. |
+| Layout / styling | Height/min/max height fixed to one; vertical padding and flex grow/shrink disabled. Width, horizontal padding, positioning and margins remain configurable. Wrapping stays None even through base references. Placeholder uses the shared textarea renderer, clipping and opacity; focus colors follow actual context transitions. |
+
+`KeyBindings` and `KeyAliasMap` use `TextareaAction` and retain input Enter defaults when replaced. An application
+can override Enter or bind Submit elsewhere; a binding to Newline is a no-op. `NewLine()` also does nothing through
+an editor base reference. Widget/host `PreventDefault` suppresses default editing, paste and activation. Tab traversal
+is deliberately application-owned. See `Bbt.OpenTui.Sandbox/Demos/InputDemo.cs` for a port of upstream's multi-field
+form with Tab/Shift+Tab focus switching, application validation, typed edit/commit/activation and programmatic reset.
+It omits upstream's password-labelled field: masked/secret input is **not** supported.
+
+Deliberate upstream differences: grapheme-safe limits instead of JavaScript UTF-16 substring truncation; effective
+change notifications instead of input events for no-op deletes; selection-aware limits; consistent normalization
+before truncation; all Unicode line separators removed; validated limit setters; reducing maximum clears history;
+post-edit repair for native/.NET segmentation differences; and the context-wide hide/detach commit policy.
+Length calculation checks the complete native insertion result so zero-column format characters are not silently
+omitted or reconstructed at guessed boundaries. Rejected paste candidate checks are bounded by available grapheme
+capacity plus the two splice boundaries, not the configured maximum. The low-level `Buffer`/`View` escape hatches bypass widget constraints
+and synchronous typed input notifications: use widget operations for constrained input. They expose the same native
+editor, not a second engine. Custom validation, secret masking, mouse selection gestures and cursor-style options are
+not added here. `PlaceCursor` remains the explicit terminal-cursor operation inherited from the editor.
+
+`InputRenderableTests` covers raw and normalized input through `HostedRuntimeDriver`, multi-field focus/application
+validation, placeholder/focus frames, resize/horizontal scrolling, programmatic replacement, event order/no-ops,
+native range/history wrappers and Unicode boundaries. It also checks shared textarea multiline editing/selection/paste/
+undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
+`dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive`.
+
 ## Upstream parity
 
 | Area | Implemented | Deliberate differences / deferred |
@@ -270,6 +328,7 @@ Deliberate differences from upstream `EditBufferRenderable.ts` at the #35 refere
 | Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
 | Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
 | `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax, selection gestures or cursor styles |
+| `InputRenderable` | Single-line textarea specialization, Value/Placeholder, grapheme limits, typed input/commit/Enter events, shared editing and keybindings | See [Single-line input](#single-line-input); validation and Tab traversal are application policy, no secret masking |
 | `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,

@@ -469,8 +469,8 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `dumpOutputBuffer` | deferred | Buffers — follow-on surface and behavior verification |
 | `editBufferCanRedo` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferCanUndo` | implemented | Editing — `Text/EditBuffer.cs` |
-| `editBufferClear` | deferred | Editing — follow-on surface and behavior verification |
-| `editBufferClearHistory` | deferred | Editing — follow-on surface and behavior verification |
+| `editBufferClear` | implemented | Editing — `Text/EditBuffer.cs` replacement storage reuse |
+| `editBufferClearHistory` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferDebugLogRope` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferDeleteChar` | implemented | Editing — `Text/EditBuffer.cs`, `Text/EditorView.cs` |
 | `editBufferDeleteCharBackward` | implemented | Editing — `Text/EditBuffer.cs` |
@@ -485,7 +485,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editBufferGetPrevWordBoundary` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetText` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGetTextBuffer` | implemented | Editing — `Text/EditBuffer.cs` |
-| `editBufferGetTextRange` | deferred | Editing — follow-on surface and behavior verification |
+| `editBufferGetTextRange` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferGetTextRangeByCoords` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferGotoLine` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferInsertChar` | deferred | Editing — follow-on surface and behavior verification |
@@ -504,8 +504,8 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `editBufferSetCursorByOffset` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferSetCursorToLineCol` | deferred | Editing — follow-on surface and behavior verification |
 | `editBufferSetTabWidth` | deferred | Editing — follow-on surface and behavior verification |
-| `editBufferSetText` | implemented | Editing — `Text/EditBuffer.cs` |
-| `editBufferSetTextFromMem` | deferred | Editing — follow-on surface and behavior verification |
+| `editBufferSetText` | deferred | Editing — use the reusable `editBufferSetTextFromMem` path to avoid registry exhaustion |
+| `editBufferSetTextFromMem` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editBufferUndo` | implemented | Editing — `Text/EditBuffer.cs` |
 | `editorViewClearViewport` | deferred | Editing — follow-on surface and behavior verification |
 | `editorViewConvertSelectionToCell` | deferred | Editing — follow-on surface and behavior verification |
@@ -1836,9 +1836,9 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `textBufferGetTextRange` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferGetTextRangeByCoords` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferLoadFile` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferRegisterMemBuffer` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferRegisterMemBuffer` | implemented | Editing — `Text/EditBuffer.cs` retained replacement memory |
 | `textBufferRemoveHighlightsByRef` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferReplaceMemBuffer` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferReplaceMemBuffer` | implemented | Editing — `Text/EditBuffer.cs` retained replacement memory |
 | `textBufferReset` | implemented | Text — `Text/TextBufferView.cs`, `Text/TextBuffer.cs` |
 | `textBufferResetDefaults` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferSetDefaultAttributes` | implemented | Text — `Text/TextBuffer.cs` |

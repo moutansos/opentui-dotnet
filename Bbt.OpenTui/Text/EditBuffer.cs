@@ -1,14 +1,31 @@
 using System.Text;
+using System.Runtime.InteropServices;
 using Bbt.OpenTui.Interop;
 
 namespace Bbt.OpenTui.Text;
 
-public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
-    NativeResource(Create(events), Native.DestroyEdit)
+public sealed unsafe class EditBuffer : NativeResource
 {
+    private sealed class ReplacementMemory
+    {
+        internal GCHandle Pin;
+        internal byte? Slot;
+        internal void Clear() { if (Pin.IsAllocated) Pin.Free(); }
+    }
+
     // Retain the sink until this editor is collected. Explicit sink disposal safely
     // disconnects consumers in native destroyEventSink; editing remains available.
-    private readonly NativeEventSink? events = events;
+    private readonly NativeEventSink? events;
+    private readonly ReplacementMemory replacement;
+
+    public EditBuffer(NativeEventSink? events = null) : this(events, new()) { }
+
+    private EditBuffer(NativeEventSink? events, ReplacementMemory replacement)
+        : base(Create(events), h => { Native.DestroyEdit(h); replacement.Clear(); })
+    {
+        this.events = events;
+        this.replacement = replacement;
+    }
 
     private static uint Create(NativeEventSink? events)
     {
@@ -19,7 +36,8 @@ public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
         }
     }
 
-    /// <summary>Borrowed text storage; use editing operations to mutate an edit buffer.</summary>
+    /// <summary>Document text. Replacement reuses retained native storage, clears undo/redo and resets
+    /// the caret. CRLF and CR logical line breaks are serialized as LF, matching the native parser.</summary>
     public string Text
     {
         get
@@ -30,10 +48,42 @@ public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
         set
         {
             ArgumentNullException.ThrowIfNull(value);
-            byte[] bytes = Encoding.UTF8.GetBytes(value);
+            // Match the pinned native text parser: CRLF and lone CR are logical line breaks,
+            // and plain-text read-back serializes every logical break as LF.
+            byte[] bytes = Encoding.UTF8.GetBytes(value.Replace("\r\n", "\n").Replace('\r', '\n'));
 
             lock (NativeRuntime.Gate)
-                fixed (byte* p = bytes) Native.SetEditText(Id, p, (uint)bytes.Length);
+            {
+                uint id = Id, text = Native.EditTextBuffer(id);
+                GCHandle pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+                try
+                {
+                    // Do not reset the text registry: the native editor retains its own AddBuffer
+                    // pointer in it. Drop rope/history references before reusing our one borrowed slot.
+                    Native.ClearEditHistory(id);
+                    Native.ClearEdit(id);
+                    byte* p = (byte*)pin.AddrOfPinnedObject();
+                    if (replacement.Slot is { } slot)
+                    {
+                        if (Native.ReplaceTextMemory(text, slot, p, (uint)bytes.Length, 0) == 0)
+                            throw new InvalidOperationException("Native edit-buffer replacement failed.");
+                    }
+                    else
+                    {
+                        ushort registered = Native.RegisterTextMemory(text, p, (uint)bytes.Length, 0);
+                        if (registered == ushort.MaxValue)
+                            throw new InvalidOperationException("Native edit-buffer memory registry is full.");
+                        replacement.Slot = checked((byte)registered);
+                    }
+                    replacement.Clear();
+                    replacement.Pin = pin;
+                    pin = default;
+                    Native.SetEditTextFromMemory(id, replacement.Slot.Value);
+                    if (TextBuffer.ReadText(text) != Encoding.UTF8.GetString(bytes))
+                        throw new InvalidOperationException("Native edit-buffer replacement did not store the requested text.");
+                }
+                finally { if (pin.IsAllocated) pin.Free(); }
+            }
         }
     }
 
@@ -104,6 +154,23 @@ public sealed unsafe class EditBuffer(NativeEventSink? events = null) :
         lock (NativeRuntime.Gate)
             Native.SetEditCursorByOffset(Id, offset);
     }
+
+    /// <summary>Copies a half-open range of native display-column offsets, not UTF-16 indexes.
+    /// Native clamps to the document and includes whole graphemes intersecting the range.
+    /// Never use these offsets as C# string indexes.</summary>
+    public string GetTextRange(uint start, uint end)
+    {
+        if (end < start) throw new ArgumentOutOfRangeException(nameof(end));
+        lock (NativeRuntime.Gate)
+        {
+            byte[] bytes = new byte[checked((int)Native.TextByteSize(Native.EditTextBuffer(Id)))];
+            fixed (byte* p = bytes)
+                return Encoding.UTF8.GetString(bytes, 0, checked((int)Native.EditTextRange(Id, start, end, p, (uint)bytes.Length)));
+        }
+    }
+
+    /// <summary>Discards undo and redo history without replacing the document or moving its caret.</summary>
+    public void ClearHistory() { lock (NativeRuntime.Gate) Native.ClearEditHistory(Id); }
 
     /// <summary>Zero-based logical row and native display-column position. A wrapped visual row is a different coordinate space;
     /// use <see cref="EditorView.VisualCursor"/> for that.</summary>

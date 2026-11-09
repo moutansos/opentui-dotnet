@@ -10,6 +10,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
 ```
 
@@ -19,6 +20,11 @@ host's persistent tree: the widget owns rows, scrolling and navigation; the menu
 `SelectionChanged` (detail panel) and `ItemSelected` (launch) events and a few host-level keys.
 
 ## Add a demo
+
+`input-form` ports upstream's multi-field input example onto `InputRenderable`: name, email and comment fields,
+Tab/Shift+Tab application-owned focus switching, Enter validation, Ctrl+R programmatic reset, and separate
+input/commit/activation feedback. Headless runs script edits, invalid/valid submissions and focus commits.
+It does not expose a password field: masked/secret input is not implemented.
 
 Create one file under `Demos/`. Discovery is automatic, so there is no list to update.
 

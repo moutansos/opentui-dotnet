@@ -168,6 +168,14 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void AppendText(uint h, byte* text, uint len);
 
+    [LibraryImport(Library, EntryPoint = "textBufferRegisterMemBuffer")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ushort RegisterTextMemory(uint h, byte* text, uint len, byte owned);
+
+    [LibraryImport(Library, EntryPoint = "textBufferReplaceMemBuffer")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial byte ReplaceTextMemory(uint h, byte id, byte* text, uint len, byte owned);
+
     [LibraryImport(Library, EntryPoint = "textBufferGetByteSize")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial uint TextByteSize(uint h);
@@ -232,9 +240,13 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial uint EditTextBuffer(uint h);
 
-    [LibraryImport(Library, EntryPoint = "editBufferSetText")]
+    [LibraryImport(Library, EntryPoint = "editBufferSetTextFromMem")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void SetEditText(uint h, byte* text, uint len);
+    internal static partial void SetEditTextFromMemory(uint h, byte id);
+
+    [LibraryImport(Library, EntryPoint = "editBufferClear")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void ClearEdit(uint h);
 
     [LibraryImport(Library, EntryPoint = "editBufferInsertText")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -295,6 +307,14 @@ internal static unsafe partial class Native
     [LibraryImport(Library, EntryPoint = "editBufferSetCursorByOffset")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void SetEditCursorByOffset(uint h, uint offset);
+
+    [LibraryImport(Library, EntryPoint = "editBufferGetTextRange")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint EditTextRange(uint h, uint start, uint end, byte* output, uint length);
+
+    [LibraryImport(Library, EntryPoint = "editBufferClearHistory")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void ClearEditHistory(uint h);
 
     [LibraryImport(Library, EntryPoint = "editBufferMoveCursorLeft")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
