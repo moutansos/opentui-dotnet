@@ -10,6 +10,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
@@ -34,6 +35,11 @@ horizontally. Tab switches keyboard focus. `sticky-streaming-log` appends measur
 half-second; scroll away to stop following and use End to resume. Space pauses generation,
 A appends once, C clears, and Escape returns. Both run through the hosted tree/widget API;
 headless runs build and render the same widgets without timers or terminal input.
+
+`tab-select` ports upstream's horizontal tab example: Left/Right or [/], Enter activation,
+F focus, U underline, P description, S overflow arrows and W wrap. Its content panel is a
+sibling owned by the application: `SelectionChanged` switches the preview while `ItemSelected`
+updates separate activation status. Headless runs navigate and activate the same public widget.
 
 Create one file under `Demos/`. Discovery is automatic, so there is no list to update.
 

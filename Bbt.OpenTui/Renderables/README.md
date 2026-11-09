@@ -202,6 +202,59 @@ Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the
 - No ASCII `font` option and no public `handleKeyPress`: focused dispatch calls the `OnKeyDown` default, and
   applications call `MoveUp`, `MoveDown` and `SelectCurrent` directly.
 
+## Tab select
+
+`TabSelectRenderable<TValue>` (#50) is a focusable horizontal strip. It reuses `SelectOption<TValue>`,
+`SelectionChangedEventArgs<TValue>`, `ItemSelectedEventArgs<TValue>` and the list's shared index/replacement
+policy, not a second focus or input system. `SelectedIndex` identifies the **active/highlighted** tab;
+`ItemSelected` is a separate activation. The widget is a leaf and never creates, owns or switches content panels.
+
+```csharp
+TabSelectRenderable<string> tabs = new(host.Context, "tabs")
+{
+    Options = [new("Home", "Welcome", "home"), new("Settings", "Preferences", "settings")],
+    TabWidth = 12,
+    Layout = new() { Width = LayoutValue.Percent(100), FlexShrink = 0 }
+};
+TextRenderable content = new(host.Context) { Content = "Home" };
+host.Root.Add(tabs);
+host.Root.Add(content); // A sibling, not a child of the strip.
+tabs.SelectionChanged += (_, change) => content.Content = change.Option?.Value ?? "No page";
+tabs.ItemSelected += (_, item) => Open(item.Option.Value); // Application activation policy.
+tabs.Focus();
+```
+
+| Operation | Observable result |
+| --- | --- |
+| Left/`[`, Right/`]` | Moves one tab, stopping at ends unless `WrapSelection` is true. Blocked moves and wrapping a single option do not notify. |
+| Enter, Linefeed, keypad Enter | `ItemSelected` with an immutable index/option snapshot; does not change the active option. |
+| `Options`, `SelectedIndex`, `SelectedOption` | Same owned-copy, clamping, empty (index 0/null), value-equality and effective-change rules as Select. Replacement notifies even when only the selected option changes. Set Options before SelectedIndex in initializers. |
+| `SelectionChanged` | Runs synchronously after state storage and render invalidation, never implicitly activates. Reentrant callbacks retain their payload snapshots. Disposal stops later listeners. |
+| `TabWidth` | Positive cell count, default 20. A tab reserves one cell on each side of its name. Invalid widths throw without mutation. |
+| Width, padding, resize | `max(1, contentWidth / TabWidth)` complete tab slots, centred on the active index and clamped to the options. When even one slot does not fit, the active tab uses the available width. A trailing partial slot is blank. No stored scroll state and no selection event on resize. |
+| Narrow names/descriptions | Cell-width ellipsis truncation uses the pinned native text measurement and .NET whole extended-grapheme cut points. Zero/negative text space draws nothing. Only the first physical line is used; tabs become spaces. |
+| `ShowScrollArrows` | Defaults true. Overlays `‹`/`›` at the first/last content cell only when options are hidden on that side. At width 1, the right arrow wins if both apply. Turning arrows off reclaims those cells, not another tab slot. |
+| `ShowUnderline`, `ShowDescription` | Both default true. Intrinsic content height is 1 + underline + description rows (plus Yoga padding). Underline spans the active tab; description spans the strip. Flag changes remeasure the same Yoga leaf. Explicit height/min/max and flex constraints may clip rows; descriptions do not displace the underline. |
+| Focus/style | Transparent background, white text, focused background `#1a1a1a`, focused text white, selected background `#334455`, selected text `#ffff00`, selected description `#cccccc`. Background fills the border box; tab drawing stays in the padded content box and honours inherited clipping/opacity. |
+
+`TabSelectAction` and `KeyBindingMap<TabSelectAction>` provide the same default/override/alias conventions
+as the list, including exact modifiers, press/repeat-only defaults and host/widget `PreventDefault` interception.
+Use `MoveLeft`, `MoveRight`, `SelectCurrent` or the public properties for programmatic operations.
+
+Behavioral reference: upstream [`TabSelect.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/TabSelect.ts).
+The native pin is unchanged; existing production text, layout and buffer wrappers suffice.
+Deliberate managed differences: one shared typed option/event model instead of `any` and emitter arguments;
+effective-change notifications and notifying replacements as for Select; cell-aware, whole-grapheme truncation
+instead of UTF-16 substring slicing; padding-aware direct drawing instead of a private frame buffer;
+intrinsic height that respects explicit application layout constraints instead of forcing height; no public
+`handleKeyPress`, mouse navigation or automatic content ownership. Text starting above/left of the frame is
+omitted under the same unsigned-origin convention as Select, while fills are trimmed.
+
+The `tab-select` sandbox demo ports upstream's F/U/P/S/W controls and keyboard strip, adding an
+application-owned content panel updated on `SelectionChanged` and independent activation status.
+`TabSelectRenderableTests` drive raw/normalized input, events, replacement, empty/single options, wrap,
+resize, narrow widths, Unicode, clipping, opacity and content switching through `HostedRuntimeDriver`.
+
 ## Scrollbox and scrollbars
 
 `ScrollBoxRenderable` (#48/#49) is a focusable box with one authoritative tree:
@@ -400,6 +453,7 @@ undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
 | `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax, selection gestures or cursor styles |
 | `InputRenderable` | Single-line textarea specialization, Value/Placeholder, grapheme limits, typed input/commit/Enter events, shared editing and keybindings | See [Single-line input](#single-line-input); validation and Tab traversal are application policy, no secret masking |
 | `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
+| `TabSelectRenderable` | Horizontal typed options, shared selection/replacement/events, focus styles, underline, description, scroll arrows, wrap, shared keybindings, centred resize-aware window and native cell-width truncation | See [Tab select](#tab-select); panels and content switching are application-owned |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,
 stretch items, start justification/content alignment, relative positioning, visible overflow,
@@ -423,6 +477,7 @@ option replacement, scrolling at small heights, resize and a port of upstream's 
 dotnet script build.csx -- --test
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
 ```
 
 Native additions were checked against `packages/native/src/yoga.zig` and

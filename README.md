@@ -77,6 +77,9 @@ or terminal mode. See the [API example, ownership rules, and upstream parity tab
 `SelectRenderable<TValue>` adds a focusable, keyboard-driven list with typed option values and
 separate `SelectionChanged`/`ItemSelected` events; `KeyBindingMap<TAction>` is the shared
 default/override/alias key map for widgets. The sandbox menu is built with it.
+`TabSelectRenderable<TValue>` uses the same options and event policy for horizontal tabs,
+with Unicode-aware truncation and a resize-aware window. The sandbox's `tab-select` demo
+shows keyboard navigation and application-controlled content switching; see the [tab contract](Bbt.OpenTui/Renderables/README.md#tab-select).
 `InputRenderable` specializes `TextareaRenderable` for one-line forms with grapheme-safe length limits,
 placeholder/focus styling and distinct typed edit, commit and Enter events. The sandbox's `input-form` demo
 shows explicit focus switching and application validation; see the [input contract](Bbt.OpenTui/Renderables/README.md#single-line-input).
