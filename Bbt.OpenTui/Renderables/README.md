@@ -83,6 +83,8 @@ controls painting without rearranging Yoga children. `Opacity` is clamped to 0�
 values throw) and multiplies through descendants. `Overflow.Hidden` clips the node and its
 descendants to its border box; zero-size hidden nodes paint nothing. Text always clips to
 its content viewport. Clip and opacity stacks restore in `finally`, including when hooks fail.
+`Overflow.Scroll` uses the same drawing/hit clipping but lets Yoga measure unbounded content
+along the flex main axis. It does not create offsets by itself; `ScrollBoxRenderable` supplies those.
 
 `BeforeRender` and `AfterRender` are drawing events surrounding the node's own drawing,
 before its children. Their buffer is frame-scoped: do not retain/dispose it, commit or resize
@@ -199,6 +201,73 @@ Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the
 - Direct native drawing that honours padding replaces upstream's private frame buffer. The select is a leaf.
 - No ASCII `font` option and no public `handleKeyPress`: focused dispatch calls the `OnKeyDown` default, and
   applications call `MoveUp`, `MoveDown` and `SelectCurrent` directly.
+
+## Scrollbox and scrollbars
+
+`ScrollBoxRenderable` (#48/#49) is a focusable box with one authoritative tree:
+root → `Wrapper` → clipping `Viewport` → translated `Content`. `VerticalScrollBar` is a
+root child, and `HorizontalScrollBar` is a wrapper child. Public `Add`, `InsertBefore`,
+`Remove`, `Children` and direct lookup refer to logical content; recursive lookup also
+finds structural nodes. Removing a structural child explicitly uses its actual parent.
+The root always lays out as a row; configure application flow, gaps and content padding
+through `Content.Layout`. Root `Layout.Padding` remains outer padding around the structure.
+
+```csharp
+ScrollBoxRenderable logBox = new(host.Context, "log")
+{
+    StickyScroll = true,
+    StickyStart = StickyEdge.Bottom,
+    Layout = new() { Width = LayoutValue.Percent(100), Height = 12 }
+};
+TextRenderable log = new(host.Context) { Layout = new() { FlexShrink = 0 } };
+logBox.Add(log);
+host.Root.Add(logBox);
+logBox.Focus();
+log.Content = "first line\nsecond line"; // Future appended lines follow only while the bottom is pinned.
+logBox.ScrollChanged += (_, change) => Console.Error.WriteLine($"{change.Position}: {change.Reason}");
+```
+
+| Operation | Observable result |
+| --- | --- |
+| `ScrollTop`, `ScrollLeft`, `ScrollTo`, `ScrollBy` | Integer cell offsets, clamped to content minus viewport. Pre-layout positions are resolved by the first layout. Same-value assignments do not notify. Two-axis calls notify each changed axis in order. |
+| `ScrollHeight`, `ScrollWidth` | Last calculated content extents. A geometry pass reads complete Yoga results before walking children, so the position, child `Bounds`, drawing, hit regions and editor cursor use the same translation. |
+| `ScrollY` / `ScrollX` | Vertical enabled by default, horizontal disabled. A disabled axis constrains content to the viewport and hides its bar; enabling horizontal scrolling allows explicitly wide content. |
+| `VerticalScrollBar`, `HorizontalScrollBar` | Real focusable one-cell gutters, automatically visible when content overflows. Thumb length is proportional to viewport/content, at least one cell when there is a track. `TrackBounds` / `ThumbBounds` are absolute frame cells. |
+| `Visibility` / `Visible` on a bar | `Auto` follows overflow, `Always` reserves a gutter, `Hidden` reserves none. Assigning `Visible` sets explicit control; `ResetVisibilityControl()` restores `Auto`. Disabled axes always hide their bars. |
+| Wheel | Uses the shared pointer route and its committed, clipped hit grid. A scrollable inner container consumes the whole report, including fractional magnitudes. At its boundary (or on a disabled axis) the report bubbles to the enclosing container; overshoot is not split between containers. Shift swaps axes. Wheel misses fall back to the focused widget. `PreventDefault` suppresses the default scroll. |
+| Arrows / `hjkl` | Moves one fifth of the viewport, at least one cell. PageUp/Down moves half a viewport; Home/End goes to the edge. Uses `KeyBindingMap` aliases and exact unmodified chords. Presses/repeats act, releases do not. |
+| Nested keyboard scrolling | A focused scrollbox or bar tries its own scrolling, then enclosing scrollboxes only at a boundary. Keys focused on other children stay with that widget: editors never inadvertently scroll an ancestor. Public/host `PreventDefault` suppresses the whole scroll default. |
+| Track / thumb | A track press pages half a viewport. A thumb press preserves the grab offset and captures through the existing pointer router, even when the first motion is outside the bar. Release, hide, detach or disposal ends the drag. |
+| `ScrollChanged`, bar `PositionChanged` | Typed effective changes after storing state and requesting a render. Reasons distinguish programmatic, wheel, keyboard, thumb, track, layout clamp and sticky following. `IsFollowing` / `HasManualScroll` reflect the new pin state in the callback. |
+| `StickyScroll`, `StickyStart` | The optional Top/Bottom/Left/Right start edge is applied initially or when changed/enabled. Only a pinned relevant edge follows growth/resize; explicit manual or programmatic movement away cancels following. Returning to the edge re-engages it. Content that fits still pins the configured edge for later growth. Without `StickyStart`, each axis retains its pinned start/end edge. |
+| `ScrollChildIntoView(id)` | Uses the descendant's translated bounds to reveal it by the nearest scroll delta without changing focus. Call after layout. Clipping does not blur a focused editor; `PlaceCursor(renderer)` hides its terminal cursor outside the viewport. |
+
+The default acceleration is `LinearScrollAcceleration(1)`: one cell per terminal wheel report,
+no time-based acceleration, timers or continuous frames. `MouseEventArgs.ScrollDelta` is a
+nonnegative magnitude (terminal decoding supplies 1; normalized input may supply fractions).
+Sub-cell remainders accumulate per axis. Direction changes, keyboard/programmatic scrolling,
+suspension and boundary handoff discard residuals. `ScrollAcceleration` accepts an
+`IScrollAcceleration` policy (`Tick` returns a finite nonnegative multiplier; `Reset` clears
+its gesture). `LinearScrollAcceleration(0.5)` deliberately takes two ticks per cell. A custom
+time-based policy may use an application-owned `TimeProvider`.
+
+Deliberate differences from upstream `ScrollBox.ts` / `ScrollBar.ts` at
+[`4954312d`](https://github.com/sst/opentui/tree/4954312d749f71e80664aa8b0e8a75384186eb99):
+
+- Direct managed thumb/track drawing replaces upstream's slider/arrow composition; arrows,
+  press-and-hold repeat, selection-edge auto-scroll and viewport culling are not implemented.
+- No default macOS acceleration; upstream's default linear policy is preserved. Applications
+  can supply a policy without introducing another input pipeline or frame loop.
+- Nested scrolls hand off only at boundaries instead of moving every ancestor. Keyboard
+  defaults remain focused-widget operations rather than general key bubbling.
+- Yoga `Overflow.Scroll` is used for the viewport so auto-height streaming text can grow past
+  it; the previous `Hidden` mode constrained native text measurement to the viewport height.
+- Typed events and exact edge pinning replace emitter callbacks and one-cell sticky tolerances.
+  No timer or next-tick layout workaround: visibility changes use the context's bounded follow-up pass.
+
+The `scrollbox` and `sticky-streaming-log` sandbox examples use only public widget operations.
+`ScrollBoxRenderableTests` drives the production host with raw/normalized input and a manual
+clock, including clipped child hits and native cursor visibility (`Renderer.Cursor`).
 
 ## Edit buffer
 

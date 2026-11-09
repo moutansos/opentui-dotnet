@@ -381,7 +381,7 @@ public class Renderable : BaseRenderable
         }
     }
 
-    public bool Visible
+    public virtual bool Visible
     {
         get { Check(); return visible; }
         set

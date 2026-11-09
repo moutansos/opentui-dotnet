@@ -80,6 +80,10 @@ default/override/alias key map for widgets. The sandbox menu is built with it.
 `InputRenderable` specializes `TextareaRenderable` for one-line forms with grapheme-safe length limits,
 placeholder/focus styling and distinct typed edit, commit and Enter events. The sandbox's `input-form` demo
 shows explicit focus switching and application validation; see the [input contract](Bbt.OpenTui/Renderables/README.md#single-line-input).
+`ScrollBoxRenderable` and `ScrollBarRenderable` add nested wheel/key scrolling, captured thumb
+dragging and edge-pinned streaming follow using that same input/tree/layout pipeline. See the
+[scrolling contract](Bbt.OpenTui/Renderables/README.md#scrollbox-and-scrollbars) and the sandbox's
+`scrollbox` / `sticky-streaming-log` examples.
 
 The supported matrix is **linux-x64 / glibc**, currently the only runtime-tested
 platform. ELF imports require glibc 2.17 or newer; that oldest runtime is not yet

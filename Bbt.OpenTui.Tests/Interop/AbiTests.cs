@@ -21,6 +21,19 @@ public sealed class AbiTests
     }
 
     [TestMethod]
+    public void CursorStateMatchesPinnedExternStructAndNativeRoundTrip()
+    {
+        Assert.AreEqual(28, Marshal.SizeOf<NativeCursorState>());
+        Assert.AreEqual(8, (int)Marshal.OffsetOf<NativeCursorState>(nameof(NativeCursorState.Visible)));
+        Assert.AreEqual(12, (int)Marshal.OffsetOf<NativeCursorState>(nameof(NativeCursorState.Red)));
+        using Renderer renderer = new(10, 5);
+        renderer.SetCursor(3, 4, true);
+        Assert.AreEqual(new CursorState(3, 4, true), renderer.Cursor);
+        renderer.SetCursor(3, 4, false);
+        Assert.AreEqual(new CursorState(3, 4, false), renderer.Cursor);
+    }
+
+    [TestMethod]
     public void LayoutsMatchExactSourceProbe()
     {
         using JsonDocument expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "abi-layout.json")));

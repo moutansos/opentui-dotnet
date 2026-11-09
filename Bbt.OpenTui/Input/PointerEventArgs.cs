@@ -27,6 +27,8 @@ public sealed class PointerEventArgs : InputEventArgs
     public MouseButton Button { get; }
     public KeyModifiers Modifiers { get; }
     public ScrollDirection Scroll { get; }
+    /// <summary>The wheel magnitude, including fractional normalized input, or zero for other phases.</summary>
+    public double ScrollDelta => Kind == PointerEventKind.Scroll ? Terminal?.ScrollDelta ?? 0 : 0;
     /// <summary>The node that started a drag, when a hover or drop is caused by that drag. Null otherwise.</summary>
     public Renderable? Source { get; }
     /// <summary>The terminal report this pointer event was derived from, when one exists. Null for hover transitions.</summary>

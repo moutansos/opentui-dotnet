@@ -193,6 +193,19 @@ public sealed unsafe class Renderer : NativeResource
         lock (NativeRuntime.Gate) Native.Cursor(Id, x, y, (byte)(visible ? 1 : 0));
     }
 
+    /// <summary>The native cursor's one-based terminal position and visibility, useful after an editor places it.</summary>
+    public CursorState Cursor
+    {
+        get
+        {
+            lock (NativeRuntime.Gate)
+            {
+                Native.GetCursorState(Id, out NativeCursorState state);
+                return new(state.X, state.Y, state.Visible != 0);
+            }
+        }
+    }
+
     public void AddHitRegion(int x, int y, int width, int height, uint id)
     {
         OptimizedBuffer.Dimensions(width, height);
@@ -225,6 +238,9 @@ public sealed unsafe class Renderer : NativeResource
     }
 
 }
+
+/// <summary>A snapshot of the native terminal cursor. X and Y are one-based terminal positions.</summary>
+public readonly record struct CursorState(uint X, uint Y, bool Visible);
 
 /// <summary>Native capability snapshot. Detected values change as terminal replies are processed.</summary>
 public sealed record TerminalCapabilities(bool Rgb, bool Ansi256, bool Hyperlinks, byte UnicodeWidthMethod, string Name, string Version)

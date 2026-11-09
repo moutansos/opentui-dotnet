@@ -28,6 +28,10 @@ internal static partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void Capabilities(uint h, out NativeCapabilities caps);
 
+    [LibraryImport(Library, EntryPoint = "getCursorState")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void GetCursorState(uint h, out NativeCursorState state);
+
     [LibraryImport(Library, EntryPoint = "setupTerminal")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void SetupTerminal(uint h, byte alternateScreen);

@@ -89,7 +89,7 @@ public sealed class LayoutMutationTests
         tree.Calculate(20, 10);
 
         Assert.AreEqual(20f, node.Layout.Width);
-        Assert.ThrowsExactly<ArgumentException>(() => node.Apply(new() { Overflow = (Overflow)2 }));
+        Assert.ThrowsExactly<ArgumentException>(() => node.Apply(new() { Overflow = (Overflow)3 }));
     }
 
     [TestMethod]

@@ -5,7 +5,9 @@ public enum FlexWrap : uint { NoWrap, Wrap, WrapReverse }
 public enum Align : uint { Auto, FlexStart, Center, FlexEnd, Stretch, Baseline, SpaceBetween, SpaceAround, SpaceEvenly }
 public enum JustifyContent : uint { FlexStart, Center, FlexEnd, SpaceBetween, SpaceAround, SpaceEvenly }
 public enum PositionType : uint { Relative = 1, Absolute = 2 }
-public enum Overflow : uint { Visible, Hidden }
+/// <summary>Hidden clips with bounded measurement; Scroll also allows intrinsic growth along the flex main axis.
+/// Both clip drawing and pointer hits. Scroll offsets are provided by ScrollBoxRenderable.</summary>
+public enum Overflow : uint { Visible, Hidden, Scroll }
 public enum MeasureMode : uint { Undefined, Exactly, AtMost }
 public readonly record struct LayoutSize(float Width, float Height);
 
