@@ -110,8 +110,8 @@ public class SelectRenderable<TValue> : Renderable
         {
             CheckMutable();
             SelectionChangedEventArgs<TValue>? change = selection.Replace(value);
-            RequestRender();
-            NotifySelection(change);
+            if (change is null) RequestRender();
+            else NotifySelection(change);
         }
     }
 

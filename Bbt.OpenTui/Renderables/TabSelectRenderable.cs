@@ -75,8 +75,8 @@ public class TabSelectRenderable<TValue> : Renderable
             CheckMutable();
             SelectionChangedEventArgs<TValue>? change = selection.Replace(value);
             normalizedLabels.Clear();
-            RequestRender();
-            NotifySelection(change);
+            if (change is null) RequestRender();
+            else NotifySelection(change);
         }
     }
 

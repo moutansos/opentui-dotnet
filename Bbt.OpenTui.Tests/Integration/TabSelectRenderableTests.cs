@@ -179,6 +179,33 @@ public sealed class TabSelectRenderableTests
     }
 
     [TestMethod]
+    public async Task BothWidgetsRepaintReplacementsWithoutAnActiveOptionChange()
+    {
+        await using HostedRuntimeDriver driver = new(width: 16, height: 6);
+        TabSelectRenderable<int> tabs = Attach(driver, count: 2);
+        SelectRenderable<int> list = new(driver.Host.Context)
+        {
+            Options = Items(2), ShowDescription = false, ShowSelectionIndicator = false,
+            Layout = new() { Height = 2 }
+        };
+        driver.Host.Root.Add(list);
+        int changes = 0;
+        tabs.SelectionChanged += (_, _) => changes++;
+        list.SelectionChanged += (_, _) => changes++;
+        await driver.StartAsync();
+        await driver.DispatchAsync(() =>
+        {
+            SelectOption<int>[] options = [Items(1)[0], new("NEW", "New inactive option", 1)];
+            tabs.Options = options;
+            list.Options = options;
+        });
+        FrameSnapshot frame = await SettleAsync(driver);
+        Assert.AreEqual(" Tab 0   NEW", Row(frame, 0));
+        Assert.AreEqual(" NEW", Row(frame, 4));
+        Assert.AreEqual(0, changes, "Repaint is still required when only inactive options changed");
+    }
+
+    [TestMethod]
     public void ReentrantEventsKeepSnapshotsAndDisposalStopsLaterListeners()
     {
         using RenderContext context = new();
