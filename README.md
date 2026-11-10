@@ -18,7 +18,7 @@ Console.WriteLine(frame.GetText(1, 1, 8));
 
 ## Build
 
-Install SDK **10.0.112**, then:
+Install SDK **10.0.114** or a newer .NET 10 feature band, then:
 
 ```sh
 dotnet tool restore
