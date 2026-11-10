@@ -258,6 +258,53 @@ application-owned content panel updated on `SelectionChanged` and independent ac
 `TabSelectRenderableTests` drive raw/normalized input, events, replacement, empty/single options, wrap,
 resize, narrow widths, Unicode, clipping, opacity and content switching through `HostedRuntimeDriver`.
 
+## Slider
+
+`SliderRenderable` (#51) is a focusable leaf range control on the existing tree, Yoga layout, dispatcher,
+key map and pointer router. It introduces no native pin change, secondary widget state or frame loop.
+
+```csharp
+SliderRenderable volume = new(host.Context, SliderOrientation.Horizontal, "volume")
+{
+    Min = -10, Max = 10, Step = .5, Value = 0,
+    ViewportSize = 1, // Proportional thumb size, NOT the value step.
+    Layout = new() { Width = 40, Height = 1 }
+};
+host.Root.Add(volume);
+volume.ValueChanged += (_, change) => status.Content = $"{change.Value}: {change.Reason}";
+volume.DragCompleted += (_, drag) => Save(drag.Value);
+volume.Focus();
+```
+
+| Operation | Observable result |
+| --- | --- |
+| `Min`, `Max`, `SetRange(min, max)` | Defaults 0..100. Finite bounds, ordered with a finite span; invalid changes throw without mutation. `SetRange` changes both atomically. Equal bounds are supported. Range changes clamp/re-snap the current value with reason `Range`. Set the range before Value in an initializer. |
+| `Step`, `Value` | Positive finite step, default 1. Value is finite, clamped and rounded to the nearest `Min + n * Step`, ties towards Max (one-ULP tolerance below half-step boundaries accounts for decimal division noise). Both endpoints remain assignable even when Max is off-grid. Step changes re-snap with reason `Step`. Floating-point arithmetic is used; steps finer than representable precision can be no-ops. |
+| `Increase(largeStep: false)`, `Decrease(...)` | One step, or ten when requested, with programmatic reason. Decreasing from an off-grid Max visits the preceding grid point first. |
+| Left/Up, Right/Down | Decrease/increase one step, **in either orientation**. Values increase left-to-right or top-to-bottom as upstream's pointer control does. Shift+arrows and PageUp/PageDown move ten steps; Home/End reach exact endpoints. Press/repeat only, exact modifiers, shared keypad aliases. |
+| `KeyBindings`, `KeyAliasMap`, `KeyMap` | Owned immutable binding/alias copies with the same defaults/override/alias conventions as Select. Host/widget `PreventDefault` intercepts default input; Tab focus traversal remains application policy. |
+| `ValueChanged` | Synchronous effective changes only, after state storage and render invalidation. Payload snapshots previous/current value and `Programmatic`, `Keyboard`, `Pointer`, `Range` or `Step` reason. No-op assignments, blocked keys, focus and layout do not notify. Reentrant edits retain original payloads; disposal stops later listeners. |
+| Left-pointer press | Focuses then captures immediately, so even the first motion outside the track stays on the slider. Thumb presses preserve the half-cell grab offset. Track presses jump to a clamped stepped value; the first/last cell reaches Min/Max. Public pointer handlers can prevent the default. Other buttons and wheel do not change the slider. |
+| Drag/release | Uses the current track/range/step, clamping outside bounds. Release applies its final position even without a motion report, then raises `DragCompleted` once, before PointerUp when capture generates DragEnd. A click without axis motion leaves the value unchanged; completion still reports it. Programmatic/key updates never complete a drag. |
+| Cancellation | Hide, detach, ancestor removal and disposal release shared capture and forget the gesture without completion. Reattachment starts fresh. A focus callback that removes/hides/disposes the node cannot resurrect capture. Preventing the release defaults can suppress completion; no old gesture updates without capture. |
+| Layout/resize | Horizontal defaults to height 1; vertical defaults to width 1. Size the other axis through Layout/parent constraints. Track is the padded content box; `TrackBounds` and enclosing `ThumbBounds` are absolute cells. Zero-sized tracks draw nothing, a single cell still supports half-cell movement, and a collapsed range fills the track. Resize changes geometry, never value. Active drag offsets clamp to the resized thumb. |
+| `ViewportSize` / rendering | Positive finite size, default 10, controlling thumb proportion `viewport / (range + viewport)`; rendering uses at least one range unit and one half-cell, as upstream. Background fills the border box; thumb uses `█`, `▌`/`▐` or `▀`/`▄`. Default background `#252527`, foreground `#9a9ea3`; focused background matches and focused foreground is white. Custom focus colors, inherited opacity/clipping, padding and negative frame origins use existing production buffers. |
+
+Behavioral reference: [`Slider.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/Slider.ts),
+also checked at the unchanged native pin. Deliberate managed differences: validated ordered bounds and
+positive step/viewport; explicit atomic range replacement; keyboard/focus styling, stepped values,
+typed reasoned change and completion events; padding-aware drawing; immediate capture/cleanup and
+last-cell endpoint access. Upstream is continuous and mouse-only, has an `onChange` callback plus emitter,
+does not distinguish drag completion, and requires a pointer coordinate beyond the last cell for direct Max.
+`ViewportSize` is stored as a positive size rather than upstream's setter-only range clamp. It defaults
+to 10 for the default range and does not automatically change with range updates. No reverse direction,
+wheel default, text labels, automatic Tab traversal or continuous/zero step is provided.
+
+The `slider` sandbox port contains thin/thick horizontal and vertical examples, including negative ranges,
+with 1-4 focus and R reset. `SliderRenderableTests` drives production native buffers and the shared
+`HostedRuntimeDriver` through rounding, endpoints, keys/interception, raw pointer input, outside drag,
+completion/cancellation, range/step/viewport changes, resize, tiny tracks, focus, clipping and opacity.
+
 ## Scrollbox and scrollbars
 
 `ScrollBoxRenderable` (#48/#49) is a focusable box with one authoritative tree:
@@ -457,6 +504,7 @@ undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
 | `InputRenderable` | Single-line textarea specialization, Value/Placeholder, grapheme limits, typed input/commit/Enter events, shared editing and keybindings | See [Single-line input](#single-line-input); validation and Tab traversal are application policy, no secret masking |
 | `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
 | `TabSelectRenderable` | Horizontal typed options, shared selection/replacement/events, focus styles, underline, description, scroll arrows, wrap, shared keybindings, centred resize-aware window and native cell-width truncation | See [Tab select](#tab-select); panels and content switching are application-owned |
+| `SliderRenderable` | Stepped range, both orientations, focus styles, shared keys, captured track/thumb gestures, typed value/completion events, proportional half-cell thumbs | See [Slider](#slider); no continuous/zero step or wheel default |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,
 stretch items, start justification/content alignment, relative positioning, visible overflow,

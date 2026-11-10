@@ -87,6 +87,9 @@ shows explicit focus switching and application validation; see the [input contra
 dragging and edge-pinned streaming follow using that same input/tree/layout pipeline. See the
 [scrolling contract](Bbt.OpenTui/Renderables/README.md#scrollbox-and-scrollbars) and the sandbox's
 `scrollbox` / `sticky-streaming-log` examples.
+`SliderRenderable` adds stepped horizontal/vertical ranges, shared keyboard bindings and captured
+pointer dragging with half-cell thumbs. See the [slider contract](Bbt.OpenTui/Renderables/README.md#slider)
+and the sandbox's `slider` demo.
 
 The supported matrix is **linux-x64 / glibc**, currently the only runtime-tested
 platform. ELF imports require glibc 2.17 or newer; that oldest runtime is not yet
