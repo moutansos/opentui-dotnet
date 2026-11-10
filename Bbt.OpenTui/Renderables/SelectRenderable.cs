@@ -5,7 +5,7 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Renderables;
 
-/// <summary>One select entry. <see cref="Value"/> is the application's typed payload, returned with selection and activation events.</summary>
+/// <summary>One list or tab entry. <see cref="Value"/> is the application's typed payload, returned with selection and activation events.</summary>
 public sealed record SelectOption<TValue>(string Name, string Description, TValue Value)
 {
     public string Name { get; init => field = value ?? throw new ArgumentNullException(nameof(Name)); }
@@ -77,8 +77,7 @@ public sealed class ItemSelectedEventArgs<TValue> : EventArgs
 public class SelectRenderable<TValue> : Renderable
 {
     private static readonly Color ScrollIndicatorColor = Color.Rgb(0x66, 0x66, 0x66);
-    private ReadOnlyCollection<SelectOption<TValue>> options = ReadOnlyCollection<SelectOption<TValue>>.Empty;
-    private int selectedIndex;
+    private readonly OptionSelection<TValue> selection = new();
     private Color backgroundColor = Color.Transparent;
     private Color textColor = Color.White;
     private Color focusedBackgroundColor = Color.Rgb(0x1a, 0x1a, 0x1a);
@@ -106,17 +105,13 @@ public class SelectRenderable<TValue> : Renderable
     /// option; an equal option at the same index raises nothing.</summary>
     public IReadOnlyList<SelectOption<TValue>> Options
     {
-        get { Check(); return options; }
+        get { Check(); return selection.Options; }
         set
         {
             CheckMutable();
-            ArgumentNullException.ThrowIfNull(value);
-            SelectOption<TValue>[] copy = [.. value];
-            if (copy.Any(option => option is null)) throw new ArgumentException("Options cannot contain null.", nameof(value));
-            SelectOption<TValue>? previous = Current;
-            options = Array.AsReadOnly(copy);
-            RequestRender();
-            ChangeSelection(Clamp(selectedIndex), previous);
+            SelectionChangedEventArgs<TValue>? change = selection.Replace(value);
+            if (change is null) RequestRender();
+            else NotifySelection(change);
         }
     }
 
@@ -124,11 +119,11 @@ public class SelectRenderable<TValue> : Renderable
     /// <see cref="SelectionChanged"/> when the index changes. In an initializer, assign <see cref="Options"/> first.</summary>
     public int SelectedIndex
     {
-        get { Check(); return selectedIndex; }
+        get { Check(); return selection.Index; }
         set
         {
             CheckMutable();
-            ChangeSelection(Clamp(value));
+            NotifySelection(selection.Select(value));
         }
     }
 
@@ -232,8 +227,7 @@ public class SelectRenderable<TValue> : Renderable
     {
         CheckMutable();
         ArgumentOutOfRangeException.ThrowIfNegative(steps);
-        long target = (long)selectedIndex - steps;
-        ChangeSelection(target >= 0 ? (int)target : wrapSelection && options.Count > 0 ? options.Count - 1 : 0);
+        NotifySelection(selection.Move(-(long)steps, wrapSelection));
     }
 
     /// <summary>Moves down by <paramref name="steps"/>. Past the end it stops on the last option, or jumps to the first when wrapping.</summary>
@@ -241,8 +235,7 @@ public class SelectRenderable<TValue> : Renderable
     {
         CheckMutable();
         ArgumentOutOfRangeException.ThrowIfNegative(steps);
-        long target = (long)selectedIndex + steps;
-        ChangeSelection(target < options.Count ? (int)target : wrapSelection && options.Count > 0 ? 0 : Math.Max(0, options.Count - 1));
+        NotifySelection(selection.Move(steps, wrapSelection));
     }
 
     /// <summary>Raises <see cref="ItemSelected"/> for the selected option. Does nothing when there are no options.</summary>
@@ -250,7 +243,7 @@ public class SelectRenderable<TValue> : Renderable
     {
         CheckMutable();
         if (Current is not { } option) return;
-        Raise(itemSelected, new ItemSelectedEventArgs<TValue>(selectedIndex, option));
+        Raise(itemSelected, new ItemSelectedEventArgs<TValue>(selection.Index, option));
     }
 
     /// <summary>Runs the bound action for a press or repeat that reached this focused select without a prevented default.</summary>
@@ -267,22 +260,15 @@ public class SelectRenderable<TValue> : Renderable
         }
     }
 
-    private SelectOption<TValue>? Current => options.Count > 0 ? options[selectedIndex] : null;
-
-    private int Clamp(int index) => options.Count == 0 ? 0 : Math.Clamp(index, 0, options.Count - 1);
+    private SelectOption<TValue>? Current => selection.Current;
 
     private int LinesPerItem => (showDescription ? 2 : 1) + itemSpacing;
 
-    private void ChangeSelection(int index) => ChangeSelection(index, Current);
-
-    /// <param name="previousOption">The selected option before a replacement; options are records, so equality is by value.</param>
-    private void ChangeSelection(int index, SelectOption<TValue>? previousOption)
+    private void NotifySelection(SelectionChangedEventArgs<TValue>? change)
     {
-        int previous = selectedIndex;
-        selectedIndex = index;
-        if (index == previous && Equals(previousOption, Current)) return;
+        if (change is null) return;
         RequestRender();
-        Raise(selectionChanged, new SelectionChangedEventArgs<TValue>(previous, index, Current));
+        Raise(selectionChanged, change);
     }
 
     private void Raise<T>(EventHandler<T>? handlers, T change) where T : EventArgs
@@ -299,7 +285,7 @@ public class SelectRenderable<TValue> : Renderable
     protected override void RenderSelf(OptimizedBuffer buffer)
     {
         CellRect bounds = Bounds;
-        Frame frame = new(buffer, buffer.Width, buffer.Height);
+        WidgetFrame frame = new(buffer, buffer.Width, buffer.Height);
         bool focused = Focused;
         frame.Fill(bounds.X, bounds.Y, bounds.Width, bounds.Height, focused ? focusedBackgroundColor : backgroundColor);
 
@@ -307,25 +293,25 @@ public class SelectRenderable<TValue> : Renderable
         int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
         int width = bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right));
         int height = bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom));
-        if (width <= 0 || height <= 0 || options.Count == 0) return;
+        if (width <= 0 || height <= 0 || selection.Options.Count == 0) return;
         int x = bounds.X + left, y = bounds.Y + top;
 
         int lines = LinesPerItem;
         // The window is a function of the selection, the option count and the current content height, so
         // replacement and resize need no stored scroll state. Upstream centres the selection the same way.
         int visible = Math.Max(1, height / lines);
-        int offset = Math.Max(0, Math.Min(selectedIndex - visible / 2, options.Count - visible));
+        int offset = selection.WindowOffset(visible);
         int gutter = showSelectionIndicator ? 2 : 0;
         Color baseText = focused ? focusedTextColor : textColor;
 
         buffer.PushClip(x, y, width, height);
         try
         {
-            for (int row = 0; row < visible && offset + row < options.Count; row++)
+            for (int row = 0; row < visible && offset + row < selection.Options.Count; row++)
             {
                 int index = offset + row;
-                SelectOption<TValue> option = options[index];
-                bool selected = index == selectedIndex;
+                SelectOption<TValue> option = selection.Options[index];
+                bool selected = index == selection.Index;
                 int itemY = y + row * lines;
                 // An option taller than the content box is clipped rather than omitted.
                 if (selected) frame.Fill(x, itemY, width, lines - itemSpacing, selectedBackgroundColor);
@@ -335,9 +321,9 @@ public class SelectRenderable<TValue> : Renderable
                     frame.Text(option.Description, x + 1 + gutter, itemY + 1, selected ? selectedDescriptionColor : descriptionColor);
             }
 
-            if (showScrollIndicator && options.Count > visible)
+            if (showScrollIndicator && selection.Options.Count > visible)
             {
-                float progress = offset / (float)(options.Count - visible);
+                float progress = offset / (float)(selection.Options.Count - visible);
                 // Upstream's track leaves the first row free; a box too short for that track splits every row evenly.
                 int thumb = height >= 3
                     ? 1 + (int)MathF.Floor(progress * (height - 2))
@@ -355,23 +341,5 @@ public class SelectRenderable<TValue> : Renderable
     {
         selectionChanged = null;
         itemSelected = null;
-    }
-
-    /// <summary>Native text and fill origins are unsigned. Fills are trimmed to the frame; text whose origin is left of
-    /// or above it is omitted, since slicing it by display column needs native width rules.</summary>
-    private readonly record struct Frame(OptimizedBuffer Buffer, int Width, int Height)
-    {
-        internal void Fill(int x, int y, int width, int height, Color color)
-        {
-            if (color.Alpha == 0) return;
-            int left = Math.Max(0, x), top = Math.Max(0, y);
-            int right = (int)Math.Min((long)x + width, Width), bottom = (int)Math.Min((long)y + height, Height);
-            if (right > left && bottom > top) Buffer.FillRect(left, top, right - left, bottom - top, color);
-        }
-
-        internal void Text(string text, int x, int y, Color color)
-        {
-            if (text.Length > 0 && x >= 0 && y >= 0 && x < Width && y < Height) Buffer.DrawText(text, x, y, color);
-        }
     }
 }
