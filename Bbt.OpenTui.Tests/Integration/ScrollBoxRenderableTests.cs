@@ -361,6 +361,45 @@ public sealed class ScrollBoxRenderableTests
     }
 
     [TestMethod]
+    public async Task ScrollbarCaptureCleanupAndChordedButtonsUseTheSharedRouter()
+    {
+        await using HostedRuntimeDriver driver = new(20, 12);
+        ScrollBarRenderable bar = new(driver.Host.Context)
+        {
+            ScrollSize = 100, ViewportSize = 20, ScrollPosition = 40,
+            Layout = new() { Width = 1, Height = 10 }
+        };
+        driver.Host.Root.Add(bar);
+        await driver.StartAsync();
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 0, 4, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Drag, 0, 8, MouseButton.Right));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 0, 9, MouseButton.Right));
+        Assert.AreEqual(40, await driver.ReadAsync(() => bar.ScrollPosition));
+        Assert.AreSame(bar, await driver.ReadAsync(() => driver.Host.Context.Captured));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Drag, 0, 5, MouseButton.Left));
+        Assert.AreEqual(50, await driver.ReadAsync(() => bar.ScrollPosition));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 0, 5, MouseButton.Left));
+        EventHandler<PointerEventArgs> prevent = (_, pointer) => pointer.PreventDefault();
+        await driver.DispatchAsync(() =>
+        {
+            bar.ScrollPosition = 0;
+            bar.PointerDragEnd += prevent;
+            bar.PointerUp += prevent;
+        });
+        await driver.RunUntilIdleAsync();
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 0, 0, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 0, 0, MouseButton.Left));
+        await driver.DispatchAsync(() => { bar.PointerDragEnd -= prevent; bar.PointerUp -= prevent; });
+        await driver.RunUntilIdleAsync();
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 10, 0, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Drag, 0, 1, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Drag, 0, 8, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 0, 8, MouseButton.Left));
+        Assert.AreEqual(0, await driver.ReadAsync(() => bar.ScrollPosition), "A prevented release must not leave a resumable thumb drag");
+        Assert.IsNull(await driver.ReadAsync(() => driver.Host.Context.Captured));
+    }
+
+    [TestMethod]
     public async Task StickyResizeClampsManualOffsetsAndBothAxesStayPinnedAcrossGrowth()
     {
         await using HostedRuntimeDriver driver = new(20, 10);

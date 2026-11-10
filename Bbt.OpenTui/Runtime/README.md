@@ -343,12 +343,15 @@ zero-based cells once, at decode time.
 | --- | --- |
 | Down, move | The hit node, then each ancestor. `StopPropagation` ends the walk; `PreventDefault` skips only `OnPointer`. |
 | First left drag | Captures the node under the pointer. Later drag reports stay on it, including outside its bounds. A press that never moves does not capture, and preventing the drag cancels it. |
-| Up while captured | `PointerDragEnd`, then `PointerUp`, on the capture owner, then `PointerDrop` on the node now under the pointer. |
+| Initiating button up while captured | `PointerDragEnd`, then `PointerUp`, on the capture owner, then `PointerDrop` on the node now under the pointer. Other buttons deliver ordinary `PointerUp` without ending capture. An unidentified X10 release ends the current capture. |
 | Move or drag onto a different node | `PointerOut` on the node left, then `PointerOver` on the node entered. The capture owner does not get `PointerOut` while it holds the drag. |
 | Scroll | The hit node, or the focused node when the wheel lands on the root or misses the tree. |
 | After a presented frame | Hover is rechecked, so a mutation under a still pointer enters and leaves like a move. |
 
 Hiding, detaching or disposing the capture owner clears the capture, and showing it again does not resume the drag.
+Every shared capture loss invokes the owner's protected `OnPointerCaptureLost` cleanup hook, after capture
+changes, even if release defaults were prevented. Sliders and scrollbars clear gesture state there, so a
+later automatic capture cannot resume a cancelled gesture. The hook is not a successful completion event.
 The same eligibility walk releases hover. Host `Mouse` still fires for the terminal report, after the pointer route;
 `StopPropagation` there suppresses the host listeners only.
 

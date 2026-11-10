@@ -243,7 +243,7 @@ public class ScrollBarRenderable : Renderable
             }
             pointer.StopPropagation();
         }
-        else if (pointer.Kind == PointerEventKind.Drag && dragging)
+        else if (pointer.Kind == PointerEventKind.Drag && pointer.Button == MouseButton.Left && dragging)
         {
             CellRect track = TrackBounds, thumb = ThumbBounds;
             int travel = Length(track) - Length(thumb);
@@ -252,8 +252,11 @@ public class ScrollBarRenderable : Renderable
             // Stop propagation, not default: the shared pointer router must still establish capture.
             pointer.StopPropagation();
         }
-        else if (pointer.Kind is PointerEventKind.Up or PointerEventKind.DragEnd) dragging = false;
+        else if (pointer.Kind is PointerEventKind.Up or PointerEventKind.DragEnd
+            && pointer.Button is MouseButton.Left or MouseButton.None) dragging = false;
     }
+
+    protected override void OnPointerCaptureLost() => dragging = false;
 
     private int Coordinate(CellPoint point) => Orientation == ScrollOrientation.Vertical ? point.Y : point.X;
     private int Start(CellRect rect) => Orientation == ScrollOrientation.Vertical ? rect.Y : rect.X;

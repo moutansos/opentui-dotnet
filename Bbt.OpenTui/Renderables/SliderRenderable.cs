@@ -210,8 +210,8 @@ public class SliderRenderable : Renderable
         if (!double.IsFinite(index)) return value;
         // Decimal steps such as .1 can put an exact intended tie (.15) one ULP below 1.5.
         // Correct only that half-step boundary; do not nudge already integral large indices.
-        double midpoint = Math.Floor(index) + .5;
-        if (index < midpoint && double.BitIncrement(index) == midpoint) index = midpoint;
+        double floor = Math.Floor(index), midpoint = floor + .5;
+        if (index > floor && index < midpoint && double.BitIncrement(index) == midpoint) index = midpoint;
         return Math.Clamp(minimum + Math.Round(index, MidpointRounding.AwayFromZero) * step, minimum, maximum);
     }
 
@@ -309,12 +309,13 @@ public class SliderRenderable : Renderable
             (int start, int size) = VirtualThumb(track);
             dragOffset = Math.Clamp((lastDragCoordinate - Start(track)) * 2 - start, 0, size);
         }
-        else if (pointer.Kind == PointerEventKind.Drag && OwnsDrag)
+        else if (pointer.Kind == PointerEventKind.Drag && pointer.Button == MouseButton.Left && OwnsDrag)
         {
             pointer.StopPropagation();
             UpdateDrag(pointer.Position);
         }
-        else if (pointer.Kind is PointerEventKind.DragEnd or PointerEventKind.Up && OwnsDrag)
+        else if (pointer.Kind is PointerEventKind.DragEnd or PointerEventKind.Up
+            && pointer.Button is MouseButton.Left or MouseButton.None && OwnsDrag)
         {
             pointer.StopPropagation();
             UpdateDrag(pointer.Position);
@@ -323,6 +324,8 @@ public class SliderRenderable : Renderable
             Raise(dragCompleted, new SliderDragCompletedEventArgs(dragInitialValue, currentValue));
         }
     }
+
+    protected override void OnPointerCaptureLost() => dragging = false;
 
     private void UpdateDrag(CellPoint point)
     {
@@ -347,6 +350,8 @@ public class SliderRenderable : Renderable
         if (track.Width == 0 || track.Height == 0) return;
         (int start, int size) = VirtualThumb(track);
         // Clip loops to the native frame as well as inheriting ancestor clip/opacity.
+        // An explicit transparent glyph background preserves the painted track and selects the pin's
+        // alpha-aware text path; an opaque background bypasses inherited opacity in native DrawText.
         int first = Math.Max(start / 2, Math.Max(0, -Start(track)));
         int end = Math.Min((start + size + 1) / 2, (Orientation == SliderOrientation.Horizontal ? buffer.Width : buffer.Height) - Start(track));
         for (int cell = first; cell < end; cell++)
@@ -357,10 +362,10 @@ public class SliderRenderable : Renderable
                 : from == cell * 2 ? "▀" : "▄";
             if (Orientation == SliderOrientation.Horizontal)
                 for (int y = Math.Max(0, track.Y); y < Math.Min(buffer.Height, (long)track.Y + track.Height); y++)
-                    frame.Text(glyph, track.X + cell, y, foreground, background);
+                    frame.Text(glyph, track.X + cell, y, foreground, Color.Transparent);
             else
                 for (int x = Math.Max(0, track.X); x < Math.Min(buffer.Width, (long)track.X + track.Width); x++)
-                    frame.Text(glyph, x, track.Y + cell, foreground, background);
+                    frame.Text(glyph, x, track.Y + cell, foreground, Color.Transparent);
         }
     }
 

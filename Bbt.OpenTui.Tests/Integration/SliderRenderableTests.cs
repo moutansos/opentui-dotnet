@@ -146,6 +146,23 @@ public sealed class SliderRenderableTests
     }
 
     [TestMethod]
+    public void IntegralIndicesAroundTwoToThe52RemainExactAndCanMoveInEitherDirection()
+    {
+        using RenderContext context = new();
+        SliderRenderable slider = new(context);
+        slider.SetRange(0, 1e16);
+        foreach (double value in new[] { 4503599627370495d, 4503599627370496d, 4503599627370497d, 4503599627370498d, 9007199254740991d })
+        {
+            slider.Value = value;
+            Assert.AreEqual(value, slider.Value);
+            slider.Decrease();
+            Assert.AreEqual(value - 1, slider.Value);
+            slider.Increase();
+            Assert.AreEqual(value, slider.Value);
+        }
+    }
+
+    [TestMethod]
     public void ReentrantNotificationsKeepSnapshotsAndDisposalStopsLaterListeners()
     {
         using RenderContext context = new();
@@ -361,6 +378,106 @@ public sealed class SliderRenderableTests
         await Mouse(driver, MouseEventKind.Down, 10);
         Assert.IsTrue(replacement!.IsDisposed);
         Assert.IsNull(await driver.ReadAsync(() => driver.Host.Context.Captured));
+    }
+
+    [TestMethod]
+    public async Task PreventedReleaseCancelsTheGestureEvenWhenTheRouterLaterRecapturesThisSlider()
+    {
+        await using HostedRuntimeDriver driver = new(30, 4);
+        SliderRenderable slider = Attach(driver);
+        int changes = 0, completed = 0;
+        slider.ValueChanged += (_, _) => changes++;
+        slider.DragCompleted += (_, _) => completed++;
+        EventHandler<PointerEventArgs> prevent = (_, pointer) => pointer.PreventDefault();
+        slider.PointerDragEnd += prevent;
+        slider.PointerUp += prevent;
+        await driver.StartAsync();
+        await Mouse(driver, MouseEventKind.Down, 0);
+        await Mouse(driver, MouseEventKind.Up, 0);
+        Assert.IsNull(await driver.ReadAsync(() => driver.Host.Context.Captured));
+        await driver.DispatchAsync(() => { slider.PointerDragEnd -= prevent; slider.PointerUp -= prevent; });
+        await Settle(driver);
+        await Mouse(driver, MouseEventKind.Down, 25); // A new press outside the slider, on the root.
+        await Mouse(driver, MouseEventKind.Drag, 5); // Shared routing can capture the slider on this first crossing.
+        await Mouse(driver, MouseEventKind.Drag, 10);
+        await Mouse(driver, MouseEventKind.Up, 10);
+        Assert.AreEqual(0d, await driver.ReadAsync(() => slider.Value));
+        Assert.AreEqual(0, changes);
+        Assert.AreEqual(0, completed);
+        await Settle(driver);
+        await Mouse(driver, MouseEventKind.Down, 10);
+        await Mouse(driver, MouseEventKind.Up, 10);
+        Assert.AreEqual(1, completed, "Only a new press on the slider can start a new gesture");
+    }
+
+    [TestMethod]
+    public async Task ChordedButtonsDoNotMoveOrCompleteTheLeftDragAndX10ReleaseStillWorks()
+    {
+        await using HostedRuntimeDriver driver = new(30, 4);
+        SliderRenderable slider = Attach(driver);
+        slider.ViewportSize = 100;
+        slider.Value = 50;
+        List<SliderDragCompletedEventArgs> completed = [];
+        slider.DragCompleted += (_, change) => completed.Add(change);
+        await driver.StartAsync();
+        await Mouse(driver, MouseEventKind.Down, 12);
+        await Mouse(driver, MouseEventKind.Down, 12, button: MouseButton.Right);
+        await Mouse(driver, MouseEventKind.Drag, 13, button: MouseButton.Right);
+        await Mouse(driver, MouseEventKind.Up, 19, button: MouseButton.Right);
+        Assert.AreEqual(50d, await driver.ReadAsync(() => slider.Value));
+        Assert.AreSame(slider, await driver.ReadAsync(() => driver.Host.Context.Captured));
+        Assert.AreEqual(0, completed.Count);
+        await Mouse(driver, MouseEventKind.Drag, 13);
+        Assert.AreEqual(60d, await driver.ReadAsync(() => slider.Value));
+        await Mouse(driver, MouseEventKind.Up, 13);
+        Assert.AreEqual(1, completed.Count);
+        Assert.AreEqual(50d, completed[0].InitialValue);
+        Assert.AreEqual(60d, completed[0].Value);
+        await driver.DispatchAsync(() => slider.Value = 50);
+        await Settle(driver);
+        await driver.InputAsync(new byte[] { 27, 91, 77, 32, 45, 33 }); // X10 left-down at (12,0).
+        await driver.InputAsync(new byte[] { 27, 91, 77, 35, 46, 33 }); // Unidentified X10 release at (13,0).
+        Assert.AreEqual(60d, await driver.ReadAsync(() => slider.Value));
+        Assert.AreEqual(2, completed.Count);
+        Assert.IsNull(await driver.ReadAsync(() => driver.Host.Context.Captured));
+    }
+
+    [TestMethod]
+    [DataRow(SliderOrientation.Horizontal)]
+    [DataRow(SliderOrientation.Vertical)]
+    public async Task ThumbAndTrackColorsHonorInheritedOpacityWithoutPaintingBackgroundTwice(SliderOrientation orientation)
+    {
+        await using HostedRuntimeDriver driver = new(20, 20);
+        driver.Host.Root.BeforeRender += (_, buffer) => buffer.Clear(Color.Black);
+        SliderRenderable slider = Attach(driver, orientation, length: 10, thickness: 2);
+        slider.Value = 50;
+        slider.ViewportSize = 100;
+        slider.BackgroundColor = Color.Rgb(100, 0, 0);
+        slider.ForegroundColor = Color.Rgb(200, 50, 20);
+        int x = orientation == SliderOrientation.Horizontal ? 3 : 0;
+        int y = orientation == SliderOrientation.Vertical ? 3 : 0;
+        await driver.StartAsync();
+        FrameSnapshot full = await driver.CaptureAsync();
+        Assert.AreEqual("█", full[x, y].Text);
+        Assert.AreEqual(Color.Rgb(200, 50, 20), full[x, y].Foreground);
+        await driver.DispatchAsync(() => driver.Host.Root.Opacity = .5f);
+        FrameSnapshot half = await Settle(driver);
+        Assert.AreEqual(Color.Rgb(50, 0, 0), half[0, 0].Background);
+        Assert.AreEqual(half[0, 0].Background, half[x, y].Background, "Thumb must preserve the already-blended track");
+        Assert.AreNotEqual(full[x, y].Foreground, half[x, y].Foreground, "Glyph foreground must blend too");
+        await driver.DispatchAsync(() => slider.Opacity = .5f);
+        FrameSnapshot quarter = await Settle(driver);
+        Assert.AreEqual(Color.Rgb(25, 0, 0), quarter[x, y].Background);
+        Assert.AreNotEqual(half[x, y].Foreground, quarter[x, y].Foreground);
+        await driver.DispatchAsync(() =>
+        {
+            driver.Host.Root.Opacity = slider.Opacity = 1;
+            slider.BackgroundColor = Color.Rgb(100, 0, 0, 128);
+            slider.ForegroundColor = Color.Rgb(200, 50, 20, 128);
+        });
+        FrameSnapshot alpha = await Settle(driver);
+        Assert.AreEqual(alpha[0, 0].Background, alpha[x, y].Background, "A translucent track is painted only once under a glyph");
+        Assert.AreNotEqual(full[x, y].Foreground, alpha[x, y].Foreground);
     }
 
     [TestMethod]

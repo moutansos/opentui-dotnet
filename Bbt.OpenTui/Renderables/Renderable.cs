@@ -228,6 +228,15 @@ public class Renderable : BaseRenderable
     /// A handler that stopped propagation still reaches this default; stopping it requires <see cref="InputEventArgs.PreventDefault"/>.</summary>
     protected virtual void OnPointer(PointerEventArgs pointer) { }
 
+    /// <summary>Runs after shared capture leaves this node, even when release defaults were prevented.
+    /// Clear gesture state here; this is cleanup, not a cancellable pointer event or a successful drag completion.</summary>
+    protected virtual void OnPointerCaptureLost() { }
+
+    internal void NotifyPointerCaptureLost()
+    {
+        if (!disposed) OnPointerCaptureLost();
+    }
+
     /// <summary>Runs before <see cref="LostFocus"/> when an explicit blur, hide or detach clears focus.
     /// Disposal and making the node unfocusable do not commit. Input widgets override this to commit a changed value.
     /// Focus has already moved, so <see cref="Focused"/> is false.</summary>

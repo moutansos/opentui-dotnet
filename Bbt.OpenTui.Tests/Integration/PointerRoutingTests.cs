@@ -60,6 +60,31 @@ public sealed class PointerRoutingTests
     }
 
     [TestMethod]
+    public async Task OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo()
+    {
+        await using HostedRuntimeDriver driver = new(30, 12);
+        Panel source = PanelAt(driver, 0, 0, 8, 4);
+        Panel other = PanelAt(driver, 12, 0, 8, 4);
+        await driver.StartAsync();
+        await driver.InputAsync(Down(1, 1));
+        await driver.InputAsync(Drag(3, 1));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 14, 1, MouseButton.Right));
+        await driver.DispatchAsync(() =>
+        {
+            Assert.AreSame(source, driver.Host.Context.Captured);
+            Assert.IsFalse(source.Events.Contains("drag-end"));
+            Assert.IsEmpty(other.Events);
+        });
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 14, 1, MouseButton.None));
+        await driver.DispatchAsync(() =>
+        {
+            Assert.IsNull(driver.Host.Context.Captured);
+            Assert.AreEqual(1, source.Events.Count(item => item == "drag-end"));
+            CollectionAssert.AreEqual(new[] { "drop@2,1" }, other.Events);
+        });
+    }
+
+    [TestMethod]
     public async Task RemovingTheCaptureOwnerEndsTheDrag()
     {
         await using HostedRuntimeDriver driver = new(30, 12);

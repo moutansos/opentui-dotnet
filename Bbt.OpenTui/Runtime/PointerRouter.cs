@@ -41,7 +41,10 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
 
         if (Captured is { } owner && !owner.IsDisposed)
         {
-            if (mouse.Kind == MouseEventKind.Up) Release(owner, hit, position, mouse);
+            // Chorded buttons still get their ordinary Up, but only the initiating button ends capture.
+            // X10 cannot identify the released button, so its None release ends the current gesture.
+            if (mouse.Kind == MouseEventKind.Up && (mouse.Button == context.CapturedButton || mouse.Button == MouseButton.None))
+                Release(owner, hit, position, mouse);
             else Bubble(Pointer(Kind(mouse), position, mouse, owner));
             NotifyHost(publisher, hostHandlers, mouse);
             return;
