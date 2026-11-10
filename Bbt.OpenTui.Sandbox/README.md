@@ -11,6 +11,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo slider --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
@@ -42,6 +43,12 @@ sibling owned by the application: `SelectionChanged` switches the preview while 
 updates separate activation status. Headless runs navigate and activate the same public widget.
 
 Create one file under `Demos/`. Discovery is automatic, so there is no list to update.
+
+`slider` ports representative thin/thick horizontal and vertical controls from upstream's slider demo,
+including negative ranges and proportional half-cell thumbs. Click/drag or use 1-4 to focus, arrows to
+step, Shift+arrows/PageUp/PageDown for ten steps, Home/End for endpoints, and R to reset. Status separates
+effective value changes (including programmatic reset) from normally completed pointer gestures.
+The port omits upstream's continuously animated sliders; headless runs script the same public operations.
 
 ```csharp
 namespace Bbt.OpenTui.Sandbox.Demos;

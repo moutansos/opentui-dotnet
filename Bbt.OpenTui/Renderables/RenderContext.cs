@@ -1,3 +1,4 @@
+using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
 
@@ -106,6 +107,7 @@ public sealed class RenderContext : IDisposable
     /// and its hit region is omitted so the pointer can still identify what is underneath.</summary>
     public Renderable? Captured { get { VerifyAccess(); return captured; } }
     internal Renderable? CapturedCore => captured;
+    internal MouseButton CapturedButton { get; private set; } = MouseButton.None;
     public bool IsDirty { get { VerifyAccess(); return revision != paintedRevision; } }
     internal bool IsDisposed => disposed;
 
@@ -469,10 +471,13 @@ public sealed class RenderContext : IDisposable
     /// and a null binding paints without touching a hit grid. The host binds its backend for every scheduled frame.</summary>
     internal void BindHits(Renderer? renderer) => hitRenderer = renderer;
 
-    internal void SetCaptured(Renderable? renderable)
+    internal void SetCaptured(Renderable? renderable, MouseButton button = MouseButton.Left)
     {
         if (ReferenceEquals(captured, renderable)) return;
+        Renderable? previous = captured;
         captured = renderable;
+        CapturedButton = renderable is null ? MouseButton.None : button;
+        previous?.NotifyPointerCaptureLost();
     }
 
     internal void ReleaseHover(Renderable node) => HoverReleased?.Invoke(node);

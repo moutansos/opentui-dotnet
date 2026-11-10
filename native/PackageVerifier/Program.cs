@@ -117,6 +117,25 @@ using (LayoutTree layout = new())
     log.Content += "\n21";
     scrolling.Render(renderer, Color.Black);
     if (scroll.ScrollTop != 2 || !scroll.HasManualScroll) throw new Exception("manual scroll");
+    using RenderContext ranges = new();
+    SliderRenderable slider = new(ranges)
+    {
+        Min = -10, Max = 10, Step = .5, ViewportSize = 1,
+        KeyBindings = [new("l", SliderAction.Increase)],
+        Layout = new() { Width = 12, Height = 1 }
+    };
+    ranges.Root.Add(slider);
+    int valueChanges = 0;
+    slider.ValueChanged += (_, change) => { if (change.Value != slider.Value) throw new Exception("slider event snapshot"); valueChanges++; };
+    slider.Value = 3.25;
+    slider.Value = 3.5;
+    if (slider.Value != 3.5 || valueChanges != 1) throw new Exception("slider stepping");
+    if (!slider.KeyMap.TryGetAction("l", Bbt.OpenTui.Input.KeyModifiers.None, out SliderAction action) || action != SliderAction.Increase)
+        throw new Exception("slider key map");
+    slider.Focus();
+    ranges.Render(renderer, Color.Black);
+    if (slider.ThumbBounds != new CellRect(8, 0, 1, 1) || renderer.CaptureFrame()[8, 0].Text != "▌")
+        throw new Exception("slider half-cell rendering");
     renderer.SetCursor(3, 4, true);
     if (renderer.Cursor != new CursorState(3, 4, true)) throw new Exception("native cursor snapshot");
 }
