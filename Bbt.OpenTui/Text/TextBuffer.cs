@@ -105,7 +105,8 @@ public sealed unsafe class TextBuffer : NativeResource
         lock (NativeRuntime.Gate)
         {
             _ = Id;
-            bool needsSlot = !hasStyledSlot && value.Chunks.Any(chunk => chunk.Text.Length > 0);
+            bool hasContent = value.Chunks.Any(chunk => chunk.Text.Length > 0);
+            bool needsSlot = !hasStyledSlot && hasContent;
             if (needsSlot && registrySlots >= 255)
                 throw new InvalidOperationException("Native text registry has no slot left for styled text. Create a new text buffer.");
             fixed (byte* data = bytes)
@@ -133,10 +134,13 @@ public sealed unsafe class TextBuffer : NativeResource
 
                 // Never reset the registry: native views retain an ellipsis chunk
                 // in it. Clear our rope/references and reuse only our own slots.
-                Native.ClearText(Id);
+                // Native clear allocates empty-rope state, and the native all-empty
+                // styled path clears again without reclaiming its arena. Do neither
+                // when already empty; highlight clearing is still unconditional.
+                if (Native.TextByteSize(Id) != 0) Native.ClearText(Id);
                 Native.ClearTextHighlights(Id);
                 retained.ReleaseBorrowed(Id);
-                if (chunks.Length > 0) Native.SetStyledText(Id, native, (uint)chunks.Length);
+                if (hasContent) Native.SetStyledText(Id, native, (uint)chunks.Length);
                 if (needsSlot) { hasStyledSlot = true; registrySlots++; }
                 string expected = value.ToString().Replace("\r\n", "\n").Replace('\r', '\n');
                 if (ReadText(Id) != expected) throw new InvalidOperationException("Native styled-text replacement failed.");

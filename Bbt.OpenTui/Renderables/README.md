@@ -205,7 +205,8 @@ Low-level highlight offsets are fixed columns: after changing low-level `TextBuf
 reapply styled text/highlights if tab widths changed; `TextRenderable` does this automatically.
 
 `SetStyledText` copies temporary UTF-8/color/link arrays synchronously into native-owned storage;
-empty chunk lists explicitly clear text (the pinned export alone does not). Plain `Append` retains
+empty chunk lists explicitly clear text (the pinned export alone does not). Already-empty
+replacements skip native rope clearing (which otherwise allocates), but still clear highlights. Plain `Append` retains
 pinned bytes until replacement/disposal. Replacement clears the rope and removes borrowed references
 **before** unpinning, reusing its own registered slots. `Text` replacement uses the native copied-text
 path with one default-style chunk: unlike clear-and-append, it reclaims the old rope arena. It never

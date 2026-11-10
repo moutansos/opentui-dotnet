@@ -211,4 +211,36 @@ public sealed class StyledTextTests
         view.SetTruncate(true);
         Assert.AreEqual("a...ij", Draw(view).GetText(0, 0, 6));
     }
+
+    [TestMethod]
+    public void RepeatedEmptyReplacementDoesNotAllocateNativeRopesAndStillClearsHighlights()
+    {
+        using TextBuffer text = new() { Text = "seed" };
+        text.SetStyle(Color.White, Color.Black);
+        using TextBufferView view = text.CreateView();
+        TextHighlightStyle accent = text.RegisterStyle("accent", new(Color.Rgb(255, 0, 0)));
+        text.AddHighlight(0, 4, accent);
+        text.Text = "";
+        StyledText noChunks = new(), emptyChunk = new(new StyledChunk(""));
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+        using System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess();
+        process.Refresh();
+        long before = process.WorkingSet64;
+        for (int i = 0; i < 100_000; i++)
+        {
+            text.Text = "";
+            text.SetStyledText(noChunks);
+            text.SetStyledText(emptyChunk);
+        }
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+        process.Refresh();
+        Assert.IsLessThan(64L * 1024 * 1024, process.WorkingSet64 - before,
+            "Empty replacement must not allocate a new native rope; all-empty native styled input does not reclaim the arena");
+        text.Append("a");
+        view.SetViewport(0, 0, 6, 1);
+        Assert.AreEqual(Color.White, Draw(view)[0, 0].Foreground, "Replacement clears old highlights even when the next flow is empty");
+        text.Text = "abcdefghij";
+        view.SetTruncate(true);
+        Assert.AreEqual("a...ij", Draw(view).GetText(0, 0, 6));
+    }
 }
