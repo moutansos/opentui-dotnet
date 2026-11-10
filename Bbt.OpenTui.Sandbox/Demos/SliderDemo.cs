@@ -27,12 +27,15 @@ public sealed class SliderDemo : IDemo
             Max = 200, Step = 5, Value = 100, ViewportSize = 50,
             ForegroundColor = Color.Rgb(0xbb, 0x9a, 0xf7), Layout = new() { Height = 3, FlexShrink = 0 }
         };
-        session.Screen.Add(new TextRenderable(context) { Content = "1: H1 (0..50, step 0.5) | 2: H2 (0..200, step 5)" });
+        session.Screen.Add(new TextRenderable(context)
+        {
+            Content = "1: H1 (0..50, step 0.5) | 2: H2 (0..200, step 5)", Layout = new() { FlexShrink = 0 }
+        });
         session.Screen.Add(h1);
         session.Screen.Add(h2);
         Renderable verticals = new(context)
         {
-            Layout = new() { FlexDirection = FlexDirection.Row, Height = 10, FlexShrink = 0, Gap = 3 }
+            Layout = new() { FlexDirection = FlexDirection.Row, Height = 10, MinHeight = 1, FlexShrink = 1, Gap = 3, Overflow = Overflow.Hidden }
         };
         SliderRenderable v1 = new(context, SliderOrientation.Vertical, "vertical-1")
         {
