@@ -58,7 +58,8 @@ Console.WriteLine(renderer.CaptureFrame().ToPlainText(trimTrailingSpaces: true))
   **direct child** in layout order. `FindDescendantById(id)` searches depth-first in layout
   order, excluding the receiver. Identity, reparenting, and removal use object references.
 - Invalid indices/anchors, cycles, cross-context reparenting, disposed elements, and adding
-  children to text throw before tree mutation. The root cannot be reparented.
+  layout children to text throw before tree mutation. Inline `TextNode` children use the separate
+  content API below, not Yoga children. The root cannot be reparented.
 - All managed tree operations are single-application-thread APIs. Native calls are serialized.
   Measurement callbacks cannot mutate or recursively calculate layout. Their exceptions are
   rethrown after returning from native Yoga; a failed measurement remains dirty for retry.
@@ -130,6 +131,93 @@ runs it once more when it was armed, then drops it. Disposing the returned regis
 it early. The context also reaches registrations of detached nodes when it is disposed.
 Focus uses the same eligibility rule but its own transition queue; see the
 [runtime focus contract](../Runtime/README.md#focus-and-keyboardpaste-dispatch).
+
+## Styled text and inline nodes
+
+`TextRenderable` derives from the shared `TextBufferRenderable` foundation. Existing `Content`,
+`Foreground`, `Background`, `Attributes` and `WrapMode` usage still works. The native buffer/view
+own measurement, wrapping, truncation and drawing; the renderable is one Yoga leaf regardless of
+the number of styles. No managed string-width estimator participates in layout.
+
+```csharp
+using Bbt.OpenTui.Text;
+
+var flow = new TextRenderable(context) { Attributes = TextAttributes.Bold };
+var sentence = flow.Add("Inherited blue ", new TextStyle(Color.Rgb(80, 150, 255)));
+var emphasis = sentence.Add("and italic", new TextStyle(Attributes: TextAttributes.Italic));
+flow.Add(" in one wrapped paragraph. 界 e\u0301 👩‍💻");
+panel.Add(flow);
+emphasis.Text = "changed incrementally";
+
+// Or replace the same authoritative inline tree with an immutable chunk snapshot:
+flow.StyledContent = new StyledText(
+    new StyledChunk("Normal "),
+    new StyledChunk("link", new TextStyle(Color.Rgb(80, 150, 255),
+        Attributes: TextAttributes.Underline, Link: "https://opentui.com")));
+```
+
+- `TextNode.Text` precedes its ordered `Children`. `Add(string, style)` returns a new node;
+  `Add(node, index?)`, `InsertBefore`, `Remove` and `Clear` support identity-preserving mutation.
+  Colors/links inherit when null; attributes combine with bitwise OR. There is no attribute-unset
+  or explicit link-reset sentinel. Chunk boundaries may divide graphemes, but not surrogate pairs;
+  native lays out the concatenation and assigns a cluster the style at its start.
+- `TextNode` is context-bound inline content, deliberately **not** `BaseRenderable`/`Renderable`:
+  no Yoga node, independent hit target, focus, bounds or global renderable lookup. `TextNode` on the
+  flow exposes its owned root; its typed `Children` is the authoritative content tree. Unlike
+  upstream's string/node union, every inline child is a typed node, optionally containing text.
+- Mutations invalidate cached chunks along the ancestor path; inherited-style changes refresh
+  affected descendant caches. The host coalesces changes and uploads a dirty flow once before
+  layout, not once per run. Native replacement still rebuilds the complete flow, not a rope diff.
+- Attached inline nodes are recursively disposed with their owning flow. `Remove`, `Clear`,
+  `Content = ...` and `StyledContent = ...` **detach**, not dispose, previous inline children;
+  dispose retained detached nodes yourself before disposing the context. Inline roots cannot
+  be moved or independently disposed. Moves/cycles/invalid indices are validated before mutation.
+  The context tracks layout renderables, not detached managed-only inline nodes.
+- Unlike upstream's competing manual-content/child-content modes, there is one content tree:
+  `Content` reads concatenated text and assignment replaces it; `StyledContent` reads a resolved
+  immutable snapshot and assignment replaces it. Later `Add` always appends to that tree.
+- `Truncate` enables native middle truncation (`...`, not U+2026); use `WrapMode.None` for a
+  single-line preview. `TabWidth` follows native clamping to even values in [2,254]; `TabIndicator`
+  is a nullable Unicode scalar and `TabIndicatorColor` styles it. Tab-width changes also rebuild
+  flow highlights. Width/height/padding changes update the content viewport before drawing.
+- `MeasureText` uses native dimensions (width zero means intrinsic). `GetLineInfo` copies
+  viewport-visible visual lines; `GetLogicalLineInfo` copies **all visual lines**, despite upstream's
+  name. Each snapshot contains the document-global start offset, width, logical source line and
+  wrap index. Copies survive mutation and disposal; no native array pointer escapes the lock.
+
+### Text coordinates and native ownership
+
+| Unit | Conversion / contract |
+| --- | --- |
+| C# string | Zero-based UTF-16 code-unit index. `TextCoordinates.Utf16ToUtf8` / `Utf8ToUtf16` reject split scalars and malformed UTF-16/UTF-8. |
+| UTF-8 | Byte offset, **not** terminal width. `TextBuffer.ByteSize` includes normalized LF separators. |
+| .NET grapheme | `GraphemeToUtf16` / `Utf16ToGrapheme` use `StringInfo` text elements and reject interior indices. The runtime's Unicode segmentation is not assumed to match the native pin. |
+| Native range/selection offset | Display columns with one offset per LF. `GetTextRange` returns whole intersecting native clusters. `DisplayOffsetToUtf16` rounds an interior wide/tab offset forward; `Utf16ToDisplayOffset` rejects an interior native grapheme and obtains boundaries by native range queries. Indices refer to normalized `Text`, not pre-normalization input. |
+| Native highlight offset | Display columns **excluding LF**. `DisplayLength` excludes LF; subtract the preceding logical-line count from a range offset when constructing a global highlight. |
+| Visual position | Cell row/column after native wrapping; copied line information maps back to source logical lines and document offsets. It is not a string index. |
+
+Each `TextBuffer` exclusively owns a native style registry, destroyed **after** the buffer, also
+through SafeHandle finalization. `RegisterStyle` returns a buffer-local `TextHighlightStyle` token;
+`AddHighlight` rejects tokens from other buffers. Priority and reference IDs are native; defaults
+use priority 2 above styled chunks' priority 1. `RemoveHighlights(reference)` and `ClearHighlights`
+operate on native highlights. Content replacement clears highlights, but registered tokens survive.
+Low-level highlight offsets are fixed columns: after changing low-level `TextBuffer.TabWidth`,
+reapply styled text/highlights if tab widths changed; `TextRenderable` does this automatically.
+
+`SetStyledText` copies temporary UTF-8/color/link arrays synchronously into native-owned storage;
+empty chunk lists explicitly clear text (the pinned export alone does not). Plain `Append` retains
+pinned bytes until replacement/disposal. Replacement clears the rope and removes borrowed references
+**before** unpinning, reusing its own registered slots. It never resets the whole registry: views
+retain an ellipsis entry there. The registry has 255 shared lifetime slots (append high-water mark,
+one per view even after disposal, and one for styled text); exhaustion throws rather than dropping
+content. If all slots were consumed before the first styled upload, create a new buffer. Keep one
+view per flow rather than repeatedly creating views. Plain/styled replacement preserves live views.
+
+The `styled-text` and `text-nodes` sandbox demos port representative lyrics/status/dashboard/link
+and nested composition/dynamic mutation examples from upstream #52's `4954312d` reference. They use
+typed C# chunks instead of tagged template literals; manual updates replace upstream's timed dashboard.
+Selectable-text pointer interaction, per-inline events, font modes and general syntax-style sharing
+are not part of this surface.
 
 ## Select and key bindings
 
@@ -497,7 +585,7 @@ undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
 | Edges/layout | Relative/absolute positions, physical insets, padding, margins, all/row/column gaps | No logical start/end edges, RTL, aspect ratio, or configurable box sizing |
 | Overflow | Visible and hidden clipping, including descendants and zero-size bounds | `scroll` omitted until scrolling/input behavior is implemented; hidden clips self as well as children |
 | `BoxRenderable` | Transparent default background, optional fill, single/double/rounded/heavy borders, individual sides, border/title colors, top/bottom titles and alignment | No custom border character arrays or focus-dependent border color |
-| `TextRenderable` | Mutable plain text, foreground/background/attributes, none/character/word wrapping, native intrinsic/constrained measurement, viewport resizing, wide/grapheme text | Leaf only; no styled text chunks, text-node composition, truncation, tab indicators, or renderable selection |
+| `TextRenderable` / `TextBufferRenderable` / `TextNode` | Mutable plain/styled text, inherited inline composition, native wrapping/measurement/truncation/tab indicators, copied line snapshots, wide/grapheme text | One Yoga leaf; no per-inline layout/input/events or renderable selection; see the explicit inline/coordinate differences above |
 | Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
 | Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
 | `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax, selection gestures or cursor styles |

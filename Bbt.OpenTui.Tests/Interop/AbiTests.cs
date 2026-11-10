@@ -63,6 +63,13 @@ public sealed class AbiTests
         Size<TextMeasurement>("MeasurementSize");
         Size<LogicalCursor>("LogicalCursorSize");
         Size<VisualCursor>("VisualCursorSize");
+        Size<NativeStyledChunk>("StyledChunkSize");
+        Size<NativeHighlight>("HighlightSize");
+        Size<NativeLineInfo>("LineInfoSize");
+        Assert.AreEqual(expected.RootElement.GetProperty("StyledChunkAttributesOffset").GetInt32(), (int)Marshal.OffsetOf<NativeStyledChunk>(nameof(NativeStyledChunk.Attributes)));
+        Assert.AreEqual(expected.RootElement.GetProperty("StyledChunkLinkOffset").GetInt32(), (int)Marshal.OffsetOf<NativeStyledChunk>(nameof(NativeStyledChunk.Link)));
+        Assert.AreEqual(expected.RootElement.GetProperty("HighlightReferenceOffset").GetInt32(), (int)Marshal.OffsetOf<NativeHighlight>(nameof(NativeHighlight.Reference)));
+        Assert.AreEqual(expected.RootElement.GetProperty("LineInfoMaximumWidthOffset").GetInt32(), (int)Marshal.OffsetOf<NativeLineInfo>(nameof(NativeLineInfo.MaximumWidth)));
 
         Offset("CapabilitiesNameOffset", "Name");
         Offset("CapabilitiesVersionOffset", "Version");

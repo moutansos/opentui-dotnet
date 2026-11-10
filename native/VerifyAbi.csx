@@ -25,11 +25,11 @@ using (TarReader tar = new(gzip))
 {
     TarEntry? entry;
     while ((entry = tar.GetNextEntry()) != null)
-        if (new[] { "lib.zig", "ansi.zig", "handles.zig", "yoga.zig" }.Any(name => entry.Name.EndsWith("/packages/native/src/" + name)))
+        if (new[] { "lib.zig", "ansi.zig", "handles.zig", "yoga.zig", "text-buffer.zig" }.Any(name => entry.Name.EndsWith("/packages/native/src/" + name)))
         { using StreamReader reader = new(entry.DataStream!); sources[Path.GetFileName(entry.Name)] = reader.ReadToEnd(); }
 }
 StringBuilder code = new("const std = @import(\"std\");\n");
-foreach ((string, string) pair in new[] { ("ansi.zig", "RGBA"), ("handles.zig", "Handle"), ("lib.zig", "ExternalCapabilities"), ("lib.zig", "ExternalMeasureResult"), ("lib.zig", "ExternalLogicalCursor"), ("lib.zig", "ExternalVisualCursor"), ("yoga.zig", "ExternalYogaLayout") })
+foreach ((string, string) pair in new[] { ("ansi.zig", "RGBA"), ("handles.zig", "Handle"), ("lib.zig", "ExternalCapabilities"), ("lib.zig", "ExternalMeasureResult"), ("lib.zig", "ExternalLogicalCursor"), ("lib.zig", "ExternalVisualCursor"), ("yoga.zig", "ExternalYogaLayout"), ("text-buffer.zig", "StyledChunk"), ("lib.zig", "ExternalHighlight"), ("lib.zig", "ExternalLineInfo") })
 {
     string pattern = @"pub const " + pair.Item2 + @" = (?:extern struct \{[\s\S]*?\n\};|[^;]+;)";
     Match match = Regex.Match(sources[pair.Item1], pattern);
@@ -42,7 +42,11 @@ Dictionary<string, string> probes = new()
     ["CapabilitiesSize"] = "@sizeOf(ExternalCapabilities)", ["CapabilitiesNameOffset"] = "@offsetOf(ExternalCapabilities, \"term_name_ptr\")",
     ["CapabilitiesVersionOffset"] = "@offsetOf(ExternalCapabilities, \"term_version_ptr\")", ["CapabilitiesTailOffset"] = "@offsetOf(ExternalCapabilities, \"term_from_xtversion\")",
     ["MeasurementSize"] = "@sizeOf(ExternalMeasureResult)", ["LayoutSize"] = "@sizeOf(ExternalYogaLayout)",
-    ["LogicalCursorSize"] = "@sizeOf(ExternalLogicalCursor)", ["VisualCursorSize"] = "@sizeOf(ExternalVisualCursor)"
+    ["LogicalCursorSize"] = "@sizeOf(ExternalLogicalCursor)", ["VisualCursorSize"] = "@sizeOf(ExternalVisualCursor)",
+    ["StyledChunkSize"] = "@sizeOf(StyledChunk)", ["StyledChunkAttributesOffset"] = "@offsetOf(StyledChunk, \"attributes\")",
+    ["StyledChunkLinkOffset"] = "@offsetOf(StyledChunk, \"link_ptr\")", ["HighlightSize"] = "@sizeOf(ExternalHighlight)",
+    ["HighlightReferenceOffset"] = "@offsetOf(ExternalHighlight, \"hl_ref\")", ["LineInfoSize"] = "@sizeOf(ExternalLineInfo)",
+    ["LineInfoMaximumWidthOffset"] = "@offsetOf(ExternalLineInfo, \"width_cols_max\")"
 };
 code.AppendLine("pub fn main() void {");
 foreach (KeyValuePair<string, string> pair in probes) code.AppendLine("std.debug.print(\"" + pair.Key + "={d}\\n\", .{" + pair.Value + "});");

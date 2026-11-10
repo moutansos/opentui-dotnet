@@ -1,6 +1,7 @@
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Rendering;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Bbt.OpenTui.Text;
 
@@ -12,12 +13,16 @@ public readonly record struct TextMeasurement(uint LineCount, uint MaximumWidth)
 /// <summary>Content-cell origin of a viewport. Width and height are the viewport size in cells.</summary>
 public readonly record struct EditorViewport(int X, int Y, int Width, int Height);
 
+/// <summary>One visual line: document-global display-column start (including newlines),
+/// display width, source logical line and wrap index.</summary>
+public readonly record struct TextLineInfo(uint StartColumn, uint Width, uint SourceLine, uint WrapIndex);
+
 /// <summary>Owned native view retaining its text buffer. Parent disposal invalidates this view.</summary>
 public sealed unsafe class TextBufferView : NativeResource
 {
     internal TextBufferView(TextBuffer owner) :
         base(Native.CreateTextView(owner.Id), Native.DestroyTextView, owner)
-    { }
+    { owner.RegisterViewSlot(); }
 
     public int VirtualLineCount
     {
@@ -26,6 +31,44 @@ public sealed unsafe class TextBufferView : NativeResource
             lock (NativeRuntime.Gate)
                 return checked((int)Native.TextLines(Id));
         }
+    }
+
+    /// <summary>Copies viewport-visible visual lines. Snapshots remain valid after mutation/disposal.</summary>
+    public IReadOnlyList<TextLineInfo> GetLineInfo() => GetLines(false);
+
+    /// <summary>Copies all visual lines, independent of viewport clipping (upstream's logical line info).</summary>
+    public IReadOnlyList<TextLineInfo> GetLogicalLineInfo() => GetLines(true);
+
+    private IReadOnlyList<TextLineInfo> GetLines(bool all)
+    {
+        lock (NativeRuntime.Gate)
+        {
+            NativeLineInfo info;
+            if (all) Native.TextLogicalLineInfo(Id, out info);
+            else Native.TextLineInfo(Id, out info);
+            if (info.StartsLength != info.WidthsLength || info.StartsLength != info.SourcesLength || info.StartsLength != info.WrapsLength)
+                throw new InvalidOperationException("Native text line arrays have inconsistent lengths.");
+            TextLineInfo[] lines = new TextLineInfo[checked((int)info.StartsLength)];
+            for (int i = 0; i < lines.Length; i++)
+                lines[i] = new(info.Starts[i], info.Widths[i], info.Sources[i], info.Wraps[i]);
+            return Array.AsReadOnly(lines);
+        }
+    }
+
+    public void SetTruncate(bool value)
+    {
+        lock (NativeRuntime.Gate) Native.TextTruncate(Id, value ? (byte)1 : (byte)0);
+    }
+
+    /// <summary>Sets a native tab marker (one Unicode scalar), or null to hide it.</summary>
+    public void SetTabIndicator(Rune? indicator)
+    {
+        lock (NativeRuntime.Gate) Native.TextTabIndicator(Id, (uint)(indicator?.Value ?? 0));
+    }
+
+    public void SetTabIndicatorColor(Color color)
+    {
+        lock (NativeRuntime.Gate) Native.TextTabIndicatorColor(Id, &color);
     }
 
     /// <summary>Native measurement without changing the viewport. Width zero requests intrinsic (unwrapped) size.</summary>

@@ -11,5 +11,12 @@
   "MeasurementSize": 8,
   "LayoutSize": 24,
   "LogicalCursorSize": 12,
-  "VisualCursorSize": 20
+  "VisualCursorSize": 20,
+  "StyledChunkSize": 56,
+  "StyledChunkAttributesOffset": 32,
+  "StyledChunkLinkOffset": 40,
+  "HighlightSize": 16,
+  "HighlightReferenceOffset": 14,
+  "LineInfoSize": 64,
+  "LineInfoMaximumWidthOffset": 60
 }

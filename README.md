@@ -72,6 +72,9 @@ replies are fed to native capability detection; negotiated kitty keyboard events
 
 `RenderContext`, `Renderable`, `BoxRenderable`, and `TextRenderable` provide a persistent
 UI tree with native Yoga layout, wrapped text measurement, clipping, and inherited opacity.
+`TextRenderable` also accepts typed `StyledContent` and nested inline `TextNode` content as one
+native-measured flow. See the [styled text and coordinate contract](Bbt.OpenTui/Renderables/README.md#styled-text-and-inline-nodes)
+and the sandbox's `styled-text` / `text-nodes` demos.
 Update properties and call `context.Render(renderer)` to paint synchronously in headless
 or terminal mode. See the [API example, ownership rules, and upstream parity table](Bbt.OpenTui/Renderables/README.md).
 `SelectRenderable<TValue>` adds a focusable, keyboard-driven list with typed option values and
@@ -106,8 +109,8 @@ runner-tested. ARM64, macOS, Windows and musl are not advertised by this package
 - Cell coordinates are zero-based, dimensions are terminal cells. Text selection
   offsets and editor columns use native display columns, not C# string indices.
   Editor UTF-8 inputs are copied synchronously. Text-buffer append retains pinned
-  UTF-8 storage until replacement/disposal; its native registry permits 255 chunks
-  between replacements. Assigning `Text` resets that registry.
+  UTF-8 storage until replacement/disposal; replacement reuses its own slots without invalidating
+  live views. Its native registry has 255 shared lifetime slots, also used by views and styled text.
 - `Color` preserves all four native `ushort` components, including palette intent
   metadata. Display channels are 8-bit values; no float precision is discarded.
 - `Capture()` copies cells and resolves native graphemes. Continuation cells have
