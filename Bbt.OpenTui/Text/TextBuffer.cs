@@ -1,5 +1,6 @@
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Globalization;
 using Bbt.OpenTui.Interop;
 
 namespace Bbt.OpenTui.Text;
@@ -41,6 +42,7 @@ public sealed unsafe class TextBuffer : NativeResource
     private readonly RetainedMemory retained;
     private int registrySlots;
     private bool hasStyledSlot;
+    private bool hasViewSlots;
 
     public TextBuffer() : this(new RetainedMemory()) { }
 
@@ -195,36 +197,59 @@ public sealed unsafe class TextBuffer : NativeResource
     }
 
     /// <summary>Maps a native range/selection offset (newlines count as one) to a UTF-16 index
-    /// in <see cref="Text"/>. Inside a wide cluster/tab, rounds forward to its end.</summary>
+    /// in <see cref="Text"/>. Uses .NET text-element boundaries and native prefix measurements.
+    /// Rounds forward through wide clusters/tabs and all zero-width text at the resulting position.</summary>
     public int DisplayOffsetToUtf16(uint offset)
     {
         lock (NativeRuntime.Gate)
         {
             uint total = checked(Native.TextLength(Id) + Native.TextLineCount(Id) - 1);
             if (offset > total) throw new ArgumentOutOfRangeException(nameof(offset));
-            return GetTextRange(0, offset).Length;
+            string value = ReadText(Id);
+            int[] starts = [.. StringInfo.ParseCombiningCharacters(value), value.Length];
+            using TextBuffer prefix = new() { TabWidth = TabWidth };
+            uint At(int boundary) => MeasurePrefix(prefix, value, starts[boundary], total);
+            int low = 0, high = starts.Length - 1;
+            while (low < high)
+            {
+                int middle = low + (high - low) / 2;
+                if (At(middle) < offset) low = middle + 1;
+                else high = middle;
+            }
+            uint snapped = At(low);
+            high = starts.Length - 1;
+            // Several zero-width boundaries can share one display position. Choose
+            // the last, including document end for an all-zero-width document.
+            while (low < high)
+            {
+                int middle = low + (high - low + 1) / 2;
+                if (At(middle) <= snapped) low = middle;
+                else high = middle - 1;
+            }
+            return starts[low];
         }
     }
 
     /// <summary>Maps a UTF-16 index in normalized <see cref="Text"/> to a native range/selection
-    /// offset. Rejects indices inside native graphemes. Uses native range boundaries, not .NET widths.</summary>
+    /// offset. Requires a .NET text-element boundary; all widths come from native prefix measurement.
+    /// Zero-width boundaries collapse to the same offset. Runtime/native Unicode segmentation may differ.</summary>
     public uint Utf16ToDisplayOffset(int index)
     {
         lock (NativeRuntime.Gate)
         {
             string value = ReadText(Id);
-            _ = TextCoordinates.Utf16ToUtf8(value, index);
-            uint low = 0, high = checked(Native.TextLength(Id) + Native.TextLineCount(Id) - 1);
-            while (low < high)
-            {
-                uint middle = low + (high - low + 1) / 2;
-                if (GetTextRange(0, middle).Length <= index) low = middle;
-                else high = middle - 1;
-            }
-            if (GetTextRange(0, low).Length != index)
-                throw new ArgumentException("Index is inside a native grapheme.", nameof(index));
-            return low;
+            _ = TextCoordinates.Utf16ToGrapheme(value, index);
+            using TextBuffer prefix = new() { TabWidth = TabWidth };
+            return MeasurePrefix(prefix, value, index, checked(Native.TextLength(Id) + Native.TextLineCount(Id) - 1));
         }
+    }
+
+    private static uint MeasurePrefix(TextBuffer prefix, string value, int index, uint total)
+    {
+        if (index == 0) return 0;
+        if (index == value.Length) return total;
+        prefix.Text = value[..index];
+        return checked(prefix.DisplayLength + prefix.LineCount - 1);
     }
 
     public string Text
@@ -237,15 +262,22 @@ public sealed unsafe class TextBuffer : NativeResource
         set
         {
             ArgumentNullException.ThrowIfNull(value);
-
+            StyledText replacement = new(new StyledChunk(value));
             lock (NativeRuntime.Gate)
             {
                 _ = Id;
-
-                Native.ClearText(Id);
-                Native.ClearTextHighlights(Id);
-                retained.ReleaseBorrowed(Id);
-                Append(value);
+                if (!hasViewSlots && (value.Length == 0 || (!hasStyledSlot && registrySlots >= 255)))
+                {
+                    // A registry reset is safe only when no view ever retained an
+                    // ellipsis entry. Preserve the original no-view append capacity.
+                    Native.ResetText(Id);
+                    retained.Clear();
+                    registrySlots = 0;
+                    hasStyledSlot = false;
+                }
+                // Unlike Clear + Append, native styled replacement reclaims the rope
+                // arena. A default-style chunk still uses the buffer's plain defaults.
+                SetStyledText(replacement);
             }
         }
     }
@@ -323,5 +355,5 @@ public sealed unsafe class TextBuffer : NativeResource
             return new TextBufferView(this);
     }
 
-    internal void RegisterViewSlot() => registrySlots++;
+    internal void RegisterViewSlot() { registrySlots++; hasViewSlots = true; }
 }

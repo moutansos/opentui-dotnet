@@ -1839,7 +1839,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `textBufferRegisterMemBuffer` | implemented | Editing — `Text/EditBuffer.cs` retained replacement memory |
 | `textBufferRemoveHighlightsByRef` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferReplaceMemBuffer` | implemented | Editing — `Text/EditBuffer.cs` retained replacement memory |
-| `textBufferReset` | deferred | Bound internally; whole-registry reset is unsafe with live views |
+| `textBufferReset` | implemented | Text — `Text/TextBuffer.cs` only when no view registry entries exist |
 | `textBufferResetDefaults` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferSetDefaultAttributes` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferSetDefaultBg` | implemented | Text — `Text/TextBuffer.cs` |

@@ -24,14 +24,17 @@ public sealed class StyledTextTests
         Assert.ThrowsExactly<InvalidOperationException>(() => text.Append("lost"));
         Assert.ThrowsExactly<InvalidOperationException>(() => text.SetStyledText(new(new StyledChunk("lost"))));
         Assert.AreEqual(new string('x', 254), text.Text, "Styled slot exhaustion is checked before mutation");
-        for (int i = 0; i < 300; i++) text.Text = "abcdefghij";
-        view.SetViewport(0, 0, 6, 1);
-        view.SetTruncate(true);
-        Assert.AreEqual("a...ij", Draw(view).GetText(0, 0, 6));
+        Assert.ThrowsExactly<InvalidOperationException>(() => text.Text = "replacement needs a native-owned slot");
+        using TextBuffer reusable = new() { Text = "seed" };
+        using TextBufferView reusableView = reusable.CreateView();
+        for (int i = 0; i < 300; i++) reusable.Text = "abcdefghij";
+        reusableView.SetViewport(0, 0, 6, 1);
+        reusableView.SetTruncate(true);
+        Assert.AreEqual("a...ij", Draw(reusableView).GetText(0, 0, 6));
         Assert.AreEqual(0u, text.Utf16ToDisplayOffset(0));
-        text.Text = "";
-        Assert.AreEqual(0u, text.Utf16ToDisplayOffset(0));
-        Assert.AreEqual(0, text.DisplayOffsetToUtf16(0));
+        reusable.Text = "";
+        Assert.AreEqual(0u, reusable.Utf16ToDisplayOffset(0));
+        Assert.AreEqual(0, reusable.DisplayOffsetToUtf16(0));
     }
 
     [TestMethod]
@@ -155,5 +158,57 @@ public sealed class StyledTextTests
         Assert.AreEqual(3u, text.Utf16ToDisplayOffset(2), "CJK display columns come from native, not UTF-16 or grapheme counts");
         Assert.ThrowsExactly<ArgumentException>(() => text.Utf16ToDisplayOffset(3));
         Assert.AreEqual(value.Length, text.DisplayOffsetToUtf16(text.DisplayLength));
+    }
+
+    [TestMethod]
+    public void ZeroWidthBoundariesCollapseWithoutRejectingDocumentEndsOrSplittingVisibleClusters()
+    {
+        foreach (string value in new[] { "\u200b", "\u0301", "\u200b\u200b", "\u0301\u0301" })
+        {
+            using TextBuffer text = new() { Text = value };
+            Assert.AreEqual(0u, text.DisplayLength);
+            Assert.AreEqual(0u, text.Utf16ToDisplayOffset(0));
+            Assert.AreEqual(0u, text.Utf16ToDisplayOffset(value.Length));
+            Assert.AreEqual(value.Length, text.DisplayOffsetToUtf16(0), "Reverse conversion biases the end for zero-width positions");
+        }
+        foreach (string value in new[] { "a\u200bb", "\u200bab", "ab\u200b" })
+        {
+            using TextBuffer text = new() { Text = value };
+            int[] starts = System.Globalization.StringInfo.ParseCombiningCharacters(value);
+            foreach (int index in starts)
+                Assert.IsTrue(text.Utf16ToDisplayOffset(index) <= text.DisplayLength);
+            Assert.AreEqual(2u, text.Utf16ToDisplayOffset(value.Length));
+        }
+        using TextBuffer combined = new() { Text = "e\u0301x" };
+        Assert.ThrowsExactly<ArgumentException>(() => combined.Utf16ToDisplayOffset(1));
+        using TextBuffer lines = new() { TabWidth = 4, Text = "\u200b\na\t\u200bb\u200b" };
+        Assert.AreEqual(0u, lines.Utf16ToDisplayOffset(1));
+        Assert.AreEqual(1u, lines.Utf16ToDisplayOffset(2));
+        Assert.AreEqual(6u, lines.Utf16ToDisplayOffset(5));
+        Assert.AreEqual(2, lines.DisplayOffsetToUtf16(1));
+        Assert.AreEqual(5, lines.DisplayOffsetToUtf16(6));
+        Assert.AreEqual(lines.Text.Length, lines.DisplayOffsetToUtf16(7));
+    }
+
+    [TestMethod]
+    public void RepeatedLargePlainReplacementReclaimsNativeRopeMemoryWithALiveView()
+    {
+        using TextBuffer text = new();
+        using TextBufferView view = text.CreateView();
+        string value = string.Concat(Enumerable.Repeat("abcdefghij\n", 1000));
+        for (int i = 0; i < 100; i++) text.Text = value;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+        using System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess();
+        process.Refresh();
+        long before = process.WorkingSet64;
+        for (int i = 0; i < 1000; i++) text.Text = value;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+        process.Refresh();
+        Assert.IsLessThan(128L * 1024 * 1024, process.WorkingSet64 - before,
+            "Native rope memory must stay bounded; Clear + Append grew roughly 650 MB per 1000 replacements");
+        Assert.AreEqual(value, text.Text);
+        view.SetViewport(0, 0, 6, 1);
+        view.SetTruncate(true);
+        Assert.AreEqual("a...ij", Draw(view).GetText(0, 0, 6));
     }
 }

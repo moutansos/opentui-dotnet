@@ -129,6 +129,7 @@ public abstract class TextBufferRenderable : Renderable
     protected virtual void OnStyleChanged() { }
     protected virtual void OnTextMetricsChanged() => InvalidateText();
     protected virtual void EnsureText() { }
+    internal override void PrepareLayout() => EnsureText();
     protected void InvalidateText() { LayoutNode.MarkDirty(); RequestRender(); }
     private void ApplyStyle() => TextBuffer.SetStyle(foreground, background, attributes);
 

@@ -113,7 +113,7 @@ geometry synchronization, then paint. There is no second layout engine.
 
 | Phase | What runs | What may change |
 | --- | --- | --- |
-| Update | `OnLifecyclePass` for nodes registered with `RegisterLifecycle`, in registration order, while attached and effectively visible | Content that measurement reads. A disposed, detached, hidden or unregistered node is skipped, including one removed earlier in the same pass. |
+| Update | `OnLifecyclePass` for nodes registered with `RegisterLifecycle`, in registration order, while attached and effectively visible; then internal native-state preparation for all visible nodes | Content that measurement reads. A disposed, detached, hidden or unregistered node is skipped, including one removed earlier in the same pass. Pending text uploads flush after all callbacks, even when fixed-size Yoga leaves skip measurement. |
 | Layout | One Yoga calculation from the root at the buffer size | Computed layout only. Measurement callbacks still cannot mutate the tree. |
 | Geometry | `Bounds` is refreshed top-down. A changed border box calls `OnGeometryChanged`, then `GeometryChanged` | Layout-dependent native viewports. `TextRenderable` sets its content viewport here, so `RenderSelf` only draws. One `RequestRender` during this phase schedules a second update/layout/geometry pass; a request during that follow-up stays dirty for the next frame. |
 | Paint | Existing `BeforeRender`, `RenderSelf`, `AfterRender` and children | Drawing only. Tree, style and layout mutation still throws. `RequestRender` retains another frame. |
@@ -192,7 +192,7 @@ flow.StyledContent = new StyledText(
 | C# string | Zero-based UTF-16 code-unit index. `TextCoordinates.Utf16ToUtf8` / `Utf8ToUtf16` reject split scalars and malformed UTF-16/UTF-8. |
 | UTF-8 | Byte offset, **not** terminal width. `TextBuffer.ByteSize` includes normalized LF separators. |
 | .NET grapheme | `GraphemeToUtf16` / `Utf16ToGrapheme` use `StringInfo` text elements and reject interior indices. The runtime's Unicode segmentation is not assumed to match the native pin. |
-| Native range/selection offset | Display columns with one offset per LF. `GetTextRange` returns whole intersecting native clusters. `DisplayOffsetToUtf16` rounds an interior wide/tab offset forward; `Utf16ToDisplayOffset` rejects an interior native grapheme and obtains boundaries by native range queries. Indices refer to normalized `Text`, not pre-normalization input. |
+| Native range/selection offset | Display columns with one offset per LF. `GetTextRange` returns whole intersecting native clusters. Coordinate helpers use .NET text-element boundaries, but obtain **every width from native prefix measurement**, never .NET width estimates. `Utf16ToDisplayOffset` rejects an interior .NET grapheme; zero-width boundaries share an offset. `DisplayOffsetToUtf16` is right-biased: rounds through a wide/tab cluster and past all zero-width elements at that position, including an all-zero-width document's end. They are not inverses at ambiguous positions. Runtime/native Unicode segmentation may differ; for exact native selection boundaries use native ranges/line information directly. Indices refer to normalized `Text`, not pre-normalization input. |
 | Native highlight offset | Display columns **excluding LF**. `DisplayLength` excludes LF; subtract the preceding logical-line count from a range offset when constructing a global highlight. |
 | Visual position | Cell row/column after native wrapping; copied line information maps back to source logical lines and document offsets. It is not a string index. |
 
@@ -207,11 +207,14 @@ reapply styled text/highlights if tab widths changed; `TextRenderable` does this
 `SetStyledText` copies temporary UTF-8/color/link arrays synchronously into native-owned storage;
 empty chunk lists explicitly clear text (the pinned export alone does not). Plain `Append` retains
 pinned bytes until replacement/disposal. Replacement clears the rope and removes borrowed references
-**before** unpinning, reusing its own registered slots. It never resets the whole registry: views
-retain an ellipsis entry there. The registry has 255 shared lifetime slots (append high-water mark,
-one per view even after disposal, and one for styled text); exhaustion throws rather than dropping
-content. If all slots were consumed before the first styled upload, create a new buffer. Keep one
-view per flow rather than repeatedly creating views. Plain/styled replacement preserves live views.
+**before** unpinning, reusing its own registered slots. `Text` replacement uses the native copied-text
+path with one default-style chunk: unlike clear-and-append, it reclaims the old rope arena. It never
+resets a registry that has held views: views retain an ellipsis entry there. A no-view empty replacement
+can reset the registry safely to restore append capacity. The registry has 255 shared lifetime slots
+(append high-water mark, one per view even after disposal, and one for plain/styled copied replacement);
+exhaustion throws rather than dropping content. If all slots were consumed before the first copied
+replacement with a live view, create a new buffer. Keep one view per flow rather than repeatedly creating
+views. Plain/styled replacement preserves live views.
 
 The `styled-text` and `text-nodes` sandbox demos port representative lyrics/status/dashboard/link
 and nested composition/dynamic mutation examples from upstream #52's `4954312d` reference. They use

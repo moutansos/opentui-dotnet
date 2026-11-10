@@ -11,7 +11,6 @@ public sealed class TextRenderable : TextBufferRenderable
     public TextRenderable(RenderContext context, string? id = null) : base(context, id)
     {
         root = new(context, "", default, this);
-        RegisterLifecycle();
     }
 
     /// <summary>One authoritative inline tree; these nodes are not layout children.</summary>
@@ -60,7 +59,6 @@ public sealed class TextRenderable : TextBufferRenderable
 
     protected override void OnStyleChanged() => root?.Invalidate();
     protected override void OnTextMetricsChanged() => InvalidateInlineText();
-    protected override void OnLifecyclePass() => EnsureText();
 
     protected override void EnsureText()
     {

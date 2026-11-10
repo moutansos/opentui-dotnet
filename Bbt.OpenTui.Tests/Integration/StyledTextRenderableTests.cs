@@ -7,6 +7,30 @@ namespace Bbt.OpenTui.Tests.Integration;
 [TestClass]
 public sealed class StyledTextRenderableTests
 {
+    private sealed class LifecycleWriter(RenderContext context) : Renderable(context)
+    {
+        internal void Start() => RegisterLifecycle();
+        internal Action? Update;
+        protected override void OnLifecyclePass() => Update?.Invoke();
+    }
+
+    [TestMethod]
+    public async Task LaterLifecycleMutationsUploadBeforeLayoutEvenWhenYogaSkipsMeasurement()
+    {
+        await using HostedRuntimeDriver driver = new(8, 3);
+        TextRenderable flow = new(driver.Host.Context) { Content = "old", Layout = new() { Width = 6, Height = 1 } };
+        LifecycleWriter writer = new(driver.Host.Context);
+        writer.Start();
+        driver.Host.Root.Add(flow);
+        driver.Host.Root.Add(writer);
+        await driver.StartAsync();
+        await driver.RunUntilIdleAsync();
+        await driver.DispatchAsync(() => { writer.Update = () => flow.Content = "new"; writer.RequestRender(); });
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual("new", (await driver.CaptureAsync()).GetText(0, 0, 3));
+        Assert.IsFalse(await driver.ReadAsync(() => driver.Host.Context.IsDirty));
+    }
+
     [TestMethod]
     public async Task InlineInheritanceWrapsAsOneFlowAndMutationsReflowThroughTheHostedRuntime()
     {

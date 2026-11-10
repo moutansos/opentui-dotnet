@@ -197,6 +197,8 @@ public sealed class RenderContext : IDisposable
             if (!lifecycle.Contains(renderable) || renderable.IsDisposed || !renderable.IsEffectivelyVisible) continue;
             renderable.RunLifecyclePass();
         }
+        foreach (Renderable renderable in nodes.ToArray())
+            if (!renderable.IsDisposed && renderable.IsEffectivelyVisible) renderable.PrepareLayout();
     }
 
     private void SynchronizeGeometry(int width, int height)
