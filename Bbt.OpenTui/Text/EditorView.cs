@@ -5,6 +5,9 @@ namespace Bbt.OpenTui.Text;
 
 public sealed unsafe class EditorView : NativeResource
 {
+    internal event Action? SelectionChanged;
+    internal Color SelectionBackground { get; private set; } = Color.Rgb(0x26, 0x4f, 0x78);
+    internal Color SelectionForeground { get; private set; } = Color.White;
     internal EditorView(EditBuffer owner, int width, int height) :
         base(Native.CreateEditor(owner.Id, (uint)width, (uint)height), Native.DestroyEditor, owner)
     { }
@@ -156,6 +159,7 @@ public sealed unsafe class EditorView : NativeResource
     {
         lock (NativeRuntime.Gate)
             Native.ResetEditorSelection(Id);
+        SelectionChanged?.Invoke();
     }
 
     /// <summary>The half-open native display-column selection, or null when there is none.
@@ -179,13 +183,25 @@ public sealed unsafe class EditorView : NativeResource
         if (end < start) throw new ArgumentOutOfRangeException(nameof(end));
 
         lock (NativeRuntime.Gate)
+        {
             Native.EditorSelection(Id, start, end, &background, &foreground);
+            SelectionBackground = background;
+            SelectionForeground = foreground;
+        }
+        SelectionChanged?.Invoke();
     }
 
     public void DeleteSelection()
     {
         lock (NativeRuntime.Gate)
             Native.DeleteSelection(Id);
+        SelectionChanged?.Invoke();
+    }
+
+    /// <summary>Copies all native visual lines, including rows outside the editor viewport.</summary>
+    public IReadOnlyList<TextLineInfo> GetLogicalLineInfo()
+    {
+        lock (NativeRuntime.Gate) return TextBufferView.ReadLines(Native.EditorTextView(Id), all: true);
     }
 
     public void Draw(OptimizedBuffer buffer, int x = 0, int y = 0)

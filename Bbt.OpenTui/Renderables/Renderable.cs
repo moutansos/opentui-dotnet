@@ -316,6 +316,8 @@ public class Renderable : BaseRenderable
             case PointerEventArgs pointer:
                 pointer.LocalPosition = Local(pointer.Position);
                 OnPointer(pointer);
+                if (!pointer.DefaultPrevented && ReferenceEquals(pointer.Target, this) && !disposed)
+                    Context.Selection.HandlePointer(this, pointer);
                 break;
         }
     }
@@ -739,6 +741,7 @@ public class Renderable : BaseRenderable
 
     private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible)
     {
+        if (!effectivelyVisible) Context.Selection.TargetUnavailable(this);
         // Reparenting detaches only as an intermediate step and does not reach this method until the node
         // is back in its new parent, so focus survives a move that stays effectively visible.
         // Detach clears focus from ApplyEligibility, using the parent captured before the unlink.
@@ -891,6 +894,13 @@ public class Renderable : BaseRenderable
     }
 
     protected virtual void RenderSelf(OptimizedBuffer buffer) { }
+
+    internal virtual bool SupportsSelection => false;
+    internal virtual uint SelectionLength => 0;
+    internal virtual CellRect SelectionBounds => Bounds;
+    internal virtual uint SelectionOffsetAt(CellPoint point) => 0;
+    internal virtual string ExtractSelection(uint start, uint end) => "";
+    internal virtual void ProjectSelection(SelectedTextRange? range) { }
 
     protected virtual void DisposeResources() { }
 

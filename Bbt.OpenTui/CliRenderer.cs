@@ -460,6 +460,7 @@ public sealed class CliRenderer : IAsyncDisposable
             decoder = null;
             scheduler?.Dispose();
             scheduler = null;
+            Context.Selection.EndDrag();
             Context.ReleaseLive(this);
             if (inputTask is not null)
             {

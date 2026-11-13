@@ -93,6 +93,9 @@ dragging and edge-pinned streaming follow using that same input/tree/layout pipe
 `SliderRenderable` adds stepped horizontal/vertical ranges, shared keyboard bindings and captured
 pointer dragging with half-cell thumbs. See the [slider contract](Bbt.OpenTui/Renderables/README.md#slider)
 and the sandbox's `slider` demo.
+`RenderContext.Selection` coordinates directed text ranges, native selected-text extraction and
+bounded drag autoscroll across wrapped text and scrollboxes, with an exclusive editor-local path.
+See the [selection contract](Bbt.OpenTui/Renderables/README.md#text-selection) and the `text-selection` demo.
 
 The supported matrix is **linux-x64 / glibc**, currently the only runtime-tested
 platform. ELF imports require glibc 2.17 or newer; that oldest runtime is not yet

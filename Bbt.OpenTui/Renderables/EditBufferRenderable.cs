@@ -51,6 +51,7 @@ public class EditBufferRenderable : Renderable
             events = new();
             edit = new(events);
             view = edit.CreateView(MeasureWidth, MeasureHeight);
+            view.SelectionChanged += () => Context.Selection.EditorSelectionChanged(this, force: true);
             view.SetWrapMode(wrapMode);
             view.SetScrollMargin(scrollMargin);
             ApplyStyle();
@@ -66,6 +67,26 @@ public class EditBufferRenderable : Renderable
     }
 
     protected override bool CanHaveChildren => false;
+
+    internal override bool SupportsSelection => true;
+    internal override uint SelectionLength => edit.DocumentLength;
+    internal override CellRect SelectionBounds
+    {
+        get { ContentBox(Bounds, out int x, out int y, out int width, out int height); return new(x, y, Math.Max(0, width), Math.Max(0, height)); }
+    }
+    internal override uint SelectionOffsetAt(CellPoint point)
+    {
+        EditorViewport viewport = view.Viewport ?? default;
+        return TextSelectionGeometry.OffsetAt(view.GetLogicalLineInfo(), new(
+            point.X - SelectionBounds.X + (wrapMode == WrapMode.None ? viewport.X : 0),
+            point.Y - SelectionBounds.Y + viewport.Y), SelectionLength);
+    }
+    internal override string ExtractSelection(uint start, uint end) => edit.GetTextRange(start, end);
+    internal override void ProjectSelection(SelectedTextRange? range)
+    {
+        if (range is { } value) view.Select(value.Start, value.End, view.SelectionBackground, view.SelectionForeground);
+        else view.ClearSelection();
+    }
 
     /// <summary>The native document. Editing operations on it update this renderable once its events are drained,
     /// which happens before layout and before <see cref="Changed"/> is raised. The renderable owns this buffer
@@ -359,6 +380,7 @@ public class EditBufferRenderable : Renderable
             if (native.Name == "eb_content-changed") kind = EditorChangeKind.Content;
             else if (native.Name == "eb_cursor-changed" && kind is null) kind = EditorChangeKind.Cursor;
         }
+        Context.Selection.EditorSelectionChanged(this);
         if (kind is { } change) Raise(new(change));
     }
 
@@ -389,8 +411,17 @@ public class EditBufferRenderable : Renderable
     }
 
     protected override void OnGeometryChanged(GeometryChangedEventArgs change)
+        => SynchronizeViewport(change.Bounds);
+
+    internal override void SynchronizeBounds(int x, int y)
     {
-        ContentBox(change.Bounds, out int _, out int _, out int width, out int height);
+        base.SynchronizeBounds(x, y);
+        SynchronizeViewport(Bounds);
+    }
+
+    private void SynchronizeViewport(CellRect bounds)
+    {
+        ContentBox(bounds, out int _, out int _, out int width, out int height);
         width = Math.Max(0, width);
         height = Math.Max(0, height);
         if (width == viewportWidth && height == viewportHeight) return;

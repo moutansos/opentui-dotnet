@@ -253,7 +253,7 @@ public sealed class ScrollBoxRenderableTests
             Assert.AreSame(editor, driver.Host.Focused);
             Assert.AreEqual(4, editor.Bounds.Y);
             editor.PlaceCursor(driver.Backend!);
-            Assert.AreEqual(new CursorState(5, 5, true), driver.Backend!.Cursor);
+            Assert.AreEqual(new CursorState(3, 5, true), driver.Backend!.Cursor, "Selection's click default places the caret at the translated hit");
             box.ScrollTop = 0;
         });
         await driver.RunUntilIdleAsync();
