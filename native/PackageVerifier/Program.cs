@@ -172,6 +172,24 @@ using (LayoutTree layout = new())
     leaf.Text = "world";
     inline.Render(renderer, Color.Black);
     if (flow.MeasureText(8).LineCount != 2) throw new Exception("inline mutation reflow");
+    using RenderContext selection = new();
+    TextRenderable firstText = new(selection) { Content = "a界e\u0301👩‍💻", Layout = new() { Width = 4 } };
+    TextRenderable lastText = new(selection) { Content = "tail" };
+    selection.Root.Add(firstText);
+    selection.Root.Add(lastText);
+    selection.Render(renderer, Color.Black);
+    selection.Selection.Set(new(lastText, 2), new(firstText, 1));
+    if (selection.Selection.GetSelectedText() != "界e\u0301👩‍💻\nta" || selection.Selection.Ranges.Count != 2)
+        throw new Exception("coordinated native selection");
+    TextareaRenderable selectedEditor = new(selection) { Text = "a界b", Layout = new() { Width = 6, Height = 1 } };
+    selection.Root.Add(selectedEditor);
+    selectedEditor.MoveRight(true);
+    selectedEditor.MoveRight(true);
+    if (selection.Selection.GetSelectedText() != "a界" || selectedEditor.Buffer.DocumentLength != 4
+        || selectedEditor.View.GetLogicalLineInfo().Count != 1)
+        throw new Exception("coordinated editor selection");
+    selection.Selection.Clear();
+    if (selectedEditor.View.Selection is not null) throw new Exception("selection projection clear");
 }
 Console.WriteLine("OK");
 return 0;
