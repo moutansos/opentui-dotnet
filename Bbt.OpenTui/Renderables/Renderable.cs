@@ -69,6 +69,8 @@ public class Renderable : BaseRenderable
 
     public override Renderable? Parent { get { Context.VerifyAccess(); return parent; } }
     public override IReadOnlyList<Renderable> Children { get { Context.VerifyAccess(); return childrenView; } }
+    // Runtime services must walk the actual tree, not a widget's logical application-child facade.
+    internal IReadOnlyList<Renderable> StructuralChildren => childrenView;
     public override bool IsDisposed => disposed;
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
@@ -888,8 +890,9 @@ public class Renderable : BaseRenderable
     {
         if (hits is null || Bounds.Width <= 0 || Bounds.Height <= 0 || Num > uint.MaxValue) return;
         // The capture owner is omitted, matching upstream, so a drag can hit whatever is underneath it.
-        if (ReferenceEquals(Context.Captured, this)) return;
-        Context.Hits.Add(this, Bounds);
+        bool captured = ReferenceEquals(Context.Captured, this);
+        Context.Hits.Add(this, Bounds, captured);
+        if (captured) return;
         hits.AddHitRegion(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height, (uint)Num);
     }
 

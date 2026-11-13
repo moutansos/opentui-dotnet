@@ -75,7 +75,7 @@ public sealed class SelectionCoordinator
     private IEnumerable<Renderable> TextNodes(Renderable node)
     {
         if (Eligible(node)) yield return node;
-        foreach (Renderable child in node.Children)
+        foreach (Renderable child in node.StructuralChildren)
             foreach (Renderable text in TextNodes(child)) yield return text;
     }
 
@@ -138,7 +138,8 @@ public sealed class SelectionCoordinator
         (uint Start, uint End)? native = editor.View.Selection;
         SelectedTextRange? projected = ranges.Where(range => ReferenceEquals(range.Target, editor)).Cast<SelectedTextRange?>().FirstOrDefault();
         if (!force && projected is { } expected && (native is { } actual
-            ? expected.Start == actual.Start && expected.End == actual.End : expected.Start == expected.End)) return;
+            ? expected.Start == actual.Start && expected.End == actual.End
+            : expected.Start == expected.End && editor.Buffer.CursorPosition.Offset == expected.End)) return;
         if (native is { } selection && Eligible(editor))
             Store(new(editor, selection.Start), new(editor, selection.End));
         else if (ReferenceEquals(anchor?.Target, editor)) Store(null, null);
@@ -156,7 +157,9 @@ public sealed class SelectionCoordinator
                 editor.View.SelectionBackground, editor.View.SelectionForeground);
             return;
         }
-        uint start = ReferenceEquals(anchor?.Target, editor) ? anchor.Value.Offset : fallbackAnchor;
+        // Edits/caret operations can precede the next native-event drain. A prior collapsed
+        // selection is an anchor only while its extent is still the pre-movement caret.
+        uint start = ReferenceEquals(anchor?.Target, editor) && extent?.Offset == fallbackAnchor ? anchor.Value.Offset : fallbackAnchor;
         Store(new(editor, start), new(editor, current));
     }
 
@@ -207,10 +210,15 @@ public sealed class SelectionCoordinator
         if (dragOwner is null || anchor is null) return;
         Renderable? target;
         if (dragOwner is EditBufferRenderable) target = dragOwner;
-        else target = TextNodes(context.Root).Where(node => node is not EditBufferRenderable)
-            .Select(node => (Node: node, Bounds: VisibleBounds(node)))
-            .Where(item => item.Bounds.Width > 0 && item.Bounds.Height > 0)
-            .OrderBy(item => Distance(item.Bounds, pointer)).Select(item => item.Node).FirstOrDefault();
+        else
+        {
+            Renderable? hit = context.Hits.Hit(pointer, includeCaptured: true);
+            target = hit is not null && hit is not EditBufferRenderable && Eligible(hit) && VisibleBounds(hit).Contains(pointer)
+                ? hit : TextNodes(context.Root).Where(node => node is not EditBufferRenderable)
+                    .Select(node => (Node: node, Bounds: VisibleBounds(node)))
+                    .Where(item => item.Bounds.Width > 0 && item.Bounds.Height > 0)
+                    .OrderBy(item => Distance(item.Bounds, pointer)).Select(item => item.Node).FirstOrDefault();
+        }
         if (target is null) return;
         CellRect visible = VisibleBounds(target);
         if (visible.Width <= 0 || visible.Height <= 0) { EndDrag(); return; }

@@ -381,4 +381,89 @@ public sealed class SelectionTests
         Assert.IsFalse(await driver.ReadAsync(() => driver.Host.Context.Selection.IsDragging));
         Assert.IsNull(await driver.ReadAsync(() => driver.Host.Context.Captured));
     }
+
+    [TestMethod]
+    public void CollapsedEditorSelectionResetsToTheCaretAfterTypingWithOrWithoutAPaint()
+    {
+        foreach (bool paintAfterEdit in new[] { false, true })
+        {
+            using RenderContext context = new();
+            TextareaRenderable editor = new(context) { Text = "abc", Layout = new() { Width = 10, Height = 2 } };
+            context.Root.Add(editor);
+            Paint(context);
+            editor.MoveRight(true);
+            editor.MoveLeft(true);
+            editor.InsertText("X");
+            if (paintAfterEdit) Paint(context);
+            editor.MoveRight(true);
+            Assert.AreEqual("a", context.Selection.GetSelectedText());
+            Assert.AreEqual(1u, context.Selection.Anchor?.Offset);
+        }
+    }
+
+    [TestMethod]
+    public async Task StationaryClicksAndDragsKeepTheTopmostTextTargetAcrossCaptureFrames()
+    {
+        await using HostedRuntimeDriver driver = new(12, 4);
+        TextRenderable lower = Text(driver.Host.Context, "lower", 8);
+        TextRenderable upper = Text(driver.Host.Context, "upper", 8);
+        upper.Layout = new() { Position = PositionType.Absolute, Inset = new() { Left = 0, Top = 0 }, Width = 8, Height = 1 };
+        upper.ZIndex = 1;
+        await driver.StartAsync();
+        await driver.InputAsync(Mouse(MouseEventKind.Down, 1, 0));
+        await driver.RunUntilIdleAsync(); // Capture has now omitted upper from ordinary input hits.
+        Assert.AreSame(upper, await driver.ReadAsync(() => driver.Host.Context.Selection.Extent?.Target));
+        Assert.AreEqual("", await driver.ReadAsync(() => driver.Host.Context.Selection.GetSelectedText()));
+        await driver.InputAsync(Mouse(MouseEventKind.Drag, 3, 0));
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual("pp", await driver.ReadAsync(() => driver.Host.Context.Selection.GetSelectedText()));
+        await driver.InputAsync(Mouse(MouseEventKind.Up, 3, 0));
+        await driver.RunUntilIdleAsync();
+        Assert.AreSame(upper, await driver.ReadAsync(() => driver.Host.Context.Selection.Anchor?.Target));
+        await driver.DispatchAsync(() => upper.Layout = upper.Layout with { Inset = new() { Left = 4, Top = 0 } });
+        await driver.RunUntilIdleAsync();
+        await driver.InputAsync(Mouse(MouseEventKind.Down, 1, 0));
+        await driver.InputAsync(Mouse(MouseEventKind.Drag, 6, 0));
+        Assert.AreEqual("ower\nup", await driver.ReadAsync(() => driver.Host.Context.Selection.GetSelectedText()),
+            "Moving onto a different topmost widget must honor that hit, not just prefer the original owner");
+        await driver.InputAsync(Mouse(MouseEventKind.Up, 6, 0));
+        await driver.RunUntilIdleAsync();
+    }
+
+    [TestMethod]
+    public void StructuralScrollboxCompositionParticipatesInSelectionTreeOrder()
+    {
+        using RenderContext context = new();
+        ScrollBoxRenderable box = new(context) { Layout = new() { Width = 10, Height = 5 } };
+        TextRenderable header = new(context) { Content = "header" };
+        TextRenderable body = new(context) { Content = "body" };
+        TextRenderable footer = new(context) { Content = "footer" };
+        context.Root.Add(box);
+        box.Wrapper.InsertBefore(header, box.Viewport);
+        box.Add(body);
+        box.Viewport.Add(footer);
+        Paint(context);
+        context.Selection.Set(new(header, 1), new(footer, 2));
+        Assert.AreEqual("eader\nbody\nfo", context.Selection.GetSelectedText());
+        CollectionAssert.AreEqual(new Renderable[] { header, body, footer }, context.Selection.Ranges.Select(range => range.Target).ToArray());
+        context.Selection.Set(new(header, 1), new(body, 2));
+        Assert.AreEqual("eader\nbo", context.Selection.GetSelectedText());
+    }
+
+    [TestMethod]
+    public async Task ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText()
+    {
+        await using HostedRuntimeDriver driver = new(12, 4);
+        TextareaRenderable editor = new(driver.Host.Context) { Text = "abc", Layout = new() { Width = 10, Height = 2 } };
+        driver.Host.Root.Add(editor);
+        await driver.StartAsync();
+        await driver.InputAsync(Mouse(MouseEventKind.Down, 1, 0));
+        await driver.InputAsync(Mouse(MouseEventKind.Up, 1, 0));
+        await driver.InputAsync("X");
+        await driver.RunUntilIdleAsync();
+        Assert.IsNull(await driver.ReadAsync(() => driver.Host.Context.Selection.Anchor));
+        await driver.InputAsync(new KeyEventArgs("right", KeyModifiers.Shift));
+        Assert.AreEqual("b", await driver.ReadAsync(() => driver.Host.Context.Selection.GetSelectedText()));
+        Assert.AreEqual(2u, await driver.ReadAsync(() => driver.Host.Context.Selection.Anchor?.Offset));
+    }
 }

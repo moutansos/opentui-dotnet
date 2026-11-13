@@ -22,7 +22,7 @@ internal sealed class HitGrid
         if (clips.Count > 0) clips.Pop();
     }
 
-    internal void Add(Renderable node, CellRect bounds)
+    internal void Add(Renderable node, CellRect bounds, bool captured = false)
     {
         CellRect visible = bounds;
         foreach (CellRect clip in clips)
@@ -30,16 +30,18 @@ internal sealed class HitGrid
             visible = Intersect(visible, clip);
             if (visible.Width <= 0 || visible.Height <= 0) return;
         }
-        building.Add(new(node, visible));
+        // Retain capture metadata in this same paint-order grid. Ordinary routing still omits
+        // captured regions, like native, but text selection can identify an obscuring drag owner.
+        building.Add(new(node, visible, captured));
     }
 
     /// <summary>Makes the grid built by the current frame the one input reads. Later regions win.</summary>
     internal void Publish() => committed = building.ToArray();
 
-    internal Renderable? Hit(CellPoint point)
+    internal Renderable? Hit(CellPoint point, bool includeCaptured = false)
     {
         for (int index = committed.Length - 1; index >= 0; index--)
-            if (committed[index].Bounds.Contains(point)) return committed[index].Node;
+            if ((includeCaptured || !committed[index].Captured) && committed[index].Bounds.Contains(point)) return committed[index].Node;
         return null;
     }
 
@@ -52,5 +54,5 @@ internal sealed class HitGrid
         return new(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
 
-    private readonly record struct Region(Renderable Node, CellRect Bounds);
+    private readonly record struct Region(Renderable Node, CellRect Bounds, bool Captured);
 }

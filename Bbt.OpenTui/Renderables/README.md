@@ -489,6 +489,9 @@ context.Selection.Clear();
   bounds and editor viewport offsets. Native range extraction includes whole intersecting wide,
   combining and ZWJ clusters, even when a pointer endpoint lies in a continuation cell.
 - Read-only multi-node ranges follow **current tree preorder**, not paint Z order or screen position.
+  This walks the actual structural tree, including text composed under a scrollbox's public Wrapper/Viewport,
+  not only its logical content-child facade. Pointer ownership still follows the shared paint-order hit grid;
+  capture metadata retains the obscuring owner for selection while ordinary drag/drop hits omit it.
   Extraction preserves each native document's logical newlines, inserts no soft-wrap separators, and
   joins nonempty node ranges with exactly one LF. Reversed drags produce the same text. This deliberate
   deterministic policy differs from upstream's screen-row grouping/concatenation.
