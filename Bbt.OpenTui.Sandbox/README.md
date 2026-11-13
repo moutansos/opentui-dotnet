@@ -12,6 +12,8 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --inter
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo slider --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo styled-text --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-nodes --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
@@ -24,6 +26,12 @@ host's persistent tree: the widget owns rows, scrolling and navigation; the menu
 `SelectionChanged` (detail panel) and `ItemSelected` (launch) events and a few host-level keys.
 
 ## Add a demo
+
+`styled-text` ports representative upstream styled lyrics, status, dashboard values and a hyperlink
+using immutable typed chunks that wrap as one flow. Space updates values; T toggles native middle
+truncation. `text-nodes` ports nested composition and dynamic mutations with inherited colors and
+accumulated attributes, Unicode and tab markers. Space changes a leaf, C changes its ancestor color,
+and W switches wrapping. Both use the public tree APIs and script the same mutations headlessly.
 
 `input-form` ports upstream's multi-field input example onto `InputRenderable`: name, email and comment fields,
 Tab/Shift+Tab application-owned focus switching, Enter validation, Ctrl+R programmatic reset, and separate

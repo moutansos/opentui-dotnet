@@ -138,6 +138,40 @@ using (LayoutTree layout = new())
         throw new Exception("slider half-cell rendering");
     renderer.SetCursor(3, 4, true);
     if (renderer.Cursor != new CursorState(3, 4, true)) throw new Exception("native cursor snapshot");
+    using TextBuffer styled = new();
+    using TextBufferView styledView = styled.CreateView();
+    for (int i = 0; i < 300; i++)
+        styled.SetStyledText(new StyledText(new StyledChunk("a界", new TextStyle(Color.Rgb(255, 0, 0), Attributes: TextAttributes.Bold)),
+            new StyledChunk("e\u0301👩‍💻", new TextStyle(Link: "https://opentui.com"))));
+    if (styled.DisplayLength != 6 || styled.Utf16ToDisplayOffset(2) != 3 || styled.DisplayOffsetToUtf16(2) != 2)
+        throw new Exception("styled native coordinates");
+    styledView.SetViewport(0, 0, 8, 2);
+    if (styledView.GetLogicalLineInfo()[0].Width != 6) throw new Exception("styled native line info");
+    TextHighlightStyle accent = styled.RegisterStyle("accent", new TextStyle(Color.Rgb(0, 255, 0)));
+    styled.AddHighlight(0, 1, accent, reference: 7);
+    using OptimizedBuffer styledFrame = new(8, 2);
+    styledFrame.Clear(Color.Black);
+    styledView.Draw(styledFrame);
+    if (styledFrame.Capture()[0, 0].Foreground != Color.Rgb(0, 255, 0)) throw new Exception("styled highlight registry");
+    styled.RemoveHighlights(7);
+    styled.Text = "abcdefghij";
+    styledView.SetViewport(0, 0, 6, 1);
+    styledView.SetTruncate(true);
+    styledFrame.Clear(Color.Black);
+    styledView.Draw(styledFrame);
+    if (styledFrame.Capture().GetText(0, 0, 6) != "a...ij") throw new Exception("styled replacement preserves view ellipsis");
+    using RenderContext inline = new();
+    TextRenderable flow = new(inline) { Attributes = TextAttributes.Bold };
+    TextNode sentence = flow.Add("hello ", new TextStyle(Color.Rgb(255, 0, 0)));
+    TextNode leaf = sentence.Add("界", new TextStyle(Attributes: TextAttributes.Italic));
+    inline.Root.Add(flow);
+    renderer.Resize(8, 3);
+    inline.Render(renderer, Color.Black);
+    if (flow.Children.Count != 0 || renderer.CaptureFrame()[6, 0].Attributes != (TextAttributes.Bold | TextAttributes.Italic))
+        throw new Exception("inline inherited styles");
+    leaf.Text = "world";
+    inline.Render(renderer, Color.Black);
+    if (flow.MeasureText(8).LineCount != 2) throw new Exception("inline mutation reflow");
 }
 Console.WriteLine("OK");
 return 0;

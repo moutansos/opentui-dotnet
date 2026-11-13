@@ -445,7 +445,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `createNativeSpanFeed` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `createOptimizedBuffer` | implemented | Buffers — `Rendering/OptimizedBuffer.cs` |
 | `createRenderer` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
-| `createSyntaxStyle` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `createSyntaxStyle` | implemented | Text — `Text/TextBuffer.cs` exclusively owned registry |
 | `createTextBuffer` | implemented | Text — `Text/TextBufferView.cs`, `Text/TextBuffer.cs` |
 | `createTextBufferView` | implemented | Text — `Text/TextBufferView.cs` |
 | `destroyAudioEngine` | deferred | Audio: deferred device/mixer API — follow-on surface and behavior verification |
@@ -458,7 +458,7 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `destroyNativeSpanFeed` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `destroyOptimizedBuffer` | implemented | Buffers — `Rendering/OptimizedBuffer.cs` |
 | `destroyRenderer` | implemented | Renderer / native services — `Rendering/Renderer.cs` |
-| `destroySyntaxStyle` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `destroySyntaxStyle` | implemented | Text — `Text/TextBuffer.cs` releases after text |
 | `destroyTextBuffer` | implemented | Text — `Text/TextBufferView.cs`, `Text/TextBuffer.cs` |
 | `destroyTextBufferView` | implemented | Text — `Text/TextBufferView.cs` |
 | `disableKittyKeyboard` | deferred | Renderer / native services — follow-on surface and behavior verification |
@@ -1815,41 +1815,41 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `suspendRenderer` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `syncSplitScrollback` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `syntaxStyleGetStyleCount` | deferred | Renderer / native services — follow-on surface and behavior verification |
-| `syntaxStyleRegister` | deferred | Renderer / native services — follow-on surface and behavior verification |
+| `syntaxStyleRegister` | implemented | Text — `Text/TextBuffer.cs` buffer-local highlight styles |
 | `syntaxStyleResolveByName` | deferred | Renderer / native services — follow-on surface and behavior verification |
 | `textBufferAddHighlight` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferAddHighlightByCharRange` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferAddHighlightByCharRange` | implemented | Text — `Text/TextBuffer.cs` native display-column highlights |
 | `textBufferAppend` | implemented | Text — `Text/TextBuffer.cs` |
-| `textBufferAppendFromMemId` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferClear` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferClearAllHighlights` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferAppendFromMemId` | implemented | Text — `Text/TextBuffer.cs` reusable retained memory slots |
+| `textBufferClear` | implemented | Text — `Text/TextBuffer.cs` preserves view registry entries |
+| `textBufferClearAllHighlights` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferClearLineHighlights` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferClearMemRegistry` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferFreeLineHighlights` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferGetByteSize` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferGetHighlightCount` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferGetLength` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferGetLineCount` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferGetLength` | implemented | Text — `Text/TextBuffer.cs` native display columns |
+| `textBufferGetLineCount` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferGetLineHighlightsPtr` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferGetPlainText` | implemented | Text — `Text/TextBuffer.cs` |
-| `textBufferGetTabWidth` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferGetTextRange` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferGetTabWidth` | implemented | Text — `Text/TextBuffer.cs` |
+| `textBufferGetTextRange` | implemented | Text — `Text/TextBuffer.cs` native ranges and coordinate conversions |
 | `textBufferGetTextRangeByCoords` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferLoadFile` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferRegisterMemBuffer` | implemented | Editing — `Text/EditBuffer.cs` retained replacement memory |
-| `textBufferRemoveHighlightsByRef` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferRemoveHighlightsByRef` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferReplaceMemBuffer` | implemented | Editing — `Text/EditBuffer.cs` retained replacement memory |
-| `textBufferReset` | implemented | Text — `Text/TextBufferView.cs`, `Text/TextBuffer.cs` |
+| `textBufferReset` | implemented | Text — `Text/TextBuffer.cs` only when no view registry entries exist |
 | `textBufferResetDefaults` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferSetDefaultAttributes` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferSetDefaultBg` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferSetDefaultFg` | implemented | Text — `Text/TextBuffer.cs` |
-| `textBufferSetStyledText` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferSetSyntaxStyle` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferSetTabWidth` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferSetStyledText` | implemented | Text — `Text/TextBuffer.cs` synchronous copied chunks/colors/links |
+| `textBufferSetSyntaxStyle` | implemented | Text — `Text/TextBuffer.cs` exclusively owned registry |
+| `textBufferSetTabWidth` | implemented | Text — `Text/TextBuffer.cs` |
 | `textBufferSetTextFromMem` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferViewGetLineInfoDirect` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferViewGetLogicalLineInfoDirect` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferViewGetLineInfoDirect` | implemented | Text — `Text/TextBufferView.cs` locked copied visual lines |
+| `textBufferViewGetLogicalLineInfoDirect` | implemented | Text — `Text/TextBufferView.cs` locked copied all-line snapshots |
 | `textBufferViewGetPlainText` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferViewGetSelectedText` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferViewGetSelectionInfo` | deferred | Text — follow-on surface and behavior verification |
@@ -1862,9 +1862,9 @@ Implemented rows use serialized production wrappers and SafeHandle ownership (u3
 | `textBufferViewSetLocalSelection` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferViewSetSelection` | implemented | Text — `Text/TextBufferView.cs` |
 | `textBufferViewSetSelectionOccupancy` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferViewSetTabIndicator` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferViewSetTabIndicatorColor` | deferred | Text — follow-on surface and behavior verification |
-| `textBufferViewSetTruncate` | deferred | Text — follow-on surface and behavior verification |
+| `textBufferViewSetTabIndicator` | implemented | Text — `Text/TextBufferView.cs` |
+| `textBufferViewSetTabIndicatorColor` | implemented | Text — `Text/TextBufferView.cs` |
+| `textBufferViewSetTruncate` | implemented | Text — `Text/TextBufferView.cs` native middle truncation |
 | `textBufferViewSetViewport` | implemented | Text — `Text/TextBufferView.cs` |
 | `textBufferViewSetViewportSize` | deferred | Text — follow-on surface and behavior verification |
 | `textBufferViewSetWrapMode` | implemented | Text — `Text/TextBufferView.cs` |

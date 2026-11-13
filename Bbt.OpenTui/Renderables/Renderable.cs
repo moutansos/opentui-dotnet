@@ -533,6 +533,10 @@ public class Renderable : BaseRenderable
 
     internal void RunLifecyclePass() => OnLifecyclePass();
 
+    // Flush derived native state after ALL application lifecycle callbacks, before
+    // Yoga (which may skip measuring fully constrained leaves). No tree mutations.
+    internal virtual void PrepareLayout() { }
+
     protected void Check()
     {
         Context.VerifyAccess();
