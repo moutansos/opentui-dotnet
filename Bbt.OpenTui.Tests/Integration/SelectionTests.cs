@@ -466,4 +466,41 @@ public sealed class SelectionTests
         Assert.AreEqual("b", await driver.ReadAsync(() => driver.Host.Context.Selection.GetSelectedText()));
         Assert.AreEqual(2u, await driver.ReadAsync(() => driver.Host.Context.Selection.Anchor?.Offset));
     }
+
+    [TestMethod]
+    public void UnchangedEditorProjectionsDoNotReplayNativeSelectionCallbacks()
+    {
+        using RenderContext context = new();
+        TextareaRenderable editor = new(context) { Text = "abc", Layout = new() { Width = 8, Height = 2 } };
+        context.Root.Add(editor);
+        Paint(context);
+        context.Selection.Set(new(editor, 0), new(editor, 2));
+        int projections = 0;
+        editor.View.SelectionChanged += () => projections++;
+        Paint(context); Paint(context);
+        Assert.AreEqual("ab", context.Selection.GetSelectedText());
+        Assert.AreEqual(0, projections, "Unchanged frame/extraction passes must not write selection back to native");
+        context.Selection.Set(new(editor, 0), new(editor, 3));
+        Assert.AreEqual(1, projections);
+        context.Selection.Clear();
+        Assert.AreEqual(2, projections);
+    }
+
+    [TestMethod]
+    public void TextRebuildsReapplyProjectionsWithoutChangingDocumentEndpoints()
+    {
+        using RenderContext context = new();
+        TextRenderable text = Text(context, "abc");
+        Paint(context);
+        context.Selection.Set(new(text, 0), new(text, 2));
+        text.StyledContent = new(new StyledChunk("a", new(Color.Rgb(255, 0, 0))), new StyledChunk("bc"));
+        CellFrame frame = Paint(context);
+        Assert.AreEqual(Color.Rgb(0x26, 0x4f, 0x78), frame[0, 0].Background);
+        Assert.AreEqual(Color.Rgb(0x26, 0x4f, 0x78), frame[1, 0].Background);
+        Assert.AreEqual("ab", context.Selection.GetSelectedText());
+        text.Content = "abx";
+        frame = Paint(context);
+        Assert.AreEqual(Color.Rgb(0x26, 0x4f, 0x78), frame[1, 0].Background);
+        Assert.AreEqual("ab", context.Selection.GetSelectedText());
+    }
 }

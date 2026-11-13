@@ -25,6 +25,9 @@ public sealed class SelectionCoordinator
     private readonly RenderContext context;
     private SelectionEndpoint? anchor, extent;
     private SelectedTextRange[] ranges = [];
+    // Projection cache only, never an authoritative range: content rebuilds can invalidate
+    // the native projection even when the directed document endpoints are unchanged.
+    private readonly Dictionary<Renderable, long> projectedRevisions = new(ReferenceEqualityComparer.Instance);
     private string selectedText = "";
     private bool applying;
     private Renderable? dragOwner;
@@ -120,9 +123,18 @@ public sealed class SelectionCoordinator
                 .Select(range => range.Target.ExtractSelection(range.Start, range.End)));
             changed |= !ranges.SequenceEqual(current) || selectedText != text;
             foreach (SelectedTextRange previous in ranges)
-                if (!previous.Target.IsDisposed && !current.Any(range => ReferenceEquals(range.Target, previous.Target)))
-                    previous.Target.ProjectSelection(null);
-            foreach (SelectedTextRange range in current) range.Target.ProjectSelection(range);
+                if (!current.Any(range => ReferenceEquals(range.Target, previous.Target)))
+                {
+                    if (!previous.Target.IsDisposed) previous.Target.ProjectSelection(null);
+                    projectedRevisions.Remove(previous.Target);
+                }
+            foreach (SelectedTextRange range in current)
+                if (!ranges.Contains(range) || !projectedRevisions.TryGetValue(range.Target, out long projected)
+                    || projected != range.Target.SelectionRevision)
+                {
+                    range.Target.ProjectSelection(range);
+                    projectedRevisions[range.Target] = range.Target.SelectionRevision;
+                }
             ranges = current;
             selectedText = text;
         }

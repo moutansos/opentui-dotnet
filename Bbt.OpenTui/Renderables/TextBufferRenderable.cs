@@ -34,12 +34,14 @@ public abstract class TextBufferRenderable : Renderable
     protected override bool CanHaveChildren => false;
 
     private bool selectable = true;
+    private long selectionRevision;
     public bool Selectable
     {
         get { Check(); return selectable; }
         set { CheckMutable(); Set(ref selectable, value); if (!value) Context.Selection.TargetUnavailable(this); }
     }
     internal override bool SupportsSelection => selectable && !truncate;
+    internal override long SelectionRevision => selectionRevision;
     internal override uint SelectionLength { get { EnsureText(); return checked(TextBuffer.DisplayLength + TextBuffer.LineCount - 1); } }
     internal override CellRect SelectionBounds
     {
@@ -151,7 +153,7 @@ public abstract class TextBufferRenderable : Renderable
     protected virtual void OnTextMetricsChanged() => InvalidateText();
     protected virtual void EnsureText() { }
     internal override void PrepareLayout() => EnsureText();
-    protected void InvalidateText() { LayoutNode.MarkDirty(); RequestRender(); }
+    protected void InvalidateText() { selectionRevision++; LayoutNode.MarkDirty(); RequestRender(); }
     private void ApplyStyle() => TextBuffer.SetStyle(foreground, background, attributes);
 
     private LayoutSize Measure(float width, MeasureMode widthMode, float height, MeasureMode heightMode)

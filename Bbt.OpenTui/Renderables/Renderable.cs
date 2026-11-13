@@ -900,6 +900,7 @@ public class Renderable : BaseRenderable
 
     internal virtual bool SupportsSelection => false;
     internal virtual uint SelectionLength => 0;
+    internal virtual long SelectionRevision => 0;
     internal virtual CellRect SelectionBounds => Bounds;
     internal virtual uint SelectionOffsetAt(CellPoint point) => 0;
     internal virtual string ExtractSelection(uint start, uint end) => "";
