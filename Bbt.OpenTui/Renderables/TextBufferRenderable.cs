@@ -33,6 +33,29 @@ public abstract class TextBufferRenderable : Renderable
 
     protected override bool CanHaveChildren => false;
 
+    private bool selectable = true;
+    private long selectionRevision;
+    public bool Selectable
+    {
+        get { Check(); return selectable; }
+        set { CheckMutable(); Set(ref selectable, value); if (!value) Context.Selection.TargetUnavailable(this); }
+    }
+    internal override bool SupportsSelection => selectable && !truncate;
+    internal override long SelectionRevision => selectionRevision;
+    internal override uint SelectionLength { get { EnsureText(); return checked(TextBuffer.DisplayLength + TextBuffer.LineCount - 1); } }
+    internal override CellRect SelectionBounds
+    {
+        get { ContentViewport(Bounds, out int x, out int y, out int width, out int height); return new(x, y, Math.Max(0, width), Math.Max(0, height)); }
+    }
+    internal override uint SelectionOffsetAt(CellPoint point) => TextSelectionGeometry.OffsetAt(TextView.GetLogicalLineInfo(),
+        new(point.X - SelectionBounds.X, point.Y - SelectionBounds.Y), SelectionLength);
+    internal override string ExtractSelection(uint start, uint end) { EnsureText(); return TextBuffer.GetTextRange(start, end); }
+    internal override void ProjectSelection(SelectedTextRange? range)
+    {
+        if (range is { } value) TextView.Select(value.Start, value.End, Color.Rgb(0x26, 0x4f, 0x78), Color.White);
+        else TextView.ClearSelection();
+    }
+
     public Color Foreground
     {
         get { Check(); return foreground; }
@@ -130,7 +153,7 @@ public abstract class TextBufferRenderable : Renderable
     protected virtual void OnTextMetricsChanged() => InvalidateText();
     protected virtual void EnsureText() { }
     internal override void PrepareLayout() => EnsureText();
-    protected void InvalidateText() { LayoutNode.MarkDirty(); RequestRender(); }
+    protected void InvalidateText() { selectionRevision++; LayoutNode.MarkDirty(); RequestRender(); }
     private void ApplyStyle() => TextBuffer.SetStyle(foreground, background, attributes);
 
     private LayoutSize Measure(float width, MeasureMode widthMode, float height, MeasureMode heightMode)

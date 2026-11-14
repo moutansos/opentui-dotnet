@@ -43,9 +43,20 @@ public sealed unsafe class TextBufferView : NativeResource
     {
         lock (NativeRuntime.Gate)
         {
+            return ReadLines(Id, all);
+        }
+    }
+
+    // The editor's borrowed text-view handle is read only while its owner is validated under the native gate.
+    internal static IReadOnlyList<TextLineInfo> ReadLines(uint id, bool all)
+    {
+        // Reentrant for existing callers, which also hold the gate while validating the owner
+        // and obtaining its handle. Never expose/copy native borrowed arrays outside this gate.
+        lock (NativeRuntime.Gate)
+        {
             NativeLineInfo info;
-            if (all) Native.TextLogicalLineInfo(Id, out info);
-            else Native.TextLineInfo(Id, out info);
+            if (all) Native.TextLogicalLineInfo(id, out info);
+            else Native.TextLineInfo(id, out info);
             if (info.StartsLength != info.WidthsLength || info.StartsLength != info.SourcesLength || info.StartsLength != info.WrapsLength)
                 throw new InvalidOperationException("Native text line arrays have inconsistent lengths.");
             TextLineInfo[] lines = new TextLineInfo[checked((int)info.StartsLength)];

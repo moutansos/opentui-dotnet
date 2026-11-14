@@ -101,6 +101,7 @@ public sealed class RenderContext : IDisposable
 
     internal LayoutTree LayoutTree { get; } = new();
     public Renderable Root { get; }
+    public SelectionCoordinator Selection { get; }
     /// <summary>The single focused renderable, or null. The hosting <c>CliRenderer</c> exposes the same reference.</summary>
     public Renderable? Focused { get { VerifyAccess(); return focused; } }
     /// <summary>The node that owns the current drag, or null. Motion stays addressed to it until release,
@@ -135,6 +136,7 @@ public sealed class RenderContext : IDisposable
 
     public RenderContext()
     {
+        Selection = new(this);
         try
         {
             Root = new(this, "root");
@@ -415,6 +417,7 @@ public sealed class RenderContext : IDisposable
 
             // A request made while the follow-up was synchronizing stays dirty for a later frame.
             long current = followUpConsumed ? settled : revision;
+            Selection.AfterLayout();
             painting = true;
             hits.Begin();
             hitRenderer?.ClearHitClips();
@@ -479,6 +482,7 @@ public sealed class RenderContext : IDisposable
         Renderable? previous = captured;
         captured = renderable;
         CapturedButton = renderable is null ? MouseButton.None : button;
+        Selection.CaptureLost(previous);
         previous?.NotifyPointerCaptureLost();
     }
 

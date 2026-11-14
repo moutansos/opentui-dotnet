@@ -93,6 +93,19 @@ public sealed unsafe class EditBuffer : NativeResource
             TextBuffer.ApplyStyle(Native.EditTextBuffer(Id), foreground, background, attributes);
     }
 
+    /// <summary>Native document display length, including one position per logical newline.</summary>
+    public uint DocumentLength
+    {
+        get
+        {
+            lock (NativeRuntime.Gate)
+            {
+                uint text = Native.EditTextBuffer(Id);
+                return checked(Native.TextLength(text) + Native.TextLineCount(text) - 1);
+            }
+        }
+    }
+
     public void Insert(string text)
     {
         ArgumentNullException.ThrowIfNull(text);

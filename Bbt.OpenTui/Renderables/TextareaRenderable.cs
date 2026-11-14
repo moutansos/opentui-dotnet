@@ -413,14 +413,7 @@ public class TextareaRenderable : EditBufferRenderable
     private void UpdateSelection(uint anchor, uint current, bool selecting)
     {
         if (!selecting) return;
-        if (current == anchor)
-        {
-            View.ClearSelection();
-            return;
-        }
-        uint start = Math.Min(anchor, current);
-        uint end = Math.Max(anchor, current);
-        View.Select(start, end, Color.Rgb(0x26, 0x4f, 0x78), Color.White);
+        Context.Selection.ExtendEditor(this, anchor, current);
         RequestRender();
     }
 

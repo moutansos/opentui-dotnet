@@ -450,7 +450,8 @@ Deliberate differences from upstream `ScrollBox.ts` / `ScrollBar.ts` at
 [`4954312d`](https://github.com/sst/opentui/tree/4954312d749f71e80664aa8b0e8a75384186eb99):
 
 - Direct managed thumb/track drawing replaces upstream's slider/arrow composition; arrows,
-  press-and-hold repeat, selection-edge auto-scroll and viewport culling are not implemented.
+  press-and-hold repeat and viewport culling are not implemented. Selection-edge autoscroll is
+  coordinated by `RenderContext.Selection`, not by a separate scrollbox timer.
 - No default macOS acceleration; upstream's default linear policy is preserved. Applications
   can supply a policy without introducing another input pipeline or frame loop.
 - Nested scrolls hand off only at boundaries instead of moving every ancestor. Keyboard
@@ -464,6 +465,66 @@ Deliberate differences from upstream `ScrollBox.ts` / `ScrollBar.ts` at
 The `scrollbox` and `sticky-streaming-log` sandbox examples use only public widget operations.
 `ScrollBoxRenderableTests` drives the production host with raw/normalized input and a manual
 clock, including clipped child hits and native cursor visibility (`Renderer.Cursor`).
+
+## Text selection
+
+`RenderContext.Selection` (#53) owns one directed anchor/extent pair. Native text/editor views
+project its half-open display-column ranges; they do not maintain another managed range model.
+Use the same public coordinator in a synchronous context or on the hosted UI dispatcher:
+
+```csharp
+context.Selection.Set(new(firstParagraph, 2), new(lastParagraph, 12));
+context.Selection.Changed += (_, change) => UpdateStatus(change.Ranges.Count);
+string selected = context.Selection.GetSelectedText(); // Seam for a future clipboard service.
+context.Selection.Clear();
+```
+
+- Read-only `TextBufferRenderable.Selectable` defaults to true. Left press on its visible padded
+  content starts a boundary selection and captures through the existing pointer router. Drag/release
+  extends it; a click without movement copies nothing. Public pointer `PreventDefault` suppresses
+  the default. Presses on nontext clear selection. Padding, ancestor clips and terminal bounds cannot
+  start a text gesture. Other buttons do not change it.
+- Endpoints carry widget ownership and native display positions, **not UTF-16/byte/grapheme indices**.
+  Mapping uses the existing native visual-line starts/widths, content padding, translated scrollbox
+  bounds and editor viewport offsets. Native range extraction includes whole intersecting wide,
+  combining and ZWJ clusters, even when a pointer endpoint lies in a continuation cell.
+- Read-only multi-node ranges follow **current tree preorder**, not paint Z order or screen position.
+  This walks the actual structural tree, including text composed under a scrollbox's public Wrapper/Viewport,
+  not only its logical content-child facade. Pointer ownership still follows the shared paint-order hit grid;
+  capture metadata retains the obscuring owner for selection while ordinary drag/drop hits omit it.
+  Extraction preserves each native document's logical newlines, inserts no soft-wrap separators, and
+  joins nonempty node ranges with exactly one LF. Reversed drags produce the same text. This deliberate
+  deterministic policy differs from upstream's screen-row grouping/concatenation.
+- Editors own exclusive local ranges: a gesture beginning in an editor cannot select other widgets.
+  Clicking focuses and places its native caret; dragging moves the extent/caret. Textarea Shift-actions
+  retain the coordinator's original anchor across expansion, shrinking and reversal. Existing
+  `Select`, `ClearSelection` and direct `View.Select`/`ClearSelection` operations join this same path;
+  explicit editor selection colors are retained. Native edit/delete selection changes are reconciled
+  before layout. Detached/hidden editors retain native local editing/selection; attachment adopts
+  that selection when the editor next runs its lifecycle pass. `EditBuffer.DocumentLength` includes logical newline positions;
+  `EditorView.GetLogicalLineInfo()` copies all native wrapped lines without exposing borrowed arrays.
+- Resize/reflow preserves document offsets rather than screen cells. Content replacement clamps
+  offsets, not semantic character identity. Tree insertion/reordering updates intermediate membership.
+  Reparenting within the visible tree preserves valid endpoints; hiding, detaching, disposing or
+  disabling a selected endpoint clears the whole range. Nonendpoint removal drops that node on
+  reconciliation. `Changed` snapshots directed endpoints/ranges after effective range/text changes;
+  repainting unchanged content does not notify. Extraction reconciles pending document/tree changes.
+- Dragging beyond the nearest scrollable viewport uses the **existing runtime frame scheduler**:
+  20 cells/second, elapsed time capped at 100 ms, at most two cells per frame. It handles both axes,
+  nested scrollboxes and the editor's own native viewport, remapping the extent after layout.
+  Boundary exhaustion, re-entering the viewport, release, capture loss, endpoint removal/hiding and
+  host shutdown release the live lease; no independent timer, task or second input pipeline exists.
+- Deliberate subset: boundary occupancy for both pointer and keyboard (rather than upstream's
+  inclusive pointer cells), exclusive editor ownership, and immediate press capture. Middle-truncated
+  text is not selectable because line-info offsets cannot unambiguously map the ellipsis/suffix;
+  enabling truncation clears its selection on reconciliation. Double/triple-click word/line expansion,
+  rectangular selection, Shift-click extension, per-inline-node ownership and clipboard I/O are deferred.
+  Geometry-dependent pointer mapping requires a laid-out frame; programmatic endpoint ranges do not.
+
+The `text-selection` sandbox scene spans wrapped Unicode paragraphs and a scrollable viewport,
+plus a multiline editor and selected-text preview. `SelectionTests` uses production native ranges
+and `HostedRuntimeDriver` to cover direction, clipping/padding, reflow/mutation, ownership, Unicode,
+keyboard/native-view integration, both scroll axes, bounded timing, idle shutdown and removal.
 
 ## Edit buffer
 
@@ -512,7 +573,7 @@ Deliberate differences from upstream `EditBufferRenderable.ts` at the #35 refere
 
 - One C# `Changed` event with a `Content`/`Cursor` kind, drained on the UI thread before layout, instead of an
   EventEmitter and constructor callbacks. The payload does not snapshot the text.
-- No keyboard editing defaults, selection gestures, word movement or value commit. Those are the textarea and input
+- No keyboard editing defaults, word movement or value commit. Those are the textarea and input
   editors. Tab traversal stays an application policy.
 - No syntax style, highlights, placeholders, tab indicators or cursor styles. The terminal cursor is placed explicitly
   through `PlaceCursor` because the renderer has no cursor-style operation. `ShowCursor` only controls that placement.
@@ -568,8 +629,9 @@ Length calculation checks the complete native insertion result so zero-column fo
 omitted or reconstructed at guessed boundaries. Rejected paste candidate checks are bounded by available grapheme
 capacity plus the two splice boundaries, not the configured maximum. The low-level `Buffer`/`View` escape hatches bypass widget constraints
 and synchronous typed input notifications: use widget operations for constrained input. They expose the same native
-editor, not a second engine. Custom validation, secret masking, mouse selection gestures and cursor-style options are
-not added here. `PlaceCursor` remains the explicit terminal-cursor operation inherited from the editor.
+editor, not a second engine. Mouse selection uses the shared [selection coordinator](#text-selection).
+Custom validation, secret masking and cursor-style options are not added here.
+`PlaceCursor` remains the explicit terminal-cursor operation inherited from the editor.
 
 `InputRenderableTests` covers raw and normalized input through `HostedRuntimeDriver`, multi-field focus/application
 validation, placeholder/focus frames, resize/horizontal scrolling, programmatic replacement, event order/no-ops,
@@ -589,10 +651,10 @@ undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
 | Edges/layout | Relative/absolute positions, physical insets, padding, margins, all/row/column gaps | No logical start/end edges, RTL, aspect ratio, or configurable box sizing |
 | Overflow | Visible and hidden clipping, including descendants and zero-size bounds | `scroll` omitted until scrolling/input behavior is implemented; hidden clips self as well as children |
 | `BoxRenderable` | Transparent default background, optional fill, single/double/rounded/heavy borders, individual sides, border/title colors, top/bottom titles and alignment | No custom border character arrays or focus-dependent border color |
-| `TextRenderable` / `TextBufferRenderable` / `TextNode` | Mutable plain/styled text, inherited inline composition, native wrapping/measurement/truncation/tab indicators, copied line snapshots, wide/grapheme text | One Yoga leaf; no per-inline layout/input/events or renderable selection; see the explicit inline/coordinate differences above |
+| `TextRenderable` / `TextBufferRenderable` / `TextNode` | Mutable plain/styled text, inherited inline composition, native wrapping/measurement/truncation/tab indicators, copied line snapshots, wide/grapheme text, coordinated selection | One Yoga leaf; no per-inline layout/input/events; truncated selection deferred; see the explicit inline/coordinate differences above |
 | Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
 | Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
-| `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax, selection gestures or cursor styles |
+| `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, coordinated pointer selection, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax or cursor styles |
 | `InputRenderable` | Single-line textarea specialization, Value/Placeholder, grapheme limits, typed input/commit/Enter events, shared editing and keybindings | See [Single-line input](#single-line-input); validation and Tab traversal are application policy, no secret masking |
 | `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
 | `TabSelectRenderable` | Horizontal typed options, shared selection/replacement/events, focus styles, underline, description, scroll arrows, wrap, shared keybindings, centred resize-aware window and native cell-width truncation | See [Tab select](#tab-select); panels and content switching are application-owned |
