@@ -57,6 +57,11 @@ dispatch, proposed typed input/focus contracts, and the supported upstream subse
 Its [proposed application examples](plans/examples/imperative-api.md) illustrate a
 static screen, focused form, and custom renderable, with availability marked explicitly.
 
+The [native scene migration design](plans/004-native-scene-architecture.md) records
+the planned OpenTUI 0.8.4 architecture, threading and parity scope, with an isolated
+native prototype. It is **not implemented in the package**; production remains
+pinned to 0.5.11 until the validated integration cutover.
+
 `CliRenderer` hosts a persistent tree with serialized `Post`/`InvokeAsync` dispatch,
 async cancellation/shutdown, demand-driven frame scheduling, live animation callbacks,
 and explicit owned/borrowed resource rules. Static scenes remain idle; mutations

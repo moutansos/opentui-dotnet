@@ -11,6 +11,20 @@ examples; their compiling sandbox counterparts belong to the implementation issu
 The [runtime guide](../Bbt.OpenTui/Runtime/README.md) and
 [renderable guide](../Bbt.OpenTui/Renderables/README.md) describe today's APIs.
 
+**Migration supersession:** [004: native scene architecture](004-native-scene-architecture.md)
+supersedes this decision **only where it conflicts with the planned 0.8.4 rebase**:
+the 0.5.11 reference as a migration target (§1), managed layout/paint ownership
+(§2/§5), backend allocation/run-end disposal and unrestricted renderer/context
+pairing (§3), caller-thread setup notifications (§3/§4/§6), the managed follow-up
+layout/hit-grid algorithm and readable framebuffer paint hooks (§5/§6), and
+low-level API/subset exclusions (§7). Production remains on 0.5.11 until the
+integration cutover; historical “implemented” statements below describe that line.
+Persistent identity/tree construction, detach versus recursive disposal, typed
+options/events, focus/default-cancellation ordering, coordinate units, synchronous
+callback error boundaries, single-run dispatch and explicit shutdown/join remain
+in force unless 004 names a deliberate change. This document and its examples
+are not globally withdrawn or evidence that 0.8 migration is implemented.
+
 ## 1. Reference and boundaries
 
 The fixed behavioral reference for this decision is OpenTUI
