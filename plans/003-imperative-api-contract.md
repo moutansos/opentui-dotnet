@@ -13,7 +13,7 @@ The [runtime guide](../Bbt.OpenTui/Runtime/README.md) and
 
 **Migration supersession:** [004: native scene architecture](004-native-scene-architecture.md)
 supersedes this decision **only where it conflicts with the planned 0.8.4 rebase**:
-the 0.5.11 reference as a migration target (§1), managed layout/paint ownership
+the 0.5.11 reference as a migration target (§1), hosted managed layout/paint ownership
 (§2/§5), backend allocation/run-end disposal and unrestricted renderer/context
 pairing (§3), caller-thread setup notifications (§3/§4/§6), the managed follow-up
 layout/hit-grid algorithm and readable framebuffer paint hooks (§5/§6), and
@@ -24,6 +24,9 @@ options/events, focus/default-cancellation ordering, coordinate units, synchrono
 callback error boundaries, single-run dispatch and explicit shutdown/join remain
 in force unless 004 names a deliberate change. This document and its examples
 are not globally withdrawn or evidence that 0.8 migration is implemented.
+Standalone `LayoutTree`/`LayoutNode` capabilities remain preserved through 004's
+isolated, separately reviewed native Yoga bridge; only their role as the hosted
+scene's layout authority is superseded, not the standalone API contract.
 
 ## 1. Reference and boundaries
 

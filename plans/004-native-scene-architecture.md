@@ -37,8 +37,8 @@ Reference contracts reviewed locally:
   scope authority in section 7. Release notes for 0.6, 0.7 and 0.8 describe why
   the legacy model cannot simply be relinked.
 
-**Rejected:** add enough legacy compatibility exports, continue managed Yoga/
-paint/hit traversal, or support selectable old/new production backends. Each
+**Rejected:** add enough legacy compatibility exports, continue managed hosted
+Yoga/paint/hit traversal, or support selectable old/new production backends. Each
 duplicates policy and expands the migration instead of adopting the scene.
 **Rejected:** use unreleased upstream `main` or its Rust binding as the binary
 reference. Rust's generated-sys / safe-native / framework layering is useful
@@ -61,6 +61,9 @@ identity/event/navigation index, not a second geometry, paint-order or visibilit
 engine. Native observations supply bounds, effective geometry and hit eligibility.
 Built-in bodies and measurement remain native. Managed widgets compose native
 nodes or record custom drawing; they never walk the tree to paint built-ins.
+Standalone `LayoutTree`/`LayoutNode` remain a separate native Yoga utility (section
+5), never a layout backend or node mapping for a hosted scene. Keeping that
+isolated capability does not introduce a second hosted layout authority.
 
 Generate private, width-correct C declarations/constants/layout assertions from
 the pinned header (#84); put checked ownership/status translation in a safe
@@ -68,6 +71,9 @@ native layer and application policy above it. Use C# records/options, typed
 handles, delegates/events, `IDisposable`/`IAsyncDisposable`, cancellation tokens
 and tasks rather than public pointers, `EventEmitter`, promises or JS FFI types.
 The prototype's hand-written declarations are **not** production bindings.
+Standalone Yoga declarations require separate reviewed bridge/header metadata
+from the same revision: they are not declared or stabilized by `opentui.h` and
+must not be inferred from its Context ABI version (see section 5).
 
 Introduce an explicit public standalone resource owner (`ResourceContext`, name
 to be finalized with #84's API) and expose the scene's canonical owner from
@@ -180,7 +186,7 @@ It is a migration contract, not a description of the current implementation.
 | Existing contract | Native-scene decision |
 | --- | --- |
 | Immutable `LayoutOptions` is authoritative **requested style** | Keep one immutable C# value. Validate the entire replacement first; stage ordered `OT_SCENE_PROPERTY_STYLE` records, including resets for values omitted from a fresh record. Normalize edge/shorthand ordering deterministically; do not reorder overlapping layout writes. Use typed units/enums and explicit scene content-style flags for scroll content. Convenience setters replace `Layout`, never another field. |
-| Style/paint mutation and getters | Requested-style getters see staged values immediately. Flush before dependent checked reads, each frame step and permitted measurement reentry. `ot_scene_flush` has a bounded **accepted prefix**, not transaction rollback; remove acknowledged records only. Preserve order across chunk limits. An unexpected rejection reports the accepted count and faults the scene's staging pipeline until explicit correction/disposal, rather than painting a silently divergent suffix. Geometry is always a native completed observation, never recomputed from requested style. |
+| Style/paint mutation and getters | Requested-style getters see staged values immediately. Outside native callbacks, flush before dependent checked reads and each frame step. **Before entering any measurement-capable native operation (including frame steps and `ot_scene_measure_layout`), flush staged writes for every scene sharing that Context:** a provider in scene A may query scene B. Measurement callback reentry itself permits only the header's read-only scene style/layout/text/provider queries: never flush (even an empty stream), stage/apply writes or otherwise mutate native/managed scene state. Capture callback errors and rethrow only after native returns. `ot_scene_flush` has a bounded **accepted prefix**, not transaction rollback; remove acknowledged records only. Preserve order across chunk limits. An unexpected rejection reports the accepted count and faults the scene's staging pipeline until explicit correction/disposal, rather than painting a silently divergent suffix. Geometry is always a native completed observation, never recomputed from requested style. |
 | `Bounds`, Yoga rounding and viewport synchronization | Map native public/paint layout observations to absolute half-open cell rectangles; do not retain the old managed rounding/translation algorithm. Queries do not run Yoga. Screen/viewport/scroll geometry is native; logical UTF-16, UTF-8 byte, grapheme and display-column units stay distinct as in 003. |
 | Pre-layout lifecycle and frame callbacks | Run host frame callbacks once before starting a frame attempt; retain synchronous callbacks and `TimeProvider` pacing/live leases. `UPDATE` requests drive native-selected node lifecycle work at most once per node per attempt. Unlike 003, native Yoga may already have solved before `UPDATE`; do not promise a managed pre-Yoga traversal or cross-node update/resize ordering. Keep attachment/focus cleanup synchronous at accepted managed mutations. |
 | Geometry notifications | `RESIZE` carries native node dimensions; root `LAYOUT_CHANGED` follows an actual native solve, before updates. Refresh native geometry observations and notify effective bounds changes at these preparation boundaries before painting. Layout-dependent editor/text viewport refresh is native, not a managed geometry setter loop. Use `SCROLL` requests for settled native scroll observations/layout requests. Exact requests and nonzero increasing hook generations must be preserved. |
@@ -221,10 +227,74 @@ parallel layout/paint/hit authorities does not prohibit staged parser evaluation
 | --- | --- |
 | `Rendering.Renderer` | Retain as an explicit Context/Session-backed output facade, not an independent legacy renderer pointer or second host. Standalone construction creates its own owner/Session; hosted construction uses the scene's canonical owner/Session. Expose safe frame/outcome/capture/drawing operations. Reject concurrent hosted use and foreign resources. Never silently copy handles between unrelated renderer/context constructors. |
 | Borrowed `CliRenderer(renderer, context)` | Retain borrowing only when both facades identify the **same** native owner/Session, checked before execution. Add an explicit same-owner construction/factory path. Unrelated pairs now fail; `CliRenderer(renderer)` can use the renderer's canonical scene context. Borrowed owners must outlive host shutdown. Rejected: rebinding a live scene to a different Session or secretly transferring resource ownership. |
-| `LayoutTree` / `LayoutNode` | Remove them as the host's layout authority. Preserve standalone typed layout use as a **scene-backed** measurement facade: private memory Session/root, scene nodes, `ot_scene_measure_layout`, native observations and checked leaf measurement providers. They cannot be attached to or used to recalculate a hosted tree. Keep useful Yoga enums/options, not public borrowed Yoga pointers. Rejected: retaining one standalone Yoga tree per hosted renderable in parallel with its scene node. |
+| `LayoutTree` / `LayoutNode` | Remove them as the host's layout authority, but **retain the isolated standalone native Yoga API** through the exact-revision `yoga*` / `otYoga*` bridge, with reviewed signatures/ownership and owner-thread calls. Preserve typed `Apply`/`Calculate`, freely styled roots, computed padding, floating-point border dimensions and measured leaves. Raw pointers stay private; standalone nodes cannot attach/map to or calculate a hosted scene. Rejected: a scene-only substitute that loses standalone capabilities, or one additional Yoga tree/node per hosted renderable. See the standalone contract below. |
 | `NativeEventSink` | Adapt to an owned managed queue/subscription facade over the Context's single `ot_context_set_edit_event_callback`, demultiplexed by checked resource identity. Copy payloads during the callback, retain callback delegates, defer application delivery until native returns, and clear subscriptions before resource destruction. No process-global unmanaged sink pointer, native calls from GC, or second editor event pipeline. |
 | `RenderContext.Paint(OptimizedBuffer)` | Retire this arbitrary destination traversal API in 0.2. Use `Render(contextSession)`/one-frame scene execution for presentation, or paint a draft and `ot_scene_frame_copy_buffer` into a **same-Context** owned offscreen target before cancel/commit. A convenience replacement must follow that path and reject foreign owners. Rejected: emulating the old call with managed recursive drawing or a silent cross-Context cell copy containing pooled IDs. |
 | `OptimizedBuffer`, documents/views, styles, image/media resources | Keep safe standalone APIs with an explicit shared `ResourceContext`, owner-marshaled calls and scoped leases; remove ownerless constructors that would allocate an unrelated Context per resource. Composing/binding requires the same Context. Where native supplies an explicit clone operation (images), use it rather than copying opaque IDs. |
+
+### Standalone Yoga is not a scene facade
+
+`LayoutTree` owns a dedicated owner-thread dispatcher, an explicit native Yoga
+config and all its nodes (including detached nodes), not a hidden memory Session
+or a checked Context scene. Use the same owner-thread/release-mailbox discipline
+as other native owners for creation, style/geometry queries, calculation, callback
+registration and node/config destruction; finalizers only post releases, never
+P/Invoke. Never use a process-global default
+config/callback router as its ownership model. Keep raw pointers private and
+reject cross-tree nodes; no API imports a scene's internal Yoga pointer or maps
+standalone nodes to renderables. Hosted `RenderContext` allocates no parallel
+`LayoutTree` and never calls the standalone `Calculate` for scene layout.
+
+Retain the existing typed complete `LayoutOptions.Apply` validation/reset rules,
+point/percent/auto sizing, explicit root styles, fractional `SetBorder` values,
+six floating-point computed layout values, `GetComputedPadding`, child ordering/
+reparent/detach, recursive node disposal and tree-owned detached-node cleanup.
+Measured leaves retain dirtying/provider-clear invalidation, rooted callback
+lifetimes without permanently rooting abandoned wrappers, and exception capture/
+rethrow after native returns with recoverable cached measurement state. Callback
+application reentry is read-only; mutation, nested calculation and disposal are
+rejected. Supplying the measurement result follows the reviewed bridge callback
+protocol, not a scene mutation/flush. The broader upstream Yoga configuration,
+style and computed-edge capabilities remain in scope as safe typed standalone
+APIs: config web defaults, point-scale/rounding, errata and experimental features;
+`Display.Contents`; reference-baseline/containing-block flags; dirtied callbacks;
+and computed margin/padding/border queries. Preserve each operation's native
+semantics/configuration rather than imposing scene restrictions. This does not
+expose public raw pointers or promise identical JS names.
+
+Evidence for this distinction is source/contract inspection, **not a new runtime
+test**: `Bbt.OpenTui/Layout/LayoutTree.cs` exposes root styling, floating-point
+`SetBorder`, `GetComputedPadding`, typed `Apply` and `Calculate`;
+`LayoutOptions.cs` defines complete replacement/reset validation.
+`Bbt.OpenTui.Tests/Interop/LayoutAndEventTests.cs` covers row/column percentage
+layout and lifetime; `LayoutMutationTests.cs` covers detached ownership/reparent/
+cycles, measured leaves, callback GC/errors/reentry/recovery, typed validation,
+auto resets, provider clearing and abandoned-tree collection. Existing tests do
+not exhaust computed-padding/fractional-border behavior: add focused preservation
+checks for those and styled roots during integration, rather than claiming parity
+from the ordinary scene prototype.
+
+At the pinned upstream revision, `packages/core/src/yoga.ts` exposes independent
+Config/Node APIs, including computed padding/border, floating-point border styles,
+root calculation, config rounding and measurement. The declarations/implementations
+are in `packages/native/src/yoga-bridge.h`, `yoga-vocabulary.h`, `yoga.zig` and the
+revision's Yoga headers. In contrast, the checked scene header exposes border
+width as read-only style, derives border layout widths from paint sides, and
+provides scene layout observations rather than every computed Yoga edge; it also
+rejects `Display.Contents`. Its
+renderer-sized root and `ot_scene_measure_layout` do not preserve the standalone
+contract merely by wrapping them in `LayoutTree` names.
+
+#84 must separately review and inventory/generate the chosen standalone bridge
+signatures, record/callback layouts, config/node retention and mutation/error
+rules against these exact-revision sources. Prefer the pinned `yoga*Checked`
+operations in `src/yoga.zig`, backed by the reviewed `otYoga*` exception-catching
+bridge, wherever those operations exist; their pointer ownership
+and unsigned Yoga status family are **not** Context-qualified `ot_handle` or
+negative `ot_status` semantics. Verify exported symbols, callbacks, invalidation,
+failure cleanup and AOT calling conventions with dedicated tests. Do not reuse
+0.5.11 declarations or treat the 270-function `opentui.h` audit as covering this
+separate surface. No standalone binding change is implemented by this ADR.
 
 ### Stop does not destroy a reusable scene
 
@@ -335,7 +405,7 @@ account for the remaining 1,669 as well as the direct Zig module surface.
 
 | Export group | Scope | Decision |
 | --- | --- | --- |
-| `YG*` (158), `yoga*` / `otYoga*` (124); Zig `yoga_c`, `yoga` | Adapted | Standalone typed layout/measurement capability and vocabulary, via section 5's scene facade. Do not add raw Yoga nodes to the hosted scene or treat surviving exports as stabilization. |
+| `YG*` (158), `yoga*` / `otYoga*` (124); Zig `yoga_c`, `yoga` | Adapted | Preserve safe standalone `LayoutTree`/`LayoutNode`, configuration, typed style/calculation, floating-point geometry/borders, computed edges and measurement through the separately reviewed exact-revision Yoga bridge (section 5). No public raw pointers or hosted scene-node mapping; surviving exports are not stabilized by Context ABI v2. |
 | `audio*` / `createAudioEngine` (42) | Adapted | Core audio streaming, groups/voices, tap/capture and device selection remain in scope even where absent from checked header. Inventory/generate their separate signatures/lifetime metadata; isolate raw engine ownership behind the owner thread. Never substitute unchecked raw engines for checked handles. |
 | `*NativeSpanFeed`, `stream*` (13) | Excluded | Standalone feed and its wrapper are not the Session output path. No parallel output subsystem. |
 | `getBuildOptions`, `getAllocatorStats`, `getArenaAllocatedBytes`, `setLogCallback` (4) | Adapted | Build/runtime diagnostics; process allocator statistics do not include Context memory. Native logging must not unwind managed exceptions. |
@@ -366,7 +436,7 @@ This table covers `packages/core/src/index.ts` and every group reexported by its
 | Explicit names/types from `zig.ts` (`FFIRenderLib`, `RenderLib`, native enums/status/error, constants, resource/Session/frame/clipboard/audio/image/video/Yoga records) | Adapted | Checked generated internals + safe typed managed equivalents; no public Bun/Node pointer facade or arbitrary dynamic native-library override. Span-feed types remain excluded. |
 | `console.ts` | Adapted | Console capture/debug overlay/logging and owned teardown, not global unbounded interception. |
 | `resolveBundledFilePath` from `platform/runtime.ts` | Adapted | .NET resource/asset resolution; no JS loader dependency. |
-| `Yoga` namespace from `yoga.ts`; `lib/yoga.options.ts` | Adapted | Typed style vocabulary and standalone scene-backed measurement, not hosted raw Yoga access. |
+| `Yoga` namespace from `yoga.ts`; `lib/yoga.options.ts` | Adapted | Typed style vocabulary and isolated standalone native Yoga configuration/nodes/calculation/measurement/computed-edge APIs through section 5's bridge. Never a hosted layout backend or public raw scene-Yoga access. |
 | `lib/border.ts`, `lib/RGBA.ts`, `lib/ascii.font.ts` | In scope | Border/color metadata and ASCII font data/measurement, native drawing. |
 | `lib/KeyHandler.ts`, `lib/parse.keypress.ts`, `lib/parse.mouse.ts`, `lib/stdin-parser.ts`, `lib/paste.ts` | Adapted | Typed keyboard/pointer/paste events, limits/timeouts and cancellation. Evaluate the native input-feed adapter alongside the retained managed parser under #94's option/shadow mode; default selection and parser removal depend on classified test/shadow evidence. Only the selected parser supplies the active event-dispatch pipeline. |
 | `lib/clock.ts`, `lib/scroll-acceleration.ts` | Adapted | `TimeProvider`/manual clock and input-side scroll policy; native computes scrolling geometry. |
@@ -403,7 +473,7 @@ with the same JavaScript import name.
 | --- | --- | --- |
 | `@opentui/core` `.` | As above | All groups above, with the named exclusions only. |
 | Core `./testing`: test renderer, mock keys/mouse/tree-sitter client, capabilities, spies, `ManualClock`, recorder/recorded frames | Adapted | Extend the production headless driver and owned snapshots; fake input/clock/parser services are acceptable, fake layout/hits/paint are not. |
-| Core `./yoga` | Adapted | Standalone safe layout vocabulary/measurement as above. |
+| Core `./yoga` | Adapted | Preserve the standalone native Yoga capabilities through safe typed `LayoutTree`/`LayoutNode` and configuration APIs, with separate bridge metadata/ownership checks; not a restricted scene-backed substitute. |
 | Core `./tree-sitter/update-assets`, `./parser.worker` | Adapted | Managed asset-update tooling and parser worker/cancellation service, no worker JS runtime. |
 | Core `./node-assets` | Adapted | Equivalent packaged/parser asset discovery; exclude Node-specific module implementation, not asset capability. |
 | Core `./runtime-plugin`, `./runtime-plugin-support`, `./runtime-plugin-support/configure`; Bun/Node plugin loading and platform FFI shims | Excluded | No runtime JS import interception, Bun plugins, `node:ffi`/`bun:ffi` portability layer or runtime module registry loading. Core typed plugin/slot behavior above stays in scope. |
