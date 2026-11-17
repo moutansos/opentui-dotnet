@@ -46,6 +46,7 @@ class Clang:
         bind("clang_visitChildren", C.c_uint, Cursor, self.visitor, C.c_void_p)
         bind("clang_getCursorSpelling", String, Cursor)
         bind("clang_getCursorKindSpelling", String, C.c_uint)
+        bind("clang_isAttribute", C.c_uint, C.c_uint)
         bind("clang_getCursorType", Type, Cursor)
         bind("clang_getTypedefDeclUnderlyingType", Type, Cursor)
         bind("clang_getCanonicalType", Type, Type)

@@ -19,6 +19,7 @@ internal static unsafe class Program
     {
         try
         {
+            if (args.Contains("--cleanup-self-test")) { VerifyCleanupFailures(); return 0; }
             NativeLoad load = NativeRuntime.EnsureLoaded();
             if (args.Contains("--load-only"))
             {
@@ -26,6 +27,7 @@ internal static unsafe class Program
                 return 0;
             }
             GeneratedLayoutChecks.Verify();
+            VerifyCleanupFailures();
             Check(Native.ot_context_abi_version() == OT_CONTEXT_ABI_VERSION, "generated scalar import");
             ExceptionDispatchInfo? failure = null;
             Thread owner = new(() =>
@@ -71,14 +73,20 @@ internal static unsafe class Program
             Ok(Native.ot_buffer_draw(context, &buffer, null, &clear.header, null, null, 0, null, 0), "draw clear embedded header");
             ot_buffer_lease_snapshot lease = ot_buffer_lease_snapshot.Init();
             Ok(Native.ot_buffer_acquire_lease(context, &buffer, &lease), "buffer lease record out");
-            try
+            ot_context* leaseContext = context;
+            ot_buffer_lease_snapshot leaseSnapshot = lease;
+            WithCleanup(() =>
             {
-                Check(lease.width == 3 && lease.height == 2 && lease.char_ptr != 0 && lease.bg_ptr != 0, "lease shape");
-                Check(((uint*)(nuint)lease.char_ptr)[0] == ' ' && ((ushort*)(nuint)lease.bg_ptr)[0] == 17 && ((ushort*)(nuint)lease.bg_ptr)[3] == 255, "real native cell/color planes");
-                Ok(Native.ot_buffer_lease_validate(context, &lease.lease), "lease validate");
-                Check(Native.ot_context_destroy(context) == OT_CONTEXT_BUSY, "lease blocks Context destruction");
-            }
-            finally { Ok(Native.ot_buffer_lease_release(context, &lease.lease), "lease release"); }
+                ot_handle value = leaseSnapshot.lease;
+                Check(leaseSnapshot.width == 3 && leaseSnapshot.height == 2 && leaseSnapshot.char_ptr != 0 && leaseSnapshot.bg_ptr != 0, "lease shape");
+                Check(((uint*)(nuint)leaseSnapshot.char_ptr)[0] == ' ' && ((ushort*)(nuint)leaseSnapshot.bg_ptr)[0] == 17 && ((ushort*)(nuint)leaseSnapshot.bg_ptr)[3] == 255, "real native cell/color planes");
+                Ok(Native.ot_buffer_lease_validate(leaseContext, &value), "lease validate");
+                Check(Native.ot_context_destroy(leaseContext) == OT_CONTEXT_BUSY, "lease blocks Context destruction");
+            }, () =>
+            {
+                ot_handle value = leaseSnapshot.lease;
+                Ok(Native.ot_buffer_lease_release(leaseContext, &value), "lease release");
+            });
 
             Ok(Native.ot_context_set_edit_event_callback(context, &Edit), "set retained edit observer");
             ot_edit_buffer_options editOptions = ot_edit_buffer_options.Init();
@@ -306,6 +314,33 @@ internal static unsafe class Program
     private static void Cleanup(Func<int> action, string name, List<Exception> failures)
     {
         try { Ok(action(), name); } catch (Exception error) { failures.Add(error); }
+    }
+    private static void WithCleanup(Action body, Action cleanup)
+    {
+        Exception? primary = null, release = null;
+        try { body(); }
+        catch (Exception error) { primary = error; }
+        finally
+        {
+            try { cleanup(); }
+            catch (Exception error) { release = error; }
+        }
+        if (primary is not null && release is not null) throw new AggregateException(primary, release);
+        if (primary is not null) ExceptionDispatchInfo.Capture(primary).Throw();
+        if (release is not null) ExceptionDispatchInfo.Capture(release).Throw();
+    }
+    private static void VerifyCleanupFailures()
+    {
+        // Managed-only failure injection: do not claim native release faults.
+        Exception primary = new InvalidOperationException("managed body failure");
+        Exception release = new InvalidOperationException("managed cleanup failure");
+        AggregateException? observed = null;
+        int attempts = 0;
+        try { WithCleanup(() => throw primary, () => { attempts++; throw release; }); }
+        catch (AggregateException error) { observed = error; }
+        Check(attempts == 1 && observed is not null && observed.InnerExceptions.Count == 2
+            && ReferenceEquals(observed.InnerExceptions[0], primary) && ReferenceEquals(observed.InnerExceptions[1], release), "preserve primary and cleanup failures, always attempt cleanup");
+        Console.WriteLine("Managed cleanup two-failure aggregation passed (no native fault injection).");
     }
     private static void YogaOk(uint status, string name) => Check(status == OT_YOGA_OK, name + ": Yoga status " + status);
     private static void Ok(int status, string name) => Check(status == OT_OK, name + ": ot_status " + status);

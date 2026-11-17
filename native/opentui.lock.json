@@ -2931,7 +2931,7 @@
   ],
   "requiredExportsFile": "api-coverage.md",
   "generatedAbi": {
-    "fingerprint": "25f380bf2df6558b59b420e49ec32e9bdd1988047f82e06596de6114bd7ab702",
+    "fingerprint": "0f1aa22bec233e449af0bf02faf918c721d71f87275a23b375c7d2868c1e39f5",
     "target": "x86_64-unknown-linux-gnu",
     "headerFunctions": 270,
     "headerRecords": 94,

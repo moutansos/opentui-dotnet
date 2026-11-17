@@ -44,6 +44,16 @@ def run(args):
 
 
 def normalize(clang, header, standalone=False):
+    # Ask the preprocessor to expand _Pragma and pragma-producing macros too.
+    # Inspecting the literal header alone misses those packing directives.
+    preprocessed = run([os.environ.get("CC", "cc"), "-x", "c", "-std=c11", "-Werror", "-E", "-P", str(header.resolve())])
+    require(not re.search(r"^\s*#\s*pragma\s+(?:pack\b|options\s+align\b|align\b|ms_struct\b)", preprocessed, re.M), "Unsupported packing directive (compiler-expanded)")
+
+    def reject_attributes(cursor):
+        require(not clang.isAttribute(cursor.kind), "Unsupported declaration attribute/packing/calling convention: " + clang.kind(cursor))
+        for child in clang.children(cursor):
+            reject_attributes(child)
+
     def type_of(t):
         canonical = clang.getCanonicalType(t)
         kind = clang.text(clang.getTypeKindSpelling(canonical.kind))
@@ -91,6 +101,9 @@ def normalize(clang, header, standalone=False):
                     require(not clang.Cursor_isMacroFunctionLike(cursor), "Unsupported function macro: " + name)
                     macros.append(name)
                 continue
+            # Attributes can be children of fields, typedefs or parameters, not
+            # just records. Canonicalizing a type must not silently discard them.
+            reject_attributes(cursor)
             if kind == "StructDecl":
                 if not clang.isCursorDefinition(cursor):
                     continue
@@ -113,9 +126,6 @@ def normalize(clang, header, standalone=False):
                     callbacks[name] = t
             else:
                 raise ValueError("Unsupported declaration " + kind + ": " + name)
-    # pragma pack is a preprocessor state, not always attached to a record.
-    # This guard rejects it; types, widths and layout still come ONLY from Clang.
-    require(not re.search(r"^\s*#\s*pragma\s+pack\b", header.read_text(), re.M), "Unsupported packing directive")
     def check_type(t):
         if t["kind"] == "record":
             require(t["cs"] in records or t["cs"] in (("ot_yoga_config", "ot_yoga_node") if standalone else ("ot_context",)), "Unreviewed incomplete/included record: " + t["cs"])
@@ -170,6 +180,42 @@ def c_type(t):
     raise ValueError("Need named callback typedef")
 
 
+def natural_layout_assertions(model, c):
+    # Let the C compiler lay out unannotated copies of the normalized field
+    # shapes, including nested records/arrays. This is an independent natural-
+    # layout oracle, not a padding calculator or a comparison with the same
+    # attributed source type. It also catches layout attributes hidden by an AST.
+    text = ["#pragma pack(push, 0)"]
+    complete, active = set(), set()
+    def record(name):
+        if name in complete:
+            return
+        require(name not in active, "Unsupported recursive value record: " + name)
+        active.add(name)
+        fields = []
+        for field in model["records"][name]["fields"]:
+            t = field["type"]
+            element = t["element"] if t["kind"] == "array" else t
+            if element["kind"] == "record":
+                record(element["cs"])
+                spelling = "abi_natural_" + element["cs"]
+            else:
+                spelling = c(element)
+            suffix = f"[{t['count']}]" if t["kind"] == "array" else ""
+            fields.append(f"    {spelling} {field['name']}{suffix};")
+        text.append(f"typedef struct abi_natural_{name} {{\n" + "\n".join(fields) + f"\n}} abi_natural_{name};")
+        active.remove(name)
+        complete.add(name)
+    for name in model["records"]:
+        record(name)
+    text.append("#pragma pack(pop)")
+    for name, r in model["records"].items():
+        text.append(f'_Static_assert(sizeof({name}) == sizeof(abi_natural_{name}) && _Alignof({name}) == _Alignof(abi_natural_{name}), "Unsupported non-natural record layout: {name}");')
+        for field in r["fields"]:
+            text.append(f'_Static_assert(offsetof({name}, {field["name"]}) == offsetof(abi_natural_{name}, {field["name"]}), "Unsupported non-natural field layout: {name}.{field["name"]}");')
+    return text
+
+
 def probe(model, header, scratch):
     # Independently compile regenerated prototype types and compare them with the
     # header, then execute compiler-evaluated constants and layout observations.
@@ -178,6 +224,7 @@ def probe(model, header, scratch):
     callback_names = {t["cs"]: n for n, t in model["callbacks"].items()}
     def c(t):
         return callback_names[t["cs"]] if t["kind"] == "callback" else c_type(t)
+    text.extend(natural_layout_assertions(model, c))
     for name, fn in model["functions"].items():
         prototype = f"{c(fn['result'])} (*)({', '.join(c(t) for t in fn['args']) or 'void'})"
         text.append(f'_Static_assert(__builtin_types_compatible_p(__typeof__(&{name}), {prototype}), "{name}");')
@@ -395,6 +442,16 @@ def generate(header, policy_path, scratch, source_archive=None):
     return files
 
 
+def check_locked_identity(header, model, lock_path):
+    # Self-consistent regenerated files are insufficient: the acquired library
+    # still belongs to the published lock, not to an unreviewed changed header.
+    lock = json.loads(lock_path.read_text())
+    require(digest(header.read_bytes()) == lock["artifacts"]["linux-x64"]["header"]["sha256"], "Locked ABI header checksum mismatch; explicit pin required (check never rewrites)")
+    require(model["sourceCommit"] == lock["sourceCommit"], "Locked ABI source commit mismatch; explicit pin required (check never rewrites)")
+    require(model["target"] == TARGET == lock["generatedAbi"]["target"], "Locked ABI target mismatch; explicit pin required (check never rewrites)")
+    require(model["fingerprint"] == lock["generatedAbi"]["fingerprint"], "Locked generated ABI fingerprint mismatch; explicit pin required (check never rewrites)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--header", type=Path, default=ROOT / ".build_output/native/0.8.4/linux-x64/opentui.h")
@@ -408,6 +465,7 @@ def main():
         expected = set(files)
         actual = {p.name for p in args.output.iterdir()} if args.output.exists() else set()
         if args.check:
+            check_locked_identity(args.header, json.loads(files["abi-model.json"]), HERE.parent / "opentui.lock.json")
             require(actual == expected and all((args.output / n).read_bytes() == s.encode() for n, s in files.items()), "Stale generated ABI; explicit pin/generation required (check never rewrites)")
         else:
             require(not (actual - expected), "Unexpected generated files: " + str(actual - expected))

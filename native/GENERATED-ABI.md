@@ -24,7 +24,12 @@ array lengths, record sizes/alignments and every field offset. A second C fronte
 compiles reconstructed prototypes with `_Static_assert` and
 `__builtin_types_compatible_p`, executes `_Generic`/integer constant probes and
 independently observes layouts. Negative signed values, unsigned high bits,
-aliases and multiplication expressions are compiler-evaluated. ClangSharp would
+aliases and multiplication expressions are compiler-evaluated. Recursive Clang
+attribute checks cover fields, typedefs and parameters; compiler preprocessing
+also exposes `_Pragma` and pragma-producing macros. Unannotated normalized record
+copies are laid out by the C compiler and compared with source sizes, alignments
+and offsets, catching unsupported layout attributes even through included types.
+There is no hand-written layout calculator. ClangSharp would
 not remove the project-specific policy/verification work; its broader C++ surface
 and second native deployment component do not help this intentionally small C
 contract. The alternative was evaluated by published package/API architecture;
@@ -73,7 +78,10 @@ old declarations are deleted; it is not a current signature table or binding.
 Normal native restore does **not** regenerate. Production build/pack and the
 standalone verifier run `generate.py --check` before compilation: independently
 regenerate in scratch, compare bytes and file set, fail stale without rewriting
-committed output. The check needs the pinned frontend and exact source cache
+committed output. It also checks the **actual header SHA-256**, fresh generated
+fingerprint, target and source commit against `opentui.lock.json`: matching
+regenerated files alone cannot bless an unrepinned ABI change. Lock validation
+applies to `--check`, not pre-publication candidate generation. The check needs the pinned frontend and exact source cache
 (populated by explicit pin/native CI); it performs no network access.
 
 ## Raw declarations and initialization
@@ -182,13 +190,19 @@ it creates/destroys actual resources and tests:
 - managed exception capture in each callback shape, valid fallback/writer -1 and
   reporting only after return; deterministic independent cleanup attempts.
 
+The verifier's lease scope always attempts release and preserves both a primary
+body failure and a cleanup failure. `--cleanup-self-test` exercises that two-failure
+path with managed exceptions only; no native release fault injection is claimed.
+
 Separate-process loader negatives embed **test-only** locks matching tiny C
 fixtures for wrong ABI/missing exports, plus a strict checksum rejection. Fixture
 destructors prove rejected modules are freed before the managed failure boundary;
 there is no production hash/path/manifest override. Generator negatives cover
 unsupported unions/packing/bitfields/conventions/variadics, field/array/callback
 changes, missing/stale/unused policy, aliases/high-bit/expression macros and non-writing
-stale detection. Every variant of the real consumer runs as JIT, trimmed
+stale detection. Isolated fixtures run the exact production MSBuild check target,
+including regeneration of an unrepinned 24-byte `ot_handle`, lock identity drift,
+and fresh generation before a lock is published. Every variant of the real consumer runs as JIT, trimmed
 self-contained JIT and NativeAOT, with actual callbacks in each.
 
 ## Reproduction (no home-directory build trees)
