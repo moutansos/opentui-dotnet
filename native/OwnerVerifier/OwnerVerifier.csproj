@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <NativeRoot>$(MSBuildThisFileDirectory)../../.build_output/native/0.8.4/linux-x64</NativeRoot>
+  </PropertyGroup>
+  <!-- Exact production files, no implementation copy, compatibility shim or broken ProjectReference. -->
+  <ItemGroup>
+    <Compile Include="../../Bbt.OpenTui/Interop/Generated/*.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeRuntime.cs" Link="Production/NativeRuntime.cs" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeContext.cs" Link="Production/NativeContext.cs" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeOwnerState.cs" Link="Production/NativeOwnerState.cs" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeSessionShutdown.cs" Link="Production/NativeSessionShutdown.cs" />
+    <Compile Include="../../Bbt.OpenTui/ResourceContext.cs" Link="Production/ResourceContext.cs" />
+    <Compile Include="../../Bbt.OpenTui/NativeResource.cs" Link="Production/NativeResource.cs" />
+    <Compile Include="../../Bbt.OpenTui/NativeExceptions.cs" Link="Production/NativeExceptions.cs" />
+    <Compile Include="../../Bbt.OpenTui/NativeDiagnostics.cs" Link="Production/NativeDiagnostics.cs" />
+    <EmbeddedResource Include="../opentui.lock.json" LogicalName="opentui.lock.json" />
+    <None Include="$(NativeRoot)/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="../NativeAbi.targets" />
+</Project>

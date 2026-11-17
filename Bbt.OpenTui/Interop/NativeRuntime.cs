@@ -11,12 +11,12 @@ internal static unsafe class NativeRuntime
 {
     // Serializes image initialization only; it does NOT satisfy Context thread affinity.
     // Resource operations and destruction must run on the creating OS thread.
-    internal static readonly object Gate = new();
+    private static readonly object initializationGate = new();
     private static NativeLoad? loaded;
 
     internal static NativeLoad EnsureLoaded()
     {
-        lock (Gate)
+        lock (initializationGate)
         {
             if (loaded is not null) return loaded;
 
@@ -63,7 +63,7 @@ internal static unsafe class NativeRuntime
                         throw new EntryPointNotFoundException($"Pinned native asset lacks {export.GetString()}.");
 
                 NativeLoad result = new(module, version, selected, sha256);
-                // Prepare all state before registering the resolver, then publish exactly once under Gate.
+                // Prepare all state before registering the resolver, then publish exactly once.
                 NativeLibrary.SetDllImportResolver(typeof(NativeRuntime).Assembly, Resolve);
                 loaded = result; // Intentionally process-lifetime: global pools and resource finalizers depend on it.
                 return result;
