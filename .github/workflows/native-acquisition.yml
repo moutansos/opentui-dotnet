@@ -1,0 +1,21 @@
+name: native-acquisition-contract
+on:
+  push:
+    branches: [native-0.8]
+  pull_request:
+    branches: [native-0.8]
+jobs:
+  acquisition:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet tool restore
+      # Deliberately narrower than full --ci. No legacy tests are skipped to
+      # report this as runtime migration completion; #104 still requires full CI.
+      - run: dotnet script --disable-isolated-load-context build.csx -- --native-ci
+      - run: dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline
+      - run: dotnet pack Bbt.OpenTui -c Release -o .build_output/packages
+      - run: dotnet run --project native/PackageVerifier -- --contents-tests .build_output/packages/Bbt.OpenTui.0.1.0.nupkg .

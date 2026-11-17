@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "d4a2af24ba50636da5f222367f91746a1bf89644",
+  "bundleFilename": "opentui-0.8.4-corresponding-source.tar",
+  "entries": [
+    {
+      "sha256": "c7f3b557070c597b53f614e185b80e0d6b952e5fd67a1a0fb10aea5f70e97241",
+      "bytes": 7164,
+      "filename": "SOURCE-RELINK.md"
+    },
+    {
+      "sha256": "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e",
+      "bytes": 12040788,
+      "filename": "ffmpeg-9.0.2.tar.xz"
+    },
+    {
+      "sha256": "87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d",
+      "bytes": 1531636,
+      "filename": "nasm-3.02.tar.xz"
+    },
+    {
+      "sha256": "58226a31d3ef1efaf2ad1319bc6843a64a6d7d7ce1c91c734aa448084dbc8917",
+      "bytes": 36027401,
+      "filename": "opentui-d4a2af24ba50636da5f222367f91746a1bf89644.tar.gz"
+    },
+    {
+      "sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
+      "bytes": 1502830,
+      "filename": "zlib-1.3.2.tar.gz"
+    }
+  ],
+  "buildInputs": [
+    {
+      "sha256": "02d38e98e88f4a8dc2ea40dbb769338601066fc94920b52882a14f21ad97f7ee",
+      "bytes": 7,
+      "member": ".zig-version"
+    },
+    {
+      "sha256": "b35e87eb12b18e6e6f5a4e71a2b5bb7bf9fe0574b96c1ee3e6722fb7336ddb18",
+      "bytes": 189113,
+      "member": "bun.lock"
+    },
+    {
+      "sha256": "15e06a4de3bb04a7e087f3ded1fb144e034ba518b8bc4ddd308a214c237a7e49",
+      "bytes": 1864,
+      "member": "package.json"
+    },
+    {
+      "sha256": "410101840213d7d6055672a8def7c8c128138374d33a46fe43618b00a7dbf030",
+      "bytes": 41284,
+      "member": "packages/native/build.zig"
+    },
+    {
+      "sha256": "9815ba7fbed2eaf204d15ee502474cef0aafad4b4904e5d997d03c8c90bc98fa",
+      "bytes": 527,
+      "member": "packages/native/build.zig.zon"
+    },
+    {
+      "sha256": "b67370c6ae9b4b64457cdfb5b6e3732d97aa9ff86c6f7094543f84ae1a275c2b",
+      "bytes": 737,
+      "member": "packages/native/package.json"
+    },
+    {
+      "sha256": "99ea1c9a9b229258dfeb599e4746fea203ab076aa7d629aa13fde0ff2c8702b3",
+      "bytes": 15581,
+      "member": "packages/native/scripts/build-ffmpeg.ts"
+    },
+    {
+      "sha256": "74bcfc9f7887d86c4e59efb71604fe97fee545dc8f7be4d5e594bd2c2449c327",
+      "bytes": 1437,
+      "member": "packages/native/scripts/prepare-zig-deps.sh"
+    },
+    {
+      "sha256": "aac99b4cb876a54b3e17234dcbd186bd54289f84457205776f0f3040c28fd023",
+      "bytes": 2155,
+      "member": "packages/native/src/vendor/ffmpeg/README.md"
+    },
+    {
+      "sha256": "44de7cf60662b7632e95dcafd7ef18b949b12d12cd645c30a9354cd84147fe0d",
+      "bytes": 5691,
+      "member": "packages/native/src/vendor/update-zig-deps.sh"
+    },
+    {
+      "sha256": "fbd5f9932fdc053e14f9ae9b54370d0c78112ee6f783b6fd9ed9b54ff04c0fa2",
+      "bytes": 39481,
+      "member": "packages/native/src/video-shim.c"
+    }
+  ]
+}

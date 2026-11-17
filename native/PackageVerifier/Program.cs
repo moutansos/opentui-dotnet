@@ -2,29 +2,39 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
 
-string root = Path.GetFullPath(args.Single());
+bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--contents-tests";
+if (args.Length != 1 && !contentsOnly) throw new ArgumentException("Usage: PackageVerifier <root> | --contents-only <exact.nupkg> <root> | --contents-tests <exact.nupkg> <root>");
+string root = Path.GetFullPath(contentsOnly ? args[2] : args.Single());
+string packageVersion = ContentsVerifier.PackageVersion(root);
+string package = contentsOnly ? Path.GetFullPath(args[1]) : Path.Combine(root, $".build_output/packages/Bbt.OpenTui.{packageVersion}.nupkg");
+ContentsVerifier.Verify(package, root);
+if (contentsOnly)
+{
+    if (args[0] == "--contents-tests")
+    {
+        string scratch = Path.Combine("/tmp/opencode", "issue83-package-content-tests-" + Guid.NewGuid().ToString("N"));
+        bool verified = false;
+        try { ContentsVerifier.TamperingChecks(package, root, scratch); verified = true; }
+        finally
+        {
+            if (verified) Directory.Delete(scratch, recursive: true); // This run's unique owned directory only.
+            else Console.Error.WriteLine("Retained package test scratch for diagnostics: " + scratch);
+        }
+    }
+    return;
+}
 string workspace = Path.Combine(root, ".build_output/consumers", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(workspace);
 using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/opentui.lock.json")));
 string nativeVersion = manifest.RootElement.GetProperty("version").GetString()!;
 string nativeHash = manifest.RootElement.GetProperty("artifacts").GetProperty("linux-x64").GetProperty("sha256").GetString()!;
-string package = Path.Combine(root, ".build_output/packages/Bbt.OpenTui.0.1.0.nupkg");
-using (ZipArchive archive = ZipFile.OpenRead(package))
-{
-    foreach (string entry in new[] { "lib/net10.0/Bbt.OpenTui.dll", "runtimes/linux-x64/native/libopentui.so", "native/opentui.lock.json", "native/LICENSE" })
-        if (archive.GetEntry(entry) is null) throw new Exception("Package missing " + entry);
-
-    using Stream native = archive.GetEntry("runtimes/linux-x64/native/libopentui.so")!.Open();
-    if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(native)).ToLowerInvariant() != nativeHash)
-        throw new Exception("Packaged native hash mismatch.");
-}
 
 File.WriteAllText(Path.Combine(workspace, "Directory.Build.props"), "<Project />");
 File.WriteAllText(Path.Combine(workspace, "Directory.Packages.props"), "<Project />");
-File.WriteAllText(Path.Combine(workspace, "Consumer.csproj"), """
+File.WriteAllText(Path.Combine(workspace, "Consumer.csproj"), $$"""
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
-  <ItemGroup><PackageReference Include="Bbt.OpenTui" Version="0.1.0" /></ItemGroup>
+  <ItemGroup><PackageReference Include="Bbt.OpenTui" Version="{{packageVersion}}" /></ItemGroup>
 </Project>
 """);
 File.WriteAllText(Path.Combine(workspace, "Program.cs"), $$"""
