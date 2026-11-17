@@ -1,0 +1,98 @@
+using static Bbt.OpenTui.Interop.NativeConstants;
+
+namespace Bbt.OpenTui.Interop;
+
+// Read is NOT callback permission. Only reviewed header-allowlisted scene queries
+// may use MeasurementRead; generic resource/lease getters must use Read instead.
+internal enum NativeOperation { Mutation, Read, Measurement, MeasurementRead, Diagnostic, Release, Control }
+internal enum NativeCallbackPhase { None, Measure, EditObserver, Writer }
+internal enum NativeResourceKind { Buffer, BufferLease, EditBuffer, TextBuffer, TextView, EditorView, SyntaxStyle, Session, SceneNode, Image, ImageLease }
+internal unsafe delegate int NativeCreate(ot_context* context, ot_handle* result);
+
+/// <summary>Safe internal boundary. No caller obtains a pointer/handle separately from dispatch.</summary>
+internal sealed class NativeContext
+{
+    internal NativeOwnerState State { get; }
+    internal NativeContext(ResourceContextOptions options, TimeProvider? clock = null)
+    {
+        if (options.ObjectCapacity == 0) throw new ArgumentOutOfRangeException(nameof(options.ObjectCapacity));
+        if (options.RenderCellsMax == 0) throw new ArgumentOutOfRangeException(nameof(options.RenderCellsMax));
+        State = new(options, clock ?? TimeProvider.System);
+        State.Start();
+    }
+
+    internal T Invoke<T>(NativeOperation operation, Func<NativeOwnerState, T> action) => State.Invoke(operation, action);
+    internal Task<T> InvokeAsync<T>(NativeOperation operation, Func<NativeOwnerState, T> action) => State.InvokeAsync(operation, action);
+    internal T Control<T>(Func<NativeOwnerState, T> action) => State.Invoke(NativeOperation.Control, action, control: true);
+
+    internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish) =>
+        Invoke(NativeOperation.Mutation, state =>
+        {
+            ot_handle handle = default;
+            state.Check(create(state.Pointer, &handle), "create " + kind);
+            NativeReleaseRecord? record = null;
+            try
+            {
+                record = state.Register(handle, kind);
+                T published = publish(new NativeRegistration(state, record));
+                if (published is null) throw new InvalidOperationException("Native resource publication returned null.");
+                return published;
+            }
+            catch (Exception primary)
+            {
+                // Publication is part of creation: an unpublished native object is still ours.
+                try { if (record is not null) state.ReleaseNow(record); else state.ReleaseUnregistered(handle, kind); }
+                catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+                throw;
+            }
+        });
+
+    internal unsafe NativeDiagnosticBatch DrainDiagnostics(uint capacity) => Invoke<NativeDiagnosticBatch>(NativeOperation.Diagnostic, state =>
+    {
+        if (capacity > 64) throw new ArgumentOutOfRangeException(nameof(capacity), "The native queue holds at most 64 records.");
+        ot_diagnostic[] records = new ot_diagnostic[capacity];
+        ot_diagnostic_drain drain = ot_diagnostic_drain.Init();
+        fixed (ot_diagnostic* data = records)
+            state.Check(Native.ot_context_drain_diagnostics(state.Pointer, data, capacity, &drain), "ot_context_drain_diagnostics");
+        List<NativeDiagnostic> owned = new((int)drain.count);
+        for (int i = 0; i < drain.count; i++)
+            owned.Add(NativeDiagnostic.Copy(records[i]));
+        return new(Array.AsReadOnly(owned.ToArray()), drain.remaining, drain.dropped);
+    });
+
+    internal void Close() => State.Close();
+    internal Task CloseAsync(TimeSpan timeout, CancellationToken cancellationToken) => State.CloseAsync(timeout, cancellationToken);
+}
+
+// A finalizable token, not a SafeHandle containing a truncated native handle. The ledger never
+// retains this object. Its single preallocated record is the mailbox message/retry obligation.
+internal sealed class NativeRegistration(NativeOwnerState state, NativeReleaseRecord record) : IDisposable
+{
+    internal bool BelongsTo(NativeOwnerState owner) => ReferenceEquals(owner, state);
+    internal ot_handle GetHandle(NativeOwnerState caller)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref record.Requested) != 0 || record.Retired || state.IsNativeDestroyed, this);
+        if (!ReferenceEquals(caller, state)) throw caller.Error(OT_WRONG_CONTEXT, "managed registration Context check", record.Handle, query: false);
+        return record.Handle;
+    }
+    internal NativeReleaseRecord Record => record;
+    public void Dispose()
+    {
+        state.DisposeResource(record);
+        GC.SuppressFinalize(this);
+    }
+    ~NativeRegistration() => state.PostRelease(record);
+}
+
+internal sealed class NativeReleaseRecord(ot_handle handle, NativeResourceKind kind)
+{
+    internal readonly ot_handle Handle = handle;
+    internal readonly NativeResourceKind Kind = kind;
+    internal int Requested;
+    internal volatile bool Retired;
+    internal bool Queued;
+    internal NativeReleaseRecord? Next;
+    internal Exception? Failure;
+    internal TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal NativeResourceIdentity Identity => new(Handle.context_id, Handle.slot, Handle.generation);
+}

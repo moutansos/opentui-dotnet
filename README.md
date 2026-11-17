@@ -7,6 +7,7 @@
 > Do not publish/use this intermediate package. Main remains on 0.5.11 until
 > #104's full cutover gate. See [acquisition status and checks](native/README.md).
 > For the independently compilable ABI slice see [generated ABI checks](native/GENERATED-ABI.md).
+> #85 adds the [Context ownership foundation and focused real-native checks](native/CONTEXT-OWNERSHIP.md), not migrated resource/widget APIs.
 > The API descriptions below describe the legacy implementation, not completed
 > 0.8 migration support.
 
