@@ -6,6 +6,5 @@
     <PackageReference Include="MSTest.TestFramework" />
     <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
     <None Include="Snapshots/*.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../native/abi-layout.json" Link="abi-layout.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

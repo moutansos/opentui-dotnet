@@ -189,6 +189,16 @@ await Acquisition.Pin(temp, "0.8.4", "linux-x64", true, client);
 Check(Same(snapshot, Snapshot()), "online/cache-first and offline repins byte-identical");
 await Acquisition.Pin(temp, "0.8.4", "linux-x64", true, client);
 Check(Same(snapshot, Snapshot()), "repeated deterministic pin including source bundle");
+// Generation is part of the candidate, not an after-publication best effort.
+string policyPath = Path.Combine(temp, "native/abi-policy.json");
+byte[] goodPolicy = File.ReadAllBytes(policyPath);
+JsonNode badPolicy = JsonNode.Parse(goodPolicy)!;
+badPolicy["pointers"]!.AsObject().Remove("ot_context_create:0");
+File.WriteAllBytes(policyPath, Acquisition.Serialize(badPolicy));
+var beforeBadGeneration = Snapshot();
+await Fail(() => Acquisition.Pin(temp, "0.8.4", "linux-x64", true, client), "Missing/unused pointer policy", "failed candidate ABI generation");
+Check(Same(beforeBadGeneration, Snapshot()), "failed generation publishes no bindings, lock, inventory, notices or staged assets");
+File.WriteAllBytes(policyPath, goodPolicy);
 foreach (bool legacy in new[] { false, true })
 {
     string trusted = Path.Combine(runRoot, "trusted-prior-" + legacy);
@@ -250,7 +260,7 @@ async Task Fail(Func<Task> action, string expected, string label)
     throw new Exception("Expected rejection: " + label);
 }
 Dictionary<string, string> Snapshot() => PublishedSnapshot(temp);
-Dictionary<string, string> PublishedSnapshot(string directory) => new[] { "native", ".build_output/native", ".build_output/source" }
+Dictionary<string, string> PublishedSnapshot(string directory) => new[] { "native", "Bbt.OpenTui/Interop/Generated", ".build_output/native", ".build_output/source" }
     .Where(d => Directory.Exists(Path.Combine(directory, d))).SelectMany(d => Directory.GetFiles(Path.Combine(directory, d), "*", SearchOption.AllDirectories))
     .ToDictionary(p => Path.GetRelativePath(directory, p), p => Acquisition.Hash(File.ReadAllBytes(p)), StringComparer.Ordinal);
 bool Same(Dictionary<string, string> a, Dictionary<string, string> b) => a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out string value) && p.Value == value);
@@ -262,7 +272,7 @@ void CopyInputs(string destination)
         foreach (string path in Directory.GetFiles(Path.Combine(root, directory), "*", SearchOption.AllDirectories))
         {
             string relative = Path.GetRelativePath(root, path).Replace('\\', '/');
-            if (relative.Contains("/bin/") || relative.Contains("/obj/")) continue;
+            if (relative.Contains("/bin/") || relative.Contains("/obj/") || relative.Contains("/__pycache__/")) continue;
             string target = Path.Combine(destination, relative); Directory.CreateDirectory(Path.GetDirectoryName(target)!); File.Copy(path, target);
         }
     }

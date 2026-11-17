@@ -1,0 +1,578 @@
+{
+  "sourceCommit": "d4a2af24ba50636da5f222367f91746a1bf89644",
+  "notes": "Separate manually reviewed C metadata for exact Zig exports. Status is uint32 0..6, not ot_status. All functions C calling convention; Zig bool uses a single u8. Config/Node are opaque YG pointers with Zig bookkeeping: never mix raw otYogaConfigCreate. No default config, test hooks, valist logger or transitive YG imports. Changes require re-review of declarations, upstream yoga.ts, bridge and Yoga headers, not symbol-name survival.",
+  "sources": {
+    "dependencies/yoga/yoga/OTAllocator.h": "13a060e41d732dc21ba9ff0b3a2e6d40f29af3a5281cbacca90e9b0c528201bc",
+    "dependencies/yoga/yoga/YGConfig.h": "677af8e4f68ce75801cf04dafbd3697c095a1881dbe37dc4d9c055ea520eeb64",
+    "dependencies/yoga/yoga/YGEnums.h": "fb63be9affa3a25a970302ac76dfdf25136daca570df1b7d6531c824b400db04",
+    "dependencies/yoga/yoga/YGMacros.h": "5a700691cf9aeac5454b43436a15f18202961c27c7d4ab5fd25dad7b7bdffaf1",
+    "dependencies/yoga/yoga/YGNode.h": "9060419a73fe2f4e2246740f5713f56771ab8a1ccdefcb0480c9a25de4ee0329",
+    "dependencies/yoga/yoga/YGNodeLayout.h": "a74147b9247bd28b7d239887c36cc8f0dd53c1de5568d13ccb157603355b5691",
+    "dependencies/yoga/yoga/YGNodeStyle.h": "a768d33ab7e1ae0bb33245a99ad5de96d18f8ce67b6f99108220af0c62724161",
+    "dependencies/yoga/yoga/YGPixelGrid.h": "7269d6b5a680676467c7a16c1e364e61bc80d547cae93848e3ce6e9873ae5e44",
+    "dependencies/yoga/yoga/YGValue.h": "eeb8b100d1cebb1e5919b610fb136536fad217c9a4085bc3cd96c01bb087b2d9",
+    "dependencies/yoga/yoga/Yoga.h": "b579d77663c9b96ae9468b875857092f1ce9dfb6cedd5ea2bfb6736c1c09546d",
+    "packages/core/src/yoga.ts": "729e686c0c279c65686eedae3f4321cf169a9d6578f85474d93eda2839f0ec03",
+    "packages/native/include/opentui.h": "fc4890b313b4dc16a964e48688f60582fd74ddb74c760bcbba88b8c070132edb",
+    "packages/native/src/yoga-bridge.cpp": "33f788220a991bff0897e6eaf69afd6d0fc678985d7c5d03c29cc4cec3af80b7",
+    "packages/native/src/yoga-bridge.h": "519b573fd4fa5bee920c5f5c52a9d184f20b2907635d80e6ab7f26757f5705bf",
+    "packages/native/src/yoga-vocabulary.h": "410a80991ed4e07cc3e65c53b757d115193bb335b903bc4558063b702572f8b4",
+    "packages/native/src/yoga.zig": "164525adc5e625d59e984d72a8a72e9ffe4d7ef0df1d574fbf84b915d51e7bf2"
+  },
+  "declarations": {
+    "otYogaConfigSetRoundsPositionsFromAbsoluteEdges": "void otYogaConfigSetRoundsPositionsFromAbsoluteEdges(YGConfigRef config, uint32_t enabled) OT_YOGA_NOEXCEPT;",
+    "yogaConfigClearCallbacks": "pub export fn yogaConfigClearCallbacks(ref: YGConfigConstRef, measure: JsMeasureCallback) bool",
+    "yogaConfigCreateChecked": "pub export fn yogaConfigCreateChecked(out: ?*YGConfigRef) Status",
+    "yogaConfigFreeChecked": "pub export fn yogaConfigFreeChecked(ref: YGConfigRef) Status",
+    "yogaConfigGetErrata": "export fn yogaConfigGetErrata(config: YGConfigConstRef) u32",
+    "yogaConfigGetPointScaleFactor": "pub export fn yogaConfigGetPointScaleFactor(config: YGConfigConstRef) f32",
+    "yogaConfigGetUseWebDefaults": "pub export fn yogaConfigGetUseWebDefaults(config: YGConfigConstRef) bool",
+    "yogaConfigIsExperimentalFeatureEnabledChecked": "pub export fn yogaConfigIsExperimentalFeatureEnabledChecked(config: YGConfigConstRef, feature: u32, out: ?*u32) Status",
+    "yogaConfigSetCallbacks": "pub export fn yogaConfigSetCallbacks(ref: YGConfigConstRef, measure: JsMeasureCallback, dirtied: JsDirtiedCallback) bool",
+    "yogaConfigSetErrataChecked": "pub export fn yogaConfigSetErrataChecked(config: YGConfigRef, errata: u32) Status",
+    "yogaConfigSetExperimentalFeatureEnabledChecked": "pub export fn yogaConfigSetExperimentalFeatureEnabledChecked(config: YGConfigRef, feature: u32, enabled: u32) Status",
+    "yogaConfigSetPointScaleFactorChecked": "pub export fn yogaConfigSetPointScaleFactorChecked(config: YGConfigRef, point_scale_factor: f32) Status",
+    "yogaConfigSetUseWebDefaultsChecked": "pub export fn yogaConfigSetUseWebDefaultsChecked(config: YGConfigRef, enabled: u32) Status",
+    "yogaNodeCalculateLayoutChecked": "pub export fn yogaNodeCalculateLayoutChecked(node: YGNodeRef, width: f32, height: f32, direction: u32) Status",
+    "yogaNodeCopyStyleChecked": "pub export fn yogaNodeCopyStyleChecked(dst_node: YGNodeRef, src_node: YGNodeConstRef) Status",
+    "yogaNodeCreateWithConfigChecked": "pub export fn yogaNodeCreateWithConfigChecked(ref: YGConfigConstRef, out: ?*YGNodeRef) Status",
+    "yogaNodeFreeChecked": "pub export fn yogaNodeFreeChecked(node: YGNodeRef) Status",
+    "yogaNodeFreeRecursiveChecked": "pub export fn yogaNodeFreeRecursiveChecked(node: YGNodeRef) Status",
+    "yogaNodeGetAlwaysFormsContainingBlockChecked": "pub export fn yogaNodeGetAlwaysFormsContainingBlockChecked(node: YGNodeConstRef, out: ?*u32) Status",
+    "yogaNodeGetChildChecked": "pub export fn yogaNodeGetChildChecked(node: YGNodeRef, index: u32, out: ?*YGNodeRef) Status",
+    "yogaNodeGetChildCount": "export fn yogaNodeGetChildCount(node: YGNodeConstRef) u32",
+    "yogaNodeGetComputedLayoutChecked": "pub export fn yogaNodeGetComputedLayoutChecked(node: YGNodeConstRef, out: ?*ExternalYogaLayout) Status",
+    "yogaNodeGetConfig": "pub export fn yogaNodeGetConfig(node: YGNodeRef) YGConfigConstRef",
+    "yogaNodeGetHasNewLayoutChecked": "pub export fn yogaNodeGetHasNewLayoutChecked(node: YGNodeConstRef, out: ?*u32) Status",
+    "yogaNodeGetParent": "pub export fn yogaNodeGetParent(node: YGNodeRef) YGNodeRef",
+    "yogaNodeInsertChildChecked": "pub export fn yogaNodeInsertChildChecked(node: YGNodeRef, child: YGNodeRef, index: u32) Status",
+    "yogaNodeIsDirtyChecked": "pub export fn yogaNodeIsDirtyChecked(node: YGNodeConstRef, out: ?*u32) Status",
+    "yogaNodeIsReferenceBaselineChecked": "pub export fn yogaNodeIsReferenceBaselineChecked(node: YGNodeConstRef, out: ?*u32) Status",
+    "yogaNodeLayoutGetEdgeChecked": "pub export fn yogaNodeLayoutGetEdgeChecked(node: YGNodeConstRef, kind: u32, edge: u32, out: ?*f32) Status",
+    "yogaNodeMarkDirtyChecked": "pub export fn yogaNodeMarkDirtyChecked(node: YGNodeRef) Status",
+    "yogaNodeMoveChildChecked": "pub export fn yogaNodeMoveChildChecked(parent: YGNodeRef, child: YGNodeRef, final_index: u32) Status",
+    "yogaNodeRemoveAllChildrenChecked": "pub export fn yogaNodeRemoveAllChildrenChecked(node: YGNodeRef) Status",
+    "yogaNodeRemoveChildChecked": "pub export fn yogaNodeRemoveChildChecked(node: YGNodeRef, child: YGNodeRef) Status",
+    "yogaNodeResetChecked": "pub export fn yogaNodeResetChecked(node: YGNodeRef) Status",
+    "yogaNodeSetAlwaysFormsContainingBlockChecked": "pub export fn yogaNodeSetAlwaysFormsContainingBlockChecked(node: YGNodeRef, value: u32) Status",
+    "yogaNodeSetDirtiedFuncChecked": "pub export fn yogaNodeSetDirtiedFuncChecked(node: YGNodeRef, enabled: u32) Status",
+    "yogaNodeSetHasNewLayoutChecked": "pub export fn yogaNodeSetHasNewLayoutChecked(node: YGNodeRef, value: u32) Status",
+    "yogaNodeSetIsReferenceBaselineChecked": "pub export fn yogaNodeSetIsReferenceBaselineChecked(node: YGNodeRef, value: u32) Status",
+    "yogaNodeSetMeasureFuncChecked": "pub export fn yogaNodeSetMeasureFuncChecked(node: YGNodeRef, enabled: u32) Status",
+    "yogaNodeStyleGetBorderChecked": "pub export fn yogaNodeStyleGetBorderChecked(node: YGNodeConstRef, edge: u32, out: ?*f32) Status",
+    "yogaNodeStyleGetEnumChecked": "pub export fn yogaNodeStyleGetEnumChecked(node: YGNodeConstRef, kind: u32, out: ?*u32) Status",
+    "yogaNodeStyleGetFloatChecked": "pub export fn yogaNodeStyleGetFloatChecked(node: YGNodeConstRef, kind: u32, out: ?*f32) Status",
+    "yogaNodeStyleGetValueChecked": "pub export fn yogaNodeStyleGetValueChecked(node: YGNodeConstRef, kind: u32, edge_or_gutter: u32, out: ?*u64) Status",
+    "yogaNodeStyleSetBorderChecked": "pub export fn yogaNodeStyleSetBorderChecked(node: YGNodeRef, edge: u32, border: f32) Status",
+    "yogaNodeStyleSetDimensionChecked": "pub export fn yogaNodeStyleSetDimensionChecked(node: YGNodeRef, kind: u32, unit: u32, value: f32, disable_flex_shrink: u32) Status",
+    "yogaNodeStyleSetEnumChecked": "pub export fn yogaNodeStyleSetEnumChecked(node: YGNodeRef, kind: u32, value: u32) Status",
+    "yogaNodeStyleSetFloatChecked": "pub export fn yogaNodeStyleSetFloatChecked(node: YGNodeRef, kind: u32, value: f32) Status",
+    "yogaNodeStyleSetPositionsChecked": "pub export fn yogaNodeStyleSetPositionsChecked(node: YGNodeRef, edge_mask: u32, units: ?*const [4]u32, values: ?*const [4]f32) Status",
+    "yogaNodeStyleSetValueChecked": "pub export fn yogaNodeStyleSetValueChecked(node: YGNodeRef, kind: u32, edge_or_gutter: u32, unit: u32, value: f32) Status",
+    "yogaNodeUnsetDirtiedFuncChecked": "pub export fn yogaNodeUnsetDirtiedFuncChecked(node: YGNodeRef) Status",
+    "yogaNodeUnsetMeasureFuncChecked": "pub export fn yogaNodeUnsetMeasureFuncChecked(node: YGNodeRef) Status",
+    "yogaStoreMeasureResult": "pub export fn yogaStoreMeasureResult(ref: YGConfigConstRef, width: f32, height: f32) void"
+  },
+  "callbackDeclarations": {
+    "JsMeasureCallback": "const JsMeasureCallback = *const fn (?*anyopaque, f32, u32, f32, u32) callconv(.c) void;",
+    "JsDirtiedCallback": "const JsDirtiedCallback = *const fn (?*anyopaque) callconv(.c) void;"
+  },
+  "compilerConstants": {
+    "OT_YOGA_DISPLAY_FLEX": "YGDisplayFlex",
+    "OT_YOGA_DISPLAY_NONE": "YGDisplayNone",
+    "OT_YOGA_DISPLAY_CONTENTS": "YGDisplayContents",
+    "OT_YOGA_ERRATA_NONE": "YGErrataNone",
+    "OT_YOGA_ERRATA_STRETCH_FLEX_BASIS": "YGErrataStretchFlexBasis",
+    "OT_YOGA_ERRATA_ABSOLUTE_POSITION_WITHOUT_INSETS_EXCLUDES_PADDING": "YGErrataAbsolutePositionWithoutInsetsExcludesPadding",
+    "OT_YOGA_ERRATA_ABSOLUTE_PERCENT_AGAINST_INNER_SIZE": "YGErrataAbsolutePercentAgainstInnerSize",
+    "OT_YOGA_ERRATA_ALL": "YGErrataAll",
+    "OT_YOGA_ERRATA_CLASSIC": "YGErrataClassic",
+    "OT_YOGA_EXPERIMENTAL_WEB_FLEX_BASIS": "YGExperimentalFeatureWebFlexBasis"
+  },
+  "reviewedSignatures": {
+    "otYogaConfigSetRoundsPositionsFromAbsoluteEdges": "870fee61ba754f51261ce371d7ef9504db5406adbc5b43574c33da463384d267",
+    "yogaConfigClearCallbacks": "fb2a5a87734a901ee0c93d5c326b375ac0cfe34d25df3bcaf338ff7aed08069b",
+    "yogaConfigCreateChecked": "edf72fdb001ea9600a22be96571ee72eedc8847e0a07f3ac4a5e06bddcdc838e",
+    "yogaConfigFreeChecked": "22e92315a351b6a10bffc7965a0ae9de3367dbc58b61e69a69ec9122ff69e6ed",
+    "yogaConfigGetErrata": "251322b6660d12dfb16677b9d69f23496cb6e2c01b35d343c6ba830bf742af68",
+    "yogaConfigGetPointScaleFactor": "6a9e7096c75c262555538e041656de5d27bd1f9dcd3d2581ea520866573c7d53",
+    "yogaConfigGetUseWebDefaults": "89c2e1d80f6fef254231b4419247c1327c5980b1845ccf08827cff71a6d2560e",
+    "yogaConfigIsExperimentalFeatureEnabledChecked": "d38e5ee330d86c127479f5535b82a336840be5270d418f1d53e4a505d67fbe95",
+    "yogaConfigSetCallbacks": "378c817ad30f87a100294a737e102a0f7ad1a5463f2b6a300c29bceceeb0ed8f",
+    "yogaConfigSetErrataChecked": "077f610521356b1f36280d698652e8f03d27dc9f4fdb3c338bc33bb185c1a1f3",
+    "yogaConfigSetExperimentalFeatureEnabledChecked": "3643e8b7181c2bf57ef50309c90f9c4c75d9f09c2e551fc19c5964ea7048b532",
+    "yogaConfigSetPointScaleFactorChecked": "de70e38c83081dcc2f75afa4a2b78652a479f12ca5194eb8a5874080ef8f19e0",
+    "yogaConfigSetUseWebDefaultsChecked": "077f610521356b1f36280d698652e8f03d27dc9f4fdb3c338bc33bb185c1a1f3",
+    "yogaNodeCalculateLayoutChecked": "81d199c956ad073a4b96d2e214dbb6aab20308774543ab9625f4bfa474b4853c",
+    "yogaNodeCopyStyleChecked": "911790e8f86d64672f09a1a153234c9c1062cbc14d784030d1b05f7f0994cf44",
+    "yogaNodeCreateWithConfigChecked": "c9383b80e77a39b4153693595482ef44a3b953aa5927e478afc0ad3237f62bb9",
+    "yogaNodeFreeChecked": "54b403c51f587288d0d66cf74d8d790a7b49afb5cd9e5af0dfede55e6168ff48",
+    "yogaNodeFreeRecursiveChecked": "54b403c51f587288d0d66cf74d8d790a7b49afb5cd9e5af0dfede55e6168ff48",
+    "yogaNodeGetAlwaysFormsContainingBlockChecked": "fdc9ec6f841cd4a0c8b5f7d75ed998568c09abbcde4be00b0c213e20b8fa7674",
+    "yogaNodeGetChildChecked": "748513ce47f37778dcfa19b45f9d2c7c9a3089110a855a1877085d032cf4c265",
+    "yogaNodeGetChildCount": "a61be91d7407d96f8263edd3e3a172ee509d11171237d45986a73ba163cde708",
+    "yogaNodeGetComputedLayoutChecked": "ab27c3689f004e445faa54d7e0b1a58c4ac3916ad918d5f3160fdc168b09862c",
+    "yogaNodeGetConfig": "02c03787cb024049f74e3f6cfe2b97ead62788c37dbd6448ab9a3b419ebfb47b",
+    "yogaNodeGetHasNewLayoutChecked": "fdc9ec6f841cd4a0c8b5f7d75ed998568c09abbcde4be00b0c213e20b8fa7674",
+    "yogaNodeGetParent": "4d1edaa5fe54a57cde7ab71af41c9b1ee5eab6a0bf65ce0850f029d2fc165280",
+    "yogaNodeInsertChildChecked": "a45c919b80f61cb5de94b0577e81d46616d1b7775e9822cbfc80b85d41d10e22",
+    "yogaNodeIsDirtyChecked": "fdc9ec6f841cd4a0c8b5f7d75ed998568c09abbcde4be00b0c213e20b8fa7674",
+    "yogaNodeIsReferenceBaselineChecked": "fdc9ec6f841cd4a0c8b5f7d75ed998568c09abbcde4be00b0c213e20b8fa7674",
+    "yogaNodeLayoutGetEdgeChecked": "8ea957f56ad7d6258d3343247475bfcb64b727eb55d131dfd45563185541da5e",
+    "yogaNodeMarkDirtyChecked": "54b403c51f587288d0d66cf74d8d790a7b49afb5cd9e5af0dfede55e6168ff48",
+    "yogaNodeMoveChildChecked": "a45c919b80f61cb5de94b0577e81d46616d1b7775e9822cbfc80b85d41d10e22",
+    "yogaNodeRemoveAllChildrenChecked": "54b403c51f587288d0d66cf74d8d790a7b49afb5cd9e5af0dfede55e6168ff48",
+    "yogaNodeRemoveChildChecked": "ac417982ee29ee9b5abca5ca63fb34997920267681ee653f79b3093412243864",
+    "yogaNodeResetChecked": "54b403c51f587288d0d66cf74d8d790a7b49afb5cd9e5af0dfede55e6168ff48",
+    "yogaNodeSetAlwaysFormsContainingBlockChecked": "d3d8017565cb10ff8deae1f871381d0c2325f36177bd662ab1a640024899b6eb",
+    "yogaNodeSetDirtiedFuncChecked": "d3d8017565cb10ff8deae1f871381d0c2325f36177bd662ab1a640024899b6eb",
+    "yogaNodeSetHasNewLayoutChecked": "d3d8017565cb10ff8deae1f871381d0c2325f36177bd662ab1a640024899b6eb",
+    "yogaNodeSetIsReferenceBaselineChecked": "d3d8017565cb10ff8deae1f871381d0c2325f36177bd662ab1a640024899b6eb",
+    "yogaNodeSetMeasureFuncChecked": "d3d8017565cb10ff8deae1f871381d0c2325f36177bd662ab1a640024899b6eb",
+    "yogaNodeStyleGetBorderChecked": "3216b7150bb33c974289a2caa07754570135ef3b00d2bcf3044d3276375245cc",
+    "yogaNodeStyleGetEnumChecked": "3a2a057641abb4e4eb6fb54c036120d8ee3969d9716a39a75dc92c0d9e2c3a85",
+    "yogaNodeStyleGetFloatChecked": "3216b7150bb33c974289a2caa07754570135ef3b00d2bcf3044d3276375245cc",
+    "yogaNodeStyleGetValueChecked": "590cd601097d17156c45e30f2d108d071d2c5fb6bb4609f1954e2f3689a0ea19",
+    "yogaNodeStyleSetBorderChecked": "5c476df103b5970882ca906f1bb3ed490217c6369b75e921f5e0183d2a8f5e0b",
+    "yogaNodeStyleSetDimensionChecked": "6a0e8f56e24aa82c0f79a64e4f3c1d12dbe9ebc0289646183572bc071ec79c53",
+    "yogaNodeStyleSetEnumChecked": "78043f1d4f5483260b43af83a2793b7efd20027716a54d4717bbb1c795002ae3",
+    "yogaNodeStyleSetFloatChecked": "5c476df103b5970882ca906f1bb3ed490217c6369b75e921f5e0183d2a8f5e0b",
+    "yogaNodeStyleSetPositionsChecked": "75551a5f310f5f757eece736537497434f5acd9c77221776293e9064d2ce286b",
+    "yogaNodeStyleSetValueChecked": "611319a2aebf6512e0d215bdddc1d6e87d4afccdd194da67b5850dd4d46445b9",
+    "yogaNodeUnsetDirtiedFuncChecked": "54b403c51f587288d0d66cf74d8d790a7b49afb5cd9e5af0dfede55e6168ff48",
+    "yogaNodeUnsetMeasureFuncChecked": "54b403c51f587288d0d66cf74d8d790a7b49afb5cd9e5af0dfede55e6168ff48",
+    "yogaStoreMeasureResult": "b4a4444ae7dc63a3a6e0531a10f6ca90d645ac0793e0b528367395a5a321bfe2",
+    "ot_yoga_dirtied_callback": "e49db78317482c53278b0c426229fe33eddc0f5e7822f74f27c5751079841181",
+    "ot_yoga_measure_callback": "54bd701216bbd4e8fc7506fef08a45944e4a72c446e5dbc959ccac8542062355"
+  },
+  "pointers": {
+    "otYogaConfigSetRoundsPositionsFromAbsoluteEdges:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigClearCallbacks:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigClearCallbacks:1": {
+      "nullable": "never",
+      "lifetime": "measure",
+      "ownership": "config-local retained callbacks; clear using the identical measure pointer before freeing state; synchronous owner-thread; never unwind"
+    },
+    "yogaConfigCreateChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper",
+      "result": "Owned Zig-bookkept config on success, free with yogaConfigFreeChecked; BUSY leaves live config intact. On failure no transfer."
+    },
+    "yogaConfigFreeChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigGetErrata:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigGetPointScaleFactor:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigGetUseWebDefaults:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigIsExperimentalFeatureEnabledChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigIsExperimentalFeatureEnabledChecked:2": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigSetCallbacks:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigSetCallbacks:1": {
+      "nullable": "never",
+      "lifetime": "measure",
+      "ownership": "config-local retained callbacks; clear using the identical measure pointer before freeing state; synchronous owner-thread; never unwind"
+    },
+    "yogaConfigSetCallbacks:2": {
+      "nullable": "never",
+      "lifetime": "measure",
+      "ownership": "config-local retained callbacks; clear using the identical measure pointer before freeing state; synchronous owner-thread; never unwind"
+    },
+    "yogaConfigSetErrataChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigSetExperimentalFeatureEnabledChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigSetPointScaleFactorChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaConfigSetUseWebDefaultsChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeCalculateLayoutChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeCopyStyleChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeCopyStyleChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeCreateWithConfigChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeCreateWithConfigChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper",
+      "result": "Owned node on success, keep config alive; free with yogaNodeFreeChecked. On failure no transfer."
+    },
+    "yogaNodeFreeChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeFreeRecursiveChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetAlwaysFormsContainingBlockChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetAlwaysFormsContainingBlockChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetChildChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetChildChecked:2": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetChildCount:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetComputedLayoutChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetComputedLayoutChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetConfig:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetConfig:returns": {
+      "nullable": "always",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetHasNewLayoutChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetHasNewLayoutChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetParent:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeGetParent:returns": {
+      "nullable": "always",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeInsertChildChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeInsertChildChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeIsDirtyChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeIsDirtyChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeIsReferenceBaselineChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeIsReferenceBaselineChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeLayoutGetEdgeChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeLayoutGetEdgeChecked:3": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeMarkDirtyChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeMoveChildChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeMoveChildChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeRemoveAllChildrenChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeRemoveChildChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeRemoveChildChecked:1": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeResetChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeSetAlwaysFormsContainingBlockChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeSetDirtiedFuncChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeSetHasNewLayoutChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeSetIsReferenceBaselineChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeSetMeasureFuncChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleGetBorderChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleGetBorderChecked:2": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleGetEnumChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleGetEnumChecked:2": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleGetFloatChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleGetFloatChecked:2": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleGetValueChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleGetValueChecked:3": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleSetBorderChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleSetDimensionChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleSetEnumChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleSetFloatChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleSetPositionsChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeStyleSetPositionsChecked:2": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper",
+      "minimumElements": 4
+    },
+    "yogaNodeStyleSetPositionsChecked:3": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper",
+      "minimumElements": 4
+    },
+    "yogaNodeStyleSetValueChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeUnsetDirtiedFuncChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaNodeUnsetMeasureFuncChecked:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "yogaStoreMeasureResult:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "ot_yoga_dirtied_callback:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    },
+    "ot_yoga_measure_callback:0": {
+      "nullable": "never",
+      "lifetime": "call",
+      "ownership": "private borrowed Yoga config/node; node retains config; query results borrowed; output undefined on failure; success create transfers ownership, free only via Zig checked wrapper"
+    }
+  },
+  "addresses": {},
+  "enums": {
+    "NativeYogaStatus": {
+      "flags": false,
+      "members": [
+        "OT_YOGA_OK",
+        "OT_YOGA_INVALID_ARGUMENT",
+        "OT_YOGA_OUT_OF_MEMORY",
+        "OT_YOGA_EXCEPTION",
+        "OT_YOGA_POISONED",
+        "OT_YOGA_BUSY",
+        "OT_YOGA_DEPTH_LIMIT"
+      ]
+    },
+    "NativeYogaDisplay": {
+      "flags": false,
+      "members": [
+        "OT_YOGA_DISPLAY_FLEX",
+        "OT_YOGA_DISPLAY_NONE",
+        "OT_YOGA_DISPLAY_CONTENTS"
+      ]
+    },
+    "NativeYogaErrata": {
+      "flags": true,
+      "members": [
+        "OT_YOGA_ERRATA_NONE",
+        "OT_YOGA_ERRATA_STRETCH_FLEX_BASIS",
+        "OT_YOGA_ERRATA_ABSOLUTE_POSITION_WITHOUT_INSETS_EXCLUDES_PADDING",
+        "OT_YOGA_ERRATA_ABSOLUTE_PERCENT_AGAINST_INNER_SIZE",
+        "OT_YOGA_ERRATA_ALL",
+        "OT_YOGA_ERRATA_CLASSIC"
+      ]
+    }
+  }
+}
