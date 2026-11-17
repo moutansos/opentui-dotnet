@@ -180,12 +180,30 @@ def c_type(t):
     raise ValueError("Need named callback typedef")
 
 
-def natural_layout_assertions(model, c):
+def natural_layout_assertions(model):
     # Let the C compiler lay out unannotated copies of the normalized field
     # shapes, including nested records/arrays. This is an independent natural-
     # layout oracle, not a padding calculator or a comparison with the same
     # attributed source type. It also catches layout attributes hidden by an AST.
     text = ["#pragma pack(push, 0)"]
+    callbacks = {}
+    def natural_type(t):
+        if t["kind"] == "callback":
+            # An original callback typedef (including an included alias) can
+            # carry alignment attributes. Rebuild its unannotated pointer type
+            # from the canonical signature rather than retaining that typedef.
+            key = t["cs"]
+            if key not in callbacks:
+                name = "abi_natural_callback_" + str(len(callbacks))
+                callbacks[key] = name
+                result = natural_type(t["result"])
+                args = ", ".join(natural_type(a) for a in t["args"]) or "void"
+                text.append(f"typedef {result} (*{name})({args});")
+            return callbacks[key]
+        if t["kind"] == "pointer":
+            return ("const " if t["const"] else "") + natural_type(t["element"]) + "*"
+        return c_type(t)
+
     complete, active = set(), set()
     def record(name):
         if name in complete:
@@ -200,7 +218,7 @@ def natural_layout_assertions(model, c):
                 record(element["cs"])
                 spelling = "abi_natural_" + element["cs"]
             else:
-                spelling = c(element)
+                spelling = natural_type(element)
             suffix = f"[{t['count']}]" if t["kind"] == "array" else ""
             fields.append(f"    {spelling} {field['name']}{suffix};")
         text.append(f"typedef struct abi_natural_{name} {{\n" + "\n".join(fields) + f"\n}} abi_natural_{name};")
@@ -224,7 +242,7 @@ def probe(model, header, scratch):
     callback_names = {t["cs"]: n for n, t in model["callbacks"].items()}
     def c(t):
         return callback_names[t["cs"]] if t["kind"] == "callback" else c_type(t)
-    text.extend(natural_layout_assertions(model, c))
+    text.extend(natural_layout_assertions(model))
     for name, fn in model["functions"].items():
         prototype = f"{c(fn['result'])} (*)({', '.join(c(t) for t in fn['args']) or 'void'})"
         text.append(f'_Static_assert(__builtin_types_compatible_p(__typeof__(&{name}), {prototype}), "{name}");')

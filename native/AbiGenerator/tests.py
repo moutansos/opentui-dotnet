@@ -122,6 +122,7 @@ def main():
             ("int __attribute__((ms_abi)) ot_bad(int);", "convention"),
             ("int ot_bad(int, ...);", "variadic"),
             ("typedef enum ot_e { A, B } ot_e;", "declaration"),
+            ("typedef void (*ot_cb)(void); typedef struct ot_s { ot_cb values[2]; } ot_s;", "Unsupported array"),
         ]:
             synthetic.write_text(source)
             reject(lambda: normalize(clang, synthetic), expected)
@@ -139,6 +140,21 @@ def main():
         attributed = normalize(clang, synthetic)
         check(attributed["records"]["ot_s"]["align"] == 16, "compiler observes attributed native layout")
         reject(lambda: probe(attributed, synthetic, scratch), "Unsupported non-natural")
+        callback_header = scratch / "external_callback.h"
+        callback_header.write_text("typedef void (*external_cb)(void);\n")
+        synthetic.write_text('#include "external_callback.h"\ntypedef external_cb ot_cb;\ntypedef struct ot_s { ot_cb value; } ot_s;\n')
+        ordinary_callback = normalize(clang, synthetic)
+        probe(ordinary_callback, synthetic, scratch)
+        callback_header.write_text("typedef void (*external_cb)(void) __attribute__((aligned(16)));\ntypedef external_cb external_alias;\n")
+        for declaration in [
+            "typedef external_cb ot_cb; typedef struct ot_s { ot_cb value; } ot_s;",
+            "typedef external_alias ot_cb; typedef ot_cb ot_alias; typedef struct ot_s { ot_alias value; } ot_s;",
+            "typedef external_alias ot_cb; typedef struct ot_s { unsigned char tag; ot_cb first; ot_cb second; } ot_s;",
+        ]:
+            synthetic.write_text('#include "external_callback.h"\n' + declaration + "\n")
+            callback_alias = normalize(clang, synthetic)
+            check(callback_alias["records"]["ot_s"]["align"] == 16, "compiler observes included callback alias alignment")
+            reject(lambda: probe(callback_alias, synthetic, scratch), "Unsupported non-natural")
         model = normalize(clang, header)
         policy = json.loads(policy_path.read_text())
         validate_policy(model, policy)

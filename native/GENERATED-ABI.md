@@ -29,6 +29,10 @@ attribute checks cover fields, typedefs and parameters; compiler preprocessing
 also exposes `_Pragma` and pragma-producing macros. Unannotated normalized record
 copies are laid out by the C compiler and compared with source sizes, alignments
 and offsets, catching unsupported layout attributes even through included types.
+Callback fields use fresh, unannotated pointer typedefs reconstructed from their
+canonical signatures; original callback aliases cannot carry hidden alignment
+into the natural-layout oracle. Included and multilevel callback aliases are
+covered by negative tests; callback arrays remain explicitly unsupported.
 There is no hand-written layout calculator. ClangSharp would
 not remove the project-specific policy/verification work; its broader C++ surface
 and second native deployment component do not help this intentionally small C
