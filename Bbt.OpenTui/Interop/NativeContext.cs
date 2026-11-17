@@ -25,15 +25,16 @@ internal sealed class NativeContext
     internal Task<T> InvokeAsync<T>(NativeOperation operation, Func<NativeOwnerState, T> action) => State.InvokeAsync(operation, action);
     internal T Control<T>(Func<NativeOwnerState, T> action) => State.Invoke(NativeOperation.Control, action, control: true);
 
-    internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish) =>
+    internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish, ot_handle? owningSession = null) =>
         Invoke(NativeOperation.Mutation, state =>
         {
+            NativeOwnerState.ValidateRegistration(kind, owningSession);
             ot_handle handle = default;
             state.Check(create(state.Pointer, &handle), "create " + kind);
             NativeReleaseRecord? record = null;
             try
             {
-                record = state.Register(handle, kind);
+                record = state.Register(handle, kind, owningSession);
                 T published = publish(new NativeRegistration(state, record));
                 if (published is null) throw new InvalidOperationException("Native resource publication returned null.");
                 return published;
@@ -84,10 +85,12 @@ internal sealed class NativeRegistration(NativeOwnerState state, NativeReleaseRe
     ~NativeRegistration() => state.PostRelease(record);
 }
 
-internal sealed class NativeReleaseRecord(ot_handle handle, NativeResourceKind kind)
+internal sealed class NativeReleaseRecord(ot_handle handle, NativeResourceKind kind, NativeResourceIdentity? owningSession)
 {
     internal readonly ot_handle Handle = handle;
     internal readonly NativeResourceKind Kind = kind;
+    // Only scene nodes have this native ownership edge. Never a managed Session/wrapper reference.
+    internal readonly NativeResourceIdentity? OwningSession = owningSession;
     internal int Requested;
     internal volatile bool Retired;
     internal bool Queued;

@@ -21,6 +21,7 @@ internal sealed class NativeOwnerState
     private readonly TaskCompletionSource started = NewCompletion();
     private readonly TaskCompletionSource exited = NewCompletion();
     private TaskCompletionSource? closeAttempt;
+    private TaskCompletionSource? closeCompletion;
     private NativeReleaseRecord? releaseHead, releaseTail;
     private ITimer? timer;
     private nint pointer;
@@ -52,7 +53,9 @@ internal sealed class NativeOwnerState
 
     internal void Start()
     {
-        thread.Start();
+        // A captured caller ExecutionContext can root an AsyncLocal holder that later points
+        // back at the facade graph, even though the thread target itself is state-only.
+        thread.UnsafeStart();
         started.Task.GetAwaiter().GetResult();
     }
 
@@ -116,11 +119,8 @@ internal sealed class NativeOwnerState
                     {
                         // A managed cleanup/controller failure must not strand waiters or abandon
                         // a still-live pointer on a dead OS thread. Keep the control seam reusable.
-                        lock (queueGate)
-                        {
-                            if (pointer != 0) phase = NativeOwnerPhase.Blocked;
-                            closeAttempt?.TrySetException(error);
-                        }
+                        if (pointer != 0) phase = NativeOwnerPhase.Blocked;
+                        PublishCloseResult(error, retryableBusy: false);
                     }
                 }
             }
@@ -274,11 +274,21 @@ internal sealed class NativeOwnerState
         if (status != OT_OK) throw Error(status, operation, handle);
     }
 
-    internal NativeReleaseRecord Register(ot_handle handle, NativeResourceKind kind)
+    internal static void ValidateRegistration(NativeResourceKind kind, ot_handle? owningSession)
+    {
+        if ((kind == NativeResourceKind.SceneNode) != owningSession.HasValue || owningSession is { context_id: 0 })
+            throw new ArgumentException("Scene-node registrations require their exact owning Session; other resource kinds must not declare this ownership edge.", nameof(owningSession));
+    }
+
+    internal NativeReleaseRecord Register(ot_handle handle, NativeResourceKind kind, ot_handle? owningSession = null)
     {
         VerifyOperation(NativeOperation.Mutation);
+        ValidateRegistration(kind, owningSession);
         if (handle.context_id == 0) throw new InvalidDataException("Native returned an invalid resource identity.");
-        NativeReleaseRecord record = new(handle, kind);
+        if (owningSession is { } parent && parent.context_id != handle.context_id)
+            throw Error(OT_WRONG_CONTEXT, "managed scene ownership registration", parent, query: false);
+        NativeResourceIdentity? session = owningSession is { } value ? new(value.context_id, value.slot, value.generation) : null;
+        NativeReleaseRecord record = new(handle, kind, session);
         ledger.Add(record.Identity, record);
         return record;
     }
@@ -358,6 +368,7 @@ internal sealed class NativeOwnerState
 
     private void Retire(NativeReleaseRecord record)
     {
+        if (record.Kind == NativeResourceKind.Session) RetireSessionNodes(record.Identity);
         record.Retired = true; record.Failure = null;
         ledger.Remove(record.Identity);
         if (record.Kind == NativeResourceKind.Session)
@@ -366,11 +377,30 @@ internal sealed class NativeOwnerState
         record.Completion.TrySetResult();
     }
 
-    internal void RetireIdentity(ot_handle handle)
+    private void RetireSessionNodes(NativeResourceIdentity session)
+    {
+        // Successful native Session destruction owns ALL its scene nodes, detached nodes included.
+        // No lease, document, view, buffer or another Session's node is covered by that contract.
+        foreach (NativeReleaseRecord child in ledger.Values.Where(record =>
+            record.Kind == NativeResourceKind.SceneNode && record.OwningSession == session).ToArray()) Retire(child);
+    }
+
+    internal void RetireSession(ot_handle handle)
     {
         VerifyOwner();
         NativeResourceIdentity identity = new(handle.context_id, handle.slot, handle.generation);
-        if (ledger.TryGetValue(identity, out NativeReleaseRecord? record)) Retire(record);
+        if (ledger.TryGetValue(identity, out NativeReleaseRecord? record))
+        {
+            if (record.Kind != NativeResourceKind.Session) throw new InvalidDataException("Session retirement requires a Session registration.");
+            Retire(record);
+        }
+        else
+        {
+            // The state-only shutdown seam also supports raw, unwrapped Sessions.
+            RetireSessionNodes(identity);
+            foreach (NativeSessionShutdown session in sessions)
+                if (session.Matches(handle)) session.MarkDestroyed();
+        }
     }
 
     private IReadOnlyList<NativeContextBlocker> Blockers()
@@ -392,24 +422,27 @@ internal sealed class NativeOwnerState
         get { VerifyOwner(); return checked((ulong)clock.GetElapsedTime(clockOrigin).Ticks * 100UL); }
     }
 
-    private Task BeginClose()
+    private (Task Attempt, Task Completion) BeginClose()
     {
         if (CheckAccess) throw new InvalidOperationException("The owner cannot synchronously join or await its own shutdown. Request shutdown from a non-owner caller.");
         if (Current is not null) throw new InvalidOperationException("Cross-owner close is forbidden.");
         lock (queueGate)
         {
-            if (IsNativeDestroyed) return Task.CompletedTask;
+            if (IsNativeDestroyed) return (Task.CompletedTask, exited.Task);
             phase = NativeOwnerPhase.Closing;
+            // BUSY completes an immediate attempt, NOT the ongoing close generation. A non-BUSY
+            // failure permanently faults its generation; an explicit retry starts a fresh one.
+            if (closeCompletion is null || closeCompletion.Task.IsCompleted) closeCompletion = NewCompletion();
             if (closeAttempt is null || closeAttempt.Task.IsCompleted) closeAttempt = NewCompletion();
             closeRequested = true;
             Monitor.Pulse(queueGate);
-            return closeAttempt.Task;
+            return (closeAttempt.Task, closeCompletion.Task);
         }
     }
 
     internal void Close()
     {
-        BeginClose().GetAwaiter().GetResult();
+        BeginClose().Attempt.GetAwaiter().GetResult();
         exited.Task.GetAwaiter().GetResult();
         thread.Join();
     }
@@ -419,9 +452,12 @@ internal sealed class NativeOwnerState
         if (timeout < TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1)
             throw new ArgumentOutOfRangeException(nameof(timeout), "Shutdown waits must be bounded and fit the runtime's one-shot timer range.");
         long start = clock.GetTimestamp();
-        try { await BeginClose().WaitAsync(timeout, clock, cancellationToken).ConfigureAwait(false); }
+        var request = BeginClose();
+        try { await request.Attempt.WaitAsync(timeout, clock, cancellationToken).ConfigureAwait(false); }
         catch (NativeContextBusyException) { /* A busy pointer remains owned. Wait for progress, not polling. */ }
         TimeSpan remaining = timeout - clock.GetElapsedTime(start);
+        await request.Completion.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, clock, cancellationToken).ConfigureAwait(false);
+        remaining = timeout - clock.GetElapsedTime(start);
         await exited.Task.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, clock, cancellationToken).ConfigureAwait(false);
         thread.Join();
     }
@@ -442,6 +478,7 @@ internal sealed class NativeOwnerState
         lock (queueGate)
         {
             if (phase is not (NativeOwnerPhase.Closing or NativeOwnerPhase.Blocked)) return;
+            if (closeCompletion?.Task.IsFaulted == true) return; // A non-BUSY failure requires an explicit new close generation.
             closeRequested = true;
             Monitor.Pulse(queueGate);
         }
@@ -512,21 +549,43 @@ internal sealed class NativeOwnerState
                 else if (readiness == OT_CLIPBOARD_SHUTDOWN_READY) { clipboardObserved = false; again = true; }
             }
         }
-        TaskCompletionSource? attempt;
-        lock (queueGate) attempt = closeAttempt;
-        if (failures.Count == 0) attempt?.TrySetResult();
-        else if (status == OT_CONTEXT_BUSY && failures.Count > 1 && failures.All(error => error is NativeContextBusyException))
+        bool retryableBusy = status == OT_CONTEXT_BUSY && failures.All(error => error is NativeContextBusyException);
+        Exception? failure = null;
+        if (retryableBusy && failures.Count > 1)
         {
             // Several independent busy releases plus a busy Context are still a retryable close,
             // not a fatal AggregateException. Preserve EVERY owned error record in the inner aggregate.
             NativeContextBusyException contextBusy = (NativeContextBusyException)failures[^1];
-            attempt?.TrySetException(new NativeContextBusyException(contextBusy.Error, contextBusy.Blockers, new AggregateException(failures)));
+            failure = new NativeContextBusyException(contextBusy.Error, contextBusy.Blockers, new AggregateException(failures));
         }
-        else attempt?.TrySetException(failures.Count == 1 ? failures[0] : new AggregateException(failures));
-        if (!IsNativeDestroyed)
+        else if (failures.Count != 0) failure = failures.Count == 1 ? failures[0] : new AggregateException(failures);
+        PublishCloseResult(failure, retryableBusy);
+        if (!IsNativeDestroyed && (failure is null || retryableBusy))
         {
             if (again) WakeClose(); // One bounded turn, back through the FIFO; never a recursive pump.
             else if (nextTurn is { } delay) Schedule(delay);
+        }
+    }
+
+    private void PublishCloseResult(Exception? failure, bool retryableBusy)
+    {
+        if (failure is not null && !retryableBusy) timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        lock (queueGate)
+        {
+            if (failure is null)
+            {
+                closeAttempt?.TrySetResult();
+                closeCompletion?.TrySetResult();
+            }
+            else
+            {
+                closeAttempt?.TrySetException(failure);
+                if (!retryableBusy)
+                {
+                    closeRequested = false;
+                    closeCompletion?.TrySetException(failure);
+                }
+            }
         }
     }
 }

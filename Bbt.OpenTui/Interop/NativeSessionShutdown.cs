@@ -46,7 +46,7 @@ internal sealed class NativeSessionShutdown(ot_handle handle, uint workBudget = 
             Cancelled = true; CopiedOutputPending = false;
             // The caller explicitly cancelled on transport loss. Do not claim restoration or release leases.
             owner.Check(Native.ot_session_destroy(owner.Pointer, &value), "ot_session_destroy cancelled", value);
-            owner.RetireIdentity(value); destroyed = true;
+            owner.RetireSession(value); destroyed = true;
             return default;
         }
         transportFailed = current == OT_SESSION_FAILED;
@@ -71,7 +71,7 @@ internal sealed class NativeSessionShutdown(ot_handle handle, uint workBudget = 
                 RestorationCompleted |= TerminalNeedsRestoration && lifecycle == OT_SESSION_CLOSED_STATE;
                 if (RestorationCompleted) TerminalNeedsRestoration = false;
                 owner.Check(Native.ot_session_destroy(owner.Pointer, &value), "ot_session_destroy", value);
-                owner.RetireIdentity(value);
+                owner.RetireSession(value);
                 destroyed = true;
                 return default;
             case OT_PUMP_OUTPUT_PENDING:

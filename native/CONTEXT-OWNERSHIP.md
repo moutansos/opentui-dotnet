@@ -14,6 +14,10 @@ tree or ambient owner. Defaults: **4,096 initial slots**, **1,000,000 cells per
 buffer/renderer**. Both options must be positive. Initial capacity grows; neither
 option is a total-memory budget. Raw option initialization uses the exact generated
 size/version and zero flags/reserved bytes.
+The worker starts with `Thread.UnsafeStart`: it does **not** inherit the caller's
+ExecutionContext, AsyncLocal values, ambient correlation or caller culture. Worker
+initialization uses process/thread defaults; carry any desired application values
+explicitly. Starting an owner does not change the caller's ambient context.
 
 `Invoke` / `InvokeAsync` dispatch whole operations, owner-inline when legal,
 FIFO off-owner. Do not hold application locks across synchronous dispatch. Every
@@ -31,9 +35,18 @@ Context identity and generation. This is not a SafeHandle-sized integer or a
 legacy uint-ID adapter. Checked wrappers in #86 onwards must take that owner
 explicitly. Views retain their document as well; explicit document/native Session
 destruction must retire exactly the dependent identities its contract invalidates.
-`RetireIdentity` is only for a **proven successful native destruction**, not for
-suppressing an unexpected stale-handle failure. Native kind/context/generation
-validation remains authoritative. No universal borrower-retention rule is assumed.
+Scene-node creation through the internal factory must pass `owningSession` (the
+same exact Session used by the native create); other kinds must not pass that
+ownership edge. The ledger stores only its complete Context/slot/generation value,
+never a Session wrapper. Successful Session destruction retires exactly that
+Session's registered scene nodes, **including detached nodes**, along with the
+Session identity. Both explicit resource release and the shutdown participant use
+this contract. `RetireSession` is only for **proven successful native Session
+destruction**, never a BUSY rejection. No unrelated Session/node, lease, document,
+view or buffer is retired. #88/#89 must preserve this explicit creation association;
+later document/view wrappers need their own documented invalidation contracts.
+Unexpected stale-handle errors are not suppressed. Native kind/context/generation
+validation remains authoritative; no universal borrower-retention rule is assumed.
 
 ### Canonical RenderContext handoff (#88 / #89)
 
@@ -89,6 +102,14 @@ close. Native/application callbacks cannot be interrupted by this timeout; no
 thread abort is used. Finalization contains leaks for ordinary/leased graphs but
 is **not** a terminal restoration guarantee. Abandoned Sessions needing transport
 completion cannot be safely made to disappear by an implicit cancel.
+The immediate attempt result and ongoing asynchronous close completion are separate.
+BUSY leaves the close generation pending. A later non-BUSY cleanup/pump failure
+faults **every existing asynchronous waiter** with the owned error/aggregate,
+retains a still-live pointer, and stops automatic retry/timers for that generation.
+After explicit control recovery, a new `Dispose`/`CloseAsync` call starts a fresh
+generation. Later recovery/success can never turn an earlier failed waiter into
+success. Timeout/cancellation cancels only that caller's wait, not the shared
+generation or native ownership.
 
 `NativeSessionShutdown` is an **internal state-only participant seam**, not a
 transport or public Session. It requests close/restoration and pumps positive
@@ -100,6 +121,8 @@ Explicit cancel discards output and is never reported as restoration; it does
 not release leases. Drop-output preserves a held copied prefix and restoration.
 The future transport must update the participant's copied-output/restoration
 observations on the owner and call `WakeClose` after delivery/control progress.
+After a non-BUSY close-generation failure, `WakeClose` alone does not restart it;
+the caller must explicitly request a new close after addressing the reported error.
 Clipboard shutdown uses its separate byte-valued domain and bounded scheduled
 1–128 ms backoff when native reports pending; it never translates those bytes
 as `ot_status`, spins, or frees a busy pointer.
@@ -173,6 +196,12 @@ lease release/retry, copied output and memory-transport terminal restoration;
 bounded waits/cancellation, explicit cancel/drop-output semantics; native-deadline
 timers with a manual clock; real edit/measure/writer callback error/reentry
 boundaries; primary plus real native cleanup failure; clipboard service cleanup.
+Review regressions additionally cover an inherited `AsyncLocal<Holder>` whose
+owner/child references are assigned **after** Context creation; later real copied-
+output delivery failure reaching all existing close waiters and surviving recovery;
+and exact Session-owned root/detached-node retirement while unrelated resources and
+an unrelated lease keep the Context alive. Explicit Session destruction and a real
+DONE-qualified stale frame lease also exercise this ownership edge and BUSY rejection.
 
 **Evidence boundaries:** the pinned implementation sanitizes invalid checked scene
 measurements **without logging**, although its header says a warning is queued
@@ -191,14 +220,20 @@ parallel geometry authority, legacy compatibility, packaging or full CI is claim
 
 Linux x64, .NET SDK 10.0.114, exact locked native library/header:
 
-- `OwnerVerifier/verify.py`: **138 assertions each** under JIT, trimmed
+- `OwnerVerifier/verify.py`: **167 assertions each** under JIT, trimmed
   self-contained JIT and NativeAOT; zero build/publish warnings. This includes
   multiple real BUSY releases remaining retryable, unexpected stale-release
-  reporting, and a cancelled/destroyed Session's stale lease requiring release.
+  reporting, ambient-ExecutionContext graph collection, later asynchronous close
+  failures remaining failed after recovery, exact Session-node retirement, and
+  both ordinary and DONE-qualified stale leases requiring release.
+- Before the grouped review fixes, all three newly added focused regressions
+  reproduced their expected failures against the unchanged initial production
+  snapshot. The focused selectors are `ambient-context`, `late-close-failure`
+  and `session-children`; the normal no-argument gate includes all of them.
 - Unchanged `AbiVerifier/verify.py`: full raw resource/callback/Yoga/layout matrix,
   generator negatives/determinism/lock-bound MSBuild regressions, loader rejection
   and unload checks, JIT/trim/AOT all passed with zero warnings.
-- Official `--native-restore` and `--native-ci`: strict locked assets restored;
+- Official `--native-restore` and `--native-ci --offline`: strict locked assets restored;
   immutable replay/acquisition checks **155 assertions**, zero fixture HTTP calls.
 - Successful unique verification scratch was removed. Failed iteration diagnostics
   were retained; shared caches and unknown trees were not deleted.

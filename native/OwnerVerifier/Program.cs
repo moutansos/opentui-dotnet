@@ -8,11 +8,24 @@ internal static class Program
 {
     private static int assertions;
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(15);
-    private static int Main()
+    private static int Main(string[] args)
     {
         try
         {
             GeneratedLayoutChecks.Verify();
+            if (args.Length != 0)
+            {
+                Action regression = args.Single() switch
+                {
+                    "ambient-context" => AmbientContextLifetime,
+                    "late-close-failure" => LaterAsyncCloseFailure,
+                    "session-children" => SessionChildRetirement,
+                    _ => throw new ArgumentException("Unknown focused regression."),
+                };
+                regression();
+                Console.WriteLine($"Focused regression passed: {args[0]} ({assertions} assertions).");
+                return 0;
+            }
             Basics();
             AdmissionAndReleaseRaces();
             IdentityAndErrors();
@@ -25,6 +38,9 @@ internal static class Program
             SessionShutdown();
             ClipboardShutdown();
             Finalizers();
+            AmbientContextLifetime();
+            LaterAsyncCloseFailure();
+            SessionChildRetirement();
             Console.WriteLine($"Owner verifier passed: {assertions} assertions (real native, exact production owner layer; NOT package compatibility).");
             return 0;
         }
@@ -48,7 +64,7 @@ internal static class Program
     private sealed class Probe : NativeResource
     {
         private readonly NativeReleaseRecord record;
-        private Probe(ResourceContext owner, NativeRegistration registration) : base(owner, registration) => record = registration.Record;
+        internal Probe(ResourceContext owner, NativeRegistration registration) : base(owner, registration) => record = registration.Record;
         internal NativeReleaseRecord Record => record;
         internal void SameContext(Probe other) => RequireSameContext(other);
         internal ot_handle Identity => Use(NativeOperation.Read, (_, handle) => handle);
@@ -66,6 +82,24 @@ internal static class Program
                 options.chunk_size = 256; options.span_capacity = 32; options.max_bytes = 8192;
                 return Native.ot_session_create(context, &options, result);
             }, registration => new Probe(owner, registration));
+        internal static unsafe Probe Node(ResourceContext owner, ot_handle session, uint kind, uint number) =>
+            owner.Native.CreateResource(NativeResourceKind.SceneNode, (ot_context* context, ot_handle* result) =>
+            {
+                ot_handle value = session;
+                return Native.ot_scene_create_node(context, &value, kind, number, result);
+            }, registration => new Probe(owner, registration), owningSession: session);
+        internal static unsafe Probe Document(ResourceContext owner) => owner.Native.CreateResource(NativeResourceKind.TextBuffer,
+            static (ot_context* context, ot_handle* result) =>
+            {
+                ot_edit_buffer_options options = ot_edit_buffer_options.Init(); options.width_method = OT_WIDTH_METHOD_UNICODE;
+                return Native.ot_text_buffer_create(context, &options, result);
+            }, registration => new Probe(owner, registration));
+        internal unsafe Probe TextView() => Use(NativeOperation.Mutation, (_, document) =>
+            ResourceContext.Native.CreateResource(NativeResourceKind.TextView, (ot_context* context, ot_handle* result) =>
+            {
+                ot_handle value = document;
+                return Native.ot_text_buffer_view_create(context, &value, result);
+            }, registration => new Probe(ResourceContext, registration)));
         internal unsafe void Resize(uint width = 3, uint height = 2) => Use(NativeOperation.Mutation, (state, handle) =>
         {
             state.Check(Native.ot_buffer_resize(state.Pointer, &handle, width, height), "ot_buffer_resize", handle);
@@ -415,6 +449,243 @@ internal static class Program
             lease.Dispose(); buffer.Dispose();
             Check(lease.Record.Retired && buffer.Record.Retired, "owner/child finalizer mailbox order (controller seam)");
         }
+    }
+
+    private sealed class AmbientHolder
+    {
+        internal ResourceContext? Owner;
+        internal Probe? Child;
+    }
+    private static readonly AsyncLocal<AmbientHolder?> ambient = new();
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference Owner, WeakReference Holder, WeakReference Child, Task Exit, bool WorkerSawAmbient) AbandonAmbientGraph()
+    {
+        AmbientHolder holder = new();
+        ambient.Value = holder;
+        try
+        {
+            ResourceContext owner = new();
+            bool sawAmbient = owner.Native.Invoke(NativeOperation.Read, static _ => ambient.Value is not null);
+            Check(ReferenceEquals(ambient.Value, holder), "starting the owner does not alter caller ambient context");
+            // Assignment AFTER thread startup reproduces the inherited ExecutionContext's mutable-holder root.
+            holder.Owner = owner;
+            holder.Child = Probe.Buffer(owner);
+            return (new(owner), new(holder), new(holder.Child), owner.Native.State.ThreadExited, sawAmbient);
+        }
+        finally { ambient.Value = null; }
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CleanupAbandonedOwner(WeakReference reference)
+    {
+        if (reference.Target is ResourceContext owner) owner.Dispose();
+    }
+    private static void AmbientContextLifetime()
+    {
+        var graph = AbandonAmbientGraph();
+        try
+        {
+            CollectUntil(graph.Exit);
+            Check(!graph.WorkerSawAmbient, "owner startup does not inherit caller ExecutionContext/AsyncLocal values");
+            Check(!graph.Owner.IsAlive && !graph.Holder.IsAlive && !graph.Child.IsAlive && graph.Exit.IsCompleted,
+                "caller ambient holder, owner and child collect, and the real native owner exits");
+        }
+        finally { CleanupAbandonedOwner(graph.Owner); }
+    }
+
+    private static IEnumerable<NativeException> NativeFailures(Exception error)
+    {
+        if (error is NativeException native) yield return native;
+        if (error is AggregateException aggregate)
+            foreach (Exception inner in aggregate.InnerExceptions)
+                foreach (NativeException failure in NativeFailures(inner)) yield return failure;
+    }
+    private static void CheckOutputFailure(Exception error, string name) => Check(NativeFailures(error).Any(failure =>
+        failure.Error.Status == OT_OUTPUT_FAILED && failure.Error.Operation == "ot_session_pump" && failure.Error.LastError?.Status == OT_OUTPUT_FAILED), name);
+
+    private static unsafe void LaterAsyncCloseFailure()
+    {
+        ResourceContext owner = new();
+        Probe session = Probe.Session(owner);
+        ot_handle handle = session.Identity;
+        NativeSessionShutdown shutdown = new(handle) { CopiedOutputPending = true };
+        ot_output_ticket ticket = default;
+        Task firstTurn = owner.Native.Invoke(NativeOperation.Mutation, state =>
+        {
+            ot_handle value = handle; byte data = 42;
+            state.Check(Native.ot_session_write(state.Pointer, &value, &data, 1), "late-failure queued output");
+            ot_output_ticket copy = default;
+            state.Check(Native.ot_session_read_output(state.Pointer, &value, &data, 1, &copy), "late-failure copied output");
+            ticket = copy;
+            state.RegisterSession(shutdown);
+            return shutdown.NextProgress;
+        });
+        Task original = owner.CloseAsync(Guard).AsTask();
+        Task concurrent = owner.CloseAsync(Guard).AsTask();
+        try
+        {
+            Wait(firstTurn);
+            Check(!original.IsCompleted && !owner.Native.State.IsNativeDestroyed, "initial output BUSY leaves async close pending and native owner alive");
+            Task failedTurn = owner.Native.Control(state =>
+            {
+                ot_handle value = handle; ot_output_ticket copy = ticket;
+                state.Check(Native.ot_session_complete_output(state.Pointer, &value, &copy, 0), "report actual failed copied delivery");
+                shutdown.CopiedOutputPending = false;
+                Task next = shutdown.NextProgress;
+                state.WakeClose(); return next;
+            });
+            Wait(failedTurn);
+            owner.Native.Control(_ => 0); // FIFO rendezvous AFTER the close turn publishes its result.
+            Exception firstFailure = Throws<Exception>(() => Wait(original));
+            Exception otherFailure = Throws<Exception>(() => Wait(concurrent));
+            CheckOutputFailure(firstFailure, "original async waiter receives the later owned native pump error");
+            CheckOutputFailure(otherFailure, "concurrent async waiter receives the same close-generation failure");
+            Check(!owner.Native.State.IsNativeDestroyed && !session.Record.Retired, "non-BUSY close failure retains pointer and release obligation");
+
+            // A fresh explicit attempt reports the still-failed transport; it must not erase old waiters' errors.
+            Exception retryFailure = Throws<Exception>(() => Wait(owner.CloseAsync(Guard).AsTask()));
+            CheckOutputFailure(retryFailure, "fresh close generation reports a persistent native transport failure");
+            owner.Native.Control(state =>
+            {
+                ot_handle value = handle;
+                state.Check(Native.ot_session_cancel(state.Pointer, &value), "explicit transport-loss recovery after failed close");
+                state.WakeClose(); return 0;
+            });
+            Wait(owner.CloseAsync(Guard).AsTask());
+            Check(owner.Native.State.IsNativeDestroyed && session.Record.Retired, "new explicit close generation succeeds after control recovery");
+            CheckOutputFailure(Throws<Exception>(() => Wait(original)), "recovery cannot turn the original failed waiter into success");
+            CheckOutputFailure(Throws<Exception>(() => Wait(concurrent)), "recovery cannot turn another failed waiter into success");
+        }
+        finally
+        {
+            if (!owner.Native.State.IsNativeDestroyed)
+                owner.Native.Control(state =>
+                {
+                    ot_handle value = handle;
+                    state.Check(Native.ot_session_cancel(state.Pointer, &value), "late-failure test cleanup transport cancellation"); return 0;
+                });
+            owner.Dispose(); session.Dispose();
+        }
+    }
+
+    private static unsafe void AttachRenderer(ResourceContext owner, ot_handle session) => owner.Native.Invoke(NativeOperation.Mutation, state =>
+    {
+        ot_handle value = session;
+        ot_session_renderer_options renderer = ot_session_renderer_options.Init(); renderer.width = renderer.height = 4;
+        state.Check(Native.ot_session_attach_renderer(state.Pointer, &value, &renderer), "tracked-node renderer attach"); return 0;
+    });
+
+    private static unsafe void SessionChildRetirement()
+    {
+        using ResourceContext owner = new();
+        using Probe buffer = Probe.Buffer(owner);
+        using Probe lease = buffer.Lease();
+        using Probe document = Probe.Document(owner);
+        using Probe view = document.TextView();
+        using Probe session = Probe.Session(owner);
+        using Probe otherSession = Probe.Session(owner);
+        ot_handle parent = session.Identity, otherParent = otherSession.Identity;
+        AttachRenderer(owner, parent); AttachRenderer(owner, otherParent);
+        using Probe root = Probe.Node(owner, parent, OT_SCENE_ROOT, 42);
+        using Probe detached = Probe.Node(owner, parent, OT_SCENE_BOX, 43);
+        using Probe otherRoot = Probe.Node(owner, otherParent, OT_SCENE_ROOT, 51);
+        using Probe otherDetached = Probe.Node(owner, otherParent, OT_SCENE_BOX, 52);
+        NativeSessionShutdown shutdown = new(parent);
+        owner.Native.Invoke(NativeOperation.Mutation, state => { state.RegisterSession(shutdown); return 0; });
+        try
+        {
+            Throws<NativeContextBusyException>(owner.Dispose);
+            Check(session.Record.Retired && root.Record.Retired && detached.Record.Retired,
+                "successful Session shutdown retires exactly its registered root AND detached scene nodes");
+            Check(!otherSession.Record.Retired && !otherRoot.Record.Retired && !otherDetached.Record.Retired
+                && !document.Record.Retired && !view.Record.Retired && !buffer.Record.Retired && !lease.Record.Retired && !owner.Native.State.IsNativeDestroyed,
+                "Session child retirement does not retire unrelated Sessions, nodes, documents, views, buffers or leases");
+            root.Dispose(); detached.Dispose(); session.Dispose(); // Late child release must do no stale native call.
+            owner.Native.Control(state =>
+            {
+                ot_handle node = otherRoot.Record.Handle, liveLease = lease.Record.Handle;
+                uint enabled = 0;
+                state.Check(Native.ot_scene_has_measure(state.Pointer, &node, &enabled), "unrelated node remains native-live");
+                state.Check(Native.ot_buffer_lease_validate(state.Pointer, &liveLease), "unrelated lease remains native-live"); return 0;
+            });
+        }
+        finally { lease.Dispose(); Wait(owner.Native.State.ThreadExited); }
+        Check(otherSession.Record.Retired && otherRoot.Record.Retired && otherDetached.Record.Retired && document.Record.Retired && view.Record.Retired,
+            "releasing the unrelated blocker allows final Context bulk retirement");
+        ExplicitSessionChildRetirement();
+        QualifiedSessionLeaseRetirement();
+    }
+
+    private static unsafe void ExplicitSessionChildRetirement()
+    {
+        using ResourceContext owner = new();
+        using Probe first = Probe.Session(owner);
+        using Probe second = Probe.Session(owner);
+        ot_handle a = first.Identity, b = second.Identity;
+        AttachRenderer(owner, a); AttachRenderer(owner, b);
+        using Probe child = Probe.Node(owner, a, OT_SCENE_ROOT, 42);
+        using Probe unrelated = Probe.Node(owner, b, OT_SCENE_ROOT, 51);
+        first.Dispose();
+        Check(child.Record.Retired && !unrelated.Record.Retired && !second.Record.Retired,
+            "explicit Session release retires only that Session's registered native nodes");
+        child.Dispose();
+        owner.Native.Invoke(NativeOperation.Read, state =>
+        {
+            ot_handle node = unrelated.Record.Handle; uint enabled = 0;
+            state.Check(Native.ot_scene_has_measure(state.Pointer, &node, &enabled), "other Session's node after explicit release"); return 0;
+        });
+        int nativeCalls = 0;
+        Throws<ArgumentException>(() => owner.Native.CreateResource<Probe>(NativeResourceKind.SceneNode,
+            (ot_context* context, ot_handle* result) => { nativeCalls++; return OT_INVALID_ARGUMENT; }, _ => throw new InvalidOperationException("must not publish")));
+        Throws<ArgumentException>(() => owner.Native.CreateResource<Probe>(NativeResourceKind.Buffer,
+            (ot_context* context, ot_handle* result) => { nativeCalls++; return OT_INVALID_ARGUMENT; }, _ => throw new InvalidOperationException("must not publish"), owningSession: b));
+        Check(nativeCalls == 0, "scene ownership metadata is required only for scene nodes and checked before native creation");
+    }
+
+    private static unsafe void QualifiedSessionLeaseRetirement()
+    {
+        using ResourceContext owner = new();
+        using Probe session = Probe.Session(owner);
+        ot_handle handle = session.Identity;
+        AttachRenderer(owner, handle);
+        using Probe root = Probe.Node(owner, handle, OT_SCENE_ROOT, 42);
+        using Probe lease = owner.Native.CreateResource(NativeResourceKind.BufferLease,
+            (ot_context* context, ot_handle* result) =>
+            {
+                ot_handle value = handle;
+                ot_scene_frame_options options = ot_scene_frame_options.Init();
+                options.background[3] = 255; options.max_layout_rounds = 8; options.max_host_requests = 65536;
+                ot_scene_frame_request request = ot_scene_frame_request.Init();
+                ot_scene_frame_geometry geometry = ot_scene_frame_geometry.Init();
+                int status = Native.ot_scene_frame_step_with_geometry(context, &value, null, &options, null, 0, &request, &geometry);
+                if (status != OT_OK) return status;
+                Check(request.kind == OT_SCENE_FRAME_DONE && request.frame_id != 0, "native DONE frame for qualified lease shutdown regression");
+                ot_buffer_lease_snapshot snapshot = ot_buffer_lease_snapshot.Init();
+                status = Native.ot_scene_frame_acquire_buffer_lease(context, &value, &request, OT_SESSION_BUFFER_NEXT, &snapshot);
+                if (status == OT_OK) *result = snapshot.lease;
+                return status;
+            }, registration => new Probe(owner, registration));
+        NativeSessionShutdown shutdown = new(handle);
+        owner.Native.Invoke(NativeOperation.Mutation, state =>
+        {
+            ot_handle value = handle;
+            state.Check(Native.ot_session_cancel(state.Pointer, &value), "qualified-lease explicit transport-loss cancellation");
+            state.RegisterSession(shutdown); return 0;
+        });
+        try
+        {
+            Throws<NativeContextBusyException>(owner.Dispose);
+            Check(!session.Record.Retired && !root.Record.Retired && !lease.Record.Retired && !owner.Native.State.IsNativeDestroyed,
+                "BUSY Session destruction does not retire parent, node or qualified lease prematurely");
+            owner.Native.Control(state =>
+            {
+                ot_handle value = lease.Record.Handle;
+                Check(Native.ot_buffer_lease_validate(state.Pointer, &value) == OT_STALE_LEASE, "cancelled qualified lease is stale but still requires release"); return 0;
+            });
+        }
+        finally { lease.Dispose(); Wait(owner.Native.State.ThreadExited); }
+        Check(session.Record.Retired && root.Record.Retired && lease.Record.Retired && shutdown.Cancelled && !shutdown.RestorationCompleted,
+            "qualified lease release permits exact Session/node retirement without claiming terminal restoration");
+        root.Dispose(); session.Dispose();
     }
 
     private sealed class MeasureScenario
