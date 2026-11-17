@@ -1,7 +1,14 @@
 # Bbt.OpenTui
 
-Pinned native OpenTUI rendering and editing for .NET 10. Package version `0.1.0`
-binds OpenTUI `0.5.11`, commit `6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`.
+> **`native-0.8` integration work:** this branch pins the 0.8.4 native library and
+> matching header, but managed wrappers are still the incompatible legacy API.
+> Do not publish/use this intermediate package. Main remains on 0.5.11 until
+> #104's full cutover gate. See [acquisition status and checks](native/README.md).
+> The API descriptions below describe the legacy implementation, not completed
+> 0.8 migration support.
+
+Pinned native OpenTUI rendering and editing for .NET 10. The published/legacy
+`0.1.0` line binds OpenTUI `0.5.11`, commit `6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`.
 The native library is shipped with the managed assembly; consumers need no Zig,
 JavaScript, Bun, or npm installation.
 
@@ -59,8 +66,9 @@ static screen, focused form, and custom renderable, with availability marked exp
 
 The [native scene migration design](plans/004-native-scene-architecture.md) records
 the planned OpenTUI 0.8.4 architecture, threading and parity scope, with an isolated
-native prototype. It is **not implemented in the package**; production remains
-pinned to 0.5.11 until the validated integration cutover.
+native prototype. Native 0.8.4 acquisition is staged on this integration branch;
+the architecture/bindings migration is **not implemented in the package**. Main
+remains pinned to 0.5.11 until the validated integration cutover.
 
 `CliRenderer` hosts a persistent tree with serialized `Post`/`InvokeAsync` dispatch,
 async cancellation/shutdown, demand-driven frame scheduling, live animation callbacks,
@@ -151,7 +159,7 @@ Golden updates are manual; tests do not rewrite expected output.
 ## Native upgrades
 
 ```sh
-dotnet script build.csx -- --native-pin 0.5.11 --rid linux-x64
+dotnet script build.csx -- --native-pin 0.8.4 --rid linux-x64
 ```
 
 Pinning requires network access and `nm` (binutils) for the binary inventory. It

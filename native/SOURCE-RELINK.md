@@ -1,0 +1,122 @@
+# Corresponding source and modified-library relinking
+
+This integration branch acquires OpenTUI **0.8.4**, commit
+`d4a2af24ba50636da5f222367f91746a1bf89644`, for linux-x64/glibc. It is not a
+compatible replacement for the existing 0.5.11 managed bindings. Publishing the
+matched managed/native release is gated by #104, not this acquisition slice.
+
+## Distribution decision
+
+The official library statically includes a decode-only **FFmpeg 9.0.2** build,
+LGPL-2.1-or-later, and **zlib 1.3.2**. GPL, version3 and nonfree components are
+disabled. The FFmpeg source is unmodified; OpenTUI integrates through
+`packages/native/src/video-shim.c`. The Linux builder changes generated
+`config.h` to disable HAVE_SYSCTL. All other build flags, patches and dependency
+sources are preserved in the exact upstream source, including its nested
+`packages/native/src/vendor/zig-deps.tar.gz` (Yoga, Unicode, Ghostty and related
+vendored dependencies). NASM 3.02 is a build tool, not linked into the library.
+
+The NuGet carries all 15 notices, the matched public header, native lock,
+`SOURCE-BUNDLE.json` and this guide. **Notices or bare source URLs alone are not
+our corresponding-source distribution mechanism.** `--native-pin 0.8.4` generates
+`.build_output/source/opentui-0.8.4-corresponding-source.tar`: the complete pinned
+OpenTUI source archive (including nested dependencies and build scripts), original
+FFmpeg/zlib/NASM source archives, this guide and a deterministic member manifest.
+The lock records the bundle and manifest hashes/lengths. Nothing depends on an
+expiring CI artifact. No source archives or native binaries are committed to git.
+
+Before publishing a binary at #104, publish this verified bundle and its lock/
+checksums as **durable assets of that same public release**, maintained for at
+least as long as binary distribution and the applicable LGPL source availability
+period. Make the release's binary download page link directly to the accompanying
+bundle; keep the same source available alongside any mirrored binary. Release
+automation must refuse publication when the recorded source bundle is absent or
+fails verification. This repository does not claim a release asset already
+exists. Retain this obligation in any downstream redistribution.
+
+## Obtain, inspect and rebuild
+
+Regenerate the exact materials online (Python/Zig/Bun are not needed to acquire):
+
+```sh
+dotnet tool restore
+dotnet script build.csx -- --native-pin 0.8.4 --rid linux-x64
+dotnet script build.csx -- --native-ci --offline
+```
+
+Verify the bundle's SHA-256/length against `opentui.lock.json`, then verify its
+members against `SOURCE-BUNDLE.json`. Extract the trusted source archives into
+a development directory. The manifest also records exact build-input hashes,
+including `.zig-version`, `build.zig`, `build.zig.zon`, `bun.lock`, native package
+scripts, `build-ffmpeg.ts`, dependency preparation scripts and `video-shim.c`.
+The official package is not an attestation of bit-identical rebuilds; rebuilding
+with modified sources is expressly intended and will change its hash.
+
+On a POSIX build host install **Zig 0.17.0**, Bun compatible with the pinned
+package's engine requirement, make, a POSIX shell and standard C build tools.
+Unpack the OpenTUI archive, retaining its directory structure. Place the original
+source archives from the bundle in these upstream builder cache locations:
+
+```text
+packages/native/.cache/ffmpeg/downloads/ffmpeg-9.0.2.tar.xz
+packages/native/.cache/ffmpeg/downloads/zlib-1.3.2.tar.gz
+packages/native/.cache/ffmpeg/downloads/nasm-3.02.tar.xz
+```
+
+From the OpenTUI source root, prepare the embedded Zig dependencies, then from
+`packages/native` build both FFmpeg prefixes and relink the complete native library:
+
+```sh
+sh packages/native/scripts/prepare-zig-deps.sh
+cd packages/native
+bun scripts/build-ffmpeg.ts --target=x86_64-linux
+bun scripts/build-ffmpeg.ts --target=x86_64-linux-musl
+zig build -Doptimize=ReleaseFast -Dlibrary-target=x86_64-linux-gnu.2.17 -Drequire-video
+```
+
+Both prefixes are required even for this glibc library-only command. The pinned
+`build.zig` configures its native test modules unconditionally, selects musl for
+Linux native executables, and checks their video dependencies while configuring
+the build graph. With `-Drequire-video`, a missing `x86_64-linux-musl` prefix fails
+configuration before the selected glibc library can build. Alternatively, on an
+x86_64 Linux host the upstream builder's default `bun scripts/build-ffmpeg.ts`
+prepares both host prefixes. This explains the required build inputs; it is not
+a claim that a source rebuild has been run here.
+
+`build-ffmpeg.ts` is the authoritative configuration: static/PIC, mov demuxer,
+H.264/AAC decoders/parsers, file protocol, swscale/swresample, zlib, no network,
+no GPL/nonfree/version3, x86_64 Linux GNU **2.17**, Zig cc/ar/ranlib, x86 SIMD via
+the bundled NASM source build. Its build revision is `6-zig-0.17.0`; `objects.txt`
+enumerates objects used when linking OpenTUI. The native build installs the
+shared library/header under `packages/native/lib/x86_64-linux/`. Consult the
+bundled upstream README and builder for any additional host prerequisites.
+
+For a modified FFmpeg, let the builder verify/unpack the original sources first,
+then modify `packages/native/.cache/ffmpeg/sources/ffmpeg-9.0.2`. Remove only the
+each target's generated build/prefix marker or increment its BUILD_REVISION so it
+rebuilds; preserve your modified source. The builder checks the original download
+hash but does not overwrite an existing extracted source directory. Keep GPL/
+nonfree disabled unless you deliberately undertake the resulting additional
+license obligations. Relink the whole OpenTUI library against the modified
+objects using the commands above. You need no unpublished proprietary object
+files from this project. Follow the included LGPL terms, including permission
+for reverse engineering needed to debug your modifications.
+
+## Use a modified library with strict managed verification
+
+An arbitrary drop-in `.so` is **not** accepted: `NativeRuntime` embeds the native
+lock and verifies the library's SHA-256 before loading. Do not weaken ordinary
+restore/pin verification or falsify the official npm provenance. Instead fork
+the matched managed release's source, give the modified distribution a distinct
+package/release identity, stage your rebuilt library with the matching header,
+and explicitly update the fork's lock artifact hash/length, provenance and source
+bundle to describe **your** build. Update its reviewed acquisition recipe (the
+official recipe intentionally refuses replacement hashes), regenerate its
+inventory, then rebuild/repack the managed assembly so its embedded lock matches.
+Run the full matched-release CI, package and AOT checks before use/distribution.
+This is a documented downstream rebuild path, not an official-pin override flag.
+
+#83 validates source/material acquisition and package contents only. It does not
+claim that a source rebuild, media playback, LGPL legal review, or the eventual
+release publication has already happened. Resolve any additional distribution
+obligations before #104 publishes binaries.

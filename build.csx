@@ -18,18 +18,29 @@ Option<bool> build = new("--build");
 Option<bool> test = new("--test");
 Option<bool> pack = new("--pack");
 Option<bool> ci = new("--ci");
-foreach (Option option in new Option[] { restore, pin, rid, all, build, test, pack, ci }) root.Options.Add(option);
+Option<bool> offline = new("--offline");
+Option<bool> nativeCi = new("--native-ci");
+foreach (Option option in new Option[] { restore, pin, rid, all, build, test, pack, ci, offline, nativeCi }) root.Options.Add(option);
 root.SetAction(result =>
 {
     try
     {
         bool b = result.GetValue(build), t = result.GetValue(test), p = result.GetValue(pack), c = result.GetValue(ci);
+        bool n = result.GetValue(nativeCi), off = result.GetValue(offline);
         string? version = result.GetValue(pin);
         if (result.GetValue(all) && result.GetValue(rid) != null) throw new ArgumentException("Use either --rid or --all-rids.");
+        if (n && (b || t || p || c || version != null)) throw new ArgumentException("--native-ci is an acquisition-only gate, not full CI; run separately.");
         if (version != null && (b || t || p || c || result.GetValue(restore))) throw new ArgumentException("Run --native-pin separately, then review and test the ABI.");
-        if (version != null) Stage("Native pin", () => Acquisition.Pin(rootPath, version, result.GetValue(rid) ?? Acquisition.HostRid()).GetAwaiter().GetResult());
-        else if (b || t || p || c || result.GetValue(restore)) Stage("Native restore", () => Acquisition.Restore(rootPath, result.GetValue(rid) ?? Acquisition.HostRid(), result.GetValue(all) || p || c).GetAwaiter().GetResult());
-        else throw new ArgumentException("Select --native-restore, --native-pin, --build, --test, --pack or --ci.");
+        if (version != null) Stage("Native pin", () => Acquisition.Pin(rootPath, version, result.GetValue(rid) ?? Acquisition.HostRid(), off).GetAwaiter().GetResult());
+        else if (n)
+        {
+            Stage("Native restore", () => Acquisition.Restore(rootPath, "linux-x64", true, off).GetAwaiter().GetResult());
+            Stage("Immutable native pin / source bundle verification", () => Acquisition.Pin(rootPath, Acquisition.Version, result.GetValue(rid) ?? Acquisition.HostRid(), off, verifyOnly: true).GetAwaiter().GetResult());
+            Stage("Acquisition contract tests", () => Run("dotnet", "script", "--disable-isolated-load-context", "native/AcquisitionTests.csx"));
+            Stage("Read-only native asset verification", () => Run("dotnet", "script", "--disable-isolated-load-context", "native/VerifyNativeAssets.csx"));
+        }
+        else if (b || t || p || c || result.GetValue(restore)) Stage("Native restore", () => Acquisition.Restore(rootPath, result.GetValue(rid) ?? Acquisition.HostRid(), result.GetValue(all) || p || c, off).GetAwaiter().GetResult());
+        else throw new ArgumentException("Select --native-restore, --native-pin, --native-ci, --build, --test, --pack or --ci.");
         if (b || c) Stage("Build", () => Run("dotnet", "build", "Bbt.OpenTui.slnx", "-c", "Release"));
         if (t || c) Stage("Native tests", () => Run("dotnet", "test", "Bbt.OpenTui.Tests", "-c", "Release"));
         // Headless render of every demo; the interactive menu is verified by hand.
