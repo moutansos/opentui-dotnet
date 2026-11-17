@@ -1,9 +1,10 @@
-# Native 0.8.4 acquisition contract
+# Native 0.8.4 acquisition and generated ABI contract
 
 **Integration only.** This branch acquires OpenTUI 0.8.4 at
 `d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI **2**. Existing
-managed bindings are still the incompatible 0.5.11 implementation. Do not publish
-or use this intermediate package. Stages E/F/G integrate on `native-0.8`; main
+public wrappers are still the incompatible 0.5.11 implementation; their gone
+imports have been replaced by the generated raw ABI, so they intentionally do
+not compile yet. Do not publish this intermediate package. Stages E/F/G integrate on `native-0.8`; main
 remains legacy green until #104's full CI/cutover gate. See
 [ADR004](../plans/004-native-scene-architecture.md).
 
@@ -28,9 +29,10 @@ remains legacy green until #104's full CI/cutover gate. See
 The 14 surviving old imported Yoga names are **not compatibility evidence**.
 For example, `yogaStoreMeasureResult` now takes a config argument; old global
 callback registration disappeared. `yoga*Checked` config bookkeeping and raw
-`otYoga*` pointers are not interchangeable. #84 separately reviews their bridge
-metadata. Clipboard domain codes and ABI-version queries are not `ot_status`.
-`api-coverage.md` marks all new operations **deferred**, not implemented bindings.
+`otYoga*` pointers are not interchangeable. #84 separately reviews/generates 52
+standalone operations; see [GENERATED-ABI.md](GENERATED-ABI.md). Clipboard domain
+codes and ABI-version queries are not `ot_status`. `api-coverage.md` marks public
+operations **deferred**, not implemented safe wrappers.
 
 The reviewed platform is **linux-x64/glibc** only. ELF inspection finds highest
 import requirement GLIBC_2.17 and NEEDED `libm.so.6`, `libc.so.6`,
@@ -43,6 +45,7 @@ glibc or a claim of support for upstream's other seven target packages.
 
 ```sh
 dotnet tool restore
+python3 native/AbiGenerator/toolchain.py
 dotnet script --disable-isolated-load-context build.csx -- --native-pin 0.8.4 --rid linux-x64
 dotnet script --disable-isolated-load-context build.csx -- --native-restore
 dotnet script --disable-isolated-load-context build.csx -- --native-restore --offline
@@ -50,8 +53,10 @@ dotnet script --disable-isolated-load-context build.csx -- --native-pin 0.8.4 --
 dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline
 ```
 
-Acquisition needs .NET 10 and `nm`/`readelf` (binutils), **not** Zig, Clang, Bun,
-npm or the future binding generator. Ordinary restore **never requests metadata**.
+Acquisition needs .NET 10 and `nm`/`readelf` (binutils). Explicit pin, immutable
+pin verification and build-time ABI checks additionally need Python, the pinned
+libclang frontend and a C11 compiler; see the [toolchain decision and commands](GENERATED-ABI.md).
+Ordinary restore needs no compiler, **never regenerates** and **never requests metadata**.
 It validates the whole staged library/header and notice/guide/manifest set, not
 just the .so. Missing staged/header/notice files are reconstructed from locked
 archives; corrupt existing files fail without silent repair. Missing committed
@@ -62,7 +67,7 @@ is rejected, never hashed and trusted as its own provenance or redownloaded.
 Explicit pin supports only this reviewed recipe. First discovery validates core
 and platform metadata, both archive manifests, the trusted exact source hash,
 source/package header equality, dependencies, notices and actual symbols **before
-publishing outputs**; the lock is published last. Successful discovery is cached
+publishing outputs**, including candidate binding generation; the lock is published last. Successful discovery is cached
 as an immutable canonical receipt. Its SHA-256 and **both npm archive SHA-512
 integrities are reviewed constants in the acquisition recipe**, independently of
 any prior lock. First online discovery and cached replay must match those anchors,
@@ -111,16 +116,16 @@ No source rebuild, media playback or legal review is claimed by acquisition test
 `--native-ci` is an explicitly narrower acquisition gate: complete restore,
 immutable input/source-bundle verification without changing committed outputs,
 fixture tests, read-only ELF/header/dependency/inventory checks and an isolated
-`ot_context_abi_version` load/query (2). It creates no production Context binding.
+`ot_context_abi_version` load/query (2). It does not execute the ABI consumer.
 It is not an alias for `--ci` and does not skip or redefine any legacy test.
 
-```sh
-dotnet pack Bbt.OpenTui -c Release -o .build_output/packages
-dotnet run --project native/PackageVerifier -- --contents-tests .build_output/packages/Bbt.OpenTui.0.1.0.nupkg .
-```
+The separate `native-generated-abi-contract` workflow runs compiler/generator
+negatives and a real source-linked production ABI consumer as JIT, trimmed JIT
+and NativeAOT (`python3 native/AbiVerifier/verify.py`). It is not a NuGet consumer.
 
-Fresh pack builds a still-compilable legacy DLL with the new embedded lock; it
-does **not** establish runtime compatibility. Contents-only verification reads the
+Fresh-pack contents proof from #83 is **held for #104** now that gone imports
+have been removed and legacy wrappers intentionally do not compile. The
+contents-only verifier remains available for cutover: it reads the
 exact selected package, nuspec version, real embedded DLL lock, header/library,
 all notices/guide/source manifest, hashes and exact native-file set; tampering
 checks are independent of legacy consumers. Never use `--no-build` to package a
@@ -128,15 +133,15 @@ stale assembly. Default/full `PackageVerifier <root>` still runs all original
 consumer, self-contained/trimmed/single-file/AOT and corrupt/missing-library checks.
 Those and full `--ci` remain expected to fail on the intermediate 0.8 pin until
 subsequent bindings/runtime work lands. Main-targeted PRs (including #104) still
-run full CI; integration-targeted PRs run the separately named acquisition gate.
+run full CI; integration-targeted PRs run separately named acquisition/ABI gates.
 
-`VerifyAbi.csx` and `abi-layout.json` are deliberately untouched **historical
-0.5.11** evidence. The [legacy audit](legacy-0.5.11.md) is preserved for comparison,
-not a schema2 ABI claim. #84 generates/checks the new declarations and layouts.
+`VerifyAbi.csx` and `abi-layout.json` have been replaced by whole-header
+compiler-derived checks of actual generated managed types. The [legacy audit](legacy-0.5.11.md)
+is historical comparison only, not runnable current-schema verification.
 
 ## #83 reproduction evidence
 
-Run these separately from full runtime CI:
+Historical #83 commands/evidence (before #84's intentional compile break):
 
 ```sh
 dotnet script --disable-isolated-load-context native/AcquisitionTests.csx -- --cold-online

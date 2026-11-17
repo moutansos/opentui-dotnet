@@ -7,9 +7,10 @@ namespace Bbt.OpenTui.Interop;
 
 internal sealed record NativeLoad(nint Module, string Version, string AssetPath, string Sha256);
 
-internal static class NativeRuntime
+internal static unsafe class NativeRuntime
 {
-    // All native entry points, including finalizers and snapshot copies, use this gate.
+    // Serializes image initialization only; it does NOT satisfy Context thread affinity.
+    // Resource operations and destruction must run on the creating OS thread.
     internal static readonly object Gate = new();
     private static NativeLoad? loaded;
 
@@ -49,6 +50,14 @@ internal static class NativeRuntime
 
             try
             {
+                // Bootstrap from this exact hash-verified module, before installing
+                // a resolver or publishing a module that any resource could use.
+                if (!NativeLibrary.TryGetExport(module, "ot_context_abi_version", out nint query))
+                    throw new EntryPointNotFoundException("Pinned native asset lacks ot_context_abi_version.");
+                uint abi = ((delegate* unmanaged[Cdecl]<uint>)query)();
+                if (abi != NativeConstants.OT_CONTEXT_ABI_VERSION)
+                    throw new InvalidDataException($"OpenTUI ABI version mismatch at {selected}: generated bindings require {NativeConstants.OT_CONTEXT_ABI_VERSION}, native returned {abi}. Install the exact matching pinned header/library; ABI-only compatibility is not supported.");
+
                 foreach (JsonElement export in manifest.RootElement.GetProperty("requiredExports").EnumerateArray())
                     if (!NativeLibrary.TryGetExport(module, export.GetString()!, out _))
                         throw new EntryPointNotFoundException($"Pinned native asset lacks {export.GetString()}.");

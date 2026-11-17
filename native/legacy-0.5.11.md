@@ -2,8 +2,9 @@
 
 **Historical 0.5.11 audit, not the 0.8.4 ABI contract.** Preserved for migration
 comparison. Its `VerifyAbi.csx` / `abi-layout.json` evidence and production-wrapper
-results apply only to the legacy line. See [current acquisition notes](README.md)
-and [ADR004](../plans/004-native-scene-architecture.md); #84 supplies new bindings.
+results apply only to the legacy line (those files were replaced by #84's
+whole-header compiler checks). See [current native notes](README.md),
+[generated ABI checks](GENERATED-ABI.md) and [ADR004](../plans/004-native-scene-architecture.md).
 
 ## Pin and supported matrix
 

@@ -235,12 +235,22 @@ static class Acquisition
         // comptime name table through @export(&@field(...), .{ .name = name }).
         foreach (Match match in Regex.Matches(Encoding.UTF8.GetString(source["packages/native/src/native-span-feed-abi.zig"]), "\"(\\w+)\"")) sourceExports.Add(match.Groups[1].Value);
         string[] legacy = binaryExports.Where(n => !n.StartsWith("ot_", StringComparison.Ordinal) && (sourceExports.Contains(n) || n.StartsWith("YG", StringComparison.Ordinal))).ToArray();
-        SortedSet<string> oldImports = new(StringComparer.Ordinal);
-        foreach (string file in Directory.GetFiles(Path.Combine(root, "Bbt.OpenTui/Interop"), "*.cs"))
-            foreach (Match match in Regex.Matches(File.ReadAllText(file), "EntryPoint = \"([^\"]+)\"")) oldImports.Add(match.Groups[1].Value);
+        // Historical comparison stays reproducible after #84 deletes the old
+        // declarations. It is NOT a signature inventory for current bindings.
+        SortedSet<string> oldImports = new(JsonNode.Parse(File.ReadAllBytes(SafePath(root, "native/legacy-imports-0.5.11.json")))!.AsArray().Select(n => n!.GetValue<string>()), StringComparer.Ordinal);
 
         // Prepare every output in memory. No committed/staged output is changed until all validation succeeds.
         SortedDictionary<string, byte[]> outputs = new(StringComparer.Ordinal);
+        var bindings = await GenerateBindings(root, header, sourceArchive);
+        string generatedDirectory = SafePath(root, "Bbt.OpenTui/Interop/Generated");
+        if (Directory.Exists(generatedDirectory))
+            foreach (string file in Directory.EnumerateFileSystemEntries(generatedDirectory))
+                Require(File.Exists(file) && bindings.ContainsKey(Path.GetFileName(file)), "Unexpected generated ABI output: " + file);
+        foreach (var binding in bindings) outputs.Add("Bbt.OpenTui/Interop/Generated/" + binding.Key, binding.Value);
+        JsonNode abiModel = JsonNode.Parse(bindings["abi-model.json"])!;
+        Require(abiModel["functions"]!.AsObject().Select(p => p.Key).ToHashSet(StringComparer.Ordinal).SetEquals(functions.Keys), "Compiler/header function inventory mismatch");
+        string[] yogaFunctions = abiModel["yoga"]!["functions"]!.AsObject().Select(p => p.Key).ToArray();
+        Require(yogaFunctions.All(binaryExports.Contains), "Reviewed standalone Yoga export missing");
         JsonArray notices = new();
         void Notice(string filename, string origin, string member, byte[] original, string? transform = null)
         {
@@ -294,7 +304,8 @@ static class Acquisition
             ["toolchain"] = "Official npm prebuild; pinned source .zig-version and build.zig.zon require Zig 0.17.0. Build flags/scripts are in the corresponding-source bundle; bit-identical rebuild not attested.",
             ["minimumGlibc"] = S(inspection, "minimumGlibc"), ["systemDependencies"] = inspection["systemDependencies"]!.DeepClone(),
             ["exports"] = Strings(binaryExports), ["checkedFunctions"] = new JsonObject(functions.Select(p => new KeyValuePair<string, JsonNode?>(p.Key, JsonValue.Create(p.Value)))),
-            ["legacyExports"] = Strings(legacy), ["requiredExports"] = Strings(functions.Keys), ["requiredExportsFile"] = "api-coverage.md",
+            ["legacyExports"] = Strings(legacy), ["requiredExports"] = Strings(functions.Keys.Concat(yogaFunctions)), ["requiredExportsFile"] = "api-coverage.md",
+            ["generatedAbi"] = new JsonObject { ["fingerprint"] = S(abiModel, "fingerprint"), ["target"] = S(abiModel, "target"), ["headerFunctions"] = functions.Count, ["headerRecords"] = abiModel["records"]!.AsObject().Count, ["standaloneYogaFunctions"] = Strings(yogaFunctions) },
             ["survivingLegacyImports"] = Strings(oldImports.Intersect(binaryExports)), ["removedLegacyImports"] = Strings(oldImports.Except(binaryExports)),
             ["sourceDependencies"] = new JsonObject { ["member"] = "packages/native/src/vendor/zig-deps.tar.gz", ["sha256"] = DependenciesHash, ["bytes"] = dependencyArchive.LongLength },
             ["notices"] = notices, ["externalSources"] = external, ["sourceBundle"] = bundleRecord };
@@ -311,16 +322,16 @@ static class Acquisition
             foreach (var output in outputs)
             {
                 string path = SafePath(root, output.Key);
-                if (output.Key.StartsWith("native/", StringComparison.Ordinal)) Require(File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(output.Value), "Committed acquisition output differs: " + path);
+                if (output.Key.StartsWith("native/", StringComparison.Ordinal) || output.Key.StartsWith("Bbt.OpenTui/", StringComparison.Ordinal)) Require(File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(output.Value), "Committed acquisition output differs: " + path);
                 else if (File.Exists(path)) Require(File.ReadAllBytes(path).SequenceEqual(output.Value), "Cached/staged output differs: " + path);
             }
-            foreach (var output in outputs.Where(p => !p.Key.StartsWith("native/", StringComparison.Ordinal)))
+            foreach (var output in outputs.Where(p => p.Key.StartsWith(".build_output/", StringComparison.Ordinal)))
                 if (!File.Exists(SafePath(root, output.Key))) Atomic(SafePath(root, output.Key), output.Value);
             Console.WriteLine("Verified immutable acquisition inputs and source bundle without changing committed outputs");
             return;
         }
         if (previous?["version"]?.GetValue<string>() == version)
-            foreach (var output in outputs.Where(p => p.Key != "native/api-coverage.md" && !p.Key.StartsWith(".build_output/cache/", StringComparison.Ordinal)))
+            foreach (var output in outputs.Where(p => p.Key != "native/api-coverage.md" && !p.Key.StartsWith(".build_output/cache/", StringComparison.Ordinal) && !p.Key.StartsWith("Bbt.OpenTui/Interop/Generated/", StringComparison.Ordinal)))
             {
                 string path = SafePath(root, output.Key);
                 if (!File.Exists(path)) continue;
@@ -333,6 +344,19 @@ static class Acquisition
         Atomic(lockPath, Serialize(manifest)); // Publish the committed manifest last.
         Console.WriteLine(report);
         Console.WriteLine($"Pinned {version} / {Commit}: {binaryExports.Length} binary, {functions.Count} checked, {legacy.Length} legacy exports; {oldImports.Intersect(binaryExports).Count()} old imports survive (not compatibility proof).");
+    }
+    static async Task<SortedDictionary<string, byte[]>> GenerateBindings(string root, byte[] header, byte[] sourceArchive)
+    {
+        string candidate = Path.Combine("/tmp/opencode", "opentui-pin-abi-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(candidate);
+        try
+        {
+            string headerPath = Path.Combine(candidate, "opentui.h"), sourcePath = Path.Combine(candidate, "source.tar.gz"), output = Path.Combine(candidate, "generated");
+            await File.WriteAllBytesAsync(headerPath, header); await File.WriteAllBytesAsync(sourcePath, sourceArchive);
+            Console.Write(await Tool("python3", SafePath(root, "native/AbiGenerator/generate.py"), "--header", headerPath, "--source-archive", sourcePath, "--policy", SafePath(root, "native/abi-policy.json"), "--output", output));
+            return new SortedDictionary<string, byte[]>(Directory.GetFiles(output).ToDictionary(p => Path.GetFileName(p), File.ReadAllBytes), StringComparer.Ordinal);
+        }
+        finally { Directory.Delete(candidate, recursive: true); } // Only this run's owned candidate.
     }
     internal static string ChangeReport(JsonNode? previous, JsonNode current)
     {

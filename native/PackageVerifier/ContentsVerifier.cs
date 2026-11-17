@@ -24,7 +24,7 @@ internal static class ContentsVerifier
         var nativeNames = new HashSet<string>(StringComparer.Ordinal)
         {
             "native/opentui.h", "native/opentui.lock.json", "native/api-coverage.md", "native/README.md",
-            "native/abi-layout.json", "native/SOURCE-RELINK.md", "native/SOURCE-BUNDLE.json"
+            "native/GENERATED-ABI.md", "native/abi-policy.json", "native/yoga-policy.json", "native/yoga-abi.h", "native/SOURCE-RELINK.md", "native/SOURCE-BUNDLE.json"
         };
         foreach (JsonElement notice in manifest.GetProperty("notices").EnumerateArray())
         {
@@ -39,7 +39,7 @@ internal static class ContentsVerifier
         Require(Read("native/opentui.lock.json").SequenceEqual(locked), "Packaged lock mismatch");
         Check(Read("native/SOURCE-RELINK.md"), manifest.GetProperty("sourceBundle").GetProperty("guide"), "relink guide");
         Check(Read("native/SOURCE-BUNDLE.json"), manifest.GetProperty("sourceBundle").GetProperty("manifest"), "source bundle manifest");
-        foreach (string name in new[] { "api-coverage.md", "README.md", "abi-layout.json" })
+        foreach (string name in new[] { "api-coverage.md", "README.md", "GENERATED-ABI.md", "abi-policy.json", "yoga-policy.json", "yoga-abi.h" })
             Require(Read("native/" + name).SequenceEqual(File.ReadAllBytes(Path.Combine(root, "native", name))), "Stale packaged " + name);
         string nuspecName = names.Single(n => n.EndsWith(".nuspec", StringComparison.Ordinal));
         using MemoryStream nuspec = new(Read(nuspecName));

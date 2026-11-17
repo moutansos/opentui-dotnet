@@ -2,8 +2,11 @@
 
 > **`native-0.8` integration work:** this branch pins the 0.8.4 native library and
 > matching header, but managed wrappers are still the incompatible legacy API.
+> #84's raw bindings are generated and ABI/AOT verified; gone legacy imports are
+> removed, so the public-wrapper projects intentionally do not compile yet.
 > Do not publish/use this intermediate package. Main remains on 0.5.11 until
 > #104's full cutover gate. See [acquisition status and checks](native/README.md).
+> For the independently compilable ABI slice see [generated ABI checks](native/GENERATED-ABI.md).
 > The API descriptions below describe the legacy implementation, not completed
 > 0.8 migration support.
 
