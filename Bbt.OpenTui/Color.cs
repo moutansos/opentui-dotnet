@@ -34,5 +34,6 @@ public enum WidthMethod : byte
 {
     WcWidth = 0,
     Unicode = 1,
+    NoZwj = 2,
     UnicodeWide = 3
 }

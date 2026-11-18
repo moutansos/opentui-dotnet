@@ -73,11 +73,12 @@ public sealed class BufferTests
     [TestMethod]
     public void BoxCompositionClipAndOpacity()
     {
-        using OptimizedBuffer source = new(6, 3);
+        using ResourceContext owner = new();
+        using OptimizedBuffer source = new(owner, 6, 3);
         source.Clear(Color.Black);
         source.DrawBox(0, 0, 6, 3, Color.White, Color.Black);
         Assert.AreEqual("┌────┐", source.Capture().GetText(0, 0, 6));
-        using OptimizedBuffer target = new(8, 4);
+        using OptimizedBuffer target = new(owner, 8, 4);
         target.Clear(Color.Black);
         target.Compose(source, 1, 1);
         Assert.AreEqual(" ┌────┐ ", target.Capture().GetText(0, 1, 8));
@@ -95,15 +96,16 @@ public sealed class BufferTests
     [TestMethod]
     public void WideCharacterAtEdgeAndRepeatedLifetimes()
     {
+        using ResourceContext owner = new();
         for (int i = 0; i < 100; i++)
         {
-            using OptimizedBuffer b = new(2, 1);
+            using OptimizedBuffer b = new(owner, 2, 1);
             b.Clear(Color.Black);
             b.DrawText("界", 1, 0, Color.White);
             CellFrame frame = b.Capture();
             Assert.IsFalse(frame[0, 0].IsContinuation);
             Assert.AreEqual(2, frame.Width);
         }
-        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new OptimizedBuffer(0, 1));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new OptimizedBuffer(owner, 0, 1));
     }
 }

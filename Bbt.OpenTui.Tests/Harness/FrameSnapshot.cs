@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text;
 using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Tests.Harness;
@@ -7,6 +8,9 @@ public sealed class FrameSnapshot(CellFrame frame)
 {
     public int Width => frame.Width;
     public int Height => frame.Height;
+    public string NativeVersion => frame.NativeVersion;
+    public string Rid => frame.Rid;
+    public WidthMethod WidthMethod => frame.WidthMethod;
     public Cell this[int x, int y] => frame[x, y];
     public string GetText(int x, int y, int width) => frame.GetText(x, y, width);
     public IReadOnlyList<Cell> GetRow(int y) => GetRegion(0, y, Width, 1);
@@ -21,24 +25,36 @@ public sealed class FrameSnapshot(CellFrame frame)
 
     public string ToPlainText(bool trimTrailingSpaces = false) => frame.ToPlainText(trimTrailingSpaces);
 
-    public string Serialize() => JsonSerializer.Serialize(new
+    // Explicit writer: no anonymous-object reflection, trimming roots or dynamic JSON metadata.
+    public string Serialize()
     {
-        NativeVersion = NativeDiagnostics.Version,
-        Rid = "linux-x64",
-        WidthMethod = "Unicode",
-        Width,
-        Height,
-        Cells = frame.Cells.Select(c => new
+        using MemoryStream stream = new();
+        using (Utf8JsonWriter writer = new(stream, new JsonWriterOptions { Indented = true }))
         {
-            c.Text,
-            Foreground = Packed(c.Foreground),
-            Background = Packed(c.Background),
-            Attributes = (uint)c.Attributes,
-            c.IsContinuation
-        })
-    }, new JsonSerializerOptions { WriteIndented = true });
+            writer.WriteStartObject();
+            writer.WriteString("NativeVersion", NativeVersion); writer.WriteString("Rid", Rid);
+            writer.WriteString("WidthMethod", WidthMethod.ToString());
+            writer.WriteNumber("Width", Width); writer.WriteNumber("Height", Height);
+            writer.WriteStartArray("Cells");
+            foreach (Cell cell in frame.Cells)
+            {
+                writer.WriteStartObject(); writer.WriteString("Text", cell.Text);
+                WriteColor(writer, "Foreground", cell.Foreground); WriteColor(writer, "Background", cell.Background);
+                writer.WriteNumber("Attributes", (uint)cell.Attributes); writer.WriteBoolean("IsContinuation", cell.IsContinuation);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray(); writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
 
-    private static ushort[] Packed(Color color) => [color.PackedRed, color.PackedGreen, color.PackedBlue, color.PackedAlpha];
+    private static void WriteColor(Utf8JsonWriter writer, string name, Color color)
+    {
+        writer.WriteStartArray(name);
+        writer.WriteNumberValue(color.PackedRed); writer.WriteNumberValue(color.PackedGreen);
+        writer.WriteNumberValue(color.PackedBlue); writer.WriteNumberValue(color.PackedAlpha);
+        writer.WriteEndArray();
+    }
 
     public static FrameSnapshot Deserialize(string json)
     {
@@ -66,12 +82,19 @@ public sealed class FrameSnapshot(CellFrame frame)
         if (cells.Length != checked(width * height))
             throw new InvalidDataException("Snapshot cell count does not match dimensions.");
 
-        return new(new CellFrame(width, height, cells));
+        if (!Enum.TryParse(root.GetProperty("WidthMethod").GetString(), out WidthMethod method) || !Enum.IsDefined(method))
+            throw new InvalidDataException("Unknown snapshot width method.");
+        string version = root.GetProperty("NativeVersion").GetString() ?? throw new InvalidDataException("Missing native version.");
+        string rid = root.GetProperty("Rid").GetString() ?? throw new InvalidDataException("Missing RID.");
+        return new(new CellFrame(width, height, cells, version, rid, method));
     }
 
     public IReadOnlyList<string> Diff(FrameSnapshot actual)
     {
         List<string> diff = new();
+        if (NativeVersion != actual.NativeVersion) diff.Add($"NativeVersion: {NativeVersion} -> {actual.NativeVersion}");
+        if (Rid != actual.Rid) diff.Add($"Rid: {Rid} -> {actual.Rid}");
+        if (WidthMethod != actual.WidthMethod) diff.Add($"WidthMethod: {WidthMethod} -> {actual.WidthMethod}");
 
         if (Width != actual.Width || Height != actual.Height)
             diff.Add($"Dimensions: {Width}x{Height} -> {actual.Width}x{actual.Height}");

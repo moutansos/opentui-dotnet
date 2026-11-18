@@ -9,11 +9,17 @@ public sealed class CellFrame
 {
     public int Width { get; }
     public int Height { get; }
+    public string NativeVersion { get; }
+    public string Rid { get; }
+    public WidthMethod WidthMethod { get; }
     public ReadOnlyCollection<Cell> Cells { get; }
 
-    internal CellFrame(int width, int height, Cell[] cells)
+    internal CellFrame(int width, int height, Cell[] cells, string nativeVersion, string rid, WidthMethod widthMethod)
     {
+        OptimizedBuffer.Dimensions(width, height);
+        if (cells.Length != checked(width * height)) throw new ArgumentException("Cell count must match dimensions.", nameof(cells));
         Width = width; Height = height; Cells = Array.AsReadOnly(cells);
+        NativeVersion = nativeVersion; Rid = rid; WidthMethod = widthMethod;
     }
 
     public Cell this[int x, int y]
