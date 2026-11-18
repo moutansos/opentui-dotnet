@@ -1,0 +1,21 @@
+name: native-standalone-buffer-contract
+on:
+  push:
+    branches: [native-0.8]
+  pull_request:
+    branches: [native-0.8]
+jobs:
+  standalone-buffers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: mkdir -p /tmp/opencode
+      - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - run: dotnet tool restore
+      - run: python3 native/AbiGenerator/toolchain.py
+      - run: dotnet script --disable-isolated-load-context build.csx -- --native-restore --all-rids
+      - run: dotnet script --disable-isolated-load-context build.csx -- --native-ci
+      - run: python3 native/BufferVerifier/verify.py

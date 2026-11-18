@@ -8,6 +8,7 @@
 > #104's full cutover gate. See [acquisition status and checks](native/README.md).
 > For the independently compilable ABI slice see [generated ABI checks](native/GENERATED-ABI.md).
 > #85 adds the [Context ownership foundation and focused real-native checks](native/CONTEXT-OWNERSHIP.md), not migrated resource/widget APIs.
+> #86 adds [standalone Context-owned buffers and lease-backed capture](native/CONTEXT-BUFFERS.md), verified separately from the unfinished high-level library.
 > The API descriptions below describe the legacy implementation, not completed
 > 0.8 migration support.
 
