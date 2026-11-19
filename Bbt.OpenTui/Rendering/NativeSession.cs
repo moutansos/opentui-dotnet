@@ -12,6 +12,8 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     private readonly NativeSessionState state;
     private readonly SessionOutput output; // The state/owner keep only a weak transport reference.
     private readonly bool ownsContext;
+    // Facade-only observer, never retained by the owner, ledger, pump or finalizer work.
+    internal Action? SceneLayoutCompleted { private get; set; }
     public ResourceContext ResourceContext { get; }
     internal bool IsDestroyed => state.IsDestroyed || ResourceContext.Native.State.IsNativeDestroyed;
 
@@ -74,7 +76,10 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     { registration.GetHandle(owner); state.Verify(); return action(state); });
     internal T Control<T>(Func<NativeSessionState, T> action) => ResourceContext.Native.Control(_ => action(state));
     internal T WithHandle<T>(Func<NativeOwnerState, ot_handle, T> action) => Invoke(core => core.WithHandle(action));
-    internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action) => Invoke(core => core.WithScene(action));
+    internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action, NativeOperation operation = NativeOperation.Mutation) =>
+        ResourceContext.Native.Invoke(operation, owner =>
+        { registration.GetHandle(owner); return state.WithScene(action, operation); });
+    internal ScenePropertyStream SceneProperties => state.Properties;
     public SessionState State => Control(core => core.State());
     public TerminalState TerminalState => Control(core => core.Terminal());
     public RendererState RendererState => Control(core => core.RendererState());
@@ -110,8 +115,23 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         return limit;
     });
 
-    public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => Invoke(core =>
-    { var draft = core.Begin(background ?? Color.Black, useMouse); return new FrameDraft(this, draft.Request, draft.Epoch); });
+    public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => BeginSceneFrame(background, useMouse, 0);
+    internal FrameDraft BeginSceneFrame(Color? background, bool useMouse, uint excludedHitNumber) => Invoke(core =>
+    {
+        var draft = core.Begin(background ?? Color.Black, useMouse, excludedHitNumber);
+        try
+        {
+            SceneLayoutCompleted?.Invoke();
+            return new FrameDraft(this, draft.Request, draft.Epoch);
+        }
+        catch (Exception primary)
+        {
+            try { core.CancelDraft(draft.Request); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
+    });
+    internal void MeasureScene() => Invoke(core => { core.MeasureScene(); SceneLayoutCompleted?.Invoke(); return 0; });
     public CellFrame CaptureFrame() => Invoke(core => core.Capture());
     public SessionPumpResult Pump() => Control(core => core.Drive());
     /// <summary>After a zero/partial synchronous writer or nonblocking stdout becomes writable,

@@ -5,11 +5,6 @@ using Bbt.OpenTui.Interop;
 
 namespace Bbt.OpenTui.Layout;
 
-[StructLayout(LayoutKind.Sequential)]
-public readonly record struct LayoutRect(float Left, float Top, float Right, float Bottom, float Width, float Height);
-public enum FlexDirection : uint { Column, ColumnReverse, Row, RowReverse }
-public enum LayoutUnit : uint { Undefined, Point, Percent, Auto }
-
 /// <summary>Owns one authoritative Yoga tree, including detached nodes. Use on one application thread.</summary>
 public sealed unsafe class LayoutTree : IDisposable
 {
@@ -349,7 +344,12 @@ public sealed class LayoutNode : IDisposable
             Native.YogaEnum(pointer, YogaStyleEnum.Overflow, (uint)options.Overflow);
 
             foreach ((LayoutEdge edge, LayoutValue value) in options.Inset.Values()) Value(YogaDimension.Position, value, (uint)edge);
+            // The standalone Yoga API shares requested options, not hosted scene nodes.
+            Value(YogaDimension.Margin, options.MarginHorizontal, 6);
+            Value(YogaDimension.Margin, options.MarginVertical, 7);
             foreach ((LayoutEdge edge, LayoutValue value) in options.Margin.Values()) Value(YogaDimension.Margin, value, (uint)edge);
+            Value(YogaDimension.Padding, options.PaddingHorizontal, 6);
+            Value(YogaDimension.Padding, options.PaddingVertical, 7);
             foreach ((LayoutEdge edge, LayoutValue value) in options.Padding.Values()) Value(YogaDimension.Padding, value, (uint)edge);
 
             Value(YogaDimension.Gap, options.Gap, 2);

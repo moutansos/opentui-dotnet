@@ -26,6 +26,20 @@ public sealed class FrameDraft : IDisposable
     public CellFrame Capture() => Use((owner, handle, ticket) => BufferCapture.Copy(owner, handle, session.WidthMethod, true, frame: ticket));
     public CellFrame CaptureEncoderComparison() => Use((owner, handle, ticket) =>
         BufferCapture.Copy(owner, handle, session.WidthMethod, true, frame: ticket, which: OT_SESSION_BUFFER_CURRENT));
+    /// <summary>Copy this exact candidate into owned same-sized, same-Context storage without presenting it.</summary>
+    public unsafe void CopyTo(OptimizedBuffer target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        if (!ReferenceEquals(target.ResourceContext, ResourceContext))
+            throw ResourceContext.Native.State.Error(OT_WRONG_CONTEXT, "frame copy Context", query: false);
+        Use((owner, sessionHandle, frame) => target.Use(NativeOperation.Mutation, (_, buffer) =>
+        {
+            ot_handle session = sessionHandle;
+            ot_scene_frame_request ticket = frame;
+            owner.Check(Native.ot_scene_frame_copy_buffer(owner.Pointer, &session, &ticket, &buffer), "ot_scene_frame_copy_buffer", buffer);
+            return 0;
+        }));
+    }
     public FrameSubmission Commit(bool force = false) => session.Invoke(core =>
     {
         ObjectDisposedException.ThrowIf(consumed, this);

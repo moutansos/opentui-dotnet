@@ -1,5 +1,10 @@
 # Foundational renderables
 
+> **Native 0.8 integration:** see [Session-backed scene nodes (#89)](../../native/CONTEXT-SCENE-NODES.md)
+> for the production root/box/text setup, checked layout observations, staging,
+> and intentional differences. This guide otherwise describes the legacy
+> imperative contract, not the current status of hosted/widget migration.
+
 Behavioral reference: upstream OpenTUI [`ac753b48`](https://github.com/sst/opentui/tree/ac753b48d386707a931dcf881d0741905b64b4f9).
 Native ABI: the unchanged `native/opentui.lock.json` pin, OpenTUI 0.5.11 at
 `6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`. This is a functional subset, not full upstream class parity.

@@ -8,14 +8,13 @@ public sealed class TextNode : IDisposable
 {
     private readonly RenderContext context;
     private readonly List<TextNode> children = [];
-    private readonly IReadOnlyList<TextNode> childrenView;
     private TextNode? parent;
     private readonly TextRenderable? owner;
     private string text = "";
     private TextStyle style;
     private StyledChunk[]? cached;
     private TextStyle cachedInherited;
-    private bool disposed;
+    private volatile bool disposed;
 
     public TextNode(RenderContext context, string text = "", TextStyle style = default)
         : this(context, text, style, null) { }
@@ -23,25 +22,24 @@ public sealed class TextNode : IDisposable
     internal TextNode(RenderContext context, string text, TextStyle style, TextRenderable? owner)
     {
         ArgumentNullException.ThrowIfNull(context);
-        context.CheckMutable();
+        context.Mutate(() => { });
         ArgumentNullException.ThrowIfNull(text);
         _ = TextCoordinates.Utf8.GetByteCount(text);
         this.context = context;
         this.text = text;
         this.style = style;
         this.owner = owner;
-        childrenView = children.AsReadOnly();
     }
 
-    public bool IsDisposed => disposed;
-    public bool IsDirty { get { Check(); return cached is null; } }
-    public TextNode? Parent { get { Check(); return parent; } }
-    public IReadOnlyList<TextNode> Children { get { Check(); return childrenView; } }
+    public bool IsDisposed => disposed || context.IsDisposed;
+    public bool IsDirty => context.Read(() => { Check(); return cached is null; });
+    public TextNode? Parent => context.Read(() => { Check(); return parent; });
+    public IReadOnlyList<TextNode> Children => context.Read(() => { Check(); return Array.AsReadOnly(children.ToArray()); });
 
     public string Text
     {
-        get { Check(); return text; }
-        set
+        get => context.Read(() => { Check(); return text; });
+        set => context.Mutate(() =>
         {
             CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
@@ -49,21 +47,21 @@ public sealed class TextNode : IDisposable
             _ = TextCoordinates.Utf8.GetByteCount(value);
             text = value;
             Invalidate();
-        }
+        });
     }
 
     public TextStyle Style
     {
-        get { Check(); return style; }
-        set { CheckMutable(); if (style == value) return; style = value; Invalidate(); }
+        get => context.Read(() => { Check(); return style; });
+        set => context.Mutate(() => { CheckMutable(); if (style == value) return; style = value; Invalidate(); });
     }
 
-    public int Add(TextNode child, int? index = null)
+    public int Add(TextNode child, int? index = null) => context.Mutate(() =>
     {
         CheckMutable();
         ArgumentNullException.ThrowIfNull(child);
-        child.Check();
         if (child.context != context) throw new InvalidOperationException("Inline nodes require the same render context.");
+        child.Check();
         if (child.owner is not null) throw new InvalidOperationException("A text flow root cannot be reparented.");
         for (TextNode? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
             if (ancestor == child) throw new InvalidOperationException("Inline content cannot contain cycles.");
@@ -77,26 +75,26 @@ public sealed class TextNode : IDisposable
         child.parent = this;
         Invalidate();
         return inserted;
-    }
+    });
 
-    public TextNode Add(string text, TextStyle style = default)
+    public TextNode Add(string text, TextStyle style = default) => context.Mutate(() =>
     {
         CheckMutable();
         TextNode child = new(context, text, style);
         Add(child);
         return child;
-    }
+    });
 
-    public int InsertBefore(TextNode child, TextNode? anchor = null)
+    public int InsertBefore(TextNode child, TextNode? anchor = null) => context.Mutate(() =>
     {
         CheckMutable();
         if (anchor is null) return Add(child);
         int index = children.IndexOf(anchor);
         if (index < 0) throw new ArgumentException("Anchor must be a direct inline child.", nameof(anchor));
         return Add(child, index);
-    }
+    });
 
-    public bool Remove(TextNode child)
+    public bool Remove(TextNode child) => context.Mutate(() =>
     {
         CheckMutable();
         ArgumentNullException.ThrowIfNull(child);
@@ -104,9 +102,9 @@ public sealed class TextNode : IDisposable
         child.parent = null;
         Invalidate();
         return true;
-    }
+    });
 
-    public void Clear()
+    public void Clear() => context.Mutate(() =>
     {
         CheckMutable();
         if (children.Count == 0 && text.Length == 0) return;
@@ -114,6 +112,21 @@ public sealed class TextNode : IDisposable
         children.Clear();
         text = "";
         Invalidate();
+    });
+
+    internal void Replace(string content, IReadOnlyList<StyledChunk> chunks, Action<StyledChunk[]> publish)
+    {
+        TextNode[] replacements = chunks.Select(chunk => new TextNode(context, chunk.Text, chunk.Style)).ToArray();
+        children.EnsureCapacity(replacements.Length);
+        TextStyle inherited = style;
+        StyledChunk[] snapshot = content.Length != 0 ? [new(content, inherited)] : replacements
+            .SelectMany(child => child.Gather(inherited)).ToArray();
+        publish(snapshot);
+        foreach (TextNode child in children) child.parent = null;
+        children.Clear();
+        foreach (TextNode child in replacements) { child.parent = this; children.Add(child); }
+        text = content;
+        cached = null;
     }
 
     internal void Invalidate()
@@ -130,8 +143,13 @@ public sealed class TextNode : IDisposable
         List<StyledChunk> chunks = [];
         if (text.Length > 0) chunks.Add(new(text, current));
         foreach (TextNode child in children) chunks.AddRange(child.Gather(current));
-        cachedInherited = inherited;
-        return cached = chunks.ToArray();
+        StyledChunk[] result = chunks.ToArray();
+        if (!context.ResourceContext.Native.State.InMeasurementCallback)
+        {
+            cachedInherited = inherited;
+            cached = result;
+        }
+        return result;
     }
 
     private void Check()
@@ -144,11 +162,15 @@ public sealed class TextNode : IDisposable
 
     public void Dispose()
     {
-        if (disposed) return;
-        CheckMutable();
-        if (owner is not null) throw new InvalidOperationException("The text renderable owns its inline root.");
-        parent?.Remove(this);
-        DisposeOwned();
+        if (IsDisposed) return;
+        context.Mutate(() =>
+        {
+            if (disposed) return;
+            CheckMutable();
+            if (owner is not null) throw new InvalidOperationException("The text renderable owns its inline root.");
+            parent?.Remove(this);
+            DisposeOwned();
+        });
     }
 
     internal void DisposeOwned()

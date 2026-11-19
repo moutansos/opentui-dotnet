@@ -227,6 +227,24 @@ internal sealed class NativeOwnerState
         throw new InvalidOperationException($"{operation} is forbidden in a {callbackPhase} callback. No flush, release, drain or mutation is allowed.");
     }
 
+    internal bool InMeasurementCallback => callbackPhase == NativeCallbackPhase.Measure;
+
+    internal void FlushSceneProperties()
+    {
+        VerifyOperation(NativeOperation.Measurement);
+        foreach (NativeSessionShutdown session in sessions) session.Driver?.FlushSceneProperties();
+    }
+
+    // Native may return a valid fallback/draft despite a failed managed provider. Do not
+    // publish it or proceed to commit just because an outer owner dispatch is still active.
+    internal void ThrowCallbackErrors()
+    {
+        if (callbackErrors is not { Count: > 0 } captured) return;
+        callbackErrors = null;
+        if (captured.Count == 1) captured[0].Throw();
+        throw new AggregateException(captured.Select(error => error.SourceException));
+    }
+
     internal CallbackScope EnterCallback(NativeCallbackPhase phase)
     {
         VerifyOwner();

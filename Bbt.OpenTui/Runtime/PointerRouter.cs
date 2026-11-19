@@ -130,7 +130,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     }
 
     private Renderable? Hit(CellPoint position) =>
-        position.X < 0 || position.Y < 0 ? null : context.Hits.Hit(position);
+        position.X < 0 || position.Y < 0 ? null : context.HitTest(position);
 
     private Renderable? Focused()
     {

@@ -3,6 +3,8 @@ using System.Text;
 
 namespace Bbt.OpenTui.Text;
 
+public enum WrapMode : byte { None, Character, Word }
+
 /// <summary>Exact string/byte and .NET text-element conversions, never terminal-width estimates.
 /// Display columns must come from native measurement, ranges or line information.</summary>
 public static class TextCoordinates

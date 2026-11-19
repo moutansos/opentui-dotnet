@@ -1,6 +1,8 @@
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
@@ -9,33 +11,30 @@ public readonly record struct CellRect(int X, int Y, int Width, int Height)
 {
     /// <summary>True when the half-open cell range contains the point.</summary>
     public bool Contains(CellPoint point) =>
-        point.X >= X && point.Y >= Y && point.X < X + Width && point.Y < Y + Height;
+        point.X >= X && point.Y >= Y && point.X < (long)X + Width && point.Y < (long)Y + Height;
 }
 
 /// <summary>One terminal cell. Absolute frame coordinates and border-box-local coordinates are both this type;
 /// the property that carries it says which space it is in.</summary>
 public readonly record struct CellPoint(int X, int Y);
 
-/// <summary>A persistent layout node. Dispose recursively; Remove only detaches. Use on one application thread.</summary>
+/// <summary>A Session-owned scene node. Dispose recursively; Remove only detaches.</summary>
 public class Renderable : BaseRenderable
 {
     private readonly List<Renderable> children = [];
-    private readonly IReadOnlyList<Renderable> childrenView;
     private Renderable? parent;
-    private bool disposed, disposing;
+    private volatile bool disposed;
+    private bool disposing;
     private bool visible = true;
     private bool attached;
-    private bool applyingVisibility;
     private bool eligibilityArmed;
     private bool focusable, focused, hasFocusedDescendant;
     private Renderable? focusParent;
-    private bool moving;
     private int zIndex;
     private float opacity = 1;
+    private double translateX, translateY;
     private LayoutOptions layout = new();
-    private Action<Renderable, OptimizedBuffer>? beforeRender, afterRender;
     private EventHandler<AttachmentChangedEventArgs>? attachmentChanged;
-    private EventHandler<GeometryChangedEventArgs>? geometryChanged;
     private EventHandler<KeyEventArgs>? keyDown, keyUp;
     private EventHandler<PasteEventArgs>? paste;
     private EventHandler<PointerEventArgs>? pointerDown, pointerUp, pointerMove, pointerDrag, pointerDragEnd, pointerDrop;
@@ -43,42 +42,101 @@ public class Renderable : BaseRenderable
     private EventHandler<FocusChangedEventArgs>? gotFocus, lostFocus;
     private CellRect bounds;
 
-    protected LayoutNode LayoutNode { get; }
+    private NativeRegistration? registration;
+    private ot_handle rootHandle;
+    internal uint NativeNumber { get; }
     public RenderContext Context { get; }
 
-    public Renderable(RenderContext context, string? id = null) : base(id)
+    public Renderable(RenderContext context, string? id = null) : this(context, id, OT_SCENE_BOX) { }
+
+    internal unsafe Renderable(RenderContext context, string? id, uint kind) : base(id)
     {
         ArgumentNullException.ThrowIfNull(context);
-        context.CheckMutable();
-
         Context = context;
-        childrenView = children.AsReadOnly();
-        LayoutNode = context.LayoutTree.CreateNode();
-
-        try
+        bool isRoot = kind == OT_SCENE_ROOT;
+        NativeNumber = isRoot ? 1u : checked((uint)Num + 1);
+        context.Session.WithScene((owner, session, root) =>
         {
-            LayoutNode.Apply(layout);
-            context.Register(this);
-        }
-        catch
-        {
-            LayoutNode.Dispose();
-            throw;
-        }
+            context.CheckMutable();
+            void Publish(ot_handle node)
+            {
+                context.Session.SceneProperties.AddRange(SceneStyle.Encode(node, NativeNumber, layout));
+                try { context.Register(this); }
+                catch { context.Session.SceneProperties.Discard(node); throw; }
+            }
+            if (isRoot)
+            {
+                rootHandle = root;
+                attached = true;
+                Publish(root);
+            }
+            else
+            {
+                registration = context.ResourceContext.Native.CreateResource(NativeResourceKind.SceneNode,
+                    (pointer, output) =>
+                    {
+                        ot_handle ownSession = session;
+                        return Native.ot_scene_create_node(pointer, &ownSession, kind, NativeNumber, output);
+                    }, native => { Publish(native.GetHandle(owner)); return native; }, owningSession: session);
+            }
+            return 0;
+        });
     }
 
-    public override Renderable? Parent { get { Context.VerifyAccess(); return parent; } }
-    public override IReadOnlyList<Renderable> Children { get { Context.VerifyAccess(); return childrenView; } }
+    public override Renderable? Parent => IsDisposed ? null : Context.Read(() => parent);
+    public override IReadOnlyList<Renderable> Children => IsDisposed ? [] : Context.Read<IReadOnlyList<Renderable>>(() => Array.AsReadOnly(children.ToArray()));
     // Runtime services must walk the actual tree, not a widget's logical application-child facade.
-    internal IReadOnlyList<Renderable> StructuralChildren => childrenView;
-    public override bool IsDisposed => disposed;
+    internal IReadOnlyList<Renderable> StructuralChildren => Children;
+    public override bool IsDisposed => disposed || Context.IsDisposed;
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
-    public CellRect Bounds { get { Context.VerifyAccess(); return bounds; } private set => bounds = value; }
+    /// <summary>Absolute paint cells from the last completed native layout, not a fresh solve or a staged transform.</summary>
+    public CellRect Bounds => IsDisposed ? default : Context.Read(() => bounds);
+    internal LayoutRect ComputedLayout => GetLayout(LayoutObservation.Yoga).Local;
 
-    /// <summary>The rounded Yoga-computed layout rectangle for this node, before managed scrolling/presentation offsets.
-    /// Use this for extent calculations that cannot wait for the next geometry pass.</summary>
-    internal LayoutRect ComputedLayout => LayoutNode.Layout;
+    internal ot_handle NodeHandle(NativeOwnerState owner)
+    {
+        Check();
+        return registration is null ? rootHandle : registration.GetHandle(owner);
+    }
+
+    public SceneLayout GetLayout(LayoutObservation observation = LayoutObservation.Public) => Context.Read<SceneLayout>(() =>
+    {
+        if (!Enum.IsDefined(observation)) throw new ArgumentOutOfRangeException(nameof(observation));
+        ot_scene_layout value = ReadNativeLayout(observation, flush: true);
+        return new(new(value.left, value.top, value.right, value.bottom, value.width, value.height), value.screen_x, value.screen_y);
+    });
+
+    private unsafe ot_scene_layout ReadNativeLayout(LayoutObservation observation, bool flush)
+    {
+        NativeOwnerState owner = Context.ResourceContext.Native.State;
+        ot_handle node = NodeHandle(owner);
+        if (flush && !owner.InMeasurementCallback) Context.Session.SceneProperties.Flush();
+        ot_scene_layout value = ot_scene_layout.Init();
+        owner.Check(Native.ot_scene_get_layout(owner.Pointer, &node, (uint)observation, &value), "ot_scene_get_layout", node);
+        return value;
+    }
+
+    internal unsafe ot_scene_style_value ReadNativeStyle(uint group, uint kind, uint edge = OT_EDGE_NONE) => Context.Read(() =>
+    {
+        NativeOwnerState owner = Context.ResourceContext.Native.State;
+        ot_handle node = NodeHandle(owner);
+        if (!owner.InMeasurementCallback) Context.Session.SceneProperties.Flush();
+        ot_scene_style_value result = ot_scene_style_value.Init();
+        owner.Check(Native.ot_scene_get_style(owner.Pointer, &node, group, kind, edge, &result), "ot_scene_get_style", node);
+        return result;
+    });
+
+    internal CellRect ObserveBounds()
+    {
+        if (!attached) return default;
+        ot_scene_layout value = ReadNativeLayout(LayoutObservation.Paint, flush: false);
+        // Native PAINT has already bounded these values. Integer conversion matches Zig's
+        // @intFromFloat for the actual paint coordinates; do not round or compose ancestors here.
+        return new(checked((int)value.screen_x), checked((int)value.screen_y), checked((int)value.width), checked((int)value.height));
+    }
+
+    internal void AcceptBounds(CellRect value) => bounds = value;
 
     internal bool IsLiveEligible => IsEffectivelyVisible;
 
@@ -86,137 +144,132 @@ public class Renderable : BaseRenderable
     /// Clearing it while focused drops focus without a blur value commit.</summary>
     public bool Focusable
     {
-        get { Check(); return focusable; }
-        set
+        get => Read(() => focusable);
+        set => Mutate(() =>
         {
-            CheckMutable();
             if (focusable == value) return;
+            StagePaint(nameof(Focusable), OT_SCENE_PROPERTY_FOCUSABLE, value ? 1u : 0u);
             focusable = value;
             if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable, parent);
             RequestRender();
-        }
+        });
     }
 
     /// <summary>Whether this node is the context's single focused target. Read-only; use <see cref="Focus"/> and <see cref="Blur"/>.</summary>
-    public bool Focused { get { Check(); return focused; } }
+    public bool Focused => Read(() => focused);
 
     /// <summary>Whether a descendant, not this node itself, is the focused target.</summary>
-    public bool HasFocusedDescendant { get { Check(); return hasFocusedDescendant; } }
+    public bool HasFocusedDescendant => Read(() => hasFocusedDescendant);
 
     /// <summary>Focuses this node when it is focusable, attached and effectively visible. Already focused or ineligible calls do nothing.
     /// A request made during another focus notification is queued and revalidated.</summary>
-    public void Focus()
-    {
-        CheckMutable();
-        Context.RequestFocus(this);
-    }
+    public void Focus() => Mutate(() => Context.RequestFocus(this));
 
     /// <summary>Clears focus when this node is the focused target. A live unfocused node does nothing.</summary>
-    public void Blur()
+    public void Blur() => Mutate(() =>
     {
-        CheckMutable();
         if (focused) Context.ReleaseFocus(this, FocusChangeReason.Explicit, parent);
-    }
+    });
 
     /// <summary>User key handlers for this node, delivered only while it is the original focused target.
     /// Subscription changes take effect on the next event. Tab is not handled here.</summary>
     public event EventHandler<KeyEventArgs> KeyDown
     {
-        add { Check(); keyDown += value; }
-        remove { Check(); keyDown -= value; }
+        add => Mutate(() => keyDown += value);
+        remove => Mutate(() => keyDown -= value);
     }
 
     /// <summary>User key-release handlers. There is no text-edit default for a release.</summary>
     public event EventHandler<KeyEventArgs> KeyUp
     {
-        add { Check(); keyUp += value; }
-        remove { Check(); keyUp -= value; }
+        add => Mutate(() => keyUp += value);
+        remove => Mutate(() => keyUp -= value);
     }
 
     /// <summary>User paste handlers for this node, delivered only while it is the original focused target.</summary>
     public event EventHandler<PasteEventArgs> Paste
     {
-        add { Check(); paste += value; }
-        remove { Check(); paste -= value; }
+        add => Mutate(() => paste += value);
+        remove => Mutate(() => paste -= value);
     }
 
     /// <summary>A button press whose hit target is this node, or an ancestor while the event bubbles.
     /// A drag captures the hit node, so later motion does not retarget until release.</summary>
     public event EventHandler<PointerEventArgs> PointerDown
     {
-        add { Check(); pointerDown += value; }
-        remove { Check(); pointerDown -= value; }
+        add => Mutate(() => pointerDown += value);
+        remove => Mutate(() => pointerDown -= value);
     }
 
     /// <summary>A button release. Under capture this follows <see cref="PointerDragEnd"/> on the capture owner.</summary>
     public event EventHandler<PointerEventArgs> PointerUp
     {
-        add { Check(); pointerUp += value; }
-        remove { Check(); pointerUp -= value; }
+        add => Mutate(() => pointerUp += value);
+        remove => Mutate(() => pointerUp -= value);
     }
 
     /// <summary>Motion with no button held, delivered to the node under the pointer.</summary>
     public event EventHandler<PointerEventArgs> PointerMove
     {
-        add { Check(); pointerMove += value; }
-        remove { Check(); pointerMove -= value; }
+        add => Mutate(() => pointerMove += value);
+        remove => Mutate(() => pointerMove -= value);
     }
 
     /// <summary>Motion while a button is held. Once captured, this stays on the capture owner even outside its bounds.</summary>
     public event EventHandler<PointerEventArgs> PointerDrag
     {
-        add { Check(); pointerDrag += value; }
-        remove { Check(); pointerDrag -= value; }
+        add => Mutate(() => pointerDrag += value);
+        remove => Mutate(() => pointerDrag -= value);
     }
 
     /// <summary>The release that ends a captured drag, delivered to the capture owner before <see cref="PointerUp"/>.</summary>
     public event EventHandler<PointerEventArgs> PointerDragEnd
     {
-        add { Check(); pointerDragEnd += value; }
-        remove { Check(); pointerDragEnd -= value; }
+        add => Mutate(() => pointerDragEnd += value);
+        remove => Mutate(() => pointerDragEnd -= value);
     }
 
     /// <summary>A captured release delivered to the node currently under the pointer, with <see cref="PointerEventArgs.Source"/>
     /// set to the capture owner. Not raised when the release misses every node.</summary>
     public event EventHandler<PointerEventArgs> PointerDrop
     {
-        add { Check(); pointerDrop += value; }
-        remove { Check(); pointerDrop -= value; }
+        add => Mutate(() => pointerDrop += value);
+        remove => Mutate(() => pointerDrop -= value);
     }
 
     /// <summary>The pointer entered this node. Also raised for the node under a captured pointer when it changes.</summary>
     public event EventHandler<PointerEventArgs> PointerOver
     {
-        add { Check(); pointerOver += value; }
-        remove { Check(); pointerOver -= value; }
+        add => Mutate(() => pointerOver += value);
+        remove => Mutate(() => pointerOver -= value);
     }
 
     /// <summary>The pointer left this node. Not raised for the capture owner while it remains captured.</summary>
     public event EventHandler<PointerEventArgs> PointerOut
     {
-        add { Check(); pointerOut += value; }
-        remove { Check(); pointerOut -= value; }
+        add => Mutate(() => pointerOut += value);
+        remove => Mutate(() => pointerOut -= value);
     }
 
     /// <summary>A wheel report. Hits the node under the pointer, or the focused node when the wheel misses the tree.</summary>
     public event EventHandler<PointerEventArgs> PointerScroll
     {
-        add { Check(); pointerScroll += value; }
-        remove { Check(); pointerScroll -= value; }
+        add => Mutate(() => pointerScroll += value);
+        remove => Mutate(() => pointerScroll -= value);
     }
 
     /// <summary>Raised after this node becomes the focused target. Observers see the updated focus state.</summary>
     public event EventHandler<FocusChangedEventArgs> GotFocus
     {
-        add { Check(); gotFocus += value; }
-        remove { Check(); gotFocus -= value; }
+        add => Mutate(() => gotFocus += value);
+        remove => Mutate(() => gotFocus -= value);
     }
 
     /// <summary>Raised after this node stops being the focused target, including hide, detach and disposal.</summary>
     public event EventHandler<FocusChangedEventArgs> LostFocus
     {
-        add { Check(); lostFocus += value; }
-        remove { Check(); lostFocus -= value; }
+        add => Mutate(() => lostFocus += value);
+        remove => Mutate(() => lostFocus -= value);
     }
 
     /// <summary>Runs for a key press or repeat after this node's public handlers, unless default was prevented.
@@ -246,15 +299,13 @@ public class Renderable : BaseRenderable
 
     internal bool IsFocusEligible => focusable && IsEffectivelyVisibleCore && !disposing;
 
-    private bool HasFocusInSubtree => focused || children.Any(child => !child.disposed && child.HasFocusInSubtree);
-
     internal void SetFocused(bool value) => focused = value;
 
     internal void SetFocusedDescendant(bool value)
     {
         if (hasFocusedDescendant == value || disposed) return;
         hasFocusedDescendant = value;
-        RequestRender();
+        Context.RequestRender();
     }
 
     internal void NotifyFocus(FocusChangedEventArgs change, bool gained)
@@ -318,8 +369,6 @@ public class Renderable : BaseRenderable
             case PointerEventArgs pointer:
                 pointer.LocalPosition = Local(pointer.Position);
                 OnPointer(pointer);
-                if (!pointer.DefaultPrevented && ReferenceEquals(pointer.Target, this) && !disposed)
-                    Context.Selection.HandlePointer(this, pointer);
                 break;
         }
     }
@@ -354,69 +403,46 @@ public class Renderable : BaseRenderable
                 && ReferenceEquals(Context.Focused, this) && ReferenceEquals(input.Target, this);
 
     /// <summary>Attached to the context root and visible through every ancestor. Opacity and clipping do not affect it.</summary>
-    public bool IsEffectivelyVisible
-    {
-        get
-        {
-            Context.VerifyAccess();
-            return IsEffectivelyVisibleCore;
-        }
-    }
+    public bool IsEffectivelyVisible => !IsDisposed && Context.Read(() => IsEffectivelyVisibleCore);
 
-    private bool IsEffectivelyVisibleCore => !disposed && attached && visible && (this == Context.Root || parent?.IsEffectivelyVisibleCore == true);
+    internal bool IsEffectivelyVisibleCore => !disposed && attached && visible && (ReferenceEquals(this, Context.Root) || parent?.IsEffectivelyVisibleCore == true);
 
     /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
-    public IDisposable RequestLive()
-    {
-        CheckMutable();
-        return Context.RegisterLive(this, null);
-    }
+    public IDisposable RequestLive() => Mutate(() => Context.RegisterLive(this, null));
 
-    /// <summary>Runs before layout on each hosted frame while attached and effectively visible; also requests live frames.
-    /// Dispose the registration on the UI thread to remove it. Node disposal releases it automatically.</summary>
-    public IDisposable AddFrameCallback(Action<TimeSpan> callback)
+    /// <summary>Registers a hosted callback and live-frame demand. The hook-free one-frame API does not run hosted callbacks.</summary>
+    public IDisposable AddFrameCallback(Action<TimeSpan> callback) => Mutate(() =>
     {
-        CheckMutable();
         ArgumentNullException.ThrowIfNull(callback);
         return Context.RegisterLive(this, callback);
-    }
+    });
 
     public virtual LayoutOptions Layout
     {
-        get { Check(); return layout; }
-        set
+        get => Read(() => layout);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
-            LayoutNode.Apply(value);
+            Context.Session.SceneProperties.AddRange(SceneStyle.Encode(NodeHandle(Context.ResourceContext.Native.State), NativeNumber, value));
             layout = value;
             RequestRender();
-        }
+        });
     }
 
     public virtual bool Visible
     {
-        get { Check(); return visible; }
-        set
+        get => Read(() => visible);
+        set => Mutate(() =>
         {
-            CheckMutable();
             if (visible == value) return;
-            bool outermost = !applyingVisibility;
-            applyingVisibility = true;
-            try
-            {
-                LayoutNode.SetVisible(value);
-                Set(ref visible, value);
-                // Reconcile before handlers run. A handler that reverses the change reconciles
-                // again, instead of the outermost pass observing only the final value.
-                ApplyEligibility();
-                if (attached) NotifyVisibility(IsEffectivelyVisibleCore, includeSelf: true);
-            }
-            finally
-            {
-                if (outermost) applyingVisibility = false;
-            }
-        }
+            var record = ScenePropertyStream.Record.Style(NodeHandle(Context.ResourceContext.Native.State), NativeNumber,
+                nameof(Visible), OT_STYLE_ENUM, OT_STYLE_ENUM_DISPLAY, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value ? OT_DISPLAY_FLEX : OT_DISPLAY_NONE);
+            Context.Session.SceneProperties.Add(record);
+            visible = value;
+            ApplyEligibility();
+            RequestRender();
+            if (attached) NotifyVisibility(IsEffectivelyVisibleCore, includeSelf: true);
+        });
     }
 
     private void NotifyVisibility(bool effectivelyVisible, bool includeSelf)
@@ -429,67 +455,43 @@ public class Renderable : BaseRenderable
             if (!child.disposed) child.NotifyVisibility(visible, includeSelf: true);
     }
 
-    public int ZIndex { get { Check(); return zIndex; } set => Set(ref zIndex, value); }
+    public int ZIndex { get => Read(() => zIndex); set => Mutate(() => SetPaint(ref zIndex, value, nameof(ZIndex), OT_SCENE_PROPERTY_Z_INDEX)); }
 
     public float Opacity
     {
-        get { Check(); return opacity; }
-        set
+        get => Read(() => opacity);
+        set => Mutate(() =>
         {
-            CheckMutable();
             if (!float.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            Set(ref opacity, Math.Clamp(value, 0, 1));
-        }
+            SetPaint(ref opacity, Math.Clamp(value, 0, 1), nameof(Opacity), OT_SCENE_PROPERTY_OPACITY);
+        });
     }
 
-    /// <summary>Frame-scoped hook before this node's drawing. Do not retain the buffer or mutate the tree.</summary>
-    public event Action<Renderable, OptimizedBuffer> BeforeRender
+    /// <summary>Native paint translation; does not change Yoga layout.</summary>
+    public double TranslateX
     {
-        add
-        {
-            CheckMutable();
-            beforeRender += value;
-            RequestRender();
-        }
-        remove
-        {
-            CheckMutable();
-            beforeRender -= value;
-            RequestRender();
-        }
+        get => Read(() => translateX);
+        set => Mutate(() => SetTranslation(ref translateX, value, nameof(TranslateX), OT_SCENE_PROPERTY_TRANSLATE_X));
     }
 
-    /// <summary>Frame-scoped hook after this node's drawing, before its children.</summary>
-    public event Action<Renderable, OptimizedBuffer> AfterRender
+    public double TranslateY
     {
-        add
-        {
-            CheckMutable();
-            afterRender += value;
-            RequestRender();
-        }
-        remove
-        {
-            CheckMutable();
-            afterRender -= value;
-            RequestRender();
-        }
+        get => Read(() => translateY);
+        set => Mutate(() => SetTranslation(ref translateY, value, nameof(TranslateY), OT_SCENE_PROPERTY_TRANSLATE_Y));
+    }
+
+    private void SetTranslation(ref double field, double value, string property, uint mask)
+    {
+        if (!double.IsFinite(value) || Math.Abs(value) > float.MaxValue) throw new ArgumentOutOfRangeException(nameof(value));
+        SetPaint(ref field, value, property, mask);
     }
 
     /// <summary>Raised after an attach, detach, reparent or disposal changes whether this node reaches the context root.
     /// Handlers observe the tree after the mutation. A disposed node can still deliver its own notification.</summary>
     public event EventHandler<AttachmentChangedEventArgs> AttachmentChanged
     {
-        add { Check(); attachmentChanged += value; }
-        remove { Check(); attachmentChanged -= value; }
-    }
-
-    /// <summary>Raised during geometry synchronization when this node's computed border box changes.
-    /// A handler may request another render; the current frame runs at most one follow-up layout.</summary>
-    public event EventHandler<GeometryChangedEventArgs> GeometryChanged
-    {
-        add { Check(); geometryChanged += value; }
-        remove { Check(); geometryChanged -= value; }
+        add => Mutate(() => attachmentChanged += value);
+        remove => Mutate(() => attachmentChanged -= value);
     }
 
     /// <summary>Participates in the pre-layout update phase while attached and effectively visible.
@@ -532,14 +534,11 @@ public class Renderable : BaseRenderable
     /// <summary>Runs before layout for a registered, attached and effectively visible node. May update content that measurement reads.</summary>
     protected virtual void OnLifecyclePass() { }
 
-    /// <summary>Runs after computed bounds change, before painting. Layout-dependent viewports belong here, not in <see cref="RenderSelf"/>.</summary>
-    protected virtual void OnGeometryChanged(GeometryChangedEventArgs change) { }
-
     internal void RunLifecyclePass() => OnLifecyclePass();
 
-    // Flush derived native state after ALL application lifecycle callbacks, before
-    // Yoga (which may skip measuring fully constrained leaves). No tree mutations.
-    internal virtual void PrepareLayout() { }
+    protected T Read<T>(Func<T> action) => Context.Read(() => { Check(); return action(); });
+    protected T Mutate<T>(Func<T> action) => Context.Mutate(() => { CheckMutable(); return action(); });
+    protected void Mutate(Action action) => Context.Mutate(() => { CheckMutable(); action(); });
 
     protected void Check()
     {
@@ -551,6 +550,7 @@ public class Renderable : BaseRenderable
     {
         Check();
         Context.CheckMutable();
+        if (disposing || HasDisposingAncestor()) throw new InvalidOperationException("Cannot mutate a node being disposed.");
     }
 
     protected void Set<T>(ref T field, T value)
@@ -561,118 +561,121 @@ public class Renderable : BaseRenderable
         RequestRender();
     }
 
-    public override void RequestRender()
+    private protected void StagePaint<T>(string property, uint mask, T value) where T : unmanaged =>
+        Context.Session.SceneProperties.Add(ScenePropertyStream.Record.Paint(NodeHandle(Context.ResourceContext.Native.State), NativeNumber, property, mask, value));
+
+    private protected void SetPaint<T>(ref T field, T value, string property, uint mask) where T : unmanaged
     {
-        Check();
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        StagePaint(property, mask, value);
+        field = value;
         Context.RequestRender();
     }
 
+    public override void RequestRender() => Mutate(Context.RequestRender);
+
     protected virtual bool CanHaveChildren => true;
 
-    public override int Add(Renderable child, int? index = null)
+    public override int Add(Renderable child, int? index = null) => Mutate(() =>
     {
-        CheckMutable();
         ArgumentNullException.ThrowIfNull(child);
-        child.Check();
         if (!CanHaveChildren) throw new InvalidOperationException("This renderable is a leaf.");
-        if (child.Context != Context) throw new InvalidOperationException("Reparenting requires the same render context.");
-        if (child == Context.Root) throw new InvalidOperationException("The context root cannot be reparented.");
+        if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
+        child.CheckMutable();
+        if (ReferenceEquals(child, Context.Root)) throw new InvalidOperationException("The context root cannot be reparented.");
         for (Renderable? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
-            if (ancestor == child) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
+            if (ReferenceEquals(ancestor, child)) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
 
         int target = index ?? children.Count;
         if (target < 0 || target > children.Count) throw new ArgumentOutOfRangeException(nameof(index));
 
         Renderable? anchor = target < children.Count ? children[target] : null;
-        if (child == anchor) return target;
+        if (ReferenceEquals(child, anchor)) return target;
 
         bool childWasAttached = child.attached;
         Renderable? previousParent = child.parent;
-        bool carriedFocus = child.HasFocusInSubtree;
-        Renderable? carriedFrom = child.parent;
-        if (carriedFocus) child.moving = true;
-        try
-        {
-            child.parent?.DetachChild(child);
-        }
-        finally
-        {
-            child.moving = false;
-        }
-        int inserted = anchor is null ? children.Count : ChildIndex(anchor);
-        LayoutNode.InsertChild(child.LayoutNode, inserted);
+        int previousIndex = previousParent?.ChildIndex(child) ?? -1;
+        bool sameParent = ReferenceEquals(previousParent, this);
+        int inserted = target - (sameParent && previousIndex < target ? 1 : 0);
+        if (!sameParent) children.EnsureCapacity(children.Count + 1);
+        child.MoveNative(this, inserted);
+        previousParent?.children.RemoveAt(previousIndex);
         children.Insert(inserted, child);
         child.parent = this;
-        bool nowAttached = IsAttachedToRoot;
-        child.SetAttached(nowAttached);
-        if (child.IsEffectivelyVisibleCore) child.RestoreRegistrations();
-        RequestRender();
-        if (carriedFocus) Context.MoveFocusedAncestors(carriedFrom, this);
-        if (childWasAttached || nowAttached)
-            child.NotifyAttachment(previousParent, this, childWasAttached
-                ? nowAttached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
-                : AttachmentReason.Inserted, child.IsEffectivelyVisibleCore);
+        child.SetAttached(attached);
+        bool carriedFocus = child.focused || child.hasFocusedDescendant;
+        if (carriedFocus && !sameParent) Context.MoveFocusedAncestors(previousParent, this);
+        List<Exception> failures = [];
+        RenderContext.TryCleanup(child.ApplyEligibility, failures);
+        RenderContext.TryCleanup(Context.RequestRender, failures);
+        if (!child.disposed && ReferenceEquals(child.parent, this) && (childWasAttached || attached))
+            RenderContext.TryCleanup(() => child.NotifyAttachment(previousParent, this, childWasAttached
+                ? attached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
+                : AttachmentReason.Inserted, child.IsEffectivelyVisibleCore), failures);
+        RenderContext.ThrowCleanup(failures);
 
         return inserted;
-    }
+    });
 
-    public override int InsertBefore(Renderable child, Renderable? anchor = null)
+    public override int InsertBefore(Renderable child, Renderable? anchor = null) => Mutate(() =>
     {
-        CheckMutable();
         if (anchor is null) return Add(child);
 
         int index = ChildIndex(anchor);
         if (index < 0) throw new ArgumentException("Anchor must be a direct child.", nameof(anchor));
 
         return Add(child, index);
-    }
+    });
 
-    public override bool Remove(Renderable child)
+    public override bool Remove(Renderable child) => Mutate(() =>
     {
-        CheckMutable();
         ArgumentNullException.ThrowIfNull(child);
 
         int index = ChildIndex(child);
         if (index < 0) return false;
 
-        bool wasAttached = child.attached;
-        Renderable? previousParent = child.parent;
-        DetachChild(child);
-        RequestRender();
-        if (wasAttached) child.NotifyAttachment(previousParent, null, AttachmentReason.Removed, effectivelyVisible: false);
+        child.CheckMutable();
+        child.MoveNative(null, 0);
+        child.Unlink(AttachmentReason.Removed);
 
         return true;
+    });
+
+    private unsafe void MoveNative(Renderable? destination, int index)
+    {
+        NativeOwnerState owner = Context.ResourceContext.Native.State;
+        ot_handle node = NodeHandle(owner), parentHandle = destination?.NodeHandle(owner) ?? default;
+        owner.Check(Native.ot_scene_move_node(owner.Pointer, &node, destination is null ? null : &parentHandle, checked((uint)index)),
+            "ot_scene_move_node", node);
     }
 
-    private void DetachChild(Renderable child)
+    private void Unlink(AttachmentReason reason)
     {
-        LayoutNode.RemoveChild(child.LayoutNode);
-        children.RemoveAt(ChildIndex(child));
-        // Parent is cleared before the subtree learns it is detached. Remember it so focus clearance
-        // can still walk the ancestors that displayed the focused descendant.
-        child.focusParent = child.parent;
-        child.parent = null;
-        child.SetAttached(false);
-        child.ClearBounds();
-        child.focusParent = null;
-    }
-
-    private bool IsAttachedToRoot
-    {
-        get
+        bool wasAttached = attached;
+        Renderable? previous = parent;
+        bool carriedFocus = focused || hasFocusedDescendant;
+        if (previous is not null) previous.children.RemoveAt(previous.ChildIndex(this));
+        parent = null;
+        SetAttached(false);
+        List<Exception> failures = [];
+        focusParent = previous;
+        try
         {
-            for (Renderable? node = this; node is not null; node = node.parent)
-                if (node == Context.Root) return true;
-            return false;
+            if (carriedFocus) Context.MoveFocusedAncestors(previous, null);
+            RenderContext.TryCleanup(ApplyEligibility, failures);
         }
+        finally { focusParent = null; }
+        RenderContext.TryCleanup(Context.RequestRender, failures);
+        if (wasAttached && parent is null)
+            RenderContext.TryCleanup(() => NotifyAttachment(previous, null, reason, effectivelyVisible: false), failures);
+        RenderContext.ThrowCleanup(failures);
     }
 
     private void SetAttached(bool value)
     {
         if (attached == value) return;
         attached = value;
-        foreach (Renderable child in children.ToArray()) child.SetAttached(value);
-        ApplyEligibility();
+        foreach (Renderable child in children) child.SetAttached(value);
     }
 
     private void ApplyEligibility()
@@ -681,21 +684,20 @@ public class Renderable : BaseRenderable
         // the tree as it is now, relative to the last reconciliation.
         bool visibleNow = IsEffectivelyVisibleCore;
         if (visibleNow) RestoreSubtree();
-        else if (!moving)
+        else
         {
-            if (eligibilityArmed) SuspendRegistrations();
-            if (ReferenceEquals(Context.CapturedCore, this)) Context.SetCaptured(null);
-            Context.ReleaseHover(this);
-            if (focused) Context.ReleaseFocus(this, IneligibleReason(), focusParent ?? parent);
-            // Hiding does not walk attachment, so descendants must suspend their own registrations.
-            // Detach already walks them; the second pass finds them disarmed.
+            List<Exception> failures = [];
+            bool armed = eligibilityArmed;
+            eligibilityArmed = false;
+            if (armed) RenderContext.TryCleanup(SuspendRegistrations, failures);
+            if (ReferenceEquals(Context.CapturedCore, this)) RenderContext.TryCleanup(() => Context.SetCaptured(null), failures);
+            if (armed) RenderContext.TryCleanup(() => Context.ReleaseHover(this), failures);
+            if (focused && !IsFocusEligible) RenderContext.TryCleanup(() => Context.ReleaseFocus(this, DetachReason(), focusParent ?? parent), failures);
             foreach (Renderable child in children.ToArray())
-                if (!child.disposed && !child.disposing) child.ApplyEligibility();
+                if (!child.disposed && ReferenceEquals(child.parent, this)) RenderContext.TryCleanup(child.ApplyEligibility, failures);
+            RenderContext.ThrowCleanup(failures);
         }
-        eligibilityArmed = visibleNow;
     }
-
-    private FocusChangeReason IneligibleReason() => DetachReason();
 
     internal FocusChangeReason DetachReason()
     {
@@ -703,26 +705,6 @@ public class Renderable : BaseRenderable
         if (!attached) return FocusChangeReason.Detached;
         if (!focusable) return FocusChangeReason.Unfocusable;
         return FocusChangeReason.Hidden;
-    }
-
-    private void ReleaseFocusedDescendants()
-    {
-        foreach (Renderable child in children.ToArray())
-        {
-            child.ReleaseFocusedDescendants();
-            if (child.focused) Context.ReleaseFocus(child, FocusChangeReason.Disposed, child.parent);
-        }
-    }
-
-    private List<Renderable> Descendants()
-    {
-        List<Renderable> descendants = [];
-        foreach (Renderable child in children.ToArray())
-        {
-            descendants.Add(child);
-            descendants.AddRange(child.Descendants());
-        }
-        return descendants;
     }
 
     private bool HasDisposingAncestor()
@@ -743,7 +725,6 @@ public class Renderable : BaseRenderable
 
     private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible)
     {
-        if (!effectivelyVisible) Context.Selection.TargetUnavailable(this);
         // Reparenting detaches only as an intermediate step and does not reach this method until the node
         // is back in its new parent, so focus survives a move that stays effectively visible.
         // Detach clears focus from ApplyEligibility, using the parent captured before the unlink.
@@ -756,7 +737,7 @@ public class Renderable : BaseRenderable
         (Renderable Child, bool Visible)[] descendants = children
             .Select(child => (child, child.IsEffectivelyVisibleCore)).ToArray();
         foreach ((Renderable child, bool visible) in descendants)
-            if (!child.disposed) child.NotifyAttachment(child.parent, child.parent, inherited, visible);
+            if (!child.disposed && ReferenceEquals(child.parent, this)) child.NotifyAttachment(this, this, inherited, visible);
         // A descendant handler may have moved this node while its detach was still walking.
         ApplyEligibility();
     }
@@ -773,168 +754,69 @@ public class Renderable : BaseRenderable
 
     private int ChildIndex(Renderable child) => children.FindIndex(candidate => ReferenceEquals(candidate, child));
 
-    public override Renderable? GetRenderable(string id)
+    public override Renderable? GetRenderable(string id) => Read(() =>
     {
-        Check();
         ArgumentNullException.ThrowIfNull(id);
 
         return children.Find(child => child.Id == id);
-    }
+    });
 
-    public override Renderable? FindDescendantById(string id)
+    public override Renderable? FindDescendantById(string id) => Read(() => FindDescendant(id));
+
+    private Renderable? FindDescendant(string id)
     {
-        Check();
         ArgumentNullException.ThrowIfNull(id);
 
         foreach (Renderable child in children)
         {
             if (child.Id == id) return child;
-            if (child.FindDescendantById(id) is { } found) return found;
+            if (child.FindDescendant(id) is { } found) return found;
         }
 
         return null;
     }
 
-    private void ClearBounds()
-    {
-        if (bounds != default) PublishGeometry(default);
-        foreach (Renderable child in children) child.ClearBounds();
-    }
-
-    internal virtual void SynchronizeBounds(int x, int y)
-    {
-        if (!visible)
-        {
-            ClearBounds();
-            return;
-        }
-
-        LayoutRect rect = LayoutNode.Layout;
-        CellRect next = new(
-            checked(x + (int)MathF.Round(rect.Left)),
-            checked(y + (int)MathF.Round(rect.Top)),
-            Math.Max(0, (int)MathF.Round(rect.Width)),
-            Math.Max(0, (int)MathF.Round(rect.Height)));
-        if (next != bounds) PublishGeometry(next);
-
-        foreach (Renderable child in children.ToArray())
-            if (!child.disposed) child.SynchronizeBounds(Bounds.X, Bounds.Y);
-    }
-
-    protected void PublishGeometry(CellRect next)
-    {
-        GeometryChangedEventArgs change = new(this, bounds, next);
-        Bounds = next;
-        OnGeometryChanged(change);
-        if (!disposed) Notify(geometryChanged, change);
-    }
-
-    internal void SizeRoot(int width, int height)
-    {
-        LayoutNode.SetWidth(width);
-        LayoutNode.SetHeight(height);
-    }
-
-    internal void AttachRoot()
-    {
-        // The root cannot observe Context.Root during its own construction, so attachment starts here.
-        attached = true;
-        Context.LayoutTree.Root.InsertChild(LayoutNode, 0);
-    }
-
-    internal void Paint(OptimizedBuffer buffer, Renderer? hits)
-    {
-        if (!visible || opacity == 0) return;
-
-        bool clip = Layout.Overflow != Overflow.Visible;
-        if (clip && (Bounds.Width == 0 || Bounds.Height == 0)) return;
-
-        buffer.PushOpacity(opacity);
-
-        try
-        {
-            if (clip)
-            {
-                buffer.PushClip(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height);
-                hits?.PushHitClip(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height);
-                Context.Hits.PushClip(Bounds);
-            }
-
-            try
-            {
-                beforeRender?.Invoke(this, buffer);
-                if (Bounds.Width > 0 && Bounds.Height > 0) RenderSelf(buffer);
-                afterRender?.Invoke(this, buffer);
-                // Sample after hooks: a hook may have moved the node, and the hit must match what was drawn.
-                PublishHit(hits);
-                // Stable paint ordering never changes Yoga's layout order. Later regions win the hit.
-                foreach (Renderable child in children.OrderBy(child => child.ZIndex)) child.Paint(buffer, hits);
-            }
-            finally
-            {
-                if (clip)
-                {
-                    buffer.PopClip();
-                    hits?.PopHitClip();
-                    Context.Hits.PopClip();
-                }
-            }
-        }
-        finally
-        {
-            buffer.PopOpacity();
-        }
-    }
-
-    private void PublishHit(Renderer? hits)
-    {
-        if (hits is null || Bounds.Width <= 0 || Bounds.Height <= 0 || Num > uint.MaxValue) return;
-        // The capture owner is omitted, matching upstream, so a drag can hit whatever is underneath it.
-        bool captured = ReferenceEquals(Context.Captured, this);
-        Context.Hits.Add(this, Bounds, captured);
-        if (captured) return;
-        hits.AddHitRegion(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height, (uint)Num);
-    }
-
-    protected virtual void RenderSelf(OptimizedBuffer buffer) { }
-
-    internal virtual bool SupportsSelection => false;
-    internal virtual uint SelectionLength => 0;
-    internal virtual long SelectionRevision => 0;
-    internal virtual CellRect SelectionBounds => Bounds;
-    internal virtual uint SelectionOffsetAt(CellPoint point) => 0;
-    internal virtual string ExtractSelection(uint start, uint end) => "";
-    internal virtual void ProjectSelection(SelectedTextRange? range) { }
-
     protected virtual void DisposeResources() { }
 
-    public override void Dispose()
+        public override void Dispose()
+    {
+        if (IsDisposed) return;
+        if (ReferenceEquals(this, Context.Root)) { Context.Dispose(); return; }
+        Context.Mutate(DisposeFromContext);
+    }
+
+    internal void DisposeFromContext()
     {
         if (disposed || disposing) return;
-
-        CheckMutable();
         disposing = true;
-        foreach (Renderable node in Descendants()) node.disposing = true;
-        ReleaseFocusedDescendants();
-        Renderable? previousParent = parent;
-        bool wasAttached = attached;
-        parent?.DetachChild(this);
-        foreach (Renderable node in Descendants()) node.disposing = false;
-        if (wasAttached) NotifyAttachment(previousParent, null, AttachmentReason.Disposed, effectivelyVisible: false);
-        Context.ReleaseRegistrations(this, permanent: true);
-        foreach (Renderable child in children.ToArray()) child.Dispose();
-        DisposeResources();
-        LayoutNode.Dispose();
-        if (bounds != default) Bounds = default;
-        beforeRender = afterRender = null;
+        List<Exception> failures = [];
+        try
+        {
+            // Destruction of one native node alone would orphan its children.
+            foreach (Renderable child in children.ToArray()) RenderContext.TryCleanup(child.DisposeFromContext, failures);
+            if (children.Count != 0) { RenderContext.ThrowCleanup(failures); return; }
+            ot_handle handle = registration?.Record.Handle ?? rootHandle;
+            try
+            {
+                if (registration is not null) registration.Dispose();
+                // Root stays Session-owned and is destroyed by the Session close path.
+            }
+            catch (Exception error) { failures.Add(error); RenderContext.ThrowCleanup(failures); throw; }
+            Context.Session.SceneProperties.Discard(handle);
+            RenderContext.TryCleanup(() => Unlink(AttachmentReason.Disposed), failures);
+            RenderContext.TryCleanup(() => Context.ReleaseRegistrations(this, permanent: true), failures);
+            RenderContext.TryCleanup(DisposeResources, failures);
+            disposed = true;
+            bounds = default;
+            RenderContext.TryCleanup(() => Context.Unregister(this), failures);
+        }
+        finally { disposing = false; }
         attachmentChanged = null;
-        geometryChanged = null;
         keyDown = keyUp = null;
         paste = null;
         pointerDown = pointerUp = pointerMove = pointerDrag = pointerDragEnd = pointerDrop = null;
         pointerOver = pointerOut = pointerScroll = null;
         gotFocus = lostFocus = null;
-        disposed = true;
-        Context.Unregister(this);
+        RenderContext.ThrowCleanup(failures);
     }
 }

@@ -5,6 +5,14 @@ using Bbt.OpenTui.Interop;
 
 namespace Bbt.OpenTui.Text;
 
+/// <summary>A style token belonging to one text buffer, not a transferable native handle.</summary>
+public sealed class TextHighlightStyle
+{
+    internal TextHighlightStyle(TextBuffer owner, uint id) { Owner = owner; Id = id; }
+    internal TextBuffer Owner { get; }
+    internal uint Id { get; }
+}
+
 public sealed unsafe class TextBuffer : NativeResource
 {
     private sealed class RetainedMemory
