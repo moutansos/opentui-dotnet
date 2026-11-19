@@ -28,8 +28,8 @@ public class Renderable : BaseRenderable
     private bool visible = true;
     private bool attached;
     private bool eligibilityArmed;
+    private long eligibilityEpoch, attachmentRevision;
     private bool focusable, focused, hasFocusedDescendant;
-    private Renderable? focusParent;
     private int zIndex;
     private float opacity = 1;
     private double translateX, translateY;
@@ -86,7 +86,8 @@ public class Renderable : BaseRenderable
     public override Renderable? Parent => IsDisposed ? null : Context.Read(() => parent);
     public override IReadOnlyList<Renderable> Children => IsDisposed ? [] : Context.Read<IReadOnlyList<Renderable>>(() => Array.AsReadOnly(children.ToArray()));
     // Runtime services must walk the actual tree, not a widget's logical application-child facade.
-    internal IReadOnlyList<Renderable> StructuralChildren => Children;
+    internal Renderable? StructuralParent => parent;
+    internal IReadOnlyList<Renderable> StructuralChildren => IsDisposed ? [] : Context.Read(() => Array.AsReadOnly(children.ToArray()));
     public override bool IsDisposed => disposed || Context.IsDisposed;
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
@@ -150,7 +151,7 @@ public class Renderable : BaseRenderable
             if (focusable == value) return;
             StagePaint(nameof(Focusable), OT_SCENE_PROPERTY_FOCUSABLE, value ? 1u : 0u);
             focusable = value;
-            if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable, parent);
+            if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable);
             RequestRender();
         });
     }
@@ -168,7 +169,7 @@ public class Renderable : BaseRenderable
     /// <summary>Clears focus when this node is the focused target. A live unfocused node does nothing.</summary>
     public void Blur() => Mutate(() =>
     {
-        if (focused) Context.ReleaseFocus(this, FocusChangeReason.Explicit, parent);
+        if (focused) Context.ReleaseFocus(this, FocusChangeReason.Explicit);
     });
 
     /// <summary>User key handlers for this node, delivered only while it is the original focused target.
@@ -305,7 +306,6 @@ public class Renderable : BaseRenderable
     {
         if (hasFocusedDescendant == value || disposed) return;
         hasFocusedDescendant = value;
-        Context.RequestRender();
     }
 
     internal void NotifyFocus(FocusChangedEventArgs change, bool gained)
@@ -439,20 +439,31 @@ public class Renderable : BaseRenderable
                 nameof(Visible), OT_STYLE_ENUM, OT_STYLE_ENUM_DISPLAY, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value ? OT_DISPLAY_FLEX : OT_DISPLAY_NONE);
             Context.Session.SceneProperties.Add(record);
             visible = value;
-            ApplyEligibility();
-            RequestRender();
-            if (attached) NotifyVisibility(IsEffectivelyVisibleCore, includeSelf: true);
+            long revision = ++attachmentRevision;
+            List<Exception> failures = [];
+            RenderContext.TryCleanup(ApplyEligibility, failures);
+            RenderContext.TryCleanup(Context.RequestRender, failures);
+            if (attached && IsCurrent(revision))
+                RenderContext.TryCleanup(() => NotifyVisibility(IsEffectivelyVisibleCore), failures);
+            RenderContext.ThrowCleanup(failures);
         });
     }
 
-    private void NotifyVisibility(bool effectivelyVisible, bool includeSelf)
+    private void NotifyVisibility(bool effectivelyVisible, Func<bool>? ancestorCurrent = null)
     {
-        if (includeSelf)
-            NotifyAttachment(parent, parent, effectivelyVisible ? AttachmentReason.Shown : AttachmentReason.Hidden, effectivelyVisible);
-        (Renderable Child, bool Visible)[] descendants = children
-            .Select(child => (child, effectivelyVisible && child.visible)).ToArray();
-        foreach ((Renderable child, bool visible) in descendants)
-            if (!child.disposed) child.NotifyVisibility(visible, includeSelf: true);
+        long revision = attachmentRevision;
+        bool StillCurrent() => IsCurrent(revision) && (ancestorCurrent?.Invoke() ?? true);
+        var descendants = SnapshotChildren();
+        List<Exception> failures = [];
+        var change = new AttachmentChangedEventArgs(this, parent, parent,
+            effectivelyVisible ? AttachmentReason.Shown : AttachmentReason.Hidden, effectivelyVisible);
+        NotifyAttachmentHandlers(change, StillCurrent, failures);
+        foreach (var (child, stamp) in descendants)
+        {
+            if (!StillCurrent()) break;
+            if (child.IsCurrent(stamp)) RenderContext.TryCleanup(() => child.NotifyVisibility(child.IsEffectivelyVisibleCore, StillCurrent), failures);
+        }
+        RenderContext.ThrowCleanup(failures);
     }
 
     public int ZIndex { get => Read(() => zIndex); set => Mutate(() => SetPaint(ref zIndex, value, nameof(ZIndex), OT_SCENE_PROPERTY_Z_INDEX)); }
@@ -496,40 +507,20 @@ public class Renderable : BaseRenderable
 
     /// <summary>Participates in the pre-layout update phase while attached and effectively visible.
     /// Registration is released automatically on disposal and is a no-op while already registered.</summary>
-    protected void RegisterLifecycle()
-    {
-        CheckMutable();
-        Context.RegisterLifecycle(this);
-    }
+    protected void RegisterLifecycle() => Mutate(() => Context.RegisterLifecycle(this));
 
     /// <summary>Leaves the pre-layout update phase. Safe during disposal and when not registered.</summary>
-    protected void UnregisterLifecycle()
-    {
-        Context.VerifyAccess();
-        Context.UnregisterLifecycle(this);
-    }
+    protected void UnregisterLifecycle() => Context.Mutate(() => Context.UnregisterLifecycle(this));
 
     /// <summary>Registers cleanup shared by focus, capture and live-update state. It runs once when this node
     /// stops being effectively visible and can be restored; disposal or <see cref="IDisposable.Dispose"/> releases it permanently.</summary>
-    protected IDisposable RegisterCleanup(Action release)
-    {
-        CheckMutable();
-        return Context.RegisterCleanup(this, release);
-    }
+    protected IDisposable RegisterCleanup(Action release) => Mutate(() => Context.RegisterCleanup(this, release));
 
     /// <summary>Runs registered cleanup because this node is no longer effectively visible. A later reattachment or showing may restore it.</summary>
-    protected void SuspendRegistrations()
-    {
-        Context.VerifyAccess();
-        Context.ReleaseRegistrations(this, permanent: false);
-    }
+    protected void SuspendRegistrations() => Context.Mutate(() => Context.ReleaseRegistrations(this, permanent: false));
 
     /// <summary>Allows suspended cleanup to run again the next time this node becomes ineligible.</summary>
-    protected void RestoreRegistrations()
-    {
-        Context.VerifyAccess();
-        Context.RestoreRegistrations(this);
-    }
+    protected void RestoreRegistrations() => Context.Mutate(() => Context.RestoreRegistrations(this));
 
     /// <summary>Runs before layout for a registered, attached and effectively visible node. May update content that measurement reads.</summary>
     protected virtual void OnLifecyclePass() { }
@@ -603,12 +594,12 @@ public class Renderable : BaseRenderable
         children.Insert(inserted, child);
         child.parent = this;
         child.SetAttached(attached);
-        bool carriedFocus = child.focused || child.hasFocusedDescendant;
-        if (carriedFocus && !sameParent) Context.MoveFocusedAncestors(previousParent, this);
+        long revision = ++child.attachmentRevision;
+        if (!sameParent) Context.ReconcileFocusedAncestors();
         List<Exception> failures = [];
         RenderContext.TryCleanup(child.ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.RequestRender, failures);
-        if (!child.disposed && ReferenceEquals(child.parent, this) && (childWasAttached || attached))
+        if (child.IsCurrent(revision) && (childWasAttached || attached))
             RenderContext.TryCleanup(() => child.NotifyAttachment(previousParent, this, childWasAttached
                 ? attached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
                 : AttachmentReason.Inserted, child.IsEffectivelyVisibleCore), failures);
@@ -653,20 +644,15 @@ public class Renderable : BaseRenderable
     {
         bool wasAttached = attached;
         Renderable? previous = parent;
-        bool carriedFocus = focused || hasFocusedDescendant;
         if (previous is not null) previous.children.RemoveAt(previous.ChildIndex(this));
         parent = null;
         SetAttached(false);
+        long revision = ++attachmentRevision;
         List<Exception> failures = [];
-        focusParent = previous;
-        try
-        {
-            if (carriedFocus) Context.MoveFocusedAncestors(previous, null);
-            RenderContext.TryCleanup(ApplyEligibility, failures);
-        }
-        finally { focusParent = null; }
+        Context.ReconcileFocusedAncestors();
+        RenderContext.TryCleanup(ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.RequestRender, failures);
-        if (wasAttached && parent is null)
+        if (wasAttached && IsCurrent(revision))
             RenderContext.TryCleanup(() => NotifyAttachment(previous, null, reason, effectivelyVisible: false), failures);
         RenderContext.ThrowCleanup(failures);
     }
@@ -675,6 +661,7 @@ public class Renderable : BaseRenderable
     {
         if (attached == value) return;
         attached = value;
+        attachmentRevision++;
         foreach (Renderable child in children) child.SetAttached(value);
     }
 
@@ -689,12 +676,17 @@ public class Renderable : BaseRenderable
             List<Exception> failures = [];
             bool armed = eligibilityArmed;
             eligibilityArmed = false;
-            if (armed) RenderContext.TryCleanup(SuspendRegistrations, failures);
-            if (ReferenceEquals(Context.CapturedCore, this)) RenderContext.TryCleanup(() => Context.SetCaptured(null), failures);
-            if (armed) RenderContext.TryCleanup(() => Context.ReleaseHover(this), failures);
-            if (focused && !IsFocusEligible) RenderContext.TryCleanup(() => Context.ReleaseFocus(this, DetachReason(), focusParent ?? parent), failures);
+            long epoch = armed ? ++eligibilityEpoch : eligibilityEpoch;
+            bool StillIneligible() => !disposed && eligibilityEpoch == epoch && !IsEffectivelyVisibleCore;
+            if (armed) RenderContext.TryCleanup(() => Context.ReleaseRegistrations(this, permanent: false, StillIneligible), failures);
+            if (StillIneligible() && ReferenceEquals(Context.CapturedCore, this)) RenderContext.TryCleanup(() => Context.SetCaptured(null), failures);
+            if (armed && StillIneligible()) RenderContext.TryCleanup(() => Context.ReleaseHover(this), failures);
+            if (StillIneligible() && focused) RenderContext.TryCleanup(() => Context.ReleaseFocus(this, DetachReason()), failures);
             foreach (Renderable child in children.ToArray())
+            {
+                if (!StillIneligible()) break;
                 if (!child.disposed && ReferenceEquals(child.parent, this)) RenderContext.TryCleanup(child.ApplyEligibility, failures);
+            }
             RenderContext.ThrowCleanup(failures);
         }
     }
@@ -718,28 +710,43 @@ public class Renderable : BaseRenderable
     {
         if (!IsEffectivelyVisibleCore || eligibilityArmed) return;
         eligibilityArmed = true;
+        eligibilityEpoch++;
         RestoreRegistrations();
         foreach (Renderable child in children.ToArray())
             if (!child.disposed) child.RestoreSubtree();
     }
 
-    private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible)
+    private bool IsCurrent(long revision) => !disposed && attachmentRevision == revision;
+    private (Renderable Child, long Revision)[] SnapshotChildren() => children.Select(child => (child, child.attachmentRevision)).ToArray();
+
+    private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible,
+        Func<bool>? ancestorCurrent = null)
     {
-        // Reparenting detaches only as an intermediate step and does not reach this method until the node
-        // is back in its new parent, so focus survives a move that stays effectively visible.
-        // Detach clears focus from ApplyEligibility, using the parent captured before the unlink.
+        long revision = attachmentRevision;
+        bool StillCurrent() => IsCurrent(revision) && (ancestorCurrent?.Invoke() ?? true);
+        var descendants = SnapshotChildren();
+        List<Exception> failures = [];
         AttachmentChangedEventArgs change = new(this, previousParent, parent, reason, effectivelyVisible);
-        Notify(attachmentChanged, change);
-        if (reason is AttachmentReason.AncestorAttached or AttachmentReason.AncestorDetached
-            or AttachmentReason.Shown or AttachmentReason.Hidden) return;
-        AttachmentReason inherited = reason is AttachmentReason.Inserted or AttachmentReason.Reparented
+        NotifyAttachmentHandlers(change, StillCurrent, failures);
+        AttachmentReason inherited = reason is AttachmentReason.Inserted or AttachmentReason.Reparented or AttachmentReason.AncestorAttached
             ? AttachmentReason.AncestorAttached : AttachmentReason.AncestorDetached;
-        (Renderable Child, bool Visible)[] descendants = children
-            .Select(child => (child, child.IsEffectivelyVisibleCore)).ToArray();
-        foreach ((Renderable child, bool visible) in descendants)
-            if (!child.disposed && ReferenceEquals(child.parent, this)) child.NotifyAttachment(this, this, inherited, visible);
-        // A descendant handler may have moved this node while its detach was still walking.
-        ApplyEligibility();
+        foreach (var (child, stamp) in descendants)
+        {
+            if (!StillCurrent()) break;
+            if (child.IsCurrent(stamp))
+                RenderContext.TryCleanup(() => child.NotifyAttachment(this, this, inherited, child.IsEffectivelyVisibleCore, StillCurrent), failures);
+        }
+        RenderContext.ThrowCleanup(failures);
+    }
+
+    private void NotifyAttachmentHandlers(AttachmentChangedEventArgs change, Func<bool> stillCurrent, List<Exception> failures)
+    {
+        if (attachmentChanged is not { } handlers) return;
+        foreach (EventHandler<AttachmentChangedEventArgs> handler in handlers.GetInvocationList())
+        {
+            if (!stillCurrent() || Context.IsDisposed) break;
+            RenderContext.TryCleanup(() => handler(this, change), failures);
+        }
     }
 
     private void Notify<T>(EventHandler<T>? handlers, T payload) where T : EventArgs
@@ -778,7 +785,7 @@ public class Renderable : BaseRenderable
 
     protected virtual void DisposeResources() { }
 
-        public override void Dispose()
+    public override void Dispose()
     {
         if (IsDisposed) return;
         if (ReferenceEquals(this, Context.Root)) { Context.Dispose(); return; }

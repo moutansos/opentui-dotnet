@@ -91,7 +91,18 @@ internal sealed class NativeSessionState : INativeSessionDriver
 
     public void FlushSceneProperties()
     {
-        if (!closing && !destroyed) Properties.Flush();
+        // The checked native Session may fail before the managed pump/close flags notice (e.g.
+        // negative output completion). Only open Sessions admit scene mutation. Keep their
+        // queued writes until regular disposal; never turn a sibling's transport loss into a
+        // property fault. A native state-query error still propagates through Check.
+        if (closing || destroyed || !Properties.HasPending) return;
+        SessionState state = State();
+        switch (state)
+        {
+            case SessionState.Open: Properties.Flush(); break;
+            case SessionState.Closing or SessionState.Closed or SessionState.Failed or SessionState.Cancelled: break;
+            default: throw new InvalidDataException($"Unknown native Session state {state}.");
+        }
     }
 
     internal unsafe void MeasureScene()

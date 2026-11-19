@@ -35,6 +35,16 @@ if (args.Contains("--legacy-text-padding"))
     (nameof(mutation.NativeRejectedMovePreservesLogicalTreeAndLaterMovesSucceed), mutation.NativeRejectedMovePreservesLogicalTreeAndLaterMovesSucceed),
     (nameof(mutation.DisposalStillReleasesNativeNodesAfterAttachmentObserverThrows), mutation.DisposalStillReleasesNativeNodesAfterAttachmentObserverThrows),
     (nameof(mutation.FrameAndMeasurePreflushEverySceneThenCallbacksOnlyReadAndRecover), mutation.FrameAndMeasurePreflushEverySceneThenCallbacksOnlyReadAndRecover),
+    (nameof(mutation.InlineTextAndStylePublishOnlyAfterNativeAccepts), mutation.InlineTextAndStylePublishOnlyAfterNativeAccepts),
+    (nameof(mutation.InlineStructuralRetriesRetainParentsOrderAndNativeCells), mutation.InlineStructuralRetriesRetainParentsOrderAndNativeCells),
+    (nameof(mutation.InlineCrossFlowDestinationRejectionDoesNotRemoveSource), mutation.InlineCrossFlowDestinationRejectionDoesNotRemoveSource),
+    (nameof(mutation.NativeFailedSceneDoesNotBlockHealthySiblingFrameOrMeasure), mutation.NativeFailedSceneDoesNotBlockHealthySiblingFrameOrMeasure),
+    (nameof(mutation.NativeMeasureRejectsProtectedRegistrationChangesAndActiveLeaseRelease), mutation.NativeMeasureRejectsProtectedRegistrationChangesAndActiveLeaseRelease),
+    (nameof(mutation.TeardownSweepsNodeDetachedByAnotherNodesDisposalObserver), mutation.TeardownSweepsNodeDetachedByAnotherNodesDisposalObserver),
+    (nameof(mutation.FocusReentryClearsCurrentAncestorsAndWithholdsSupersededHostGain), mutation.FocusReentryClearsCurrentAncestorsAndWithholdsSupersededHostGain),
+    (nameof(mutation.ReattachedBranchDoesNotPublishSupersededAncestorDetach), mutation.ReattachedBranchDoesNotPublishSupersededAncestorDetach),
+    (nameof(mutation.ThrowingCleanupDoesNotSuppressAcceptedHideInvalidationOrNotifications), mutation.ThrowingCleanupDoesNotSuppressAcceptedHideInvalidationOrNotifications),
+    (nameof(mutation.ReentrantShowRestoresRegistrationActivityBeforeNextHide), mutation.ReentrantShowRestoresRegistrationActivityBeforeNextHide),
 ];
 bool report = args.Contains("--report");
 string? selector = args.FirstOrDefault(arg => !arg.StartsWith("--", StringComparison.Ordinal));

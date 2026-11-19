@@ -5,6 +5,7 @@ using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
+using Bbt.OpenTui.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using static Bbt.OpenTui.Interop.NativeConstants;
 
@@ -14,6 +15,367 @@ namespace Bbt.OpenTui.Tests.Interop;
 public sealed class SceneLayoutMutationTests
 {
     private static readonly Color Red = Color.Rgb(255, 0, 0), Blue = Color.Rgb(0, 0, 255);
+    private static readonly Color Malformed = new(0xffff, 0xffff, 0xffff, 0xffff);
+
+    private static void RejectInlineBoundary(BoxRenderable box, Action edit)
+    {
+        // Success is intentionally not inspected through a managed-only snapshot.
+        box.BackgroundColor = Color.Transparent;
+        box.BackgroundColor = Malformed;
+        ScenePropertyException error = Assert.ThrowsExactly<ScenePropertyException>(edit);
+        Assert.AreEqual(box.NativeNumber, error.NodeNumber);
+        Assert.AreEqual(nameof(BoxRenderable.BackgroundColor), error.Property);
+        Assert.AreEqual(OT_INVALID_ARGUMENT, error.Error.Status);
+        Assert.IsTrue(error.Discarded);
+    }
+
+    [TestMethod]
+    public void InlineTextAndStylePublishOnlyAfterNativeAccepts()
+    {
+        using RenderContext scene = new(10, 3);
+        BoxRenderable box = new(scene);
+        TextRenderable text = new(scene);
+        TextNode child = text.Add("old");
+        scene.Root.Add(text); scene.Root.Add(box);
+        Assert.AreEqual("old", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+        Assert.AreEqual("old", text.Content); // Populate the managed cache too.
+        RejectInlineBoundary(box, () => child.Text = "new");
+        Assert.AreEqual("old", child.Text);
+        Assert.AreEqual("old", text.Content);
+        Assert.AreEqual("old", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+        child.Text = "new";
+        Assert.AreEqual("new", text.Content);
+        Assert.AreEqual("new", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+
+        TextStyle red = new(Red, Attributes: TextAttributes.Bold);
+        RejectInlineBoundary(box, () => child.Style = red);
+        Assert.AreEqual(default, child.Style);
+        child.Style = red;
+        CellFrame accepted = SceneHarness.Present(scene, 10, 3);
+        Assert.AreEqual(Red, accepted[0, 0].Foreground);
+        Assert.AreEqual(TextAttributes.Bold, accepted[0, 0].Attributes);
+        NativeException rejected = Assert.ThrowsExactly<NativeException>(() => child.Style = red with { Attributes = (TextAttributes)256 });
+        Assert.AreEqual("ot_scene_set_styled_text", rejected.Error.Operation);
+        Assert.AreEqual(OT_INVALID_ARGUMENT, rejected.Error.Status);
+        Assert.AreEqual(red, child.Style);
+        Assert.AreEqual(TextAttributes.Bold, SceneHarness.Present(scene, 10, 3)[0, 0].Attributes);
+    }
+
+    [TestMethod]
+    public void InlineStructuralRetriesRetainParentsOrderAndNativeCells()
+    {
+        using RenderContext scene = new(10, 3);
+        TextRenderable flow = new(scene);
+        BoxRenderable box = new(scene);
+        TextNode root = flow.TextNode, a = flow.Add("a"), b = flow.Add("b"), c = new(scene, "c");
+        scene.Root.Add(flow); scene.Root.Add(box);
+        Assert.AreEqual("ab", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 2));
+
+        RejectInlineBoundary(box, () => flow.InsertBefore(c, b));
+        Assert.IsNull(c.Parent);
+        CollectionAssert.AreEqual(new[] { a, b }, root.Children.ToArray());
+        Assert.AreEqual("ab ", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+        flow.InsertBefore(c, b);
+        Assert.AreEqual("acb", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+
+        RejectInlineBoundary(box, () => flow.InsertBefore(b, a));
+        CollectionAssert.AreEqual(new[] { a, c, b }, root.Children.ToArray());
+        flow.InsertBefore(b, a);
+        Assert.AreEqual("bac", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+
+        RejectInlineBoundary(box, () => flow.Remove(a));
+        Assert.AreSame(root, a.Parent);
+        Assert.IsTrue(flow.Remove(a));
+        Assert.IsNull(a.Parent);
+        Assert.AreEqual("bc ", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+
+        RejectInlineBoundary(box, root.Clear);
+        Assert.AreSame(root, b.Parent);
+        Assert.AreSame(root, c.Parent);
+        Assert.AreEqual("bc ", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+        RejectInlineBoundary(box, c.Dispose);
+        Assert.IsFalse(c.IsDisposed);
+        Assert.AreSame(root, c.Parent);
+        root.Clear();
+        Assert.IsNull(c.Parent);
+        Assert.IsFalse(c.IsDisposed);
+        Assert.AreEqual("   ", SceneHarness.Present(scene, 10, 3).GetText(0, 0, 3));
+    }
+
+    [TestMethod]
+    public void InlineCrossFlowDestinationRejectionDoesNotRemoveSource()
+    {
+        using RenderContext scene = new(12, 4);
+        TextRenderable source = new(scene) { Layout = new() { Height = 1 } };
+        TextRenderable destination = new(scene) { Layout = new() { Height = 1 } };
+        BoxRenderable box = new(scene);
+        TextNode child = source.Add("move");
+        destination.Add("to:");
+        // Empty branch has no native style chunk yet. Inheriting this packed color on the
+        // moved text causes a real checked styled-upload rejection in the destination only.
+        TextNode target = destination.Add("", new(Malformed));
+        scene.Root.Add(source); scene.Root.Add(destination); scene.Root.Add(box);
+        _ = SceneHarness.Present(scene, 12, 4);
+        RejectInlineBoundary(box, () => target.Add(child));
+        Assert.AreSame(source.TextNode, child.Parent);
+        NativeException error = Assert.ThrowsExactly<NativeException>(() => target.Add(child));
+        Assert.AreEqual(OT_INVALID_ARGUMENT, error.Error.Status);
+        Assert.AreEqual("ot_scene_set_styled_text", error.Error.Operation);
+        Assert.AreSame(source.TextNode, child.Parent);
+        Assert.AreEqual(0, target.Children.Count);
+        CellFrame unchanged = SceneHarness.Present(scene, 12, 4);
+        Assert.AreEqual("move", unchanged.GetText(0, 0, 4));
+        Assert.AreEqual("to: ", unchanged.GetText(0, 1, 4));
+        target.Style = new(Blue);
+        target.Add(child);
+        Assert.AreSame(target, child.Parent);
+        Assert.AreEqual(0, source.TextNode.Children.Count);
+        CellFrame moved = SceneHarness.Present(scene, 12, 4);
+        Assert.AreEqual("    ", moved.GetText(0, 0, 4));
+        Assert.AreEqual("to:move", moved.GetText(0, 1, 7));
+        Assert.AreEqual(Blue, moved[3, 1].Foreground);
+    }
+
+    [TestMethod]
+    public void NativeFailedSceneDoesNotBlockHealthySiblingFrameOrMeasure()
+    {
+        using ResourceContext owner = new();
+        using RenderContext failed = new(owner, 10, 3), healthy = new(owner, 10, 3);
+        BoxRenderable quarantined = new(failed) { Layout = new() { Width = 2, Height = 1 } };
+        BoxRenderable shown = new(healthy) { Layout = new() { Width = 2, Height = 1 }, BackgroundColor = Red };
+        failed.Root.Add(quarantined); healthy.Root.Add(shown);
+        _ = SceneHarness.Present(failed, 10, 3);
+        _ = SceneHarness.Present(healthy, 10, 3);
+
+        try
+        {
+            // Deliver and acknowledge real output until the facade's default 8 MiB retained
+            // memory limit fails transport. Each write is within one bounded drain turn.
+            owner.Invoke(() =>
+            {
+                byte[] bytes = new byte[new SessionOptions().ChunkSize];
+                for (int i = 0; i < 2050 && failed.Session.State == SessionState.Open; i++)
+                {
+                    failed.Session.Write(bytes);
+                    try { failed.Session.Pump(); }
+                    catch (AggregateException error) when (error.InnerExceptions.Any(e => e is IOException)
+                        && error.InnerExceptions.Any(e => e is NativeException n && n.Error.Status == OT_OUTPUT_FAILED)) { break; }
+                }
+            });
+            Assert.AreEqual(SessionState.Failed, failed.Session.State);
+            quarantined.TranslateX = 3;
+            shown.TranslateX = 1;
+            Assert.AreEqual(Red, SceneHarness.Present(healthy, 10, 3)[1, 0].Background);
+            shown.Layout = shown.Layout with { Width = 4 };
+            healthy.MeasureLayout();
+            Assert.AreEqual(4f, shown.GetLayout(LayoutObservation.Yoga).Local.Width);
+            Assert.AreEqual(2UL, healthy.Session.RendererState.PresentedFrames);
+            // The preflush skipped, not discarded, A's outstanding record. Direct access to
+            // that failed Session still reports the real attributed native error.
+            ScenePropertyException error = Assert.ThrowsExactly<ScenePropertyException>(failed.RetryProperties);
+            Assert.AreEqual(nameof(Renderable.TranslateX), error.Property);
+            Assert.AreEqual(quarantined.NativeNumber, error.NodeNumber);
+            Assert.AreEqual(OT_OUTPUT_FAILED, error.Error.Status);
+            Assert.IsFalse(error.Discarded);
+            shown.BackgroundColor = Blue;
+            Assert.AreEqual(Blue, SceneHarness.Present(healthy, 10, 3)[1, 0].Background);
+        }
+        finally { failed.Session.CancelTransport(); }
+    }
+
+    private sealed class CleanupNode(RenderContext scene) : Renderable(scene)
+    {
+        internal int ResourceDisposals { get; private set; }
+        internal IDisposable Cleanup(Action release) => RegisterCleanup(release);
+        internal void RegisterUpdate() => RegisterLifecycle();
+        internal void UnregisterUpdate() => UnregisterLifecycle();
+        internal void Suspend() => SuspendRegistrations();
+        internal void Restore() => RestoreRegistrations();
+        protected override void DisposeResources() { ResourceDisposals++; UnregisterLifecycle(); }
+    }
+
+    [TestMethod]
+    public unsafe void NativeMeasureRejectsProtectedRegistrationChangesAndActiveLeaseRelease()
+    {
+        using RenderContext scene = new(10, 4);
+        CleanupNode node = new(scene);
+        BoxRenderable leaf = new(scene) { Layout = new() { AlignSelf = Align.FlexStart } };
+        scene.Root.Add(leaf); scene.Root.Add(node);
+        int cleanup = 0, calls = 0;
+        node.RegisterUpdate(); // Direct, off-owner setup.
+        IDisposable registration = node.Cleanup(() => { Assert.IsTrue(scene.ResourceContext.CheckAccess()); cleanup++; });
+        IDisposable live = node.RequestLive();
+        scene.Session.WithScene((state, _, _) =>
+        {
+            ot_handle h = leaf.NodeHandle(state);
+            state.Check(Native.ot_scene_set_measure(state.Pointer, &h, &Measure), "install real reentry provider", h);
+            measure = () =>
+            {
+                calls++;
+                Assert.ThrowsExactly<InvalidOperationException>(node.Suspend);
+                Assert.ThrowsExactly<InvalidOperationException>(node.Restore);
+                Assert.ThrowsExactly<InvalidOperationException>(node.UnregisterUpdate);
+                Assert.ThrowsExactly<InvalidOperationException>(node.RegisterUpdate);
+                Assert.ThrowsExactly<InvalidOperationException>(() => node.Cleanup(() => cleanup++));
+                Assert.ThrowsExactly<InvalidOperationException>(registration.Dispose);
+                Assert.ThrowsExactly<InvalidOperationException>(live.Dispose);
+                Assert.AreEqual(0, cleanup);
+                return new(3, 2);
+            };
+            return 0;
+        });
+        try { scene.MeasureLayout(); }
+        finally { scene.ResourceContext.Invoke(() => measure = null); }
+        Assert.IsTrue(calls > 0);
+        Assert.AreEqual(0, cleanup);
+        Assert.AreEqual(new CellRect(0, 0, 3, 2), leaf.Bounds);
+        node.Suspend();
+        Assert.AreEqual(1, cleanup);
+        node.Restore();
+        scene.Dispose();
+        Assert.AreEqual(2, cleanup);
+        Assert.AreEqual(1, node.ResourceDisposals);
+        live.Dispose(); registration.Dispose(); // Both have been automatically released.
+        Assert.AreEqual(2, cleanup);
+    }
+
+    [TestMethod]
+    public void TeardownSweepsNodeDetachedByAnotherNodesDisposalObserver()
+    {
+        using ResourceContext owner = new();
+        using RenderContext scene = new(owner, 10, 4), sibling = new(owner, 10, 4);
+        BoxRenderable first = new(scene), detachedParent = new(scene);
+        CleanupNode escaped = new(scene);
+        scene.Root.Add(first);
+        detachedParent.Add(escaped);
+        int cleanups = 0;
+        IDisposable? cleanup = null;
+        owner.Invoke(() => cleanup = escaped.Cleanup(() => cleanups++));
+        InvalidOperationException failure = new("dispose observer detached another node");
+        first.AttachmentChanged += (_, change) =>
+        {
+            if (change.Reason != AttachmentReason.Disposed) return;
+            Assert.IsTrue(detachedParent.Remove(escaped));
+            throw failure;
+        };
+        ot_handle handle = scene.Session.WithScene((state, _, _) => escaped.NodeHandle(state));
+        _ = SceneHarness.Present(scene, 10, 4);
+        Assert.AreSame(failure, Assert.ThrowsExactly<InvalidOperationException>(scene.Dispose));
+        Assert.IsTrue(escaped.IsDisposed);
+        Assert.AreEqual(1, escaped.ResourceDisposals);
+        Assert.AreEqual(1, cleanups);
+        cleanup!.Dispose();
+        Assert.AreEqual(1, cleanups);
+        sibling.Session.WithScene((state, _, _) => { AssertStale(state, handle); return 0; });
+        _ = SceneHarness.Present(sibling, 10, 4);
+    }
+
+    [TestMethod]
+    public void FocusReentryClearsCurrentAncestorsAndWithholdsSupersededHostGain()
+    {
+        using RenderContext scene = new(10, 4);
+        BoxRenderable a = new(scene), b = new(scene);
+        TextRenderable moved = new(scene) { Focusable = true, Content = "move" };
+        TextRenderable destroyed = new(scene) { Focusable = true, Content = "gone" };
+        scene.Root.Add(a); scene.Root.Add(b); a.Add(moved); a.Add(destroyed);
+        List<FocusChangedEventArgs> host = [];
+        scene.WidgetFocusChanged += (_, change) => host.Add(change);
+        moved.GotFocus += (_, _) => { Assert.IsTrue(a.Remove(moved)); b.Add(moved); };
+        destroyed.GotFocus += (_, _) => destroyed.Dispose();
+        _ = SceneHarness.Present(scene, 10, 4);
+        moved.Focus();
+        Assert.IsNull(scene.Focused);
+        Assert.IsFalse(moved.Focused);
+        Assert.IsFalse(a.HasFocusedDescendant);
+        Assert.IsFalse(b.HasFocusedDescendant);
+        Assert.IsFalse(scene.Root.HasFocusedDescendant);
+        Assert.AreEqual(1, host.Count);
+        Assert.AreEqual(FocusChangeReason.Detached, host[0].Reason);
+        Assert.IsNull(host[0].Current);
+
+        destroyed.Focus();
+        Assert.IsNull(scene.Focused);
+        Assert.IsTrue(destroyed.IsDisposed);
+        Assert.AreEqual(2, host.Count);
+        Assert.AreEqual(FocusChangeReason.Disposed, host[1].Reason);
+        Assert.IsNull(host[1].Current);
+        Assert.IsFalse(scene.Root.HasFocusedDescendant);
+        CellFrame frame = SceneHarness.Present(scene, 10, 4);
+        Assert.AreEqual("move", frame.GetText(0, 0, 4));
+    }
+
+    [TestMethod]
+    public void ReattachedBranchDoesNotPublishSupersededAncestorDetach()
+    {
+        using RenderContext scene = new(10, 4);
+        BoxRenderable a = new(scene), b = new(scene), branch = new(scene), nested = new(scene);
+        TextRenderable leaf = new(scene) { Content = "stay" };
+        scene.Root.Add(a); scene.Root.Add(b); a.Add(branch); branch.Add(nested); nested.Add(leaf);
+        _ = SceneHarness.Present(scene, 10, 4);
+        List<AttachmentReason> middle = [], end = [];
+        nested.AttachmentChanged += (_, change) => middle.Add(change.Reason);
+        leaf.AttachmentChanged += (_, change) => end.Add(change.Reason);
+        branch.AttachmentChanged += (_, change) => { if (change.Reason == AttachmentReason.Removed) b.Add(branch); };
+        Assert.IsTrue(a.Remove(branch));
+        Assert.AreSame(b, branch.Parent);
+        Assert.IsTrue(leaf.IsEffectivelyVisible);
+        CollectionAssert.AreEqual(new[] { AttachmentReason.AncestorAttached }, middle);
+        CollectionAssert.AreEqual(new[] { AttachmentReason.AncestorAttached }, end);
+        Assert.AreEqual("stay", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 4));
+    }
+
+    [TestMethod]
+    public void ThrowingCleanupDoesNotSuppressAcceptedHideInvalidationOrNotifications()
+    {
+        using RenderContext scene = new(10, 4);
+        CleanupNode branch = new(scene);
+        TextRenderable leaf = new(scene) { Content = "shown" };
+        branch.Add(leaf); scene.Root.Add(branch);
+        List<AttachmentReason> notifications = [];
+        branch.AttachmentChanged += (_, change) => notifications.Add(change.Reason);
+        leaf.AttachmentChanged += (_, change) => notifications.Add(change.Reason);
+        InvalidOperationException first = new("hide cleanup");
+        int cleanups = 0;
+        scene.ResourceContext.Invoke(() =>
+        {
+            branch.Cleanup(() => throw first);
+            branch.Cleanup(() => cleanups++);
+        });
+        Assert.AreEqual("shown", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 5));
+        Assert.IsFalse(scene.IsDirty);
+        Assert.AreSame(first, Assert.ThrowsExactly<InvalidOperationException>(() => branch.Visible = false));
+        Assert.IsFalse(branch.Visible);
+        Assert.IsTrue(scene.IsDirty);
+        CollectionAssert.AreEqual(new[] { AttachmentReason.Hidden, AttachmentReason.Hidden }, notifications);
+        Assert.AreEqual(1, cleanups);
+        Assert.AreEqual("     ", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 5));
+    }
+
+    [TestMethod]
+    public void ReentrantShowRestoresRegistrationActivityBeforeNextHide()
+    {
+        using RenderContext scene = new(10, 4);
+        CleanupNode branch = new(scene);
+        TextRenderable leaf = new(scene) { Content = "shown" };
+        branch.Add(leaf); scene.Root.Add(branch);
+        int first = 0, second = 0;
+        scene.ResourceContext.Invoke(() =>
+        {
+            branch.Cleanup(() => { if (++first == 1) branch.Visible = true; });
+            branch.Cleanup(() => second++);
+        });
+        _ = SceneHarness.Present(scene, 10, 4);
+        branch.Visible = false;
+        Assert.IsTrue(branch.Visible);
+        Assert.AreEqual(1, first);
+        Assert.AreEqual(0, second); // Do not run a stale hide cleanup after a nested show.
+        Assert.AreEqual("shown", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 5));
+        branch.Visible = false;
+        Assert.IsFalse(branch.Visible);
+        Assert.AreEqual(2, first);
+        Assert.AreEqual(1, second);
+        Assert.AreEqual("     ", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 5));
+    }
 
     [TestMethod]
     public void BoundedFlushRetainsAcceptedPrefixDiscardsOneRejectedPropertyAndAppliesSuffix()

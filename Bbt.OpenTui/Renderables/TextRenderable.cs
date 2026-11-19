@@ -64,12 +64,6 @@ public sealed class TextRenderable : Renderable
     public Rune? TabIndicator { get => Read(() => options.TabIndicator); set => Mutate(() => SetOptions(options with { TabIndicator = value })); }
     public Color TabIndicatorColor { get => Read(() => options.TabColor ?? Color.White); set => Mutate(() => SetOptions(options with { TabColor = value })); }
 
-    internal void InvalidateInlineText()
-    {
-        SetNativeContent(root.Gather(default));
-        RequestRender();
-    }
-
     private unsafe void SetOptions(Options value)
     {
         if (value == options) return;
@@ -93,18 +87,18 @@ public sealed class TextRenderable : Renderable
         RequestRender();
     }
 
-    private unsafe void SetNativeContent(StyledChunk[] chunks)
+    private void SetNativeContent(StyledChunk[] chunks)
     {
-        NativeOwnerState owner = Context.ResourceContext.Native.State;
-        ot_handle node = NodeHandle(owner);
+        SceneTextUpload upload = PrepareContent(chunks);
         Context.Session.SceneProperties.Flush();
+        upload.Apply(Context.ResourceContext.Native.State);
+    }
+
+    internal unsafe SceneTextUpload PrepareContent(StyledChunk[] chunks)
+    {
+        ot_handle node = NodeHandle(Context.ResourceContext.Native.State);
         if (chunks.All(chunk => chunk.Style == default))
-        {
-            byte[] plain = TextCoordinates.Utf8.GetBytes(string.Concat(chunks.Select(chunk => chunk.Text)));
-            fixed (byte* p = plain)
-                owner.Check(Native.ot_scene_set_text(owner.Pointer, &node, p, (uint)plain.Length), "ot_scene_set_text", node);
-            return;
-        }
+            return new(node, TextCoordinates.Utf8.GetBytes(string.Concat(chunks.Select(chunk => chunk.Text))));
 
         using MemoryStream bytes = new(), urls = new();
         List<ot_styled_text_chunk> records = new(chunks.Length);
@@ -118,7 +112,7 @@ public sealed class TextRenderable : Renderable
             record.attributes = (uint)chunk.Style.Attributes;
             if (chunk.Style.Foreground is { } fg) { record.flags |= OT_SCENE_TEXT_FOREGROUND; OptimizedBuffer.Pack(record.foreground, fg); }
             if (chunk.Style.Background is { } bg) { record.flags |= OT_SCENE_TEXT_BACKGROUND; OptimizedBuffer.Pack(record.background, bg); }
-            if (chunk.Style.Link is { Length: > 0 } link && Encoding.UTF8.GetByteCount(link) <= 512)
+            if (chunk.Style.Link is { Length: > 0 } link && TextCoordinates.Utf8.GetByteCount(link) <= 512)
             {
                 byte[] url = TextCoordinates.Utf8.GetBytes(link);
                 record.flags |= OT_SCENE_TEXT_LINK;
@@ -128,10 +122,7 @@ public sealed class TextRenderable : Renderable
             }
             records.Add(record);
         }
-        fixed (byte* p = bytes.GetBuffer(), links = urls.GetBuffer())
-        fixed (ot_styled_text_chunk* list = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(records))
-            owner.Check(Native.ot_scene_set_styled_text(owner.Pointer, &node, p, checked((uint)bytes.Length), list,
-                (uint)records.Count, links, checked((uint)urls.Length)), "ot_scene_set_styled_text", node);
+        return new(node, bytes.ToArray(), records.ToArray(), urls.ToArray());
     }
 
     protected override void DisposeResources() => root.DisposeOwned();

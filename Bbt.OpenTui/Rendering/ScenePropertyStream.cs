@@ -26,6 +26,8 @@ internal sealed class ScenePropertyStream(NativeOwnerState owner)
     private readonly List<Record> pending = [];
     private int first;
     private ScenePropertyException? blocked;
+    private SceneTextUpload? inlineRestoration;
+    internal bool HasPending => first < pending.Count || inlineRestoration is not null;
 
     internal readonly record struct Record(ot_handle Node, uint Number, string Name, uint Fields, ulong Low, ulong High, int PayloadSize)
     {
@@ -78,9 +80,16 @@ internal sealed class ScenePropertyStream(NativeOwnerState owner)
         Compact(force: true);
         if (pending.Count != 0 && pending[0].Node.Equals(node)) blocked = null;
         pending.RemoveAll(record => record.Node.Equals(node));
+        if (inlineRestoration is { } restoration && restoration.Node.Equals(node)) inlineRestoration = null;
     }
 
-    internal void Clear() { pending.Clear(); first = 0; blocked = null; }
+    internal void Clear() { pending.Clear(); first = 0; blocked = null; inlineRestoration = null; }
+
+    internal void RestoreInlineOnNextBoundary(SceneTextUpload restoration)
+    {
+        owner.VerifyOperation(NativeOperation.Mutation);
+        inlineRestoration = restoration;
+    }
 
     internal void Retry()
     {
@@ -92,6 +101,12 @@ internal sealed class ScenePropertyStream(NativeOwnerState owner)
     internal unsafe void Flush()
     {
         owner.VerifyOperation(NativeOperation.Mutation); // Also guards an empty stream against callback reentry.
+        if (inlineRestoration is { } restoration)
+        {
+            // A failed compensating upload cannot permit a frame/solve to see the half move.
+            restoration.Apply(owner);
+            inlineRestoration = null;
+        }
         if (blocked is not null) throw new InvalidOperationException("Scene properties are blocked. Retry explicitly or dispose the failing node/scene.", blocked);
         if (first == pending.Count) return;
 
@@ -144,5 +159,27 @@ internal sealed class ScenePropertyStream(NativeOwnerState owner)
         if (first == 0 || (!force && first != pending.Count && first < pending.Count - first)) return;
         pending.RemoveRange(0, first);
         first = 0;
+    }
+}
+
+// Owned, fully encoded text upload. Safe to retain in the owner state if compensation fails:
+// no facade, application callback, borrowed pointer or logical tree reference is retained.
+internal sealed class SceneTextUpload(ot_handle node, byte[] bytes, ot_styled_text_chunk[]? chunks = null, byte[]? urls = null)
+{
+    internal ot_handle Node { get; } = node;
+
+    internal unsafe void Apply(NativeOwnerState owner)
+    {
+        owner.VerifyOperation(NativeOperation.Mutation);
+        ot_handle handle = Node;
+        fixed (byte* text = bytes, urlData = urls)
+        fixed (ot_styled_text_chunk* records = chunks)
+        {
+            if (chunks is null)
+                owner.Check(Native.ot_scene_set_text(owner.Pointer, &handle, text, (uint)bytes.Length), "ot_scene_set_text", handle);
+            else
+                owner.Check(Native.ot_scene_set_styled_text(owner.Pointer, &handle, text, (uint)bytes.Length, records,
+                    (uint)chunks.Length, urlData, (uint)(urls?.Length ?? 0)), "ot_scene_set_styled_text", handle);
+        }
     }
 }

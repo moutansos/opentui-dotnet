@@ -174,3 +174,39 @@ Linux x64/glibc, .NET SDK 10.0.114, exact locked native 0.8.4:
   `RenderSelf`/`SynchronizeBounds`/selection overrides. No standalone public test
   assembly, sandbox/demo/PTY, consumer, full `--ci`, or package pass is inferred.
   Logs: `/tmp/opencode/issue89-{full-tests-build,sandbox-build}.log`.
+
+### PR #143 review regressions
+
+- Inline edits, styles and structural changes build candidate uploads without
+  publishing topology or changing caches. They flush prior properties and
+  publish only after the checked upload accepts. Cross-flow moves upload the
+  destination before removing source text. If the source setter subsequently
+  fails, restore the destination; if restoration also fails, preserve both
+  errors and retry the owned restoration at the next flush boundary before
+  allowing a frame/solve. Tests exercise real destination rejection from an
+  inherited invalid packed color; they do not inject allocator failure into
+  the compensating upload.
+- Context-wide preflush checks the native lifecycle of Sessions with queued
+  properties. Closed, closing, cancelled or failed Sessions do not block a
+  sibling's frame or measure. Their queued properties are retained for own
+  explicit access/retry or disposal. Unexpected native status and genuine
+  open-scene property rejections continue to surface.
+- Shutdown sweeps all tracked nodes, including nodes detached by a disposal
+  observer. Reentrant focus and attachment notifications follow the accepted
+  structural tree and do not publish superseded gains or ancestor detachments.
+  An accepted hide invalidates and notifies even if cleanup throws; nested
+  visibility changes stop obsolete cleanup walks. Protected registrations
+  marshal setup to the owner and reject changes during measurement. Releasing
+  an already retired registration is harmless after shutdown.
+
+The ten new regression cases all failed with the original 25 still passing
+when the expanded test sources were built against an untouched archive of
+`4a43726` (`/tmp/opencode/issue89-review-baseline-5o8E3G/baseline-results.log`).
+`python3 native/SceneVerifier/verify.py` then passed **35** cases in each of JIT,
+trimmed JIT and NativeAOT, including the real headless TTY run in each mode
+(`/tmp/opencode/issue89-review-fix-scene.log`). The affected shared production
+gate `python3 native/SessionVerifier/verify.py` passed **177** assertions in
+each mode, plus headless, stdin-isolation and real PTY checks
+(`/tmp/opencode/issue89-review-fix-session.log`). These are not new full-build,
+standalone Yoga, buffer, owner, ABI-matrix, or acquisition results; the previous
+section records the initial #89 runs.

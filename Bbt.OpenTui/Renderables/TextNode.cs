@@ -1,3 +1,4 @@
+using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Text;
 
 namespace Bbt.OpenTui.Renderables;
@@ -45,15 +46,21 @@ public sealed class TextNode : IDisposable
             ArgumentNullException.ThrowIfNull(value);
             if (text == value) return;
             _ = TextCoordinates.Utf8.GetByteCount(value);
-            text = value;
-            Invalidate();
+            string previous = text;
+            ApplyEdit(() => text = value, () => text = previous);
         });
     }
 
     public TextStyle Style
     {
         get => context.Read(() => { Check(); return style; });
-        set => context.Mutate(() => { CheckMutable(); if (style == value) return; style = value; Invalidate(); });
+        set => context.Mutate(() =>
+        {
+            CheckMutable();
+            if (style == value) return;
+            TextStyle previous = style;
+            ApplyEdit(() => style = value, () => style = previous);
+        });
     }
 
     public int Add(TextNode child, int? index = null) => context.Mutate(() =>
@@ -69,11 +76,22 @@ public sealed class TextNode : IDisposable
         if (target < 0 || target > children.Count) throw new ArgumentOutOfRangeException(nameof(index));
         TextNode? anchor = target < children.Count ? children[target] : null;
         if (anchor == child) return target;
-        child.parent?.Remove(child);
-        int inserted = anchor is null ? children.Count : children.IndexOf(anchor);
-        children.Insert(inserted, child);
-        child.parent = this;
-        Invalidate();
+        TextNode? previousParent = child.parent;
+        int previousIndex = previousParent?.children.IndexOf(child) ?? -1;
+        int inserted = target - (ReferenceEquals(previousParent, this) && previousIndex < target ? 1 : 0);
+        if (ReferenceEquals(previousParent, this) && previousIndex == inserted) return inserted;
+        if (!ReferenceEquals(previousParent, this)) children.EnsureCapacity(children.Count + 1);
+        ApplyEdit(() =>
+        {
+            previousParent?.children.RemoveAt(previousIndex);
+            children.Insert(inserted, child);
+            child.parent = this;
+        }, () =>
+        {
+            children.RemoveAt(inserted);
+            previousParent?.children.Insert(previousIndex, child);
+            child.parent = previousParent;
+        }, previousParent);
         return inserted;
     });
 
@@ -98,20 +116,25 @@ public sealed class TextNode : IDisposable
     {
         CheckMutable();
         ArgumentNullException.ThrowIfNull(child);
-        if (!children.Remove(child)) return false;
-        child.parent = null;
-        Invalidate();
-        return true;
+        return RemoveCore(child, invalidateFrame: true);
     });
 
     public void Clear() => context.Mutate(() =>
     {
         CheckMutable();
         if (children.Count == 0 && text.Length == 0) return;
-        foreach (TextNode child in children) child.parent = null;
-        children.Clear();
-        text = "";
-        Invalidate();
+        TextNode[] previous = children.ToArray();
+        string previousText = text;
+        ApplyEdit(() =>
+        {
+            foreach (TextNode child in children) child.parent = null;
+            children.Clear();
+            text = "";
+        }, () =>
+        {
+            foreach (TextNode child in previous) { child.parent = this; children.Add(child); }
+            text = previousText;
+        });
     });
 
     internal void Replace(string content, IReadOnlyList<StyledChunk> chunks, Action<StyledChunk[]> publish)
@@ -129,22 +152,80 @@ public sealed class TextNode : IDisposable
         cached = null;
     }
 
-    internal void Invalidate()
+    private bool RemoveCore(TextNode child, bool invalidateFrame)
     {
-        cached = null;
-        if (parent is not null) parent.Invalidate();
-        else owner?.InvalidateInlineText();
+        int index = children.IndexOf(child);
+        if (index < 0) return false;
+        ApplyEdit(() => { children.RemoveAt(index); child.parent = null; },
+            () => { children.Insert(index, child); child.parent = this; }, invalidateFrame: invalidateFrame);
+        return true;
     }
 
-    internal StyledChunk[] Gather(TextStyle inherited)
+    private void ApplyEdit(Action apply, Action undo, TextNode? previousParent = null, bool invalidateFrame = true)
     {
-        if (cached is not null && cachedInherited == inherited) return cached;
+        TextNode destination = FindRoot();
+        TextNode? source = previousParent?.FindRoot();
+        if (ReferenceEquals(source, destination)) source = null;
+        bool hasNativeFlow = destination.owner is not null || source?.owner is not null;
+        if (hasNativeFlow)
+        {
+            // Inspect both candidates without touching caches or notifying. Restore the original
+            // topology before flushing or entering native; these local list edits cannot allocate.
+            SceneTextUpload? oldDestination = source?.owner is not null ? destination.PrepareUpload() : null;
+            SceneTextUpload? newDestination, newSource;
+            apply();
+            try
+            {
+                newDestination = destination.PrepareUpload();
+                newSource = source?.PrepareUpload();
+            }
+            finally { undo(); }
+
+            var properties = context.Session.SceneProperties;
+            var worker = context.ResourceContext.Native.State;
+            properties.Flush();
+            // Destination first: rejection must never remove the child from the source flow.
+            newDestination?.Apply(worker);
+            try { newSource?.Apply(worker); }
+            catch (Exception primary)
+            {
+                if (oldDestination is not null)
+                {
+                    try { oldDestination.Apply(worker); }
+                    catch (Exception cleanup)
+                    {
+                        properties.RestoreInlineOnNextBoundary(oldDestination);
+                        throw new AggregateException(primary, cleanup);
+                    }
+                }
+                throw;
+            }
+        }
+
+        apply();
+        InvalidatePath();
+        previousParent?.InvalidatePath();
+        if (hasNativeFlow && invalidateFrame) context.RequestRender();
+    }
+
+    private TextNode FindRoot() => parent is null ? this : parent.FindRoot();
+
+    private SceneTextUpload? PrepareUpload() => owner?.PrepareContent(Gather(default, useCache: false));
+
+    private void InvalidatePath()
+    {
+        for (TextNode? node = this; node is not null; node = node.parent) node.cached = null;
+    }
+
+    internal StyledChunk[] Gather(TextStyle inherited, bool useCache = true)
+    {
+        if (useCache && cached is not null && cachedInherited == inherited) return cached;
         TextStyle current = style.Inherit(inherited);
         List<StyledChunk> chunks = [];
         if (text.Length > 0) chunks.Add(new(text, current));
-        foreach (TextNode child in children) chunks.AddRange(child.Gather(current));
+        foreach (TextNode child in children) chunks.AddRange(child.Gather(current, useCache));
         StyledChunk[] result = chunks.ToArray();
-        if (!context.ResourceContext.Native.State.InMeasurementCallback)
+        if (useCache && !context.ResourceContext.Native.State.InMeasurementCallback)
         {
             cachedInherited = inherited;
             cached = result;
@@ -168,8 +249,10 @@ public sealed class TextNode : IDisposable
             if (disposed) return;
             CheckMutable();
             if (owner is not null) throw new InvalidOperationException("The text renderable owns its inline root.");
-            parent?.Remove(this);
+            bool wasInNativeFlow = FindRoot().owner is not null;
+            parent?.RemoveCore(this, invalidateFrame: false);
             DisposeOwned();
+            if (wasInNativeFlow) context.RequestRender();
         });
     }
 

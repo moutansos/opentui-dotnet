@@ -17,6 +17,7 @@ public sealed class RenderContext : IDisposable
     private long paintedRevision;
     private readonly List<LiveRegistration> live = [];
     private readonly Queue<FocusRequest> focusQueue = [];
+    private readonly HashSet<Renderable> focusAncestors = new(ReferenceEqualityComparer.Instance);
     private Renderable? focused;
     private Renderable? captured;
     private int focusDepth;
@@ -53,7 +54,8 @@ public sealed class RenderContext : IDisposable
 
     private sealed class Registration(RenderContext context, Renderable owner, Action release) : IDisposable
     {
-        private bool released, suspended;
+        private volatile bool released;
+        private bool suspended;
         internal Renderable Owner { get; } = owner;
 
         /// <summary>Runs the cleanup once. A permanent release also drops the registration;
@@ -74,24 +76,32 @@ public sealed class RenderContext : IDisposable
 
         internal void Restore() => suspended = false;
 
-        public void Dispose() => context.Mutate(() => Release(permanent: true));
+        public void Dispose()
+        {
+            if (released || context.IsDisposed) return;
+            context.Mutate(() => Release(permanent: true));
+        }
     }
 
     private sealed class LiveRegistration(RenderContext context, Renderable? owner, Action<TimeSpan>? callback, object? lifetime) : IDisposable
     {
-        private bool released;
+        private volatile bool released;
         internal Action<TimeSpan>? Callback { get; } = callback;
         internal Renderable? Owner { get; } = owner;
         internal object? Lifetime { get; } = lifetime;
         internal bool IsActive => !released && (Owner is null || Owner.IsLiveEligible);
 
-        public void Dispose() => context.Mutate(() =>
+        public void Dispose()
         {
-            if (released) return;
-            released = true;
-            context.live.Remove(this);
-            context.Invalidated?.Invoke();
-        });
+            if (released || context.IsDisposed) return;
+            context.Mutate(() =>
+            {
+                if (released) return;
+                released = true;
+                context.live.Remove(this);
+                context.Invalidated?.Invoke();
+            });
+        }
     }
 
     public NativeSession Session { get; }
@@ -166,13 +176,16 @@ public sealed class RenderContext : IDisposable
         return registration;
     }
 
-    internal void ReleaseRegistrations(Renderable owner, bool permanent)
+    internal void ReleaseRegistrations(Renderable owner, bool permanent, Func<bool>? stillCurrent = null)
     {
         // Snapshot membership, not indexes: a cleanup may dispose a later registration.
         Registration[] owned = registrations.Where(registration => ReferenceEquals(registration.Owner, owner)).ToArray();
         List<Exception> failures = [];
         foreach (Registration registration in owned)
+        {
+            if (stillCurrent?.Invoke() == false) break;
             if (registrations.Contains(registration)) TryCleanup(() => registration.Release(permanent), failures);
+        }
         ThrowCleanup(failures);
     }
 
@@ -197,19 +210,19 @@ public sealed class RenderContext : IDisposable
         else RunTransition(FocusRequest.Gain(target));
     }
 
-    internal void ReleaseFocus(Renderable target, FocusChangeReason reason, Renderable? previousParent)
+    internal void ReleaseFocus(Renderable target, FocusChangeReason reason)
     {
         VerifyAccess();
-        if (!ReferenceEquals(focused, target) && !target.Focused) return;
+        if (!ReferenceEquals(focused, target)) return;
         if (focusDepth > 0)
         {
             // The tree can notice the same loss twice (dispose, then the transition's own revalidation).
-            // The first reason is the one that made the node ineligible. Keep the parent captured
-            // before the unlink so ancestor flags can still be cleared.
+            // Preserve the first reason. Ancestor flags follow current accepted topology even
+            // when the queued loss is delivered after another remove/reparent.
             if (focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target))) return;
-            focusQueue.Enqueue(FocusRequest.Loss(target, reason, previousParent));
+            focusQueue.Enqueue(FocusRequest.Loss(target, reason));
         }
-        else RunTransition(FocusRequest.Loss(target, reason, previousParent));
+        else RunTransition(FocusRequest.Loss(target, reason));
     }
 
     private void RunTransition(FocusRequest request)
@@ -217,7 +230,7 @@ public sealed class RenderContext : IDisposable
         focusDepth++;
         try
         {
-            if (request.Blur) Blur(request.Target, request.Reason, request.PreviousParent);
+            if (request.Blur) Blur(request.Target, request.Reason);
             else Focus(request.Target, request.Reason);
         }
         finally
@@ -227,12 +240,12 @@ public sealed class RenderContext : IDisposable
         }
     }
 
-    private void Blur(Renderable target, FocusChangeReason reason, Renderable? previousParent)
+    private void Blur(Renderable target, FocusChangeReason reason)
     {
         if (!ReferenceEquals(focused, target)) return;
         focused = null;
         target.SetFocused(false);
-        RetargetDescendants(previousParent, null);
+        ReconcileFocusedAncestors();
         RequestRender(); // Focus-dependent styling repaints even when no ancestor flag changed.
         if (CommitsValue(reason)) target.CommitFocusValue(reason);
         FocusChangedEventArgs change = new(target, null, reason);
@@ -247,9 +260,8 @@ public sealed class RenderContext : IDisposable
         if (previous is not null) previous.SetFocused(false);
         target.SetFocused(true);
         focused = target;
-        RetargetDescendants(previous?.Parent as Renderable, target.Parent as Renderable);
-        if (previous is { IsDisposed: false }) previous.RequestRender();
-        target.RequestRender();
+        ReconcileFocusedAncestors();
+        RequestRender();
         FocusChangedEventArgs gained = new(previous, target, reason);
         if (previous is not null)
         {
@@ -259,10 +271,13 @@ public sealed class RenderContext : IDisposable
         // A notification may have disposed or hidden the node this transition just focused.
         // Its own queued clear owns the host event, so this transition does not announce a target
         // that is already gone.
-        if (!ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed) return;
+        if (!CanPublishGain(target)) return;
         target.NotifyFocus(gained, gained: true);
-        if (ReferenceEquals(focused, target)) WidgetFocusChanged?.Invoke(this, gained);
+        if (CanPublishGain(target)) WidgetFocusChanged?.Invoke(this, gained);
     }
+
+    private bool CanPublishGain(Renderable target) => ReferenceEquals(focused, target) && target.IsFocusEligible
+        && !target.IsDisposed && !focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target));
 
     private void DrainFocus()
     {
@@ -276,26 +291,23 @@ public sealed class RenderContext : IDisposable
     private static bool CommitsValue(FocusChangeReason reason) =>
         reason is FocusChangeReason.Explicit or FocusChangeReason.Hidden or FocusChangeReason.Detached;
 
-    /// <summary>Moves ancestor flags after a focused subtree is inserted under a new parent.</summary>
-    internal void MoveFocusedAncestors(Renderable? previousParent, Renderable? newParent) =>
-        RetargetDescendants(previousParent, newParent);
-
-    private static void RetargetDescendants(Renderable? previousParent, Renderable? currentParent)
+    /// <summary>Updates the structural chain without raising callbacks partway through the flag change.</summary>
+    internal void ReconcileFocusedAncestors()
     {
-        HashSet<Renderable> shared = new(ReferenceEqualityComparer.Instance);
-        for (Renderable? node = currentParent; node is not null; node = node.Parent as Renderable)
-            shared.Add(node);
-        for (Renderable? node = previousParent; node is not null; node = node.Parent as Renderable)
-            if (!shared.Remove(node)) node.SetFocusedDescendant(false);
-        foreach (Renderable node in shared)
-            if (!node.IsDisposed) node.SetFocusedDescendant(true);
+        if (focused is null && focusAncestors.Count == 0) return;
+        foreach (Renderable old in focusAncestors) old.SetFocusedDescendant(false);
+        focusAncestors.Clear();
+        for (Renderable? node = focused?.StructuralParent; node is not null; node = node.StructuralParent)
+        {
+            focusAncestors.Add(node);
+            node.SetFocusedDescendant(true);
+        }
     }
 
-    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, Renderable? PreviousParent, bool Blur)
+    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur)
     {
-        internal static FocusRequest Gain(Renderable target) => new(target, FocusChangeReason.Explicit, null, false);
-        internal static FocusRequest Loss(Renderable target, FocusChangeReason reason, Renderable? previousParent) =>
-            new(target, reason, previousParent, true);
+        internal static FocusRequest Gain(Renderable target) => new(target, FocusChangeReason.Explicit, false);
+        internal static FocusRequest Loss(Renderable target, FocusChangeReason reason) => new(target, reason, true);
     }
 
     internal void Register(Renderable renderable)
@@ -307,10 +319,12 @@ public sealed class RenderContext : IDisposable
 
     internal void Unregister(Renderable renderable)
     {
-        ReleaseLive(renderable);
         UnregisterLifecycle(renderable);
         nodes.Remove(renderable.NativeNumber);
-        RequestRender();
+        List<Exception> failures = [];
+        TryCleanup(() => ReleaseLive(renderable), failures);
+        TryCleanup(RequestRender, failures);
+        ThrowCleanup(failures);
     }
 
     public void RequestRender() => Mutate(() => { revision++; Invalidated?.Invoke(); });
@@ -378,8 +392,9 @@ public sealed class RenderContext : IDisposable
             try { Mutate(() =>
             {
                 disposing = true;
-                // Attached tree, then detached roots. A failed cleanup must not strand independent nodes.
-                foreach (Renderable node in nodes.Values.Where(node => node.Parent is null).ToArray())
+                // Every identity has an independent cleanup obligation. Recursion handles current
+                // structural children; reentrant detachments can never escape this full sweep.
+                foreach (Renderable node in nodes.Values.ToArray())
                     TryCleanup(node.DisposeFromContext, failures);
                 foreach (LiveRegistration registration in live.ToArray()) TryCleanup(registration.Dispose, failures);
             }); }
@@ -392,7 +407,7 @@ public sealed class RenderContext : IDisposable
         {
             Session.SceneLayoutCompleted = null;
             nodes.Clear();
-            live.Clear(); lifecycle.Clear(); registrations.Clear(); focusQueue.Clear();
+            live.Clear(); lifecycle.Clear(); registrations.Clear(); focusQueue.Clear(); focusAncestors.Clear();
             focused = captured = null;
         }
         // Session destruction and owned Context completion are different boundaries. If the
