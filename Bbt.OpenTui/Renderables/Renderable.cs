@@ -28,7 +28,7 @@ public class Renderable : BaseRenderable
     private bool visible = true;
     private bool attached;
     private bool eligibilityArmed;
-    private long eligibilityEpoch, attachmentRevision;
+    private long eligibilityEpoch, attachmentRevision, visibilityRevision;
     private bool focusable, focused, hasFocusedDescendant;
     private int zIndex;
     private float opacity = 1;
@@ -312,8 +312,8 @@ public class Renderable : BaseRenderable
     {
         // LostFocus still runs while disposing, before the node is actually disposed.
         // GotFocus never does: a node torn down during this transition is skipped.
-        if (disposed || (disposing && gained)) return;
-        Notify(gained ? gotFocus : lostFocus, change);
+        if (disposed) return;
+        Context.NotifyFocusSubscribers(this, gained ? gotFocus : lostFocus, change, gain: gained ? this : null);
     }
 
     internal void CommitFocusValue(FocusChangeReason reason)
@@ -439,29 +439,39 @@ public class Renderable : BaseRenderable
                 nameof(Visible), OT_STYLE_ENUM, OT_STYLE_ENUM_DISPLAY, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value ? OT_DISPLAY_FLEX : OT_DISPLAY_NONE);
             Context.Session.SceneProperties.Add(record);
             visible = value;
-            long revision = ++attachmentRevision;
+            visibilityRevision++;
+            // Local show/hide is meaningful only under this exact ancestry/visibility path.
+            // Capture it before cleanup or notifications can make a reentrant change.
+            var path = attached ? CaptureVisibilityPath() : null;
+            bool StillCurrent() => path is not null && path.All(stamp => stamp.VisibilityIsCurrent);
             List<Exception> failures = [];
             RenderContext.TryCleanup(ApplyEligibility, failures);
             RenderContext.TryCleanup(Context.RequestRender, failures);
-            if (attached && IsCurrent(revision))
-                RenderContext.TryCleanup(() => NotifyVisibility(IsEffectivelyVisibleCore), failures);
+            if (StillCurrent()) RenderContext.TryCleanup(() => NotifyVisibility(StillCurrent), failures);
             RenderContext.ThrowCleanup(failures);
         });
     }
 
-    private void NotifyVisibility(bool effectivelyVisible, Func<bool>? ancestorCurrent = null)
+    private List<AttachmentStamp> CaptureVisibilityPath()
     {
-        long revision = attachmentRevision;
-        bool StillCurrent() => IsCurrent(revision) && (ancestorCurrent?.Invoke() ?? true);
+        List<AttachmentStamp> path = [];
+        for (Renderable? node = this; node is not null; node = node.parent) path.Add(node.Stamp());
+        return path;
+    }
+
+    private void NotifyVisibility(Func<bool> stillCurrent)
+    {
+        bool effectivelyVisible = IsEffectivelyVisibleCore;
         var descendants = SnapshotChildren();
         List<Exception> failures = [];
         var change = new AttachmentChangedEventArgs(this, parent, parent,
             effectivelyVisible ? AttachmentReason.Shown : AttachmentReason.Hidden, effectivelyVisible);
-        NotifyAttachmentHandlers(change, StillCurrent, failures);
-        foreach (var (child, stamp) in descendants)
+        NotifyAttachmentHandlers(change, stillCurrent, failures);
+        foreach (AttachmentStamp stamp in descendants)
         {
-            if (!StillCurrent()) break;
-            if (child.IsCurrent(stamp)) RenderContext.TryCleanup(() => child.NotifyVisibility(child.IsEffectivelyVisibleCore, StillCurrent), failures);
+            if (!stillCurrent()) break;
+            if (stamp.VisibilityIsCurrent)
+                RenderContext.TryCleanup(() => stamp.Node.NotifyVisibility(() => stillCurrent() && stamp.VisibilityIsCurrent), failures);
         }
         RenderContext.ThrowCleanup(failures);
     }
@@ -588,18 +598,25 @@ public class Renderable : BaseRenderable
         int previousIndex = previousParent?.ChildIndex(child) ?? -1;
         bool sameParent = ReferenceEquals(previousParent, this);
         int inserted = target - (sameParent && previousIndex < target ? 1 : 0);
+        if (sameParent && previousIndex == inserted) return inserted;
         if (!sameParent) children.EnsureCapacity(children.Count + 1);
         child.MoveNative(this, inserted);
         previousParent?.children.RemoveAt(previousIndex);
         children.Insert(inserted, child);
+        if (sameParent)
+        {
+            // A Yoga reorder changes child order, not attachment, ancestor path or eligibility.
+            Context.RequestRender();
+            return inserted;
+        }
         child.parent = this;
         child.SetAttached(attached);
         long revision = ++child.attachmentRevision;
-        if (!sameParent) Context.ReconcileFocusedAncestors();
+        Context.ReconcileFocusedAncestors();
         List<Exception> failures = [];
         RenderContext.TryCleanup(child.ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.RequestRender, failures);
-        if (child.IsCurrent(revision) && (childWasAttached || attached))
+        if (child.IsCurrentAttachment(revision) && (childWasAttached || attached))
             RenderContext.TryCleanup(() => child.NotifyAttachment(previousParent, this, childWasAttached
                 ? attached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
                 : AttachmentReason.Inserted, child.IsEffectivelyVisibleCore), failures);
@@ -652,7 +669,7 @@ public class Renderable : BaseRenderable
         Context.ReconcileFocusedAncestors();
         RenderContext.TryCleanup(ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.RequestRender, failures);
-        if (wasAttached && IsCurrent(revision))
+        if (wasAttached && IsCurrentAttachment(revision))
             RenderContext.TryCleanup(() => NotifyAttachment(previous, null, reason, effectivelyVisible: false), failures);
         RenderContext.ThrowCleanup(failures);
     }
@@ -716,25 +733,36 @@ public class Renderable : BaseRenderable
             if (!child.disposed) child.RestoreSubtree();
     }
 
-    private bool IsCurrent(long revision) => !disposed && attachmentRevision == revision;
-    private (Renderable Child, long Revision)[] SnapshotChildren() => children.Select(child => (child, child.attachmentRevision)).ToArray();
+    private bool IsCurrentAttachment(long revision) => !disposed && attachmentRevision == revision;
+    private readonly record struct AttachmentStamp(Renderable Node, long Attachment, long Visibility)
+    {
+        internal bool AttachmentIsCurrent => Node.IsCurrentAttachment(Attachment);
+        internal bool VisibilityIsCurrent => AttachmentIsCurrent && Node.visibilityRevision == Visibility;
+    }
+    private AttachmentStamp Stamp() => new(this, attachmentRevision, visibilityRevision);
+    private AttachmentStamp[] SnapshotChildren() => children.Select(child => child.Stamp()).ToArray();
 
     private void NotifyAttachment(Renderable? previousParent, Renderable? parent, AttachmentReason reason, bool effectivelyVisible,
         Func<bool>? ancestorCurrent = null)
     {
         long revision = attachmentRevision;
-        bool StillCurrent() => IsCurrent(revision) && (ancestorCurrent?.Invoke() ?? true);
+        bool StillCurrent() => IsCurrentAttachment(revision) && (ancestorCurrent?.Invoke() ?? true);
         var descendants = SnapshotChildren();
         List<Exception> failures = [];
         AttachmentChangedEventArgs change = new(this, previousParent, parent, reason, effectivelyVisible);
-        NotifyAttachmentHandlers(change, StillCurrent, failures);
+        // A nested show/hide can invalidate this payload's visibility without consuming the
+        // structural transition owed to descendants, which get their own current payloads.
+        NotifyAttachmentHandlers(change, () => StillCurrent() && IsEffectivelyVisibleCore == effectivelyVisible, failures);
         AttachmentReason inherited = reason is AttachmentReason.Inserted or AttachmentReason.Reparented or AttachmentReason.AncestorAttached
             ? AttachmentReason.AncestorAttached : AttachmentReason.AncestorDetached;
-        foreach (var (child, stamp) in descendants)
+        foreach (AttachmentStamp stamp in descendants)
         {
             if (!StillCurrent()) break;
-            if (child.IsCurrent(stamp))
+            if (stamp.AttachmentIsCurrent)
+            {
+                Renderable child = stamp.Node;
                 RenderContext.TryCleanup(() => child.NotifyAttachment(this, this, inherited, child.IsEffectivelyVisibleCore, StillCurrent), failures);
+            }
         }
         RenderContext.ThrowCleanup(failures);
     }
@@ -746,16 +774,6 @@ public class Renderable : BaseRenderable
         {
             if (!stillCurrent() || Context.IsDisposed) break;
             RenderContext.TryCleanup(() => handler(this, change), failures);
-        }
-    }
-
-    private void Notify<T>(EventHandler<T>? handlers, T payload) where T : EventArgs
-    {
-        if (handlers is null) return;
-        foreach (EventHandler<T> handler in handlers.GetInvocationList())
-        {
-            handler(this, payload);
-            if (Context.IsDisposed) break;
         }
     }
 

@@ -250,7 +250,7 @@ public sealed class RenderContext : IDisposable
         if (CommitsValue(reason)) target.CommitFocusValue(reason);
         FocusChangedEventArgs change = new(target, null, reason);
         target.NotifyFocus(change, gained: false);
-        WidgetFocusChanged?.Invoke(this, change);
+        NotifyFocusSubscribers(this, WidgetFocusChanged, change);
     }
 
     private void Focus(Renderable target, FocusChangeReason reason)
@@ -268,12 +268,22 @@ public sealed class RenderContext : IDisposable
             if (CommitsValue(reason)) previous.CommitFocusValue(reason);
             previous.NotifyFocus(gained, gained: false);
         }
-        // A notification may have disposed or hidden the node this transition just focused.
-        // Its own queued clear owns the host event, so this transition does not announce a target
-        // that is already gone.
-        if (!CanPublishGain(target)) return;
         target.NotifyFocus(gained, gained: true);
-        if (CanPublishGain(target)) WidgetFocusChanged?.Invoke(this, gained);
+        NotifyFocusSubscribers(this, WidgetFocusChanged, gained, gain: target);
+    }
+
+    internal void NotifyFocusSubscribers(object sender, EventHandler<FocusChangedEventArgs>? handlers,
+        FocusChangedEventArgs change, Renderable? gain = null)
+    {
+        if (handlers is null) return;
+        foreach (EventHandler<FocusChangedEventArgs> handler in handlers.GetInvocationList())
+        {
+            // A queued loss for this target supersedes the rest of its gain, even if a handler
+            // has already reattached or shown it. Queued gains are separate FIFO transitions:
+            // requesting another target does not by itself invalidate a still-current gain.
+            if (IsDisposed || (gain is not null && !CanPublishGain(gain))) break;
+            handler(sender, change);
+        }
     }
 
     private bool CanPublishGain(Renderable target) => ReferenceEquals(focused, target) && target.IsFocusEligible
@@ -387,19 +397,29 @@ public sealed class RenderContext : IDisposable
         if (disposed) return;
         if (NativeOwnerState.Current is not null) throw new InvalidOperationException("Scene shutdown cannot join a native owner thread.");
         List<Exception> failures = [];
-        if (!Session.IsDestroyed)
+        bool entered = false;
+        try
         {
-            try { Mutate(() =>
+            ResourceContext.Native.Invoke(NativeOperation.Mutation, _ =>
             {
-                disposing = true;
-                // Every identity has an independent cleanup obligation. Recursion handles current
-                // structural children; reentrant detachments can never escape this full sweep.
-                foreach (Renderable node in nodes.Values.ToArray())
-                    TryCleanup(node.DisposeFromContext, failures);
-                foreach (LiveRegistration registration in live.ToArray()) TryCleanup(registration.Dispose, failures);
-            }); }
-            catch (Exception error) { failures.Add(error); }
+                entered = true;
+                // A queued external cancel may retire the Session ahead of this turn. Decide
+                // here, before attempting WithScene admission or starting any user cleanup.
+                if (Session.IsDestroyed || disposed) return 0;
+                Mutate(() =>
+                {
+                    disposing = true;
+                    // Every identity has an independent cleanup obligation. Recursion handles current
+                    // structural children; reentrant detachments can never escape this full sweep.
+                    foreach (Renderable node in nodes.Values.ToArray())
+                        TryCleanup(node.DisposeFromContext, failures);
+                    foreach (LiveRegistration registration in live.ToArray()) TryCleanup(registration.Dispose, failures);
+                });
+                return 0;
+            });
         }
+        catch (ObjectDisposedException) when (!entered && ResourceContext.Native.State.IsNativeDestroyed) { }
+        catch (Exception error) { failures.Add(error); }
         // The Session also bulk-destroys any native nodes not explicitly retired above.
         bool sessionClosed = false;
         TryCleanup(() => { Session.Dispose(); sessionClosed = true; }, failures);

@@ -219,6 +219,7 @@ public sealed class SceneLayoutMutationTests
                 Assert.ThrowsExactly<InvalidOperationException>(() => node.Cleanup(() => cleanup++));
                 Assert.ThrowsExactly<InvalidOperationException>(registration.Dispose);
                 Assert.ThrowsExactly<InvalidOperationException>(live.Dispose);
+                Assert.ThrowsExactly<InvalidOperationException>(scene.Dispose);
                 Assert.AreEqual(0, cleanup);
                 return new(3, 2);
             };
@@ -302,6 +303,165 @@ public sealed class SceneLayoutMutationTests
         Assert.IsFalse(scene.Root.HasFocusedDescendant);
         CellFrame frame = SceneHarness.Present(scene, 10, 4);
         Assert.AreEqual("move", frame.GetText(0, 0, 4));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void GainIsRevalidatedBetweenNodeAndHostSubscribers(bool host)
+    {
+        using RenderContext scene = new(10, 4);
+        TextRenderable target = new(scene) { Focusable = true, Content = "gone" };
+        scene.Root.Add(target);
+        List<string> trace = [];
+        if (host)
+        {
+            scene.WidgetFocusChanged += (_, change) =>
+            {
+                if (ReferenceEquals(change.Current, target)) { trace.Add("first gain"); target.Dispose(); }
+            };
+            scene.WidgetFocusChanged += (_, change) => { if (change.Current is not null) trace.Add("second gain"); };
+        }
+        else
+        {
+            target.GotFocus += (_, _) => { trace.Add("first gain"); target.Dispose(); };
+            target.GotFocus += (_, _) => trace.Add("second gain");
+            scene.WidgetFocusChanged += (_, change) => { if (change.Current is not null) trace.Add("host gain"); };
+        }
+        scene.WidgetFocusChanged += (_, change) => { if (change.Current is null) trace.Add($"loss {change.Reason}"); };
+        Assert.AreEqual("gone", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 4));
+        target.Focus();
+        CollectionAssert.AreEqual(new[] { "first gain", "loss Disposed" }, trace);
+        Assert.IsNull(scene.Focused);
+        Assert.IsTrue(target.IsDisposed);
+        Assert.AreEqual("    ", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 4));
+    }
+
+    [TestMethod]
+    public void GainContinuesForQueuedTransferButNotQueuedLossAfterReattachment()
+    {
+        using RenderContext scene = new(10, 4);
+        TextRenderable a = new(scene, "a") { Focusable = true, Content = "a", Layout = new() { Height = 1 } };
+        BoxRenderable branch = new(scene);
+        TextRenderable b = new(scene, "b") { Focusable = true, Content = "b" };
+        scene.Root.Add(a); scene.Root.Add(branch); branch.Add(b);
+        Assert.AreEqual("b", SceneHarness.Present(scene, 10, 4)[0, 1].Text);
+        List<string> trace = [];
+        a.GotFocus += (_, _) => { trace.Add("first a"); b.Focus(); };
+        a.GotFocus += (_, _) => trace.Add("second a");
+        scene.WidgetFocusChanged += (_, change) =>
+        {
+            trace.Add($"host first {change.Current?.Id ?? change.Reason.ToString()}");
+            if (!ReferenceEquals(change.Current, b)) return;
+            Assert.IsTrue(branch.Remove(b));
+            branch.Add(b);
+            Assert.IsTrue(b.IsEffectivelyVisible); // A boolean-only check would accept this gain.
+        };
+        scene.WidgetFocusChanged += (_, change) => trace.Add($"host second {change.Current?.Id ?? change.Reason.ToString()}");
+        a.Focus();
+        CollectionAssert.AreEqual(new[] { "first a", "second a", "host first a", "host second a", "host first b", "host first Detached", "host second Detached" }, trace);
+        Assert.IsNull(scene.Focused);
+        Assert.IsFalse(branch.HasFocusedDescendant);
+        Assert.AreEqual("b", SceneHarness.Present(scene, 10, 4)[0, 1].Text);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SupersedingAncestorVisibilityStopsOldShownEvenWhenVisibilityReturns(bool reshow)
+    {
+        using RenderContext scene = new(10, 4);
+        BoxRenderable ancestor = new(scene), immediateParent = new(scene);
+        TextRenderable child = new(scene) { Content = "seen", Visible = false };
+        scene.Root.Add(ancestor); ancestor.Add(immediateParent); immediateParent.Add(child);
+        Assert.AreEqual("    ", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 4));
+        bool reentered = false;
+        child.AttachmentChanged += (_, change) =>
+        {
+            if (change.Reason != AttachmentReason.Shown || reentered) return;
+            reentered = true;
+            ancestor.Visible = false;
+            if (reshow) ancestor.Visible = true;
+        };
+        List<(AttachmentReason, bool Payload, bool Actual)> seen = [];
+        child.AttachmentChanged += (_, change) => seen.Add((change.Reason, change.IsEffectivelyVisible, child.IsEffectivelyVisible));
+        child.Visible = true;
+        CollectionAssert.AreEqual(reshow
+            ? new[] { (AttachmentReason.Hidden, false, false), (AttachmentReason.Shown, true, true) }
+            : new[] { (AttachmentReason.Hidden, false, false) }, seen);
+        Assert.AreEqual(reshow ? "seen" : "    ", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 4));
+    }
+
+    [TestMethod]
+    public void SameParentReorderDoesNotConsumeOwedAncestorDetach()
+    {
+        using RenderContext scene = new(10, 4);
+        BoxRenderable branch = new(scene);
+        TextRenderable first = new(scene) { Content = "one", Layout = new() { Height = 1 } };
+        BoxRenderable second = new(scene);
+        TextRenderable leaf = new(scene) { Content = "two", Layout = new() { Height = 1 } };
+        scene.Root.Add(branch); branch.Add(first); branch.Add(second); second.Add(leaf);
+        Assert.AreEqual("one", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 3));
+        first.AttachmentChanged += (_, change) =>
+        {
+            if (change.Reason == AttachmentReason.AncestorDetached) branch.InsertBefore(second, first);
+        };
+        List<AttachmentReason> secondEvents = [], leafEvents = [];
+        second.AttachmentChanged += (_, change) => secondEvents.Add(change.Reason);
+        leaf.AttachmentChanged += (_, change) => leafEvents.Add(change.Reason);
+        Assert.IsTrue(scene.Root.Remove(branch));
+        Assert.AreSame(second, branch.Children[0]);
+        CollectionAssert.AreEqual(new[] { AttachmentReason.AncestorDetached }, secondEvents);
+        CollectionAssert.AreEqual(new[] { AttachmentReason.AncestorDetached }, leafEvents);
+        Assert.AreEqual("   ", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 3));
+        scene.Root.Add(branch);
+        Assert.AreEqual("two", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 3));
+        secondEvents.Clear(); leafEvents.Clear();
+        branch.Add(second);
+        Assert.AreEqual(0, secondEvents.Count);
+        Assert.AreEqual(0, leafEvents.Count);
+        Assert.AreEqual("one", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 3));
+    }
+
+    [TestMethod]
+    public void QueuedCancelCanRetireSceneBeforeManagedDisposalTurn()
+    {
+        using ResourceContext owner = new();
+        using RenderContext sibling = new(owner, 10, 4);
+        // Cancellation schedules real native retirement. Exercise immediate Dispose as well as
+        // a FIFO barrier that guarantees the external retirement won before Dispose is called.
+        for (int turn = 0; turn < 32; turn++)
+        {
+            using RenderContext scene = new(owner, 10, 4);
+            CleanupNode node = new(scene);
+            scene.Root.Add(node);
+            ot_handle handle = scene.Session.WithScene((state, _, _) => node.NodeHandle(state));
+            scene.Session.CancelTransport();
+            if (turn % 2 == 0)
+            {
+                owner.Invoke(() => Assert.IsTrue(scene.Session.IsDestroyed));
+                Assert.AreEqual(0, node.ResourceDisposals);
+            }
+            scene.Dispose();
+            Assert.IsTrue(node.IsDisposed);
+            Assert.IsTrue(scene.Session.IsDestroyed);
+            sibling.Session.WithScene((state, _, _) => { AssertStale(state, handle); return 0; });
+        }
+        _ = SceneHarness.Present(sibling, 10, 4);
+    }
+
+    [TestMethod]
+    public void UserObjectDisposedErrorIsNotMistakenForExternalSessionRetirement()
+    {
+        using RenderContext scene = new(10, 4);
+        CleanupNode node = new(scene);
+        scene.Root.Add(node);
+        ObjectDisposedException expected = new("user cleanup");
+        node.Cleanup(() => throw expected);
+        _ = SceneHarness.Present(scene, 10, 4);
+        Assert.AreSame(expected, Assert.ThrowsExactly<ObjectDisposedException>(scene.Dispose));
+        Assert.AreEqual(1, node.ResourceDisposals);
+        Assert.IsTrue(scene.Session.IsDestroyed);
     }
 
     [TestMethod]

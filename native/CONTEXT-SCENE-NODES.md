@@ -210,3 +210,32 @@ each mode, plus headless, stdin-isolation and real PTY checks
 (`/tmp/opencode/issue89-review-fix-session.log`). These are not new full-build,
 standalone Yoga, buffer, owner, ABI-matrix, or acquisition results; the previous
 section records the initial #89 runs.
+
+### PR #143 lifetime re-review
+
+- Each node and host focus-gain subscriber is checked against the current
+  target and pending loss requests. A queued loss suppresses remaining gain
+  subscribers even if reattachment restores eligibility. A queued request to
+  focus another target alone does not suppress a valid gain; it runs later in
+  FIFO order and is revalidated then.
+- Visibility notifications validate the actual ancestor path and revision
+  stamps, so an ancestor hide/show cycle supersedes an older notification even
+  if visibility returns to the same value. Attachment stamps are separate from
+  visibility and Yoga order. A reorder within one parent raises no attachment
+  event and does not consume owed ancestor attach/detach notifications.
+- Scene teardown checks for external native Session retirement on the owner
+  turn, after earlier queued cancellation can run. A Session already retired
+  independently cannot deliver managed tree cleanup notifications. A merely
+  closing Session is not treated as retired, and user cleanup errors remain
+  observable. Owner-thread and native-callback restrictions still apply.
+
+Against untouched `f38f189`, seven new cases reproduced the notification and
+queued-cancellation defects; the eighth passed as a control proving that a user
+`ObjectDisposedException` is preserved. The baseline log is
+`/tmp/opencode/issue89-followup-baseline-rZrTsJ/baseline-results.log`.
+`python3 native/SceneVerifier/verify.py` passed **43** cases per mode in JIT,
+trimmed JIT and NativeAOT, with real headless TTY isolation in all three modes
+(`/tmp/opencode/issue89-followup-scene.log`). The cancellation regression uses
+real queued native retirement and a FIFO barrier for the already-retired case,
+and verifies stale handles with a surviving sibling Session. No native pin,
+shared Session source, or CI acquisition change was needed for this round.
