@@ -25,9 +25,13 @@ public sealed class RendererTests
         Assert.IsEmpty(second.Diff(harness.RenderOnce(b => b.DrawText("next", 0, 1, Color.White))));
 
         using FrameDraft current = harness.Renderer.BeginFrame();
+        ulong presented = harness.Renderer.Session.RendererState.PresentedFrames;
         harness.Resize(4, 1);
 
         Assert.ThrowsExactly<InvalidOperationException>(current.Capture);
+        Assert.ThrowsExactly<InvalidOperationException>(() => current.Commit(true));
+        Assert.AreEqual(presented, harness.Renderer.Session.RendererState.PresentedFrames);
+        Assert.IsFalse(harness.Renderer.Session.RendererState.FramePending);
         current.Dispose();
 
         FrameSnapshot resized = harness.RenderOnce(b => b.DrawText("done", 0, 0, Color.White));

@@ -58,8 +58,12 @@ and frame-qualified checked buffer drawing. It does not fabricate host-hook
 acknowledgements; lifecycle/recorded hooks and tree driving belong to #89/#90/#91.
 The drawing surface cannot resize/destroy a Session-owned buffer. Views reject
 after consumption, cancellation, resize or owner destruction. Native resize can
-requalify storage under the same retained ticket, but an already-returned managed
-surface stays invalidated. Dispose the draft and begin a fresh one to draw again.
+requalify storage under the same retained ticket, but the managed draft and its
+surface stay invalidated: both capture and commit validate the active frame identity
+and storage epoch on owner before accessing a lease or submitting native output.
+Dispose the invalidated draft (cancellation does not require its old storage epoch)
+and begin a fresh one to draw/commit again. A same-size resize keeps the epoch;
+changing dimensions away and back cannot resurrect an old draft.
 
 Capture uses #86's **same** `BufferCapture`: native resolved UTF-8/cell lengths,
 four packed ushort color words, complete u32 attributes, continuation metadata,
@@ -307,3 +311,28 @@ Linux x64/glibc, .NET SDK 10.0.114, exact locked native 0.8.4:
   No full assembly/test/demo/package-consumer/full-`--ci` pass is asserted.
 - `git diff --check` passed. No staging, commit, push, forge mutation or #87/#89
   implementation; the parent owns independent review and integration.
+
+### Independent review P2 — resized draft commit (2026-11-19)
+
+`FrameDraft.Commit` now passes its captured storage epoch into the owner-side
+commit operation. That operation runs the same active-frame/epoch validation as
+drawing/capture **before** acquiring a candidate lease or submitting native output.
+Rejection does not consume the draft; cancellation intentionally remains independent
+of the old epoch so callers can dispose it and prepare a fresh frame.
+
+The focused `SessionVerifier --draft-resize` case reproduces rejection with no
+presentation-count advance, pending frame, output bytes or replacement of the last
+presented snapshot. It then cancels and presents a fresh frame. It also checks
+same-size resize preservation and rejects an epoch invalidated by resizing away
+and back to the original dimensions. The corresponding original `RendererTests`
+assertions are retained and extended; no full legacy test-project pass is claimed.
+
+- The new regression failed against unchanged production commit `3a952ef` because
+  the forced resized-draft commit did not throw.
+- After the fix: focused isolated **JIT only**, **12 assertions** passed; the whole
+  source-linked Session JIT verifier also passed **177 assertions**, with zero
+  build warnings. No trim/AOT/owner/buffer/ABI/acquisition matrix rerun is claimed;
+  that remains deferred pending the separate transport review.
+- Before/after/build logs are retained in
+  `/tmp/opencode/issue88-draft-epoch-review-p70q1l02/` (`before.log`, `after.log`,
+  `session-jit.log`, `build-before.log`, `build-after.log`).

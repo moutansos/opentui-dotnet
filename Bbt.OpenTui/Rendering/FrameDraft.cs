@@ -29,7 +29,7 @@ public sealed class FrameDraft : IDisposable
     public FrameSubmission Commit(bool force = false) => session.Invoke(core =>
     {
         ObjectDisposedException.ThrowIf(consumed, this);
-        FrameSubmission result = core.Commit(request, force);
+        FrameSubmission result = core.Commit(request, epoch, force);
         consumed = true;
         return result;
     });

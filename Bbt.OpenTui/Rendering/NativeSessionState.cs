@@ -203,9 +203,9 @@ internal sealed class NativeSessionState : INativeSessionDriver
         owner.Check(Native.ot_scene_frame_cancel(owner.Pointer, &value, request.frame_id), "ot_scene_frame_cancel", value);
         activeFrame = 0;
     }
-    internal unsafe FrameSubmission Commit(ot_scene_frame_request request, bool force)
+    internal unsafe FrameSubmission Commit(ot_scene_frame_request request, uint epoch, bool force)
     {
-        Verify(); ot_handle value = handle;
+        VerifyDraft(request, epoch); ot_handle value = handle;
         // Snapshot NEXT while the EXACT DONE ticket is live; Copy always releases before commit.
         CellFrame copy = BufferCapture.Copy(owner, value, WidthMethod, true, frame: request);
         ulong endpoint = checked(RendererState().PresentedFrames + 1);

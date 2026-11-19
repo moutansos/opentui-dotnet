@@ -26,7 +26,14 @@ internal static partial class Program
     public static async Task Main(string[] args)
     {
         if (args.Length != 0 && args[0] == "--pty") { await Pty(args.Contains("cancel"), args.Contains("error")); return; }
+        if (args.Contains("--draft-resize"))
+        {
+            await DraftResize();
+            Console.WriteLine($"Draft resize regression passed: {assertions} assertions");
+            return;
+        }
         await Memory();
+        await DraftResize();
         await Writer();
         await BlockedWriterClose();
         await CopiedStream();
@@ -148,6 +155,60 @@ internal static partial class Program
     }
     private static unsafe void CancelWithoutFacade(NativeSession session) => session.WithHandle((owner, handle) =>
     { owner.Check(Native.ot_session_cancel(owner.Pointer, &handle), "test native-only cancellation", handle); return 0; });
+
+    private static async Task DraftResize()
+    {
+        using ResourceContext owner = new();
+        using NativeSession session = new(owner, 6, 1);
+        using Renderer renderer = new(session);
+        CellFrame before = await Presented(renderer.RenderOnce(s => s.DrawText("before", 0, 0, Color.White), true));
+        ulong presented = session.RendererState.PresentedFrames;
+        byte[] output = session.GetMemoryOutput();
+
+        using FrameDraft invalidated = renderer.BeginFrame();
+        invalidated.Surface.DrawText("stale", 0, 0, Color.White);
+        renderer.Resize(4, 1);
+        Throws<InvalidOperationException>(() => invalidated.Capture());
+        Throws<InvalidOperationException>(() => invalidated.Commit(true));
+        Throws<InvalidOperationException>(() => invalidated.Commit());
+        RendererState rejected = session.RendererState;
+        Check(rejected.PresentedFrames == presented && !rejected.FramePending, "resized draft commit rejects without accepting or presenting a frame");
+        Check(session.GetMemoryOutput().SequenceEqual(output), "rejected resized draft emits no bytes");
+        Check(ReferenceEquals(renderer.CaptureFrame(), before) && before.ToPlainText() == "before", "rejected resized draft preserves the last presented capture");
+
+        // Cancellation deliberately does not require the old storage epoch: the retained
+        // native draft must still be revoked so a fresh frame can begin.
+        invalidated.Dispose();
+        using (FrameDraft fresh = renderer.BeginFrame())
+        {
+            invalidated.Dispose(); // Late disposal must not cancel the new active identity.
+            fresh.Surface.DrawText("done", 0, 0, Color.White);
+            CellFrame delivered = await Presented(fresh.Commit(true));
+            Check(delivered.ToPlainText() == "done" && session.RendererState.PresentedFrames == presented + 1,
+                "invalidated draft remains cancellable and a fresh frame presents normally");
+        }
+
+        // Identical accepted dimensions do not replace storage or invalidate the ticket.
+        using (FrameDraft sameSize = renderer.BeginFrame())
+        {
+            renderer.Resize(4, 1);
+            sameSize.Surface.DrawText("same", 0, 0, Color.White);
+            Check((await Presented(sameSize.Commit(true))).ToPlainText() == "same", "same-size resize preserves the live draft epoch");
+        }
+
+        // Returning to the original dimensions must not resurrect an older storage epoch.
+        presented = session.RendererState.PresentedFrames;
+        output = session.GetMemoryOutput();
+        using FrameDraft roundTrip = renderer.BeginFrame();
+        renderer.Resize(5, 1); renderer.Resize(4, 1);
+        Throws<InvalidOperationException>(() => roundTrip.Commit(true));
+        Check(session.RendererState.PresentedFrames == presented && !session.RendererState.FramePending,
+            "matching dimensions cannot resurrect an invalidated draft");
+        Check(session.GetMemoryOutput().SequenceEqual(output), "round-trip resize rejection emits no bytes");
+        roundTrip.Dispose();
+        Check((await Presented(renderer.RenderOnce(s => s.DrawText("live", 0, 0, Color.White), true))).ToPlainText() == "live",
+            "round-trip invalidation remains cancellable before fresh drawing");
+    }
 
     private static async Task Writer()
     {
