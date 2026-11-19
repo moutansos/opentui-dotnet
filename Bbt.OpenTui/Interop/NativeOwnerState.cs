@@ -38,6 +38,7 @@ internal sealed class NativeOwnerState
     internal bool IsNativeDestroyed => phase >= NativeOwnerPhase.NativeDestroyed;
     internal Task ThreadExited => exited.Task;
     internal NativeOwnerPhase Phase => phase;
+    internal TimeProvider Clock => clock;
     internal unsafe ot_context* Pointer
     {
         get { VerifyOwner(); ObjectDisposedException.ThrowIf(IsNativeDestroyed, this); return (ot_context*)pointer; }
@@ -165,9 +166,9 @@ internal sealed class NativeOwnerState
         return InvokeAsync(operation, action, control).GetAwaiter().GetResult();
     }
 
-    internal Task<T> InvokeAsync<T>(NativeOperation operation, Func<NativeOwnerState, T> action, bool control = false)
+    internal Task<T> InvokeAsync<T>(NativeOperation operation, Func<NativeOwnerState, T> action, bool control = false, bool defer = false)
     {
-        if (CheckAccess)
+        if (CheckAccess && !defer)
         {
             try { CheckAdmission(control); return Task.FromResult(Boundary(operation, action, control)); }
             catch (Exception error) { return Task.FromException<T>(error); }
@@ -348,6 +349,10 @@ internal sealed class NativeOwnerState
 
     internal unsafe void ReleaseUnregistered(ot_handle handle, NativeResourceKind kind)
     {
+        if (kind == NativeResourceKind.Session)
+            foreach (NativeSessionShutdown session in sessions)
+                if (session.Matches(handle) && session.HasOutstandingTransport)
+                    throw Error(OT_CONTEXT_BUSY, "Session has accepted host transport work", handle, query: false);
         int status = kind switch
         {
             NativeResourceKind.Buffer => Native.ot_buffer_destroy(Pointer, &handle),
@@ -484,6 +489,19 @@ internal sealed class NativeOwnerState
         }
     }
 
+    internal void ReportSessionFailure(Exception failure)
+    {
+        VerifyOwner();
+        lock (queueGate)
+        {
+            if (phase is not (NativeOwnerPhase.Closing or NativeOwnerPhase.Blocked)) return;
+            phase = NativeOwnerPhase.Blocked;
+        }
+        // Publish on THIS owner turn, before an admitted recovery/cancel can clear the
+        // Session failure. Existing close generations must never become success afterward.
+        PublishCloseResult(failure, retryableBusy: false);
+    }
+
     private void Schedule(TimeSpan due)
     {
         timer ??= clock.CreateTimer(static state => ((NativeOwnerState)state!).WakeClose(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -522,7 +540,10 @@ internal sealed class NativeOwnerState
             if (record.Requested != 0)
                 try { ReleaseNow(record); } catch (Exception error) { record.Failure = error; failures.Add(error); }
 
-        int status = Native.ot_context_destroy(Pointer);
+        // A cancelled Session can be natively destroyable while an accepted host write is
+        // still returning. Its eventual completion must run before this pointer is freed.
+        bool hostOutputPending = sessions.Any(session => session.HasOutstandingTransport);
+        int status = hostOutputPending ? OT_CONTEXT_BUSY : Native.ot_context_destroy(Pointer);
         if (status == OT_OK)
         {
             // Never query last_error or call any native function with this pointer again.
@@ -534,7 +555,9 @@ internal sealed class NativeOwnerState
         }
         else
         {
-            failures.Add(Error(status, "ot_context_destroy")); // Capture BEFORE clipboard/readiness calls.
+            // A managed host obligation is not a native call/last-error record. Do not attach
+            // an unrelated previous native error to this deliberately earlier close barrier.
+            failures.Add(Error(status, hostOutputPending ? "Context close awaits accepted host transport work" : "ot_context_destroy", query: !hostOutputPending));
             lock (queueGate) phase = NativeOwnerPhase.Blocked;
             if (status == OT_CONTEXT_BUSY && clipboardObserved)
             {

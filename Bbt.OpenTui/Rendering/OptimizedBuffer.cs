@@ -60,12 +60,17 @@ public sealed unsafe class OptimizedBuffer : NativeResource
 
     public void Clear(Color background) => Use(NativeOperation.Mutation, (state, handle) =>
     {
+        ClearCore(state, handle, null, background);
+        return 0;
+    });
+
+    internal static void ClearCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame, Color background)
+    {
         ot_buffer_draw_clear draw = ot_buffer_draw_clear.Init();
         draw.header.operation = OT_BUFFER_DRAW_CLEAR;
         Pack(draw.background, background);
-        Draw(state, handle, &draw.header);
-        return 0;
-    });
+        state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null, null, 0, null, 0), "ot_buffer_draw clear", handle);
+    }
 
     /// <summary>Same size is a no-op. A successful size change clears to opaque black;
     /// native clips/opacity persist. Failure preserves the accepted dimensions and cells.</summary>
@@ -88,17 +93,23 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         byte[] utf8 = Encode(text, nameof(text));
         Use(NativeOperation.Mutation, (state, handle) =>
         {
-            ot_buffer_draw_text_record draw = ot_buffer_draw_text_record.Init();
-            draw.header.operation = OT_BUFFER_DRAW_TEXT;
-            draw.header.flags = background.HasValue ? OT_BUFFER_DRAW_HAS_BACKGROUND : 0;
-            draw.x = x; draw.y = y; draw.attributes = (uint)attributes;
-            Pack(draw.foreground, foreground);
-            Pack(draw.background, background.GetValueOrDefault());
-            fixed (byte* bytes = utf8)
-                state.Check(Native.ot_buffer_draw(state.Pointer, &handle, null, &draw.header, null,
-                    bytes, (uint)utf8.Length, null, 0), "ot_buffer_draw text", handle);
+            TextCore(state, handle, null, utf8, x, y, foreground, background, attributes);
             return 0;
         });
+    }
+
+    internal static void TextCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame, byte[] utf8,
+        int x, int y, Color foreground, Color? background, TextAttributes attributes)
+    {
+        ot_buffer_draw_text_record draw = ot_buffer_draw_text_record.Init();
+        draw.header.operation = OT_BUFFER_DRAW_TEXT;
+        draw.header.flags = background.HasValue ? OT_BUFFER_DRAW_HAS_BACKGROUND : 0;
+        draw.x = x; draw.y = y; draw.attributes = (uint)attributes;
+        Pack(draw.foreground, foreground);
+        Pack(draw.background, background.GetValueOrDefault());
+        fixed (byte* bytes = utf8)
+            state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null,
+                bytes, (uint)utf8.Length, null, 0), "ot_buffer_draw text", handle);
     }
 
     /// <summary>Zero extents draw nothing; negative extents are rejected.</summary>
@@ -107,13 +118,19 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         Rectangle(x, y, width, height);
         Use(NativeOperation.Mutation, (state, handle) =>
         {
-            ot_buffer_draw_fill draw = ot_buffer_draw_fill.Init();
-            draw.header.operation = OT_BUFFER_DRAW_FILL;
-            draw.x = x; draw.y = y; draw.width = (uint)width; draw.height = (uint)height;
-            Pack(draw.background, background);
-            Draw(state, handle, &draw.header);
+            FillCore(state, handle, null, x, y, width, height, background);
             return 0;
         });
+    }
+
+    internal static void FillCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame,
+        int x, int y, int width, int height, Color background)
+    {
+        ot_buffer_draw_fill draw = ot_buffer_draw_fill.Init();
+        draw.header.operation = OT_BUFFER_DRAW_FILL;
+        draw.x = x; draw.y = y; draw.width = (uint)width; draw.height = (uint)height;
+        Pack(draw.background, background);
+        state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null, null, 0, null, 0), "ot_buffer_draw fill", handle);
     }
 
     /// <summary>Compose same-owner native cells/pool references. Omitted extents mean remaining
@@ -173,14 +190,16 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     private void Scoped(Action push, Action pop, Action<OptimizedBuffer> draw)
     {
         ArgumentNullException.ThrowIfNull(draw);
-        ResourceContext.Invoke(() =>
-        {
-            push(); // Failed pushes must not pop a pre-existing entry.
-            Exception? primary = null;
-            try { draw(this); }
-            catch (Exception error) { primary = error; throw; }
-            finally { PopScope(pop, primary); }
-        });
+        ResourceContext.Invoke(() => RunScope(push, pop, () => draw(this)));
+    }
+
+    internal static void RunScope(Action push, Action pop, Action draw)
+    {
+        push(); // Failed pushes must not pop a pre-existing entry.
+        Exception? primary = null;
+        try { draw(); }
+        catch (Exception error) { primary = error; throw; }
+        finally { PopScope(pop, primary); }
     }
 
     // Separate handler from the finally body, also preserving aggregation after trimming.
@@ -196,13 +215,17 @@ public sealed unsafe class OptimizedBuffer : NativeResource
 
     private float Stack(uint operation, int x = 0, int y = 0, int width = 0, int height = 0, float opacity = 1) =>
         Use(NativeOperation.Mutation, (state, handle) =>
-        {
-            // Exact 0.8.4 implementation requires BOTH pointers, for EVERY selector (including pop/get/clip).
-            float input = opacity, output = 1;
-            state.Check(Native.ot_buffer_stack(state.Pointer, &handle, null, operation, x, y,
-                (uint)width, (uint)height, &input, &output), "ot_buffer_stack", handle);
-            return output;
-        });
+            StackCore(state, handle, null, operation, x, y, width, height, opacity));
+
+    internal static float StackCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame,
+        uint operation, int x = 0, int y = 0, int width = 0, int height = 0, float opacity = 1)
+    {
+        // Exact 0.8.4 implementation requires BOTH pointers, for EVERY selector (including pop/get/clip).
+        float input = opacity, output = 1;
+        state.Check(Native.ot_buffer_stack(state.Pointer, &handle, frame, operation, x, y,
+            (uint)width, (uint)height, &input, &output), "ot_buffer_stack", handle);
+        return output;
+    }
 
     public void DrawBox(int x, int y, int width, int height, Color border, Color background, bool fill = true, string? title = null) =>
         DrawBox(x, y, width, height, new BoxDrawingOptions
@@ -214,36 +237,46 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     /// Native allocation failure during title drawing can partially modify a box; discard that draft.</summary>
     public void DrawBox(int x, int y, int width, int height, BoxDrawingOptions options)
     {
+        var titles = PrepareBox(x, y, width, height, options);
+        Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            BoxCore(state, handle, null, x, y, width, height, options, titles.Top, titles.Bottom);
+            return 0;
+        });
+    }
+
+    internal static (byte[] Top, byte[] Bottom) PrepareBox(int x, int y, int width, int height, BoxDrawingOptions options)
+    {
         ArgumentNullException.ThrowIfNull(options);
         Rectangle(x, y, width, height);
         options.Validate();
         // Validate BOTH byte counts before allocating either byte array or dispatching any mutation.
-        int topCount = ByteCount(options.Title ?? "", nameof(options.Title));
-        int bottomCount = ByteCount(options.BottomTitle ?? "", nameof(options.BottomTitle));
-        byte[] top = Encoding.UTF8.GetBytes(options.Title ?? "");
-        byte[] bottom = Encoding.UTF8.GetBytes(options.BottomTitle ?? "");
-        Use(NativeOperation.Mutation, (state, handle) =>
+        _ = ByteCount(options.Title ?? "", nameof(options.Title));
+        _ = ByteCount(options.BottomTitle ?? "", nameof(options.BottomTitle));
+        return (Encoding.UTF8.GetBytes(options.Title ?? ""), Encoding.UTF8.GetBytes(options.BottomTitle ?? ""));
+    }
+
+    internal static void BoxCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame,
+        int x, int y, int width, int height, BoxDrawingOptions options, byte[] top, byte[] bottom)
+    {
+        ot_buffer_draw_box draw = ot_buffer_draw_box.Init();
+        draw.header.operation = OT_BUFFER_DRAW_BOX;
+        draw.x = x; draw.y = y; draw.width = (uint)width; draw.height = (uint)height;
+        draw.packed_options = (uint)options.Border | (options.ShouldFill ? 16u : 0)
+            | ((uint)options.TitleAlignment << 5) | ((uint)options.BottomTitleAlignment << 7);
+        Pack(draw.foreground, options.BorderColor); Pack(draw.background, options.BackgroundColor);
+        Pack(draw.title_color, options.TitleColor ?? options.BorderColor);
+        ReadOnlySpan<uint> chars = options.BorderStyle switch
         {
-            ot_buffer_draw_box draw = ot_buffer_draw_box.Init();
-            draw.header.operation = OT_BUFFER_DRAW_BOX;
-            draw.x = x; draw.y = y; draw.width = (uint)width; draw.height = (uint)height;
-            draw.packed_options = (uint)options.Border | (options.ShouldFill ? 16u : 0)
-                | ((uint)options.TitleAlignment << 5) | ((uint)options.BottomTitleAlignment << 7);
-            Pack(draw.foreground, options.BorderColor); Pack(draw.background, options.BackgroundColor);
-            Pack(draw.title_color, options.TitleColor ?? options.BorderColor);
-            ReadOnlySpan<uint> chars = options.BorderStyle switch
-            {
-                BorderStyle.Double => ['╔', '╗', '╚', '╝', '═', '║', '╦', '╩', '╠', '╣', '╬'],
-                BorderStyle.Rounded => ['╭', '╮', '╰', '╯', '─', '│', '┬', '┴', '├', '┤', '┼'],
-                BorderStyle.Heavy => ['┏', '┓', '┗', '┛', '━', '┃', '┳', '┻', '┣', '┫', '╋'],
-                _ => ['┌', '┐', '└', '┘', '─', '│', '┬', '┴', '├', '┤', '┼']
-            };
-            chars.CopyTo(new Span<uint>(draw.border_chars, 11));
-            fixed (byte* t = top) fixed (byte* b = bottom)
-                state.Check(Native.ot_buffer_draw(state.Pointer, &handle, null, &draw.header, null,
-                    t, (uint)topCount, b, (uint)bottomCount), "ot_buffer_draw box", handle);
-            return 0;
-        });
+            BorderStyle.Double => ['╔', '╗', '╚', '╝', '═', '║', '╦', '╩', '╠', '╣', '╬'],
+            BorderStyle.Rounded => ['╭', '╮', '╰', '╯', '─', '│', '┬', '┴', '├', '┤', '┼'],
+            BorderStyle.Heavy => ['┏', '┓', '┗', '┛', '━', '┃', '┳', '┻', '┣', '┫', '╋'],
+            _ => ['┌', '┐', '└', '┘', '─', '│', '┬', '┴', '├', '┤', '┼']
+        };
+        chars.CopyTo(new Span<uint>(draw.border_chars, 11));
+        fixed (byte* t = top) fixed (byte* b = bottom)
+            state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null,
+                t, (uint)top.Length, b, (uint)bottom.Length), "ot_buffer_draw box", handle);
     }
 
     /// <summary>Owned immutable copy, resolved using native per-cell UTF-8 lengths. Image cells
@@ -266,17 +299,15 @@ public sealed unsafe class OptimizedBuffer : NativeResource
             throw new ArgumentException("Text exceeds the 65,536 UTF-8 byte limit for one native buffer draw.", parameter);
         return count;
     }
-    private static byte[] Encode(string text, string parameter)
+    internal static byte[] Encode(string text, string parameter)
     {
         ArgumentNullException.ThrowIfNull(text);
         _ = ByteCount(text, parameter);
         return Encoding.UTF8.GetBytes(text);
     }
-    private static void Pack(ushort* destination, Color color)
+    internal static void Pack(ushort* destination, Color color)
     {
         destination[0] = color.PackedRed; destination[1] = color.PackedGreen;
         destination[2] = color.PackedBlue; destination[3] = color.PackedAlpha;
     }
-    private static void Draw(NativeOwnerState state, ot_handle handle, ot_buffer_draw_header* draw) =>
-        state.Check(Native.ot_buffer_draw(state.Pointer, &handle, null, draw, null, null, 0, null, 0), "ot_buffer_draw", handle);
 }
