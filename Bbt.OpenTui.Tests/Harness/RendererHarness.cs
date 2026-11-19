@@ -6,15 +6,14 @@ public sealed class RendererHarness(int width, int height) : IDisposable
 {
     public Renderer Renderer { get; } = new(width, height);
 
-    /// <summary>Clears next to black, draws, commits synchronously, copies current. No clock or scheduler.</summary>
-    public FrameSnapshot RenderOnce(Action<OptimizedBuffer> draw, bool force = false)
+    /// <summary>Real native DONE draft + checked drawing/commit + memory delivery fence.
+    /// Not callable on the owner: presentation completion is distinct from dispatch completion.</summary>
+    public FrameSnapshot RenderOnce(Action<FrameDrawingSurface> draw, bool force = false)
     {
-        using OptimizedBuffer next = Renderer.NextBuffer;
-        next.Clear(Color.Black);
-        draw(next);
-        Renderer.RenderOnce(force);
-
-        return CaptureFrame();
+        if (Renderer.ResourceContext.CheckAccess()) throw new InvalidOperationException("Cannot wait for presentation on its owner.");
+        FrameSubmission frame = Renderer.RenderOnce(draw, force);
+        return new(frame.Presentation.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+            ?? throw new InvalidOperationException($"Frame was not accepted: {frame.Status}"));
     }
 
     public FrameSnapshot CaptureFrame() => new(Renderer.CaptureFrame());

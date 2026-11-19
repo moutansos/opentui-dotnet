@@ -11,11 +11,16 @@ internal enum BufferCaptureFault { None, AfterAcquire, ReleaseThenFail, ResizeTh
 internal static unsafe class BufferCapture
 {
     internal static CellFrame Copy(NativeOwnerState state, ot_handle buffer, WidthMethod method,
-        bool rejectImages, BufferCaptureFault fault = BufferCaptureFault.None)
+        bool rejectImages, BufferCaptureFault fault = BufferCaptureFault.None,
+        ot_scene_frame_request? frame = null, uint which = NativeConstants.OT_SESSION_BUFFER_NEXT)
     {
         state.VerifyOperation(NativeOperation.Mutation); // Acquiring a lease is NOT a measurement-safe read.
         ot_buffer_lease_snapshot snapshot = ot_buffer_lease_snapshot.Init();
-        state.Check(Native.ot_buffer_acquire_lease(state.Pointer, &buffer, &snapshot), "ot_buffer_acquire_lease", buffer);
+        if (frame is { } request)
+            state.Check(Native.ot_scene_frame_acquire_buffer_lease(state.Pointer, &buffer, &request, which, &snapshot),
+                "ot_scene_frame_acquire_buffer_lease", buffer);
+        else
+            state.Check(Native.ot_buffer_acquire_lease(state.Pointer, &buffer, &snapshot), "ot_buffer_acquire_lease", buffer);
         // From here, ALL exits (even allocation/checked conversion failure or stale storage) release.
         Exception? primary = null;
         CellFrame? result = null;

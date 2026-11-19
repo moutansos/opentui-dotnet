@@ -19,6 +19,9 @@ public sealed class ResourceContext : IDisposable, IAsyncDisposable
 {
     internal NativeContext Native { get; }
     public ResourceContext(ResourceContextOptions? options = null) => Native = new(options ?? new());
+    /// <summary>Use one monotonic host clock for this owner, including Session and close pumps.</summary>
+    public ResourceContext(TimeProvider timeProvider, ResourceContextOptions? options = null) =>
+        Native = new(options ?? new(), timeProvider ?? throw new ArgumentNullException(nameof(timeProvider)));
     internal ResourceContext(ResourceContextOptions options, TimeProvider clock) => Native = new(options, clock);
     public bool CheckAccess() => Native.State.CheckAccess;
 

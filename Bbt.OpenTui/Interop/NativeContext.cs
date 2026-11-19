@@ -23,6 +23,7 @@ internal sealed class NativeContext
 
     internal T Invoke<T>(NativeOperation operation, Func<NativeOwnerState, T> action) => State.Invoke(operation, action);
     internal Task<T> InvokeAsync<T>(NativeOperation operation, Func<NativeOwnerState, T> action) => State.InvokeAsync(operation, action);
+    internal Task<T> ControlAsync<T>(Func<NativeOwnerState, T> action) => State.InvokeAsync(NativeOperation.Control, action, control: true);
     internal T Control<T>(Func<NativeOwnerState, T> action) => State.Invoke(NativeOperation.Control, action, control: true);
 
     internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish, ot_handle? owningSession = null) =>

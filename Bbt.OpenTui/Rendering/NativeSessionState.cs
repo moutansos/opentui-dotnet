@@ -1,0 +1,525 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using Bbt.OpenTui.Interop;
+using static Bbt.OpenTui.Interop.NativeConstants;
+
+namespace Bbt.OpenTui.Rendering;
+
+// The owner and timer may retain this independent state, NEVER a public facade, registration,
+// ResourceContext, Stream or application writer. Only accepted in-flight I/O retains its transport.
+internal sealed class NativeSessionState : INativeSessionDriver
+{
+    private readonly NativeOwnerState owner;
+    private readonly ot_handle handle;
+    private readonly WeakReference<SessionOutput> output;
+    private readonly SessionOptions options;
+    private readonly NativeSessionShutdown shutdown;
+    private ot_handle root;
+    private ITimer? timer;
+    private int scheduled;
+    private int abandoned;
+    private volatile bool destroyed;
+    private bool closing, inFlight;
+    private uint storageEpoch;
+    private ulong activeFrame;
+    private CellFrame? presented, candidate;
+    private ulong candidateEndpoint;
+    private TaskCompletionSource<CellFrame?>? presentation;
+    private TaskCompletionSource? closeCompletion;
+    private readonly TaskCompletionSource terminalReady = NewCompletion();
+    private SessionState lastState;
+    private TerminalState lastTerminal;
+    private volatile Exception? failure;
+    internal SessionPumpResult LastPump { get; private set; }
+    internal long PumpTurns { get; private set; }
+    internal WidthMethod WidthMethod { get; private set; }
+    internal bool IsDestroyed => destroyed;
+    internal Task TerminalReady => terminalReady.Task;
+    public bool HasOutstandingTransport => inFlight;
+    private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options)
+    {
+        this.owner = owner; this.handle = handle; this.output = new(output); this.options = options;
+        shutdown = new(handle, options.WorkBudget) { Driver = this };
+    }
+
+    internal unsafe void Attach(int width, int height, SessionRendererOptions renderer, byte[]? environment, uint entryCount)
+    {
+        ot_handle session = handle;
+        if (environment is null)
+        {
+            ot_session_renderer_options attach = ot_session_renderer_options.Init();
+            attach.width = (uint)width; attach.height = (uint)height; attach.remote = renderer.Remote ? 1u : 0;
+            owner.Check(Native.ot_session_attach_renderer(owner.Pointer, &session, &attach), "ot_session_attach_renderer", session);
+        }
+        else
+        {
+            ot_session_renderer_env_options attach = ot_session_renderer_env_options.Init();
+            attach.width = (uint)width; attach.height = (uint)height; attach.remote_mode = (uint)renderer.RemoteMode;
+            attach.entry_count = entryCount; attach.byte_count = (uint)environment.Length;
+            fixed (byte* bytes = environment)
+                owner.Check(Native.ot_session_attach_renderer_with_env(owner.Pointer, &session, &attach, bytes), "ot_session_attach_renderer_with_env", session);
+        }
+        // One canonical real root, created BEFORE any other node. #89 will attach managed identity
+        // to this scene, not allocate another Session/root or retain a managed paint/layout engine.
+        ot_handle rootValue = default;
+        owner.Check(Native.ot_scene_create_node(owner.Pointer, &session, OT_SCENE_ROOT, 1, &rootValue), "ot_scene_create_node root", session);
+        root = rootValue;
+        owner.Register(root, NativeResourceKind.SceneNode, owningSession: session);
+        WidthMethod = (WidthMethod)Capabilities().UnicodeWidthMethod;
+        owner.RegisterSession(shutdown);
+    }
+
+    internal void Verify(bool ordinary = true)
+    {
+        owner.VerifyOperation(ordinary ? NativeOperation.Mutation : NativeOperation.Control);
+        ObjectDisposedException.ThrowIf(destroyed || (ordinary && closing), typeof(NativeSession));
+    }
+
+    internal T WithHandle<T>(Func<NativeOwnerState, ot_handle, T> action)
+    { Verify(); return action(owner, handle); }
+    internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action)
+    { Verify(); return action(owner, handle, root); }
+
+    internal unsafe SessionState State()
+    {
+        owner.VerifyOperation(NativeOperation.Control);
+        if (destroyed) return lastState;
+        Verify(false); ot_handle value = handle; uint state = 0;
+        owner.Check(Native.ot_session_get_state(owner.Pointer, &value, &state), "ot_session_get_state", value);
+        return lastState = (SessionState)state;
+    }
+    internal unsafe TerminalState Terminal()
+    {
+        owner.VerifyOperation(NativeOperation.Control);
+        if (destroyed) return lastTerminal;
+        Verify(false); ot_handle value = handle; uint state = 0;
+        owner.Check(Native.ot_session_get_terminal_state(owner.Pointer, &value, &state), "ot_session_get_terminal_state", value);
+        return lastTerminal = (TerminalState)state;
+    }
+    internal unsafe RendererState RendererState()
+    {
+        Verify(false); ot_handle value = handle; ot_session_renderer_state state = ot_session_renderer_state.Init();
+        owner.Check(Native.ot_session_get_renderer_state(owner.Pointer, &value, &state), "ot_session_get_renderer_state", value);
+        return new(checked((int)state.width), checked((int)state.height), state.frame_count, state.frame_pending != 0,
+            state.image_uploads_pending, state.dropped_frames, state.dropped_frame_bytes);
+    }
+    internal unsafe TerminalCapabilities Capabilities()
+    {
+        Verify(false); ot_handle value = handle; ot_session_capabilities caps = ot_session_capabilities.Init();
+        owner.Check(Native.ot_session_get_capabilities(owner.Pointer, &value, &caps), "ot_session_get_capabilities", value);
+        if (caps.term_name_len > 64 || caps.term_version_len > 32 || caps.width_method > 3)
+            throw new InvalidDataException("Native capability snapshot has invalid bounds.");
+        return new((caps.flags & OT_CAP_RGB) != 0, (caps.flags & OT_CAP_ANSI256) != 0, (caps.flags & OT_CAP_HYPERLINKS) != 0,
+            checked((byte)caps.width_method), Encoding.UTF8.GetString(caps.term_name, checked((int)caps.term_name_len)),
+            Encoding.UTF8.GetString(caps.term_version, checked((int)caps.term_version_len)))
+        {
+            Flags = caps.flags, Multiplexer = caps.multiplexer, ImageProtocol = caps.image_protocol, Osc52Support = caps.osc52_support,
+            KittyKeyboardFlags = caps.kitty_keyboard_flags, KittyKeyboard = (caps.flags & OT_CAP_KITTY_KEYBOARD) != 0,
+            KittyGraphics = (caps.flags & OT_CAP_KITTY_GRAPHICS) != 0, Sixel = (caps.flags & OT_CAP_SIXEL) != 0,
+            SgrPixels = (caps.flags & OT_CAP_SGR_PIXELS) != 0, FocusTracking = (caps.flags & OT_CAP_FOCUS_TRACKING) != 0,
+            BracketedPaste = (caps.flags & OT_CAP_BRACKETED_PASTE) != 0, SynchronizedOutput = (caps.flags & OT_CAP_SYNC) != 0,
+            ColorSchemeUpdates = (caps.flags & OT_CAP_COLOR_SCHEME_UPDATES) != 0, ExplicitWidth = (caps.flags & OT_CAP_EXPLICIT_WIDTH) != 0,
+            Osc52 = (caps.flags & OT_CAP_OSC52) != 0, Notifications = (caps.flags & OT_CAP_NOTIFICATIONS) != 0,
+            Remote = (caps.flags & OT_CAP_REMOTE) != 0, FromXtVersion = caps.term_from_xtversion != 0
+        };
+    }
+
+    internal unsafe void Resize(int width, int height)
+    {
+        Verify(); ot_handle value = handle;
+        RendererState before = RendererState();
+        owner.Check(Native.ot_session_resize_renderer(owner.Pointer, &value, (uint)width, (uint)height), "ot_session_resize_renderer", value);
+        if (before.Width != width || before.Height != height) storageEpoch++;
+    }
+    internal unsafe void Setup(TerminalOptions flags, uint kittyFlags)
+    {
+        Verify(); ot_handle value = handle; ot_session_terminal_options setup = ot_session_terminal_options.Init();
+        setup.flags = (uint)flags; setup.kitty_keyboard_flags = kittyFlags;
+        owner.Check(Native.ot_session_setup_terminal(owner.Pointer, &value, &setup), "ot_session_setup_terminal", value);
+        shutdown.TerminalNeedsRestoration = true;
+        Schedule();
+    }
+    internal unsafe void Control(uint kind, uint argument, byte[] bytes)
+    {
+        Verify(); ot_handle value = handle; ot_session_control_options control = ot_session_control_options.Init();
+        control.kind = kind; control.argument = argument;
+        fixed (byte* payload = bytes)
+            owner.Check(Native.ot_session_control(owner.Pointer, &value, &control, payload, (uint)bytes.Length), "ot_session_control", value);
+        WidthMethod = (WidthMethod)Capabilities().UnicodeWidthMethod;
+        Schedule();
+    }
+    internal unsafe void Write(byte[] bytes)
+    {
+        Verify(); ot_handle value = handle;
+        fixed (byte* payload = bytes)
+            owner.Check(Native.ot_session_write(owner.Pointer, &value, payload, (uint)bytes.Length), "ot_session_write", value);
+        Schedule();
+    }
+    internal byte[] MemoryBytes(bool clear = false)
+    {
+        Verify(false);
+        if (!output.TryGetTarget(out SessionOutput? target) || target.Memory is null) throw new InvalidOperationException("This Session does not use memory output.");
+        byte[] bytes = target.Memory.ToArray();
+        if (clear) target.Memory.SetLength(0);
+        return bytes;
+    }
+
+    internal unsafe (ot_scene_frame_request Request, uint Epoch) Begin(Color background, bool useMouse)
+    {
+        Verify(); ot_handle value = handle;
+        ot_scene_frame_options frameOptions = ot_scene_frame_options.Init();
+        OptimizedBuffer.Pack(frameOptions.background, background);
+        frameOptions.use_mouse = useMouse ? 1u : 0;
+        frameOptions.max_layout_rounds = 8; frameOptions.max_host_requests = 65536;
+        ot_scene_frame_request request = ot_scene_frame_request.Init();
+        ot_scene_frame_geometry geometry = ot_scene_frame_geometry.Init();
+        owner.Check(Native.ot_scene_frame_step_with_geometry(owner.Pointer, &value, null, &frameOptions, null, 0, &request, &geometry),
+            "ot_scene_frame_step_with_geometry", value);
+        if (request.kind != OT_SCENE_FRAME_DONE)
+        {
+            // No managed tree/hooks in #88. Do not fabricate acknowledgements for future #89 work.
+            owner.Check(Native.ot_scene_frame_cancel(owner.Pointer, &value, request.frame_id), "cancel unsupported host request", value);
+            throw new InvalidOperationException("The direct-draw API requires a scene without host hooks.");
+        }
+        activeFrame = request.frame_id;
+        return (request, storageEpoch);
+    }
+    internal void VerifyDraft(ot_scene_frame_request request, uint epoch)
+    {
+        Verify();
+        if (activeFrame != request.frame_id || epoch != storageEpoch)
+            throw new InvalidOperationException("Draft view was consumed, cancelled, or invalidated by resize.");
+    }
+    internal T UseDraft<T>(ot_scene_frame_request request, uint epoch, Func<NativeOwnerState, ot_handle, ot_scene_frame_request, T> action)
+    { VerifyDraft(request, epoch); return action(owner, handle, request); }
+    internal unsafe void CancelDraft(ot_scene_frame_request request)
+    {
+        owner.VerifyOperation(NativeOperation.Control);
+        if (destroyed || closing || activeFrame != request.frame_id) return;
+        ot_handle value = handle;
+        owner.Check(Native.ot_scene_frame_cancel(owner.Pointer, &value, request.frame_id), "ot_scene_frame_cancel", value);
+        activeFrame = 0;
+    }
+    internal unsafe FrameSubmission Commit(ot_scene_frame_request request, uint epoch, bool force)
+    {
+        VerifyDraft(request, epoch); ot_handle value = handle;
+        // Snapshot NEXT while the EXACT DONE ticket is live; Copy always releases before commit.
+        CellFrame copy = BufferCapture.Copy(owner, value, WidthMethod, true, frame: request);
+        ulong endpoint = checked(RendererState().PresentedFrames + 1);
+        uint outcome = uint.MaxValue;
+        owner.Check(Native.ot_scene_frame_commit(owner.Pointer, &value, &request, force ? 1u : 0, &outcome), "ot_scene_frame_commit", value);
+        activeFrame = 0; // OT_OK consumes EVERY outcome. An ot_status exception above preserves it.
+        FrameStatus status = outcome switch
+        {
+            OT_RENDER_PRESENTED => FrameStatus.Rendered, OT_RENDER_PENDING => FrameStatus.Pending,
+            OT_RENDER_SKIPPED => FrameStatus.Skipped, OT_RENDER_FAILED => FrameStatus.Failed,
+            _ => throw new InvalidDataException("Unknown native render outcome " + outcome)
+        };
+        if (status is FrameStatus.Skipped or FrameStatus.Failed) return new(status, Task.FromResult<CellFrame?>(null));
+        candidate = copy; candidateEndpoint = endpoint;
+        presentation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<CellFrame?> completion = presentation.Task;
+        ObservePresentation();
+        Schedule();
+        return new(status, completion);
+    }
+    internal CellFrame Capture()
+    { Verify(); return presented ?? throw new InvalidOperationException("No frame has been presented."); }
+
+    private void ObservePresentation()
+    {
+        if (candidate is null) return;
+        if (State() is SessionState.Failed or SessionState.Cancelled) return;
+        if (RendererState().PresentedFrames < candidateEndpoint) return;
+        // Native frame_count is the actual frame endpoint, even if later controls are still queued.
+        presented = candidate; candidate = null;
+        presentation!.TrySetResult(presented); presentation = null;
+    }
+
+    internal Task BeginClose()
+    {
+        owner.VerifyOperation(NativeOperation.Control);
+        if (destroyed) return Task.CompletedTask;
+        if (closeCompletion is null || closeCompletion.Task.IsFaulted) closeCompletion = NewCompletion();
+        closing = true; activeFrame = 0;
+        failure = null; // Explicit new generation; old failed tasks keep their original errors.
+        Schedule();
+        return closeCompletion.Task;
+    }
+    public void CloseRequested()
+    {
+        owner.VerifyOwner();
+        if (destroyed) return;
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        if (!closing) { closing = true; activeFrame = 0; Schedule(); }
+        if (!destroyed) { _ = State(); _ = Terminal(); }
+    }
+    internal unsafe void DropOutput()
+    {
+        Verify(false); ot_handle value = handle;
+        owner.Check(Native.ot_session_drop_output(owner.Pointer, &value), "ot_session_drop_output", value);
+        closing = true; activeFrame = 0;
+        // Drop can discard the accepted frame endpoint. Never publish its candidate afterward.
+        candidate = null; presentation?.TrySetResult(null); presentation = null;
+        Schedule(); owner.WakeClose();
+    }
+    internal unsafe void Cancel()
+    {
+        Verify(false); ot_handle value = handle;
+        owner.Check(Native.ot_session_cancel(owner.Pointer, &value), "ot_session_cancel", value);
+        closing = true; activeFrame = 0; failure = null;
+        candidate = null; presentation?.TrySetResult(null); presentation = null;
+        shutdown.TerminalNeedsRestoration = false;
+        Schedule(); owner.WakeClose();
+    }
+    internal unsafe SessionPumpStatus PumpExit()
+    {
+        Verify(false); ot_handle value = handle; uint status = 0;
+        owner.Check(Native.ot_session_pump_exit(owner.Pointer, &value, &status), "ot_session_pump_exit (process exit only)", value);
+        closing = true; activeFrame = 0;
+        return (SessionPumpStatus)status;
+    }
+
+    internal void Schedule()
+    {
+        if (destroyed || failure is not null || Interlocked.Exchange(ref scheduled, 1) != 0) return;
+        try
+        {
+            Task<int> turn = owner.InvokeAsync(NativeOperation.Control, _ =>
+            {
+                Interlocked.Exchange(ref scheduled, 0);
+                if (!destroyed && failure is null) Drive();
+                return 0;
+            }, control: true, defer: true);
+            _ = ObserveTurnAsync(turn);
+        }
+        catch (ObjectDisposedException) { Interlocked.Exchange(ref scheduled, 0); }
+    }
+    internal void CloseRequestedFromFinalizer()
+    {
+        Volatile.Write(ref abandoned, 1);
+        Schedule(); // Mailbox posting only; never native/user I/O or a wait on the finalizer.
+    }
+    private static async Task ObserveTurnAsync(Task turn)
+    {
+        try { await turn.ConfigureAwait(false); }
+        catch (Exception) { /* Drive published on owner before yielding; also observe rejected post-destroy work. */ }
+    }
+
+    internal SessionPumpResult Drive()
+    {
+        Verify(false);
+        try { return DriveCore(); }
+        catch (Exception error) { Fail(error); throw; }
+    }
+
+    private unsafe SessionPumpResult DriveCore()
+    {
+        if (Volatile.Read(ref abandoned) != 0) { closing = true; activeFrame = 0; }
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        SessionState state = State();
+        if (state == SessionState.Cancelled)
+        {
+            if (!inFlight) Destroy();
+            return LastPump = new(SessionPumpStatus.Closed, 0);
+        }
+        ot_handle value = handle;
+        if (closing && state == SessionState.Open)
+            owner.Check(Native.ot_session_close(owner.Pointer, &value), "ot_session_close", value);
+        ot_session_pump_result pump = ot_session_pump_result.Init();
+        owner.Check(Native.ot_session_pump(owner.Pointer, &value, owner.NowNanoseconds, options.WorkBudget, &pump), "ot_session_pump", value);
+        if (pump.status > OT_PUMP_CLOSED) throw new InvalidDataException("Unknown native pump status " + pump.status);
+        PumpTurns++;
+        shutdown.ObservePump(pump.status);
+        LastPump = new((SessionPumpStatus)pump.status, pump.deadline_ns);
+        if (pump.status == OT_PUMP_CLOSED)
+        {
+            if (closing && !inFlight) Destroy();
+            return LastPump;
+        }
+        uint written = inFlight ? 0 : Drain();
+        ObservePresentation();
+        if (Terminal() == TerminalState.Active) terminalReady.TrySetResult();
+        timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        if (written != 0 || pump.status == OT_PUMP_AGAIN) Schedule();
+        else if (pump.status == OT_PUMP_WAIT_UNTIL)
+        {
+            ulong now = owner.NowNanoseconds;
+            ulong delta = pump.deadline_ns > now ? pump.deadline_ns - now : 0;
+            TimeSpan due = TimeSpan.FromTicks(checked((long)(delta / 100 + (delta % 100 == 0 ? 0UL : 1UL))));
+            timer ??= owner.Clock.CreateTimer(static value => ((NativeSessionState)value!).Schedule(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            timer.Change(due, Timeout.InfiniteTimeSpan);
+        }
+        // IDLE has no polling; OUTPUT_PENDING waits for actual write completion / NotifyWritable.
+        if (written != 0) owner.WakeClose();
+        return LastPump;
+    }
+
+    private unsafe uint Drain()
+    {
+        if (!output.TryGetTarget(out SessionOutput? target)) return 0; // Abandonment is not transport loss.
+        ot_handle value = handle;
+        uint written = 0;
+        switch (target.Kind)
+        {
+            case SessionOutput.OutputKind.StandardOutput:
+                owner.Check(Native.ot_session_drain_stdout(owner.Pointer, &value, options.DrainMaxBytes, &written), "ot_session_drain_stdout", value);
+                return written;
+            case SessionOutput.OutputKind.Writer:
+                WriterCall call = new(owner, target.Write!);
+                GCHandle callback = GCHandle.Alloc(call);
+                try
+                {
+                    int status = Native.ot_session_drain_output(owner.Pointer, &value, options.DrainMaxBytes, &written,
+                        (void*)GCHandle.ToIntPtr(callback), &WriteCallback);
+                    if (status != OT_OK)
+                    {
+                        NativeException native = owner.Error(status, "ot_session_drain_output", value);
+                        if (call.Error is not null) throw new AggregateException(native, call.Error);
+                        throw native;
+                    }
+                    if (call.Error is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(call.Error).Throw();
+                }
+                finally { callback.Free(); }
+                return written;
+            default:
+                byte[] bytes = new byte[options.OutputReadCapacity];
+                ot_output_ticket ticket = default;
+                fixed (byte* buffer = bytes)
+                    owner.Check(Native.ot_session_read_output(owner.Pointer, &value, buffer, (uint)bytes.Length, &ticket), "ot_session_read_output", value);
+                if (ticket.byte_count == 0) return 0;
+                shutdown.CopiedOutputPending = true;
+                if (target.Kind == SessionOutput.OutputKind.Memory)
+                {
+                    try
+                    {
+                        if (target.Memory!.Length + ticket.byte_count > target.MemoryLimit)
+                            throw new IOException("Memory output retention limit exceeded.");
+                        target.Memory.Write(bytes, 0, checked((int)ticket.byte_count));
+                    }
+                    catch (Exception memoryError)
+                    {
+                        try
+                        {
+                            owner.Check(Native.ot_session_complete_output(owner.Pointer, &value, &ticket, 0), "ot_session_complete_output memory failure", value);
+                            ot_session_pump_result failed = ot_session_pump_result.Init();
+                            owner.Check(Native.ot_session_pump(owner.Pointer, &value, owner.NowNanoseconds, options.WorkBudget, &failed), "ot_session_pump after memory failure", value);
+                        }
+                        catch (Exception nativeError) { throw new AggregateException(memoryError, nativeError); }
+                        finally { shutdown.CopiedOutputPending = false; }
+                        throw;
+                    }
+                    owner.Check(Native.ot_session_complete_output(owner.Pointer, &value, &ticket, 1), "ot_session_complete_output memory", value);
+                    shutdown.CopiedOutputPending = false;
+                    return ticket.byte_count;
+                }
+                inFlight = true;
+                ThreadPool.UnsafeQueueUserWorkItem(static packet => { _ = WriteStreamAsync(packet); },
+                    new StreamWrite(this, target, bytes, ticket), preferLocal: false);
+                return 0;
+        }
+    }
+
+    private sealed class WriterCall(NativeOwnerState owner, SessionOutputWriter write)
+    {
+        internal readonly NativeOwnerState Owner = owner;
+        internal readonly SessionOutputWriter Write = write;
+        internal Exception? Error;
+    }
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe long WriteCallback(void* data, byte* bytes, uint count)
+    {
+        WriterCall call = (WriterCall)GCHandle.FromIntPtr((nint)data).Target!;
+        try
+        {
+            using var phase = call.Owner.EnterCallback(NativeCallbackPhase.Writer);
+            return call.Write(new ReadOnlySpan<byte>(bytes, checked((int)count)));
+        }
+        catch (Exception error) { call.Error = error; return -1; }
+    }
+    private sealed record StreamWrite(NativeSessionState State, SessionOutput Output, byte[] Bytes, ot_output_ticket Ticket);
+    private static async Task WriteStreamAsync(StreamWrite packet)
+    {
+        Exception? error = null;
+        try
+        {
+            await packet.Output.Stream!.WriteAsync(packet.Bytes.AsMemory(0, checked((int)packet.Ticket.byte_count))).ConfigureAwait(false);
+            await packet.Output.Stream.FlushAsync().ConfigureAwait(false);
+        }
+        catch (Exception caught) { error = caught; }
+        // No native span/pointer crossed await. The whole native output ticket is returned unchanged.
+        try
+        {
+            await packet.State.owner.InvokeAsync(NativeOperation.Control, _ =>
+            {
+                packet.State.CompleteStream(packet.Ticket, error);
+                return 0;
+            }, control: true).ConfigureAwait(false);
+        }
+        catch (Exception completionError)
+        {
+            // CompleteStream captures errors on owner; admission failure is a lifetime invariant bug.
+            packet.State.closeCompletion?.TrySetException(completionError);
+        }
+    }
+    private unsafe void CompleteStream(ot_output_ticket ticket, Exception? transportError)
+    {
+        owner.VerifyOperation(NativeOperation.Control);
+        try
+        {
+            ot_handle value = handle;
+            SessionState state = State();
+            if (state != SessionState.Cancelled)
+            {
+                owner.Check(Native.ot_session_complete_output(owner.Pointer, &value, &ticket, transportError is null ? 1u : 0), "ot_session_complete_output Stream", value);
+                if (transportError is not null)
+                {
+                    // A negative ACK succeeds but permanently fails transport. Obtain the actual
+                    // OT_OUTPUT_FAILED at its checked native boundary, retaining the original I/O error.
+                    ot_session_pump_result pump = ot_session_pump_result.Init();
+                    owner.Check(Native.ot_session_pump(owner.Pointer, &value, owner.NowNanoseconds, options.WorkBudget, &pump), "ot_session_pump after failed output", value);
+                }
+                ObservePresentation();
+            }
+        }
+        catch (Exception nativeError) { Fail(transportError is null ? nativeError : new AggregateException(transportError, nativeError)); }
+        finally
+        {
+            inFlight = false; shutdown.CopiedOutputPending = false;
+            Schedule(); owner.WakeClose();
+        }
+    }
+
+    private void Fail(Exception error)
+    {
+        owner.VerifyOwner(); failure = error;
+        candidate = null; presentation?.TrySetException(error); presentation = null;
+        terminalReady.TrySetException(error);
+        closeCompletion?.TrySetException(error);
+        timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        owner.ReportSessionFailure(error);
+    }
+    private unsafe void Destroy()
+    {
+        if (inFlight) throw owner.Error(OT_CONTEXT_BUSY, "accepted host output has not settled", handle, query: false);
+        ot_handle value = handle;
+        _ = State(); _ = Terminal();
+        owner.Check(Native.ot_session_destroy(owner.Pointer, &value), "ot_session_destroy", value);
+        owner.RetireSession(value); // Only AFTER native acceptance; exact tracked nodes, never leases/buffers.
+    }
+    public void NativeDestroyed()
+    {
+        owner.VerifyOwner();
+        destroyed = true; activeFrame = 0; candidate = null; presented = null;
+        if (lastState is not SessionState.Cancelled) lastState = SessionState.Closed;
+        if (!terminalReady.Task.IsCompleted) terminalReady.TrySetCanceled();
+        presentation?.TrySetResult(null); presentation = null;
+        timer?.Dispose(); timer = null;
+        closeCompletion?.TrySetResult();
+        closeCompletion = null; failure = null;
+        owner.WakeClose();
+    }
+}

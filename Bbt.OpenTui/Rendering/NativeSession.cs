@@ -1,0 +1,164 @@
+using System.Text;
+using Bbt.OpenTui.Interop;
+using static Bbt.OpenTui.Interop.NativeConstants;
+
+namespace Bbt.OpenTui.Rendering;
+
+/// <summary>Checked Session/scene/renderer/output ownership. Memory construction is inert: no
+/// stdin, terminal setup, mode changes, geometry ioctls or output. Transport is fixed for life.</summary>
+public sealed class NativeSession : IDisposable, IAsyncDisposable
+{
+    private readonly NativeRegistration registration;
+    private readonly NativeSessionState state;
+    private readonly SessionOutput output; // The state/owner keep only a weak transport reference.
+    private readonly bool ownsContext;
+    public ResourceContext ResourceContext { get; }
+    internal bool IsDestroyed => state.IsDestroyed || ResourceContext.Native.State.IsNativeDestroyed;
+
+    /// <summary>Own one complete resource group; never an ambient owner or one owner per buffer.</summary>
+    public NativeSession(int width, int height, SessionOutput? output = null, SessionOptions? options = null,
+        SessionRendererOptions? renderer = null, TimeProvider? timeProvider = null)
+        : this(CreateOwned(width, height, output, options, renderer, timeProvider)) { }
+
+    /// <summary>Borrow the canonical owner. Disposing this Session restores/destroys only its group,
+    /// never the borrowed ResourceContext or unrelated buffers/documents.</summary>
+    public NativeSession(ResourceContext owner, int width, int height, SessionOutput? output = null,
+        SessionOptions? options = null, SessionRendererOptions? renderer = null)
+        : this(Create(owner, false, width, height, output, options, renderer)) { }
+
+    private sealed record Creation(ResourceContext Owner, bool Owns, NativeRegistration Registration, NativeSessionState State, SessionOutput Output);
+    private NativeSession(Creation created)
+    {
+        ResourceContext = created.Owner; ownsContext = created.Owns; registration = created.Registration;
+        state = created.State; output = created.Output;
+    }
+    private static Creation CreateOwned(int width, int height, SessionOutput? output, SessionOptions? options,
+        SessionRendererOptions? renderer, TimeProvider? clock)
+    {
+        ResourceContext owner = clock is null ? new() : new(clock);
+        try { return Create(owner, true, width, height, output, options, renderer); }
+        catch (Exception primary)
+        {
+            try { owner.Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
+    }
+    private static unsafe Creation Create(ResourceContext owner, bool owns, int width, int height, SessionOutput? output,
+        SessionOptions? options, SessionRendererOptions? renderer)
+    {
+        ArgumentNullException.ThrowIfNull(owner); OptimizedBuffer.Dimensions(width, height);
+        options ??= new(); options.Validate(); renderer ??= new(); output ??= SessionOutput.MemoryOutput();
+        if (output.Kind == SessionOutput.OutputKind.StandardOutput && options.DrainMaxBytes < 4)
+            throw new ArgumentOutOfRangeException(nameof(options), "Native stdout drain requires at least four bytes; byte writers only require a positive budget.");
+        byte[]? environment = renderer.EncodeEnvironment();
+        uint entries = checked((uint)(renderer.Environment?.Count ?? 0));
+        // Everything retained after attachment is copied native truth; no borrowed environment.
+        output.Bind();
+        return owner.Native.CreateResource<Creation>(NativeResourceKind.Session, (ot_context* context, ot_handle* result) =>
+        {
+            ot_session_options native = ot_session_options.Init();
+            native.chunk_size = options.ChunkSize; native.max_bytes = options.MaxBytes;
+            native.span_capacity = options.SpanCapacity; native.control_capacity = options.ControlCapacity;
+            return Native.ot_session_create(context, &native, result);
+        }, registration =>
+        {
+            NativeOwnerState worker = owner.Native.State;
+            NativeSessionState state = new(worker, registration.GetHandle(worker), output, options);
+            state.Attach(width, height, renderer, environment, entries);
+            return new(owner, owns, registration, state, output);
+        });
+    }
+
+    internal T Invoke<T>(Func<NativeSessionState, T> action) => ResourceContext.Native.Invoke(NativeOperation.Mutation, owner =>
+    { registration.GetHandle(owner); state.Verify(); return action(state); });
+    internal T Control<T>(Func<NativeSessionState, T> action) => ResourceContext.Native.Control(_ => action(state));
+    internal T WithHandle<T>(Func<NativeOwnerState, ot_handle, T> action) => Invoke(core => core.WithHandle(action));
+    internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action) => Invoke(core => core.WithScene(action));
+    public SessionState State => Control(core => core.State());
+    public TerminalState TerminalState => Control(core => core.Terminal());
+    public RendererState RendererState => Control(core => core.RendererState());
+    public TerminalCapabilities Capabilities => Invoke(core => core.Capabilities());
+    public WidthMethod WidthMethod => Invoke(core => core.WidthMethod);
+    public void ResizeRenderer(int width, int height)
+    { OptimizedBuffer.Dimensions(width, height); Invoke(core => { core.Resize(width, height); return 0; }); }
+    public void SetupTerminal(TerminalOptions options = TerminalOptions.AlternateScreen, uint kittyKeyboardFlags = 5) =>
+        Invoke(core => { core.Setup(options, kittyKeyboardFlags); return 0; });
+    public Task TerminalReady => state.TerminalReady;
+    public Task SetupTerminalAsync(TerminalOptions options = TerminalOptions.AlternateScreen, uint kittyKeyboardFlags = 5, CancellationToken cancellationToken = default)
+    {
+        SetupTerminal(options, kittyKeyboardFlags);
+        return TerminalReady.WaitAsync(cancellationToken);
+    }
+    public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => SendControl(OT_CONTROL_CAPABILITY_RESPONSE, 0, response.ToArray());
+    public void SetTitle(string title) { ArgumentNullException.ThrowIfNull(title); SendControl(OT_CONTROL_TITLE, 0, Encoding.UTF8.GetBytes(title)); }
+    public void EnableMouse(bool movement = true) => SendControl(OT_CONTROL_MOUSE, movement ? 2u : 1, []);
+    public void DisableMouse() => SendControl(OT_CONTROL_MOUSE, 0, []);
+    public void RestoreTerminalModes() => SendControl(OT_CONTROL_RESTORE_MODES, 0, []);
+    public void SetKittyKeyboardFlags(uint flags) => SendControl(OT_CONTROL_KITTY_KEYBOARD_FLAGS, flags, []);
+    private void SendControl(uint kind, uint argument, byte[] bytes) => Invoke(core => { core.Control(kind, argument, bytes); return 0; });
+    public void Write(ReadOnlySpan<byte> bytes) { byte[] copy = bytes.ToArray(); Invoke(core => { core.Write(copy); return 0; }); }
+    public byte[] GetMemoryOutput() => Control(core => core.MemoryBytes());
+    /// <summary>Take an owned transcript and clear the bounded memory sink. This is not a native
+    /// manual-drain strategy and cannot ACK/replay bytes: memory delivery has already completed.</summary>
+    public byte[] TakeMemoryOutput() => Control(core => core.MemoryBytes(clear: true));
+    /// <summary>Maximum atomic ordinary write in an EMPTY queue, not current free capacity.</summary>
+    public unsafe ulong WriteLimit => WithHandle((owner, session) =>
+    {
+        ulong limit = 0;
+        owner.Check(Native.ot_session_get_write_limit(owner.Pointer, &session, &limit), "ot_session_get_write_limit", session);
+        return limit;
+    });
+
+    public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => Invoke(core =>
+    { var draft = core.Begin(background ?? Color.Black, useMouse); return new FrameDraft(this, draft.Request, draft.Epoch); });
+    public CellFrame CaptureFrame() => Invoke(core => core.Capture());
+    public SessionPumpResult Pump() => Control(core => core.Drive());
+    /// <summary>After a zero/partial synchronous writer or nonblocking stdout becomes writable,
+    /// request a fair bounded owner turn. No active polling or recursive pumping.</summary>
+    public void NotifyWritable() => Control(core => { core.Verify(false); core.Schedule(); return 0; });
+    /// <summary>Explicit deadline policy. Preserves any outstanding copied prefix and restoration;
+    /// it does NOT acknowledge that prefix or imply restoration completed.</summary>
+    public void DropOutput() => Control(core => { core.DropOutput(); return 0; });
+    /// <summary>Explicit transport-loss/abandon-restoration policy. Never reports restoration.</summary>
+    public void CancelTransport() => Control(core => { core.Cancel(); return 0; });
+    /// <summary>Process exit fallback ONLY. Still requires ordered delivery; normal disposal uses close/pump.</summary>
+    public SessionPumpStatus PumpProcessExit() => Control(core => core.PumpExit());
+
+    public async ValueTask CloseAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        if (ResourceContext.CheckAccess() || NativeOwnerState.Current is not null)
+            throw new InvalidOperationException("Session shutdown cannot join its owner or synchronously cross another owner.");
+        if (timeout < TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1) throw new ArgumentOutOfRangeException(nameof(timeout));
+        if (state.IsDestroyed)
+        {
+            if (ownsContext) await ResourceContext.CloseAsync(timeout, cancellationToken).ConfigureAwait(false);
+            GC.SuppressFinalize(this); return;
+        }
+        long started = ResourceContext.Native.State.Clock.GetTimestamp();
+        // The owner may be inside a synchronous writer/kernel call. Bound waiting for
+        // the accepted close request's dispatch too, not merely its later native pumps.
+        Task close = await ResourceContext.Native.ControlAsync(_ => state.BeginClose())
+            .WaitAsync(timeout, ResourceContext.Native.State.Clock, cancellationToken).ConfigureAwait(false);
+        TimeSpan remaining = timeout - ResourceContext.Native.State.Clock.GetElapsedTime(started);
+        await close.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
+            ResourceContext.Native.State.Clock, cancellationToken).ConfigureAwait(false);
+        if (ownsContext)
+        {
+            remaining = timeout - ResourceContext.Native.State.Clock.GetElapsedTime(started);
+            await ResourceContext.CloseAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+        }
+        GC.KeepAlive(output);
+        GC.SuppressFinalize(this);
+    }
+    public void Dispose() => CloseAsync(TimeSpan.FromSeconds(5)).AsTask().GetAwaiter().GetResult();
+    public ValueTask DisposeAsync() => CloseAsync(TimeSpan.FromSeconds(5));
+
+    internal void PostCancel(ot_scene_frame_request ticket)
+    {
+        NativeSessionState core = state;
+        try { _ = ResourceContext.Native.State.InvokeAsync(NativeOperation.Control, _ => { core.CancelDraft(ticket); return 0; }, control: true, defer: true); }
+        catch (ObjectDisposedException) { }
+    }
+    ~NativeSession() => state?.CloseRequestedFromFinalizer();
+}
