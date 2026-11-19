@@ -10,6 +10,7 @@ internal interface INativeSessionDriver
     bool HasOutstandingTransport { get; }
     void CloseRequested();
     void NativeDestroyed();
+    void FlushSceneProperties();
 }
 
 /// <summary>State-only shutdown participant for #88, NOT a Session transport. Future Session state

@@ -15,6 +15,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     private readonly WeakReference<SessionOutput> output;
     private readonly SessionOptions options;
     private readonly NativeSessionShutdown shutdown;
+    internal ScenePropertyStream Properties { get; }
     private ot_handle root;
     private ITimer? timer;
     private int scheduled;
@@ -43,6 +44,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     {
         this.owner = owner; this.handle = handle; this.output = new(output); this.options = options;
         shutdown = new(handle, options.WorkBudget) { Driver = this };
+        Properties = new(owner);
     }
 
     internal unsafe void Attach(int width, int height, SessionRendererOptions renderer, byte[]? environment, uint entryCount)
@@ -80,8 +82,37 @@ internal sealed class NativeSessionState : INativeSessionDriver
 
     internal T WithHandle<T>(Func<NativeOwnerState, ot_handle, T> action)
     { Verify(); return action(owner, handle); }
-    internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action)
-    { Verify(); return action(owner, handle, root); }
+    internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action, NativeOperation operation)
+    {
+        owner.VerifyOperation(operation);
+        ObjectDisposedException.ThrowIf(destroyed || closing, typeof(NativeSession));
+        return action(owner, handle, root);
+    }
+
+    public void FlushSceneProperties()
+    {
+        // The checked native Session may fail before the managed pump/close flags notice (e.g.
+        // negative output completion). Only open Sessions admit scene mutation. Keep their
+        // queued writes until regular disposal; never turn a sibling's transport loss into a
+        // property fault. A native state-query error still propagates through Check.
+        if (closing || destroyed || !Properties.HasPending) return;
+        SessionState state = State();
+        switch (state)
+        {
+            case SessionState.Open: Properties.Flush(); break;
+            case SessionState.Closing or SessionState.Closed or SessionState.Failed or SessionState.Cancelled: break;
+            default: throw new InvalidDataException($"Unknown native Session state {state}.");
+        }
+    }
+
+    internal unsafe void MeasureScene()
+    {
+        Verify();
+        ot_handle session = handle, node = root;
+        owner.FlushSceneProperties();
+        owner.Check(Native.ot_scene_measure_layout(owner.Pointer, &session, &node), "ot_scene_measure_layout", node);
+        owner.ThrowCallbackErrors();
+    }
 
     internal unsafe SessionState State()
     {
@@ -167,24 +198,33 @@ internal sealed class NativeSessionState : INativeSessionDriver
         return bytes;
     }
 
-    internal unsafe (ot_scene_frame_request Request, uint Epoch) Begin(Color background, bool useMouse)
+    internal unsafe (ot_scene_frame_request Request, uint Epoch) Begin(Color background, bool useMouse, uint excludedHitNumber = 0)
     {
         Verify(); ot_handle value = handle;
         ot_scene_frame_options frameOptions = ot_scene_frame_options.Init();
         OptimizedBuffer.Pack(frameOptions.background, background);
         frameOptions.use_mouse = useMouse ? 1u : 0;
+        frameOptions.excluded_hit_num = excludedHitNumber;
         frameOptions.max_layout_rounds = 8; frameOptions.max_host_requests = 65536;
         ot_scene_frame_request request = ot_scene_frame_request.Init();
         ot_scene_frame_geometry geometry = ot_scene_frame_geometry.Init();
+        owner.FlushSceneProperties();
         owner.Check(Native.ot_scene_frame_step_with_geometry(owner.Pointer, &value, null, &frameOptions, null, 0, &request, &geometry),
             "ot_scene_frame_step_with_geometry", value);
+        activeFrame = request.frame_id;
+        try { owner.ThrowCallbackErrors(); }
+        catch (Exception primary)
+        {
+            try { CancelDraft(request); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
         if (request.kind != OT_SCENE_FRAME_DONE)
         {
-            // No managed tree/hooks in #88. Do not fabricate acknowledgements for future #89 work.
-            owner.Check(Native.ot_scene_frame_cancel(owner.Pointer, &value, request.frame_id), "cancel unsupported host request", value);
+            // Do not fabricate acknowledgements for future hosted lifecycle or recording requests.
+            CancelDraft(request);
             throw new InvalidOperationException("The direct-draw API requires a scene without host hooks.");
         }
-        activeFrame = request.frame_id;
         return (request, storageEpoch);
     }
     internal void VerifyDraft(ot_scene_frame_request request, uint epoch)
@@ -513,6 +553,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     public void NativeDestroyed()
     {
         owner.VerifyOwner();
+        Properties.Clear();
         destroyed = true; activeFrame = 0; candidate = null; presented = null;
         if (lastState is not SessionState.Cancelled) lastState = SessionState.Closed;
         if (!terminalReady.Task.IsCompleted) terminalReady.TrySetCanceled();

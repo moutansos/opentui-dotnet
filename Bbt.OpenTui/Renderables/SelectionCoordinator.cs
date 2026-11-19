@@ -224,7 +224,7 @@ public sealed class SelectionCoordinator
         if (dragOwner is EditBufferRenderable) target = dragOwner;
         else
         {
-            Renderable? hit = context.Hits.Hit(pointer, includeCaptured: true);
+            Renderable? hit = context.HitTest(pointer);
             target = hit is not null && hit is not EditBufferRenderable && Eligible(hit) && VisibleBounds(hit).Contains(pointer)
                 ? hit : TextNodes(context.Root).Where(node => node is not EditBufferRenderable)
                     .Select(node => (Node: node, Bounds: VisibleBounds(node)))

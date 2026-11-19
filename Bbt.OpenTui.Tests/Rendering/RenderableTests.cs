@@ -4,6 +4,8 @@ using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
+using Bbt.OpenTui.Tests.Harness;
+
 namespace Bbt.OpenTui.Tests.Rendering;
 
 [TestClass]
@@ -15,15 +17,7 @@ public sealed class RenderableTests
         BackgroundColor = color
     };
 
-    private static CellFrame Paint(RenderContext context, int width = 20, int height = 10)
-    {
-        using OptimizedBuffer buffer = new(width, height);
-
-        buffer.Clear(Color.Black);
-        context.Paint(buffer);
-
-        return buffer.Capture();
-    }
+    private static CellFrame Paint(RenderContext context, int width = 20, int height = 10) => SceneHarness.Present(context, width, height);
 
     [TestMethod]
     public void TreeMutationsPreserveIdentityOrderAndOwnership()
@@ -114,8 +108,8 @@ public sealed class RenderableTests
     [TestMethod]
     public void PercentFlexAbsolutePositionAndRendererResizeUseYoga()
     {
-        using RenderContext context = new();
-        using Renderer renderer = new(20, 8);
+        using RenderContext context = new(20, 8);
+        using Renderer renderer = new(context.Session);
 
         context.Root.Layout = new() { FlexDirection = FlexDirection.Row };
 
@@ -287,7 +281,6 @@ public sealed class RenderableTests
     public void NestedClippingOpacityAndSignedCoordinatesRestoreDrawingState()
     {
         using RenderContext context = new();
-        using OptimizedBuffer buffer = new(10, 5);
 
         Renderable outer = new(context)
         {
@@ -302,8 +295,7 @@ public sealed class RenderableTests
         context.Root.Add(outer);
         outer.Add(inner);
 
-        buffer.Clear(Color.Black);
-        context.Paint(buffer);
+        using OptimizedBuffer buffer = SceneHarness.CopyDraft(context, 10, 5, Color.Black);
         buffer.FillRect(8, 4, 1, 1, Color.White);
 
         CellFrame frame = buffer.Capture();
@@ -314,6 +306,7 @@ public sealed class RenderableTests
         Assert.AreEqual(-1, inner.Bounds.X);
     }
 
+#if !NATIVE_SCENE_VERIFIER // The old arbitrary-buffer hook is replaced by #91 recorded phases.
     [TestMethod]
     public void HookExceptionsRestoreClipAndOpacityAndLeaveDirty()
     {
@@ -345,6 +338,7 @@ public sealed class RenderableTests
 
         Assert.AreEqual(BorderSides.None, box.Border);
     }
+#endif
 
     [TestMethod]
     public void PlainTextMeasuresWrapsUpdatesAndPreservesNativeGraphemes()
@@ -399,8 +393,8 @@ public sealed class RenderableTests
     [TestMethod]
     public void TextPaddingStylesAndResizingUpdateViewport()
     {
-        using RenderContext context = new();
-        using Renderer renderer = new(8, 6);
+        using RenderContext context = new(8, 6);
+        using Renderer renderer = new(context.Session);
 
         TextRenderable text = new(context)
         {
@@ -412,7 +406,7 @@ public sealed class RenderableTests
         };
 
         context.Root.Add(text);
-        context.Render(renderer, Color.Black);
+        _ = context.Render(renderer, Color.Black).Presentation.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
 
         CellFrame frame = renderer.CaptureFrame();
 
@@ -423,10 +417,46 @@ public sealed class RenderableTests
         Assert.AreEqual(4, text.Bounds.Height);
 
         renderer.Resize(20, 6);
-        context.Render(renderer, Color.Black);
+        _ = context.Render(renderer, Color.Black).Presentation.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
 
         Assert.AreEqual(3, text.Bounds.Height);
         Assert.AreEqual("hello world", renderer.CaptureFrame().GetText(1, 1, 11));
+    }
+
+    [TestMethod]
+    public void NativeTextUsesBorderBoxViewportAndBoxPaddingProvidesContentInset()
+    {
+        using RenderContext context = new();
+        TextRenderable text = new(context)
+        {
+            Content = "hello world",
+            Foreground = Color.Rgb(10, 20, 30), Background = Color.Rgb(40, 50, 60),
+            Attributes = TextAttributes.Bold, Layout = new() { Padding = new(1) }
+        };
+        context.Root.Add(text);
+        CellFrame direct = Paint(context, 8, 6);
+        Assert.AreEqual("hello", direct.GetText(0, 0, 5));
+        Assert.AreEqual("world", direct.GetText(0, 1, 5));
+        Assert.AreEqual(text.Foreground, direct[0, 0].Foreground);
+        Assert.AreEqual(text.Background, direct[0, 0].Background);
+        Assert.AreEqual(TextAttributes.Bold, direct[0, 0].Attributes);
+        Assert.AreEqual(4, text.Bounds.Height);
+        direct = Paint(context, 20, 6);
+        Assert.AreEqual(3, text.Bounds.Height);
+        Assert.AreEqual("hello world", direct.GetText(0, 0, 11));
+
+        BoxRenderable inset = new(context) { Layout = new() { Padding = new(1) } };
+        text.Layout = new();
+        context.Root.Add(inset); inset.Add(text);
+        CellFrame composed = Paint(context, 8, 6);
+        Assert.AreEqual("hello", composed.GetText(1, 1, 5));
+        Assert.AreEqual(text.Foreground, composed[1, 1].Foreground);
+        Assert.AreEqual(text.Background, composed[1, 1].Background);
+        Assert.AreEqual(TextAttributes.Bold, composed[1, 1].Attributes);
+        Assert.AreEqual(4, inset.Bounds.Height);
+        composed = Paint(context, 20, 6);
+        Assert.AreEqual(3, inset.Bounds.Height);
+        Assert.AreEqual("hello world", composed.GetText(1, 1, 11));
     }
 
     [TestMethod]
@@ -506,6 +536,7 @@ public sealed class RenderableTests
         Assert.AreEqual(" ", frame[11, 4].Text);
     }
 
+#if !NATIVE_SCENE_VERIFIER // Root and borrowed framebuffer hooks are not part of #89.
     [TestMethod]
     public void RendererBorrowedHookBufferExpiresAtCommitAndHookInvalidationSurvives()
     {
@@ -524,6 +555,7 @@ public sealed class RenderableTests
         Assert.IsTrue(context.IsDirty);
         Assert.ThrowsExactly<ObjectDisposedException>(() => borrowed!.Clear(Color.White));
     }
+#endif
 
     private sealed class EqualRenderable(RenderContext context) : Renderable(context)
     {
@@ -612,7 +644,7 @@ public sealed class RenderableTests
     public void PaintingPreservesExistingCallerClipAndOpacity()
     {
         using RenderContext context = new();
-        using OptimizedBuffer buffer = new(8, 3);
+        using OptimizedBuffer buffer = new(context.ResourceContext, 8, 3);
 
         BoxRenderable box = Box(context, 3, 2, Color.White);
 
@@ -624,7 +656,8 @@ public sealed class RenderableTests
         buffer.Clear(Color.Black);
         buffer.PushClip(1, 0, 5, 2);
         buffer.PushOpacity(.5f);
-        context.Paint(buffer);
+        using OptimizedBuffer source = SceneHarness.CopyDraft(context, 8, 3, Color.Transparent);
+        buffer.Compose(source, 0, 0);
 
         // Outside the tree's clip but inside the caller's clip: only caller opacity remains.
         buffer.FillRect(4, 0, 4, 1, Color.White);

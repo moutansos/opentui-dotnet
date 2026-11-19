@@ -1,10 +1,17 @@
+using System.Runtime.InteropServices;
+
 namespace Bbt.OpenTui.Layout;
+
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct LayoutRect(float Left, float Top, float Right, float Bottom, float Width, float Height);
+public enum FlexDirection : uint { Column, ColumnReverse, Row, RowReverse }
+public enum LayoutUnit : uint { Undefined, Point, Percent, Auto }
 
 public enum LayoutEdge : uint { Left, Top, Right, Bottom }
 public enum FlexWrap : uint { NoWrap, Wrap, WrapReverse }
 public enum Align : uint { Auto, FlexStart, Center, FlexEnd, Stretch, Baseline, SpaceBetween, SpaceAround, SpaceEvenly }
 public enum JustifyContent : uint { FlexStart, Center, FlexEnd, SpaceBetween, SpaceAround, SpaceEvenly }
-public enum PositionType : uint { Relative = 1, Absolute = 2 }
+public enum PositionType : uint { Static, Relative, Absolute }
 /// <summary>Hidden clips with bounded measurement; Scroll also allows intrinsic growth along the flex main axis.
 /// Both clip drawing and pointer hits. Scroll offsets are provided by ScrollBoxRenderable.</summary>
 public enum Overflow : uint { Visible, Hidden, Scroll }
@@ -76,7 +83,11 @@ public sealed record LayoutOptions
     public PositionType Position { get; init; } = PositionType.Relative;
     public LayoutEdges Inset { get; init; } = new();
     public LayoutEdges Margin { get; init; } = new();
+    public LayoutValue MarginHorizontal { get; init; }
+    public LayoutValue MarginVertical { get; init; }
     public LayoutEdges Padding { get; init; } = new();
+    public LayoutValue PaddingHorizontal { get; init; }
+    public LayoutValue PaddingVertical { get; init; }
     public LayoutValue Gap { get; init; }
     public LayoutValue RowGap { get; init; }
     public LayoutValue ColumnGap { get; init; }
@@ -98,8 +109,8 @@ public sealed record LayoutOptions
         RowGap.Validate(false);
         ColumnGap.Validate(false);
 
-        LayoutNode.ValidateSize(FlexGrow);
-        if (FlexShrink is { } shrink) LayoutNode.ValidateSize(shrink);
+        ValidateSize(FlexGrow);
+        if (FlexShrink is { } shrink) ValidateSize(shrink);
 
         if (!Enum.IsDefined(FlexDirection) || !Enum.IsDefined(FlexWrap) || !Enum.IsDefined(AlignItems)
             || !Enum.IsDefined(AlignSelf) || !Enum.IsDefined(AlignContent) || !Enum.IsDefined(JustifyContent)
@@ -113,5 +124,14 @@ public sealed record LayoutOptions
         foreach ((LayoutEdge _, LayoutValue value) in Inset.Values()) value.Validate(true, true);
         foreach ((LayoutEdge _, LayoutValue value) in Margin.Values()) value.Validate(true, true);
         foreach ((LayoutEdge _, LayoutValue value) in Padding.Values()) value.Validate(false);
+        MarginHorizontal.Validate(true, true);
+        MarginVertical.Validate(true, true);
+        PaddingHorizontal.Validate(false);
+        PaddingVertical.Validate(false);
+    }
+
+    internal static void ValidateSize(float value)
+    {
+        if (!float.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(nameof(value));
     }
 }

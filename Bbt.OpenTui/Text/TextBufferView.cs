@@ -5,7 +5,6 @@ using System.Text;
 
 namespace Bbt.OpenTui.Text;
 
-public enum WrapMode : byte { None, Character, Word }
 
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct TextMeasurement(uint LineCount, uint MaximumWidth);

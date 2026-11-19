@@ -1,133 +1,93 @@
-using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Rendering;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
-/// <summary>A layout container with an optional background, borders, and border titles.</summary>
-public class BoxRenderable : Renderable
+/// <summary>A native box body with background, borders and optional border titles.</summary>
+public class BoxRenderable(RenderContext context, string? id = null) : Renderable(context, id)
 {
-    private Color backgroundColor = Color.Transparent;
-    private Color borderColor = Color.White;
+    private Color backgroundColor = Color.Transparent, borderColor = Color.White;
     private BorderSides border;
-    private BorderStyle borderStyle = BorderStyle.Single;
+    private BorderStyle borderStyle;
     private bool shouldFill = true;
-    private string? title;
-    private Color? titleColor;
-    private TitleAlignment titleAlignment;
-    private string? bottomTitle;
-    private TitleAlignment bottomTitleAlignment;
-
-    public BoxRenderable(RenderContext context, string? id = null) : base(context, id) { }
+    private sealed record Details(string? Title = null, string? BottomTitle = null, Color? Color = null,
+        TitleAlignment Top = TitleAlignment.Left, TitleAlignment Bottom = TitleAlignment.Left);
+    private Details details = new();
 
     public Color BackgroundColor
     {
-        get { Check(); return backgroundColor; }
-        set => Set(ref backgroundColor, value);
+        get => Read(() => backgroundColor);
+        set => Mutate(() => SetPaint(ref backgroundColor, value, nameof(BackgroundColor), OT_SCENE_PROPERTY_BACKGROUND));
     }
 
     public bool ShouldFill
     {
-        get { Check(); return shouldFill; }
-        set => Set(ref shouldFill, value);
+        get => Read(() => shouldFill);
+        set => Mutate(() =>
+        {
+            if (shouldFill == value) return;
+            StagePaint(nameof(ShouldFill), OT_SCENE_PROPERTY_SHOULD_FILL, value ? 1u : 0u);
+            shouldFill = value;
+            RequestRender();
+        });
     }
 
-    public string? Title
-    {
-        get { Check(); return title; }
-        set => Set(ref title, value);
-    }
-
-    public Color? TitleColor
-    {
-        get { Check(); return titleColor; }
-        set => Set(ref titleColor, value);
-    }
-
-    public string? BottomTitle
-    {
-        get { Check(); return bottomTitle; }
-        set => Set(ref bottomTitle, value);
-    }
-
-    /// <summary>Visible sides. Each enabled side reserves one cell in the layout.</summary>
+    /// <summary>Each enabled border side reserves one cell in native layout.</summary>
     public BorderSides Border
     {
-        get { Check(); return border; }
-        set
+        get => Read(() => border);
+        set => Mutate(() =>
         {
-            CheckMutable();
             if ((value & ~BorderSides.All) != 0) throw new ArgumentOutOfRangeException(nameof(value));
-            if (border == value) return;
-            LayoutNode.SetBorder(LayoutEdge.Left, (value & BorderSides.Left) != 0 ? 1 : 0);
-            LayoutNode.SetBorder(LayoutEdge.Right, (value & BorderSides.Right) != 0 ? 1 : 0);
-            LayoutNode.SetBorder(LayoutEdge.Top, (value & BorderSides.Top) != 0 ? 1 : 0);
-            LayoutNode.SetBorder(LayoutEdge.Bottom, (value & BorderSides.Bottom) != 0 ? 1 : 0);
-            Set(ref border, value);
-        }
+            SetPaint(ref border, value, nameof(Border), OT_SCENE_PROPERTY_BORDER);
+        });
     }
 
     public BorderStyle BorderStyle
     {
-        get { Check(); return borderStyle; }
-        set
+        get => Read(() => borderStyle);
+        set => Mutate(() =>
         {
-            CheckMutable();
             if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            Set(ref borderStyle, value);
+            SetPaint(ref borderStyle, value, nameof(BorderStyle), OT_SCENE_PROPERTY_BORDER_STYLE);
             if (border == BorderSides.None) Border = BorderSides.All;
-        }
+        });
     }
 
     public Color BorderColor
     {
-        get { Check(); return borderColor; }
-        set
+        get => Read(() => borderColor);
+        set => Mutate(() =>
         {
-            Set(ref borderColor, value);
+            SetPaint(ref borderColor, value, nameof(BorderColor), OT_SCENE_PROPERTY_BORDER_COLOR);
             if (border == BorderSides.None) Border = BorderSides.All;
-        }
-    }
-
-    public TitleAlignment TitleAlignment
-    {
-        get { Check(); return titleAlignment; }
-        set
-        {
-            CheckMutable();
-            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            Set(ref titleAlignment, value);
-        }
-    }
-
-    public TitleAlignment BottomTitleAlignment
-    {
-        get { Check(); return bottomTitleAlignment; }
-        set
-        {
-            CheckMutable();
-            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            Set(ref bottomTitleAlignment, value);
-        }
-    }
-
-    protected override void RenderSelf(OptimizedBuffer buffer)
-    {
-        CellRect bounds = Bounds;
-        if (bounds.Width <= 0 || bounds.Height <= 0) return;
-        if (border == BorderSides.None && (!shouldFill || backgroundColor.Alpha == 0)) return;
-
-        buffer.DrawBox(bounds.X, bounds.Y, bounds.Width, bounds.Height, new BoxDrawingOptions
-        {
-            BackgroundColor = backgroundColor,
-            Border = border,
-            BorderStyle = borderStyle,
-            BorderColor = borderColor,
-            ShouldFill = shouldFill,
-            Title = title,
-            TitleColor = titleColor,
-            TitleAlignment = titleAlignment,
-            BottomTitle = bottomTitle,
-            BottomTitleAlignment = bottomTitleAlignment
         });
+    }
+
+    public string? Title { get => Read(() => details.Title); set => Mutate(() => SetDetails(details with { Title = value })); }
+    public string? BottomTitle { get => Read(() => details.BottomTitle); set => Mutate(() => SetDetails(details with { BottomTitle = value })); }
+    public Color? TitleColor { get => Read(() => details.Color); set => Mutate(() => SetDetails(details with { Color = value })); }
+    public TitleAlignment TitleAlignment { get => Read(() => details.Top); set => Mutate(() => SetDetails(details with { Top = value })); }
+    public TitleAlignment BottomTitleAlignment { get => Read(() => details.Bottom); set => Mutate(() => SetDetails(details with { Bottom = value })); }
+
+    private unsafe void SetDetails(Details value)
+    {
+        if (value == details) return;
+        if (!Enum.IsDefined(value.Top) || !Enum.IsDefined(value.Bottom)) throw new ArgumentOutOfRangeException(nameof(value));
+        byte[] top = value.Title is null ? [] : OptimizedBuffer.Encode(value.Title, nameof(Title));
+        byte[] bottom = value.BottomTitle is null ? [] : OptimizedBuffer.Encode(value.BottomTitle, nameof(BottomTitle));
+        ot_scene_box_details native = ot_scene_box_details.Init();
+        native.title_alignment = (uint)value.Top;
+        native.bottom_title_alignment = (uint)value.Bottom;
+        if (value.Color is { } color) { native.flags = 1; OptimizedBuffer.Pack(native.title_color, color); }
+        var owner = Context.ResourceContext.Native.State;
+        ot_handle node = NodeHandle(owner);
+        Context.Session.SceneProperties.Flush();
+        fixed (byte* a = top, b = bottom)
+            owner.Check(Native.ot_scene_set_box_details(owner.Pointer, &node, &native, a, (uint)top.Length, b, (uint)bottom.Length),
+                "ot_scene_set_box_details", node);
+        details = value;
+        RequestRender();
     }
 }
