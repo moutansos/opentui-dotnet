@@ -41,7 +41,8 @@ composition if needed. There is no legacy `Paint(OptimizedBuffer)` traversal.
   Dispose destroys descendants first, then their node; the Session owns the
   native root and also bulk-destroys any surviving detached nodes. Explicit tree
   disposal attempts independent cleanup even when an application notification fails.
-  Do not dispose the exposed Session independently if you need tree notifications.
+  Disposing the exposed Session alone does not dispose the managed tree; dispose the
+  render context while the Context owner is still alive for its cleanup and events.
 - Setup calls dispatch synchronously to the existing OS thread. Attachment,
   focus, and eligibility cleanup run on that owner with the accepted logical
   state visible. Focus and input handler state remain C# policy; hosted input,
@@ -223,11 +224,9 @@ section records the initial #89 runs.
   if visibility returns to the same value. Attachment stamps are separate from
   visibility and Yoga order. A reorder within one parent raises no attachment
   event and does not consume owed ancestor attach/detach notifications.
-- Scene teardown checks for external native Session retirement on the owner
-  turn, after earlier queued cancellation can run. A Session already retired
-  independently cannot deliver managed tree cleanup notifications. A merely
-  closing Session is not treated as retired, and user cleanup errors remain
-  observable. Owner-thread and native-callback restrictions still apply.
+- The first follow-up moved the external Session retirement check onto the
+  owner turn. The subsequent teardown fix below handles both orders of queued
+  cancellation and the managed obligations remaining after external retirement.
 
 Against untouched `f38f189`, seven new cases reproduced the notification and
 queued-cancellation defects; the eighth passed as a control proving that a user
@@ -239,3 +238,31 @@ trimmed JIT and NativeAOT, with real headless TTY isolation in all three modes
 real queued native retirement and a FIFO barrier for the already-retired case,
 and verifies stale handles with a surviving sibling Session. No native pin,
 shared Session source, or CI acquisition change was needed for this round.
+
+### PR #143 Session teardown re-review
+
+`CancelTransport` starts native close on the owner, but queues the retirement
+pump separately. Scene disposal is an owner control operation, not an ordinary
+Session operation. While the owner is alive, it walks and unlinks the managed
+tree and releases managed resources in the open, closing, and already-retired
+Session states. The native release ledger still decides whether each node
+requires a native destroy call. Only the cleanup lane admits on-owner releases
+after ordinary admission has closed; it does not reopen tree, style or frame
+calls, and it preserves user cleanup errors and native callback phase guards.
+Once the whole Context owner has stopped, no application cleanup is run off-thread.
+
+The cancellation regressions explicitly park the owner and check FIFO admission
+for `cancel → dispose → retirement pump`, and separately use an owner barrier
+for `cancel → retirement pump → dispose`. Both check attached and detached
+standalone buffers, exactly-once managed cleanup, structural unlink, stale native
+handles and a sibling Session that still renders. Additional cases cover a
+Context already rejecting ordinary admission and user-thrown
+`ObjectDisposedException` during managed teardown of an already-retired Session.
+
+Four cases reproduced against `72d7d9a` with only the read-only FIFO observer
+added for the fixture (`/tmp/opencode/issue89-teardown-baseline-4Ivrx6/baseline-results.log`).
+`python3 native/SceneVerifier/verify.py` passed **46** cases and real headless
+TTY isolation in each of JIT, trimmed JIT and NativeAOT. The Session, owner,
+and buffer verification commands above passed **177**, **167**, and **589**
+assertions per mode, respectively; Session also passed the stdin sentinel and
+real stdout PTY checks. Logs: `/tmp/opencode/issue89-teardown-{scene,session,owner,buffer}.log`.

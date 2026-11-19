@@ -520,17 +520,17 @@ public class Renderable : BaseRenderable
     protected void RegisterLifecycle() => Mutate(() => Context.RegisterLifecycle(this));
 
     /// <summary>Leaves the pre-layout update phase. Safe during disposal and when not registered.</summary>
-    protected void UnregisterLifecycle() => Context.Mutate(() => Context.UnregisterLifecycle(this));
+    protected void UnregisterLifecycle() => Context.MutateCleanup(() => Context.UnregisterLifecycle(this));
 
     /// <summary>Registers cleanup shared by focus, capture and live-update state. It runs once when this node
     /// stops being effectively visible and can be restored; disposal or <see cref="IDisposable.Dispose"/> releases it permanently.</summary>
     protected IDisposable RegisterCleanup(Action release) => Mutate(() => Context.RegisterCleanup(this, release));
 
     /// <summary>Runs registered cleanup because this node is no longer effectively visible. A later reattachment or showing may restore it.</summary>
-    protected void SuspendRegistrations() => Context.Mutate(() => Context.ReleaseRegistrations(this, permanent: false));
+    protected void SuspendRegistrations() => Context.MutateCleanup(() => Context.ReleaseRegistrations(this, permanent: false));
 
     /// <summary>Allows suspended cleanup to run again the next time this node becomes ineligible.</summary>
-    protected void RestoreRegistrations() => Context.Mutate(() => Context.RestoreRegistrations(this));
+    protected void RestoreRegistrations() => Context.MutateCleanup(() => Context.RestoreRegistrations(this));
 
     /// <summary>Runs before layout for a registered, attached and effectively visible node. May update content that measurement reads.</summary>
     protected virtual void OnLifecyclePass() { }
@@ -668,7 +668,7 @@ public class Renderable : BaseRenderable
         List<Exception> failures = [];
         Context.ReconcileFocusedAncestors();
         RenderContext.TryCleanup(ApplyEligibility, failures);
-        RenderContext.TryCleanup(Context.RequestRender, failures);
+        RenderContext.TryCleanup(Context.Invalidate, failures);
         if (wasAttached && IsCurrentAttachment(revision))
             RenderContext.TryCleanup(() => NotifyAttachment(previous, null, reason, effectivelyVisible: false), failures);
         RenderContext.ThrowCleanup(failures);
@@ -772,7 +772,7 @@ public class Renderable : BaseRenderable
         if (attachmentChanged is not { } handlers) return;
         foreach (EventHandler<AttachmentChangedEventArgs> handler in handlers.GetInvocationList())
         {
-            if (!stillCurrent() || Context.IsDisposed) break;
+            if (!stillCurrent() || (Context.IsDisposed && !(disposing && Context.IsOwnerTeardown))) break;
             RenderContext.TryCleanup(() => handler(this, change), failures);
         }
     }
@@ -823,6 +823,8 @@ public class Renderable : BaseRenderable
             ot_handle handle = registration?.Record.Handle ?? rootHandle;
             try
             {
+                // Session retirement already retired this registration. Dispose then suppresses
+                // the release token finalizer without calling native on a stale handle.
                 if (registration is not null) registration.Dispose();
                 // Root stays Session-owned and is destroyed by the Session close path.
             }

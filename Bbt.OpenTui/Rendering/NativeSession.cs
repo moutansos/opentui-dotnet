@@ -158,7 +158,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         long started = ResourceContext.Native.State.Clock.GetTimestamp();
         // The owner may be inside a synchronous writer/kernel call. Bound waiting for
         // the accepted close request's dispatch too, not merely its later native pumps.
-        Task close = await ResourceContext.Native.ControlAsync(_ => state.BeginClose())
+        Task close = await RequestCloseTurn()
             .WaitAsync(timeout, ResourceContext.Native.State.Clock, cancellationToken).ConfigureAwait(false);
         TimeSpan remaining = timeout - ResourceContext.Native.State.Clock.GetElapsedTime(started);
         await close.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
@@ -170,6 +170,25 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         }
         GC.KeepAlive(output);
         GC.SuppressFinalize(this);
+    }
+
+    private async Task<Task> RequestCloseTurn()
+    {
+        bool entered = false;
+        try
+        {
+            return await ResourceContext.Native.ControlAsync(_ =>
+            {
+                entered = true;
+                return state.BeginClose();
+            }).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException) when (!entered && ResourceContext.Native.State.IsNativeDestroyed)
+        {
+            // A whole-Context close retired the Session before control admission/execution.
+            // This is not a catch around transport completion or caller-supplied timing code.
+            return Task.CompletedTask;
+        }
     }
     public void Dispose() => CloseAsync(TimeSpan.FromSeconds(5)).AsTask().GetAwaiter().GetResult();
     public ValueTask DisposeAsync() => CloseAsync(TimeSpan.FromSeconds(5));

@@ -423,35 +423,155 @@ public sealed class SceneLayoutMutationTests
         Assert.AreEqual("one", SceneHarness.Present(scene, 10, 4).GetText(0, 0, 3));
     }
 
-    [TestMethod]
-    public void QueuedCancelCanRetireSceneBeforeManagedDisposalTurn()
+    private sealed class BufferOwnerNode(RenderContext scene) : Renderable(scene)
     {
-        using ResourceContext owner = new();
-        using RenderContext sibling = new(owner, 10, 4);
-        // Cancellation schedules real native retirement. Exercise immediate Dispose as well as
-        // a FIFO barrier that guarantees the external retirement won before Dispose is called.
-        for (int turn = 0; turn < 32; turn++)
+        internal OptimizedBuffer Buffer { get; } = new(scene.ResourceContext, 2, 1);
+        internal int ResourceDisposals { get; private set; }
+        internal IDisposable Cleanup(Action release) => RegisterCleanup(release);
+        internal void RegisterUpdate() => RegisterLifecycle();
+
+        protected override void DisposeResources()
         {
-            using RenderContext scene = new(owner, 10, 4);
-            CleanupNode node = new(scene);
-            scene.Root.Add(node);
-            ot_handle handle = scene.Session.WithScene((state, _, _) => node.NodeHandle(state));
-            scene.Session.CancelTransport();
-            if (turn % 2 == 0)
-            {
-                owner.Invoke(() => Assert.IsTrue(scene.Session.IsDestroyed));
-                Assert.AreEqual(0, node.ResourceDisposals);
-            }
-            scene.Dispose();
-            Assert.IsTrue(node.IsDisposed);
-            Assert.IsTrue(scene.Session.IsDestroyed);
-            sibling.Session.WithScene((state, _, _) => { AssertStale(state, handle); return 0; });
+            Assert.IsTrue(Context.ResourceContext.CheckAccess());
+            ResourceDisposals++;
+            UnregisterLifecycle();
+            Buffer.Dispose();
         }
-        _ = SceneHarness.Present(sibling, 10, 4);
     }
 
     [TestMethod]
-    public void UserObjectDisposedErrorIsNotMistakenForExternalSessionRetirement()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void QueuedCancelPreservesManagedDisposalBeforeOrAfterNativeRetirement(bool retiredFirst)
+    {
+        using ResourceContext owner = new();
+        using RenderContext scene = new(owner, 10, 4), sibling = new(owner, 10, 4);
+        BufferOwnerNode attached = new(scene), detached = new(scene);
+        BoxRenderable detachedParent = new(scene);
+        scene.Root.Add(attached);
+        detachedParent.Add(detached);
+        attached.RegisterUpdate();
+        detached.RegisterUpdate();
+        attached.Buffer.Clear(Color.Black);
+        detached.Buffer.Clear(Color.Black);
+        TextRenderable survivingText = new(sibling) { Content = "sibling" };
+        sibling.Root.Add(survivingText);
+        Assert.AreEqual("sibling", SceneHarness.Present(sibling, 10, 4).GetText(0, 0, 7));
+
+        int attachedCleanup = 0, detachedCleanup = 0, disposedNotifications = 0;
+        using IDisposable attachedRegistration = attached.Cleanup(() =>
+        {
+            Assert.IsTrue(owner.CheckAccess());
+            Assert.AreEqual(retiredFirst, scene.Session.IsDestroyed);
+            if (!retiredFirst) Assert.AreEqual(SessionState.Cancelled, scene.Session.State);
+            Assert.ThrowsExactly<ObjectDisposedException>(() => scene.Root.Add(new BoxRenderable(scene)));
+            attachedCleanup++;
+        });
+        using IDisposable detachedRegistration = detached.Cleanup(() =>
+        {
+            Assert.IsTrue(owner.CheckAccess());
+            detachedCleanup++;
+        });
+        using IDisposable live = attached.RequestLive();
+        attached.AttachmentChanged += (_, change) =>
+        {
+            if (change.Reason != AttachmentReason.Disposed) return;
+            Assert.IsTrue(owner.CheckAccess());
+            Assert.IsNull(change.Parent);
+            Assert.IsNull(attached.StructuralParent);
+            disposedNotifications++;
+        };
+        ot_handle[] handles = scene.Session.WithScene((state, _, root) => new[] { root, attached.NodeHandle(state), detached.NodeHandle(state), detachedParent.NodeHandle(state) });
+        if (retiredFirst)
+        {
+            scene.Session.CancelTransport();
+            owner.Invoke(() => Assert.IsTrue(scene.Session.IsDestroyed)); // FIFO after the cancel pump.
+            Assert.AreEqual(0, attached.ResourceDisposals);
+            attached.Buffer.Clear(Color.White); // Session retirement is not Context-buffer retirement.
+            detached.Buffer.Clear(Color.White);
+            scene.Dispose();
+        }
+        else
+        {
+            using ManualResetEventSlim occupied = new(), resume = new();
+            TimeSpan limit = TimeSpan.FromSeconds(5);
+            Task parked = owner.InvokeAsync(() => { occupied.Set(); Assert.IsTrue(resume.Wait(limit)); });
+            Task cancel, dispose;
+            try
+            {
+                Assert.IsTrue(occupied.Wait(limit));
+                cancel = StartCaller(scene.Session.CancelTransport);
+                Assert.IsTrue(SpinWait.SpinUntil(() => owner.Native.State.PendingWorkCount == 1, limit));
+                dispose = StartCaller(scene.Dispose);
+                Assert.IsTrue(SpinWait.SpinUntil(() => owner.Native.State.PendingWorkCount == 2, limit));
+                // The actual FIFO is now cancel -> dispose. Cancel queues its pump behind dispose.
+            }
+            finally { resume.Set(); }
+            Task.WhenAll(parked, cancel, dispose).WaitAsync(limit).GetAwaiter().GetResult();
+        }
+
+        scene.Dispose();
+        Assert.IsTrue(scene.Session.IsDestroyed);
+        Assert.IsTrue(attached.IsDisposed && detached.IsDisposed);
+        Assert.AreEqual(1, attachedCleanup);
+        Assert.AreEqual(1, detachedCleanup);
+        Assert.AreEqual(1, disposedNotifications);
+        Assert.AreEqual(1, attached.ResourceDisposals);
+        Assert.AreEqual(1, detached.ResourceDisposals);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => attached.Buffer.Clear(Color.Black));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => detached.Buffer.Clear(Color.Black));
+        sibling.Session.WithScene((state, _, _) =>
+        {
+            Assert.IsNull(attached.StructuralParent);
+            Assert.IsNull(detached.StructuralParent);
+            foreach (ot_handle handle in handles) AssertStale(state, handle);
+            return 0;
+        });
+        Assert.AreEqual("sibling", SceneHarness.Present(sibling, 10, 4).GetText(0, 0, 7));
+    }
+
+    private static Task StartCaller(Action action) => Task.Factory.StartNew(action, CancellationToken.None,
+        TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    [TestMethod]
+    public void SceneCleanupRemainsAdmittedAfterContextRejectsOrdinaryCalls()
+    {
+        using ResourceContext owner = new();
+        using RenderContext scene = new(owner, 10, 4);
+        BufferOwnerNode node = new(scene);
+        scene.Root.Add(node);
+        int cleaned = 0;
+        using IDisposable registration = node.Cleanup(() =>
+        {
+            Assert.IsTrue(owner.CheckAccess());
+            Assert.ThrowsExactly<ObjectDisposedException>(() => scene.Root.Visible = false);
+            cleaned++;
+        });
+        using ManualResetEventSlim occupied = new(), resume = new();
+        TimeSpan limit = TimeSpan.FromSeconds(5);
+        Task parked = owner.InvokeAsync(() => { occupied.Set(); Assert.IsTrue(resume.Wait(limit)); });
+        Task closing, disposing;
+        try
+        {
+            Assert.IsTrue(occupied.Wait(limit));
+            closing = owner.CloseAsync(limit).AsTask();
+            Assert.AreEqual(NativeOwnerPhase.Closing, owner.Native.State.Phase);
+            Assert.ThrowsExactly<ObjectDisposedException>(() => owner.Invoke(() => { }));
+            disposing = StartCaller(scene.Dispose);
+            Assert.IsTrue(SpinWait.SpinUntil(() => owner.Native.State.PendingWorkCount == 1 || disposing.IsCompleted, limit));
+        }
+        finally { resume.Set(); }
+        Task.WhenAll(parked, disposing, closing).WaitAsync(limit).GetAwaiter().GetResult();
+        Assert.IsTrue(owner.Native.State.IsNativeDestroyed);
+        Assert.IsNull(node.StructuralParent);
+        Assert.AreEqual(1, cleaned);
+        Assert.AreEqual(1, node.ResourceDisposals);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void UserObjectDisposedErrorIsNotMistakenForExternalSessionRetirement(bool retiredFirst)
     {
         using RenderContext scene = new(10, 4);
         CleanupNode node = new(scene);
@@ -459,6 +579,11 @@ public sealed class SceneLayoutMutationTests
         ObjectDisposedException expected = new("user cleanup");
         node.Cleanup(() => throw expected);
         _ = SceneHarness.Present(scene, 10, 4);
+        if (retiredFirst)
+        {
+            scene.Session.CancelTransport();
+            scene.ResourceContext.Invoke(() => Assert.IsTrue(scene.Session.IsDestroyed));
+        }
         Assert.AreSame(expected, Assert.ThrowsExactly<ObjectDisposedException>(scene.Dispose));
         Assert.AreEqual(1, node.ResourceDisposals);
         Assert.IsTrue(scene.Session.IsDestroyed);

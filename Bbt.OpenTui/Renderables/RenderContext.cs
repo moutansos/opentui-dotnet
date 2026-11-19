@@ -13,6 +13,7 @@ public sealed class RenderContext : IDisposable
     private readonly List<Registration> registrations = [];
     private volatile bool disposed;
     private bool disposing;
+    private bool tearingDown;
     private long revision = 1;
     private long paintedRevision;
     private readonly List<LiveRegistration> live = [];
@@ -49,7 +50,14 @@ public sealed class RenderContext : IDisposable
 
     internal void ReleaseLive(object lifetime)
     {
-        foreach (LiveRegistration registration in live.Where(item => ReferenceEquals(item.Lifetime, lifetime)).ToArray()) registration.Dispose();
+        ReleaseLive(live.Where(item => ReferenceEquals(item.Lifetime, lifetime)).ToArray());
+    }
+
+    private static void ReleaseLive(LiveRegistration[] registrations)
+    {
+        List<Exception> failures = [];
+        foreach (LiveRegistration registration in registrations) TryCleanup(registration.Dispose, failures);
+        ThrowCleanup(failures);
     }
 
     private sealed class Registration(RenderContext context, Renderable owner, Action release) : IDisposable
@@ -78,8 +86,8 @@ public sealed class RenderContext : IDisposable
 
         public void Dispose()
         {
-            if (released || context.IsDisposed) return;
-            context.Mutate(() => Release(permanent: true));
+            if (released || (context.IsDisposed && !context.IsOwnerTeardown)) return;
+            context.MutateCleanup(() => Release(permanent: true));
         }
     }
 
@@ -93,8 +101,8 @@ public sealed class RenderContext : IDisposable
 
         public void Dispose()
         {
-            if (released || context.IsDisposed) return;
-            context.Mutate(() =>
+            if (released || (context.IsDisposed && !context.IsOwnerTeardown)) return;
+            context.MutateCleanup(() =>
             {
                 if (released) return;
                 released = true;
@@ -104,6 +112,8 @@ public sealed class RenderContext : IDisposable
         }
     }
 
+    /// <summary>The native transport and frame facade. Dispose the render context too to release
+    /// managed node resources. Managed cleanup runs on the Context owner, which must still be alive.</summary>
     public NativeSession Session { get; }
     public ResourceContext ResourceContext => Session.ResourceContext;
     public Renderable Root { get; }
@@ -116,6 +126,7 @@ public sealed class RenderContext : IDisposable
     internal MouseButton CapturedButton { get; private set; } = MouseButton.None;
     public bool IsDirty => Read(() => revision != paintedRevision);
     internal bool IsDisposed => disposed || Session.IsDestroyed;
+    internal bool IsOwnerTeardown => ResourceContext.CheckAccess() && tearingDown;
 
     internal void VerifyAccess()
     {
@@ -150,6 +161,15 @@ public sealed class RenderContext : IDisposable
 
     internal T Mutate<T>(Func<T> action) => Session.WithScene((_, _, _) => { CheckMutable(); return action(); });
     internal void Mutate(Action action) => Mutate(() => { action(); return 0; });
+
+    // Used only for releasing managed registrations. This is not scene mutation admission;
+    // application tree/style/frame calls keep using WithScene, including inside disposal callbacks.
+    internal void MutateCleanup(Action action)
+    {
+        if (!IsOwnerTeardown) { Mutate(action); return; }
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Release);
+        action();
+    }
 
     internal void CheckMutable()
     {
@@ -246,7 +266,7 @@ public sealed class RenderContext : IDisposable
         focused = null;
         target.SetFocused(false);
         ReconcileFocusedAncestors();
-        RequestRender(); // Focus-dependent styling repaints even when no ancestor flag changed.
+        Invalidate(); // Focus-dependent styling repaints even when no ancestor flag changed.
         if (CommitsValue(reason)) target.CommitFocusValue(reason);
         FocusChangedEventArgs change = new(target, null, reason);
         target.NotifyFocus(change, gained: false);
@@ -281,7 +301,7 @@ public sealed class RenderContext : IDisposable
             // A queued loss for this target supersedes the rest of its gain, even if a handler
             // has already reattached or shown it. Queued gains are separate FIFO transitions:
             // requesting another target does not by itself invalidate a still-current gain.
-            if (IsDisposed || (gain is not null && !CanPublishGain(gain))) break;
+            if ((IsDisposed && !IsOwnerTeardown) || (gain is not null && !CanPublishGain(gain))) break;
             handler(sender, change);
         }
     }
@@ -333,11 +353,18 @@ public sealed class RenderContext : IDisposable
         nodes.Remove(renderable.NativeNumber);
         List<Exception> failures = [];
         TryCleanup(() => ReleaseLive(renderable), failures);
-        TryCleanup(RequestRender, failures);
+        TryCleanup(Invalidate, failures);
         ThrowCleanup(failures);
     }
 
-    public void RequestRender() => Mutate(() => { revision++; Invalidated?.Invoke(); });
+    public void RequestRender() => Mutate(Invalidate);
+
+    internal void Invalidate()
+    {
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Mutation);
+        revision++;
+        Invalidated?.Invoke();
+    }
 
     /// <summary>Solve the existing Session root without painting or presenting. No hook phases are driven.</summary>
     public void MeasureLayout() => Mutate(() => Session.MeasureScene());
@@ -400,21 +427,23 @@ public sealed class RenderContext : IDisposable
         bool entered = false;
         try
         {
-            ResourceContext.Native.Invoke(NativeOperation.Mutation, _ =>
+            ResourceContext.Native.Control(worker =>
             {
                 entered = true;
-                // A queued external cancel may retire the Session ahead of this turn. Decide
-                // here, before attempting WithScene admission or starting any user cleanup.
-                if (Session.IsDestroyed || disposed) return 0;
-                Mutate(() =>
+                if (disposed) return 0;
+                worker.VerifyOperation(NativeOperation.Release);
+                // The Session can be open, closing, or retired. The owner still owes managed
+                // cleanup in every case. Native node registrations enforce their own retirement.
+                disposing = tearingDown = true;
+                try
                 {
-                    disposing = true;
                     // Every identity has an independent cleanup obligation. Recursion handles current
                     // structural children; reentrant detachments can never escape this full sweep.
                     foreach (Renderable node in nodes.Values.ToArray())
                         TryCleanup(node.DisposeFromContext, failures);
-                    foreach (LiveRegistration registration in live.ToArray()) TryCleanup(registration.Dispose, failures);
-                });
+                    TryCleanup(() => ReleaseLive(live.ToArray()), failures);
+                }
+                finally { tearingDown = false; }
                 return 0;
             });
         }
@@ -423,9 +452,10 @@ public sealed class RenderContext : IDisposable
         // The Session also bulk-destroys any native nodes not explicitly retired above.
         bool sessionClosed = false;
         TryCleanup(() => { Session.Dispose(); sessionClosed = true; }, failures);
-        if (Session.IsDestroyed)
+        if (Session.IsDestroyed) Session.SceneLayoutCompleted = null;
+        if (ResourceContext.Native.State.IsNativeDestroyed)
         {
-            Session.SceneLayoutCompleted = null;
+            // If the entire owner has exited, no thread remains on which to run application cleanup.
             nodes.Clear();
             live.Clear(); lifecycle.Clear(); registrations.Clear(); focusQueue.Clear(); focusAncestors.Clear();
             focused = captured = null;

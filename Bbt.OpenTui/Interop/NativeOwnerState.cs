@@ -38,6 +38,7 @@ internal sealed class NativeOwnerState
     internal bool IsNativeDestroyed => phase >= NativeOwnerPhase.NativeDestroyed;
     internal Task ThreadExited => exited.Task;
     internal NativeOwnerPhase Phase => phase;
+    internal int PendingWorkCount { get { lock (queueGate) return work.Count; } }
     internal TimeProvider Clock => clock;
     internal unsafe ot_context* Pointer
     {
