@@ -9,13 +9,16 @@ namespace Bbt.OpenTui.Renderables;
 public sealed class RenderContext : IDisposable
 {
     private readonly Dictionary<uint, Renderable> nodes = [];
-    private readonly List<Renderable> lifecycle = [];
+    private readonly HashSet<Renderable> lifecycle = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Renderable> geometrySubscribers = new(ReferenceEqualityComparer.Instance);
     private readonly List<Registration> registrations = [];
     private volatile bool disposed;
     private bool disposing;
     private bool tearingDown;
     private long revision = 1;
     private long paintedRevision;
+    private long requestedRevision, paintedRequest;
+    private (Task<CellFrame?> Endpoint, long Revision, long Request)? pendingPaint;
     private readonly List<LiveRegistration> live = [];
     private readonly Queue<FocusRequest> focusQueue = [];
     private readonly HashSet<Renderable> focusAncestors = new(ReferenceEqualityComparer.Instance);
@@ -50,7 +53,11 @@ public sealed class RenderContext : IDisposable
 
     internal void ReleaseLive(object lifetime)
     {
-        ReleaseLive(live.Where(item => ReferenceEquals(item.Lifetime, lifetime)).ToArray());
+        // Host teardown can run on the control lane after ordinary Session admission ends.
+        // Live leases own managed state only and must not require a checked Session operation.
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Release);
+        foreach (LiveRegistration item in live.Where(item => ReferenceEquals(item.Lifetime, lifetime)).ToArray())
+            item.Retire();
     }
 
     private static void ReleaseLive(LiveRegistration[] registrations)
@@ -102,13 +109,15 @@ public sealed class RenderContext : IDisposable
         public void Dispose()
         {
             if (released || (context.IsDisposed && !context.IsOwnerTeardown)) return;
-            context.MutateCleanup(() =>
-            {
-                if (released) return;
-                released = true;
-                context.live.Remove(this);
-                context.Invalidated?.Invoke();
-            });
+            context.MutateCleanup(Retire);
+        }
+
+        internal void Retire()
+        {
+            if (released) return;
+            released = true;
+            context.live.Remove(this);
+            context.Invalidated?.Invoke();
         }
     }
 
@@ -124,7 +133,11 @@ public sealed class RenderContext : IDisposable
     public Renderable? Captured => Read(() => captured);
     internal Renderable? CapturedCore => captured;
     internal MouseButton CapturedButton { get; private set; } = MouseButton.None;
-    public bool IsDirty => Read(() => revision != paintedRevision);
+    public bool IsDirty => Read(() =>
+    {
+        if (!ResourceContext.Native.State.InMeasurementCallback) SettlePaint();
+        return pendingPaint is not null || revision != paintedRevision || requestedRevision != paintedRequest;
+    });
     internal bool IsDisposed => disposed || Session.IsDestroyed;
     internal bool IsOwnerTeardown => ResourceContext.CheckAccess() && tearingDown;
 
@@ -137,7 +150,7 @@ public sealed class RenderContext : IDisposable
     public RenderContext(int width, int height) : this(new NativeSession(width, height)) { }
     /// <summary>Own a separate Session, sharing the specified Context and its owner thread.</summary>
     public RenderContext(ResourceContext owner, int width, int height) : this(new NativeSession(owner, width, height)) { }
-    private RenderContext(NativeSession session)
+    internal RenderContext(NativeSession session)
     {
         Session = session;
         try
@@ -180,10 +193,34 @@ public sealed class RenderContext : IDisposable
     internal void RegisterLifecycle(Renderable renderable)
     {
         CheckMutable();
-        if (!lifecycle.Contains(renderable)) lifecycle.Add(renderable);
+        if (lifecycle.Contains(renderable)) return;
+        renderable.SetHook(OT_SCENE_HOOK_UPDATE, true);
+        lifecycle.Add(renderable);
+        // A registration made from a request may be too late for native to visit this attempt.
+        RequestRender();
     }
 
-    internal void UnregisterLifecycle(Renderable renderable) => lifecycle.Remove(renderable);
+    internal void UnregisterLifecycle(Renderable renderable)
+    {
+        if (!lifecycle.Contains(renderable)) return;
+        if (!tearingDown) renderable.SetHook(OT_SCENE_HOOK_UPDATE, false);
+        lifecycle.Remove(renderable);
+    }
+
+    internal void SetGeometrySubscription(Renderable renderable, bool enabled)
+    {
+        bool changeRoot = geometrySubscribers.Count == (enabled ? 0 : 1);
+        if (changeRoot) Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, enabled);
+        try { renderable.SetHook(OT_SCENE_HOOK_RESIZE, enabled); }
+        catch (Exception primary)
+        {
+            try { if (changeRoot) Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, !enabled); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
+        if (enabled) { geometrySubscribers.Add(renderable); RequestRender(); }
+        else geometrySubscribers.Remove(renderable);
+    }
 
     /// <summary>Records one cleanup owned by a renderable. Focus, capture and live-update managers share this path:
     /// hiding, detaching and disposal each run it once, and the registration removes itself.</summary>
@@ -281,7 +318,7 @@ public sealed class RenderContext : IDisposable
         target.SetFocused(true);
         focused = target;
         ReconcileFocusedAncestors();
-        RequestRender();
+        Invalidate();
         FocusChangedEventArgs gained = new(previous, target, reason);
         if (previous is not null)
         {
@@ -344,20 +381,23 @@ public sealed class RenderContext : IDisposable
     {
         if (disposing) throw new InvalidOperationException("Cannot create nodes during scene disposal.");
         nodes.Add(renderable.NativeNumber, renderable);
-        revision++;
+        // A newly created node is detached. Invalidate when it changes or joins the tree.
     }
 
     internal void Unregister(Renderable renderable)
     {
-        UnregisterLifecycle(renderable);
+        lifecycle.Remove(renderable); // The native node was already retired (except the Session root).
+        bool lastGeometry = geometrySubscribers.Remove(renderable) && geometrySubscribers.Count == 0;
         nodes.Remove(renderable.NativeNumber);
         List<Exception> failures = [];
+        if (lastGeometry && !tearingDown && !Root.IsDisposed)
+            TryCleanup(() => Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, false), failures);
         TryCleanup(() => ReleaseLive(renderable), failures);
         TryCleanup(Invalidate, failures);
         ThrowCleanup(failures);
     }
 
-    public void RequestRender() => Mutate(Invalidate);
+    public void RequestRender() => Mutate(() => { requestedRevision++; Invalidate(); });
 
     internal void Invalidate()
     {
@@ -367,28 +407,120 @@ public sealed class RenderContext : IDisposable
     }
 
     /// <summary>Solve the existing Session root without painting or presenting. No hook phases are driven.</summary>
-    public void MeasureLayout() => Mutate(() => Session.MeasureScene());
+    public void MeasureLayout() => Mutate(() =>
+    {
+        if (Session.PreparingScene) throw new InvalidOperationException("Cannot solve recursively during frame preparation.");
+        Session.MeasureScene();
+    });
 
     /// <summary>Explicitly retry a stream stopped by a non-record-local flush failure.</summary>
     public void RetryProperties() => Mutate(() => Session.SceneProperties.Retry());
 
-    /// <summary>Lay out, paint and submit one hook-free frame. Await Presentation for delivered cells.</summary>
+    /// <summary>Prepare, paint and submit one frame. Await Presentation for delivered cells.</summary>
     public FrameSubmission Render(Color? background = null, bool force = false) => Mutate(() =>
     {
-        long current = revision;
-        FrameDraft frame = Session.BeginSceneFrame(background, useMouse: true, captured?.NativeNumber ?? 0);
-        FrameSubmission submission;
-        try { submission = frame.Commit(force); }
-        catch (Exception primary)
-        {
-            try { frame.Dispose(); }
-            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
-            throw;
-        }
-        frame.Dispose();
-        if (submission.Status is FrameStatus.Rendered or FrameStatus.Pending) paintedRevision = current;
-        return submission;
+        if (Session.Hosted) throw new InvalidOperationException("The host owns frame submission during its run.");
+        return RenderAttempt(background, force, true, static () => false,
+            NativeSession.DefaultLayoutRounds, NativeSession.DefaultHostRequests)!;
     });
+
+    internal FrameSubmission? RenderAttempt(Color? background, bool force, bool useMouse, Func<bool> interrupted,
+        uint layoutRounds, uint hostRequests, Action? beforeLayout = null)
+    {
+        CheckMutable();
+        if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
+        Session.PreparingScene = true;
+        try
+        {
+            SettlePaint();
+            beforeLayout?.Invoke();
+            if (interrupted()) return null;
+            long requestAtStart = requestedRevision;
+            long revisionAtDone = revision;
+            FrameDraft? frame = Session.BeginSceneFrame(background, useMouse, captured?.NativeNumber ?? 0,
+                lifecycle.Count == 0 && geometrySubscribers.Count == 0 ? null : HandleRequest, layoutRounds, hostRequests,
+                painted: () =>
+                {
+                    revisionAtDone = revision;
+                    if (!interrupted()) ObserveGeometry(nodes.Values, interrupted);
+                });
+            if (frame is null) return null;
+            FrameSubmission? result = null;
+            OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
+            {
+                if (!interrupted()) result = frame.Commit(force);
+            });
+            if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
+            {
+                pendingPaint = (result.Presentation, revisionAtDone, requestAtStart);
+                SettlePaint();
+            }
+            else if (result is not null) revision++; // A consumed but unpresented draft is not clean.
+            return result;
+        }
+        finally { Session.PreparingScene = false; }
+
+        bool HandleRequest(ot_scene_frame_request ticket, ot_scene_frame_geometry geometry)
+        {
+            if (interrupted()) return false;
+            NativeOwnerState owner = ResourceContext.Native.State;
+            if (!nodes.TryGetValue(ticket.num, out Renderable? node) || node.IsDisposed ||
+                !node.NodeHandle(owner).Equals(ticket.node) || node.HookGeneration != ticket.hook_generation)
+                throw new InvalidDataException("Native frame returned a request without its current managed registration.");
+            switch (ticket.kind)
+            {
+                case OT_SCENE_FRAME_UPDATE:
+                    if (lifecycle.Contains(node)) node.RunLifecyclePass();
+                    break;
+                case OT_SCENE_FRAME_LAYOUT_CHANGED:
+                    if (!ReferenceEquals(node, Root)) throw new InvalidDataException("Native layout request did not name the root.");
+                    ObserveGeometry(geometrySubscribers, interrupted);
+                    break;
+                case OT_SCENE_FRAME_RESIZE:
+                    PublishGeometry(node, (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
+                        ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds(), interrupted);
+                    break;
+                case OT_SCENE_FRAME_RECORD:
+                    throw new NotSupportedException("This frame driver does not register or record paint hooks.");
+                default: throw new InvalidDataException($"Unexpected native scene request {ticket.kind}.");
+            }
+            return !interrupted();
+        }
+    }
+
+    private void ObserveGeometry(IEnumerable<Renderable> targets, Func<bool> interrupted)
+    {
+        // Snapshot native observations before callbacks can stage changes or remove another target.
+        var observed = targets.Select(node => (Node: node, Bounds: node.ObserveBounds())).ToArray();
+        foreach (var entry in observed)
+        {
+            if (interrupted()) break;
+            if (!entry.Node.IsDisposed) PublishGeometry(entry.Node, entry.Bounds, interrupted);
+        }
+    }
+
+    private static void PublishGeometry(Renderable node, CellRect bounds, Func<bool> interrupted)
+    {
+        CellRect previous = node.BoundsCore;
+        node.AcceptBounds(bounds);
+        node.NotifyGeometry(previous, bounds, interrupted);
+    }
+
+    private void SettlePaint()
+    {
+        if (pendingPaint is not { } paint || !paint.Endpoint.IsCompleted) return;
+        pendingPaint = null;
+        if (paint.Endpoint.IsCompletedSuccessfully && paint.Endpoint.Result is not null)
+        {
+            paintedRevision = paint.Revision;
+            paintedRequest = paint.Request;
+        }
+        else
+        {
+            _ = paint.Endpoint.Exception; // The submission still exposes the original delivery failure.
+            revision++;
+        }
+    }
 
     /// <summary>Only a renderer borrowing this scene's exact Session can submit it.</summary>
     public FrameSubmission Render(Renderer renderer, Color? background = null, bool force = false)
@@ -457,7 +589,7 @@ public sealed class RenderContext : IDisposable
         {
             // If the entire owner has exited, no thread remains on which to run application cleanup.
             nodes.Clear();
-            live.Clear(); lifecycle.Clear(); registrations.Clear(); focusQueue.Clear(); focusAncestors.Clear();
+            live.Clear(); lifecycle.Clear(); geometrySubscribers.Clear(); registrations.Clear(); focusQueue.Clear(); focusAncestors.Clear();
             focused = captured = null;
         }
         // Session destruction and owned Context completion are different boundaries. If the

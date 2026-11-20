@@ -205,7 +205,7 @@ public sealed class TextNode : IDisposable
         apply();
         InvalidatePath();
         previousParent?.InvalidatePath();
-        if (hasNativeFlow && invalidateFrame) context.RequestRender();
+        if (hasNativeFlow && invalidateFrame) context.Invalidate();
     }
 
     private TextNode FindRoot() => parent is null ? this : parent.FindRoot();
@@ -252,7 +252,7 @@ public sealed class TextNode : IDisposable
             bool wasInNativeFlow = FindRoot().owner is not null;
             parent?.RemoveCore(this, invalidateFrame: false);
             DisposeOwned();
-            if (wasInNativeFlow) context.RequestRender();
+            if (wasInNativeFlow) context.Invalidate();
         });
     }
 

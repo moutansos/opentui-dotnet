@@ -4,6 +4,7 @@ Integration slice, **not a complete library migration**. Target: OpenTUI 0.8.4,
 `d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI 2. Read with
 [004](../plans/004-native-scene-architecture.md), [ownership](CONTEXT-OWNERSHIP.md),
 [buffers](CONTEXT-BUFFERS.md), and [Sessions](CONTEXT-SESSIONS.md).
+The follow-up [frame driver](CONTEXT-FRAMES.md) adds preparation callbacks and hosted pacing.
 
 ```csharp
 using RenderContext scene = new(20, 6); // inert memory Session; default constructor is 1 × 1

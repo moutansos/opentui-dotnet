@@ -32,6 +32,19 @@ internal sealed class NativeSessionState : INativeSessionDriver
     private SessionState lastState;
     private TerminalState lastTerminal;
     private volatile Exception? failure;
+    private WeakReference<Action>? outputObserver;
+    internal ulong DeliveryVersion { get; private set; }
+    internal Exception? OutputFailure => failure;
+    internal void ObserveOutput(Action? observer)
+    {
+        owner.VerifyOperation(NativeOperation.Control);
+        outputObserver = observer is null ? null : new(observer);
+    }
+    private void OutputChanged()
+    {
+        // This observer only posts a host turn. Application events never run in the pump.
+        if (outputObserver?.TryGetTarget(out Action? observer) == true) observer();
+    }
     internal SessionPumpResult LastPump { get; private set; }
     internal long PumpTurns { get; private set; }
     internal WidthMethod WidthMethod { get; private set; }
@@ -110,7 +123,20 @@ internal sealed class NativeSessionState : INativeSessionDriver
         Verify();
         ot_handle session = handle, node = root;
         owner.FlushSceneProperties();
-        owner.Check(Native.ot_scene_measure_layout(owner.Pointer, &session, &node), "ot_scene_measure_layout", node);
+        CheckAfterMeasurement(Native.ot_scene_measure_layout(owner.Pointer, &session, &node), "ot_scene_measure_layout", node);
+    }
+
+    private void CheckAfterMeasurement(int status, string operation, ot_handle resource)
+    {
+        // Capture the checked status before cleanup or querying the Context again; drain errors
+        // here even when inside another owner boundary that observes the operation's failure.
+        if (status != OT_OK)
+        {
+            NativeException native = owner.Error(status, operation, resource);
+            try { owner.ThrowCallbackErrors(); }
+            catch (Exception callback) { throw new AggregateException(native, callback); }
+            throw native;
+        }
         owner.ThrowCallbackErrors();
     }
 
@@ -198,34 +224,52 @@ internal sealed class NativeSessionState : INativeSessionDriver
         return bytes;
     }
 
-    internal unsafe (ot_scene_frame_request Request, uint Epoch) Begin(Color background, bool useMouse, uint excludedHitNumber = 0)
+    internal unsafe (ot_scene_frame_request Request, uint Epoch)? Begin(Color background, bool useMouse, uint excludedHitNumber,
+        Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest, uint layoutRounds, uint hostRequests)
     {
         Verify(); ot_handle value = handle;
         ot_scene_frame_options frameOptions = ot_scene_frame_options.Init();
         OptimizedBuffer.Pack(frameOptions.background, background);
         frameOptions.use_mouse = useMouse ? 1u : 0;
         frameOptions.excluded_hit_num = excludedHitNumber;
-        frameOptions.max_layout_rounds = 8; frameOptions.max_host_requests = 65536;
+        frameOptions.max_layout_rounds = layoutRounds; frameOptions.max_host_requests = hostRequests;
         ot_scene_frame_request request = ot_scene_frame_request.Init();
-        ot_scene_frame_geometry geometry = ot_scene_frame_geometry.Init();
-        owner.FlushSceneProperties();
-        owner.Check(Native.ot_scene_frame_step_with_geometry(owner.Pointer, &value, null, &frameOptions, null, 0, &request, &geometry),
-            "ot_scene_frame_step_with_geometry", value);
-        activeFrame = request.frame_id;
-        try { owner.ThrowCallbackErrors(); }
+        bool retained = false;
+        try
+        {
+            while (true)
+            {
+                ot_scene_frame_request next = ot_scene_frame_request.Init();
+                ot_scene_frame_geometry geometry = ot_scene_frame_geometry.Init();
+                owner.FlushSceneProperties();
+                int status = handleRequest is null
+                    ? Native.ot_scene_paint(owner.Pointer, &value, frameOptions.background, frameOptions.use_mouse, excludedHitNumber, &next)
+                    : Native.ot_scene_frame_step_with_geometry(owner.Pointer, &value, retained ? &request : null,
+                        &frameOptions, null, 0, &next, &geometry);
+                if (status == OT_OK)
+                {
+                    request = next; // Keep all fields, including when managed measurement reported a failure.
+                    activeFrame = request.frame_id;
+                    retained = true;
+                }
+                CheckAfterMeasurement(status, handleRequest is null ? "ot_scene_paint" : "ot_scene_frame_step_with_geometry", value);
+                if (request.kind == OT_SCENE_FRAME_DONE) return (request, storageEpoch);
+                if (handleRequest is null) throw new InvalidDataException("Native paint did not return a DONE draft.");
+                if (!request.session.Equals(value) || !request.root.Equals(root))
+                    throw new InvalidDataException("Native frame returned a request for another Session or root.");
+                if (handleRequest(request, geometry)) continue;
+                CancelDraft(request);
+                return null;
+            }
+        }
         catch (Exception primary)
         {
-            try { CancelDraft(request); }
+            // A native error after accepting a reply can already have retired the attempt.
+            // Rejected replies, host callbacks and preflush failures can still leave it live.
+            try { if (retained) CancelDraft(request, allowRetired: true); }
             catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
             throw;
         }
-        if (request.kind != OT_SCENE_FRAME_DONE)
-        {
-            // Do not fabricate acknowledgements for future hosted lifecycle or recording requests.
-            CancelDraft(request);
-            throw new InvalidOperationException("The direct-draw API requires a scene without host hooks.");
-        }
-        return (request, storageEpoch);
     }
     internal void VerifyDraft(ot_scene_frame_request request, uint epoch)
     {
@@ -235,12 +279,13 @@ internal sealed class NativeSessionState : INativeSessionDriver
     }
     internal T UseDraft<T>(ot_scene_frame_request request, uint epoch, Func<NativeOwnerState, ot_handle, ot_scene_frame_request, T> action)
     { VerifyDraft(request, epoch); return action(owner, handle, request); }
-    internal unsafe void CancelDraft(ot_scene_frame_request request)
+    internal unsafe void CancelDraft(ot_scene_frame_request request, bool allowRetired = false)
     {
         owner.VerifyOperation(NativeOperation.Control);
         if (destroyed || closing || activeFrame != request.frame_id) return;
         ot_handle value = handle;
-        owner.Check(Native.ot_scene_frame_cancel(owner.Pointer, &value, request.frame_id), "ot_scene_frame_cancel", value);
+        int status = Native.ot_scene_frame_cancel(owner.Pointer, &value, request.frame_id);
+        if (!allowRetired || status != OT_STALE_FRAME) owner.Check(status, "ot_scene_frame_cancel", value);
         activeFrame = 0;
     }
     internal unsafe FrameSubmission Commit(ot_scene_frame_request request, uint epoch, bool force)
@@ -395,6 +440,8 @@ internal sealed class NativeSessionState : INativeSessionDriver
         }
         // IDLE has no polling; OUTPUT_PENDING waits for actual write completion / NotifyWritable.
         if (written != 0) owner.WakeClose();
+        if (written != 0) DeliveryVersion++;
+        OutputChanged();
         return LastPump;
     }
 
@@ -523,12 +570,14 @@ internal sealed class NativeSessionState : INativeSessionDriver
                     owner.Check(Native.ot_session_pump(owner.Pointer, &value, owner.NowNanoseconds, options.WorkBudget, &pump), "ot_session_pump after failed output", value);
                 }
                 ObservePresentation();
+                if (transportError is null) DeliveryVersion++;
             }
         }
         catch (Exception nativeError) { Fail(transportError is null ? nativeError : new AggregateException(transportError, nativeError)); }
         finally
         {
             inFlight = false; shutdown.CopiedOutputPending = false;
+            OutputChanged();
             Schedule(); owner.WakeClose();
         }
     }
@@ -541,6 +590,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         closeCompletion?.TrySetException(error);
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         owner.ReportSessionFailure(error);
+        OutputChanged();
     }
     private unsafe void Destroy()
     {
@@ -561,6 +611,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         timer?.Dispose(); timer = null;
         closeCompletion?.TrySetResult();
         closeCompletion = null; failure = null;
+        OutputChanged();
         owner.WakeClose();
     }
 }

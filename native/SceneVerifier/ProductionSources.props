@@ -1,0 +1,14 @@
+<Project>
+  <Import Project="../SessionVerifier/ProductionSources.props" />
+  <ItemGroup>
+    <Compile Include="../../Bbt.OpenTui/Renderables/BaseRenderable.cs;../../Bbt.OpenTui/Renderables/Renderable.cs;../../Bbt.OpenTui/Renderables/RenderContext.cs;../../Bbt.OpenTui/Renderables/SceneLayout.cs;../../Bbt.OpenTui/Renderables/BoxRenderable.cs;../../Bbt.OpenTui/Renderables/TextRenderable.cs;../../Bbt.OpenTui/Renderables/TextNode.cs;../../Bbt.OpenTui/Renderables/Focus.cs;../../Bbt.OpenTui/Renderables/Lifecycle.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Layout/LayoutOptions.cs;../../Bbt.OpenTui/Input/InputEventArgs.cs;../../Bbt.OpenTui/Input/PointerEventArgs.cs;../../Bbt.OpenTui/Text/TextCoordinates.cs;../../Bbt.OpenTui/Text/StyledText.cs" Link="Production/%(Filename)%(Extension)" />
+    <PackageReference Include="MSTest.TestFramework" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+    <Using Include="Bbt.OpenTui" />
+    <Using Include="Bbt.OpenTui.Layout" />
+    <Using Include="Bbt.OpenTui.Renderables" />
+    <Using Include="Bbt.OpenTui.Rendering" />
+    <Using Include="Bbt.OpenTui.Text" />
+  </ItemGroup>
+</Project>

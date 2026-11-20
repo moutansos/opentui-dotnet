@@ -3,8 +3,8 @@
 **Integration only.** This branch acquires OpenTUI 0.8.4 at
 `d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI **2**. Existing
 unmigrated public wrappers still use the incompatible 0.5.11 implementation;
-the complete library does not compile yet. See the focused [scene-node slice](CONTEXT-SCENE-NODES.md)
-and its links to the earlier production Context, buffer, and Session slices.
+the complete library does not compile yet. See the focused [frame-driver slice](CONTEXT-FRAMES.md)
+and [scene-node slice](CONTEXT-SCENE-NODES.md) for links to the earlier Context, buffer, and Session slices.
 Do not publish this intermediate package. Stages E/F/G integrate on `native-0.8`; main
 remains legacy green until #104's full CI/cutover gate. See
 [ADR004](../plans/004-native-scene-architecture.md).

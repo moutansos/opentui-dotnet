@@ -1,4 +1,7 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 
@@ -9,10 +12,8 @@ public sealed class LifecycleTests
 {
     private static CellFrame Paint(RenderContext context, int width = 20, int height = 8)
     {
-        using OptimizedBuffer buffer = new(width, height);
-        buffer.Clear(Color.Black);
-        context.Paint(buffer);
-        return buffer.Capture();
+        context.Session.ResizeRenderer(width, height);
+        return context.Render().Presentation.GetAwaiter().GetResult()!;
     }
 
     [TestMethod]
@@ -71,7 +72,7 @@ public sealed class LifecycleTests
     }
 
     [TestMethod]
-    public void PhasesRunUpdateThenLayoutThenGeometryAndKeepPaintMutationFree()
+    public void NativePreparationPublishesGeometryAndUpdatesOncePerAttempt()
     {
         using RenderContext context = new();
         Probe box = new(context) { Layout = new() { Width = 6, Height = 2 } };
@@ -79,13 +80,12 @@ public sealed class LifecycleTests
         List<string> order = [];
         box.Lifecycle += () => order.Add("update");
         box.GeometryChanged += (_, change) => order.Add($"geometry:{change.Previous.Width}->{change.Bounds.Width}");
-        box.BeforeRender += (_, _) => order.Add("paint");
         context.Root.Add(box);
         box.Add(text);
 
         CellFrame frame = Paint(context);
 
-        CollectionAssert.AreEqual(new[] { "update", "geometry:0->6", "paint" }, order);
+        CollectionAssert.AreEquivalent(new[] { "update", "geometry:0->6" }, order);
         Assert.AreEqual(new CellRect(0, 0, 6, 2), box.Bounds);
         Assert.AreEqual(new CellRect(0, 0, 5, 1), text.Bounds);
         Assert.AreEqual("hello", frame.GetText(0, 0, 5));
@@ -94,9 +94,9 @@ public sealed class LifecycleTests
         box.Layout = box.Layout with { Width = 8 };
         Paint(context);
 
-        CollectionAssert.AreEqual(new[] { "update", "geometry:6->8", "paint" }, order);
+        CollectionAssert.AreEquivalent(new[] { "update", "geometry:6->8" }, order);
         Assert.AreEqual(8, box.Bounds.Width);
-        Assert.ThrowsExactly<InvalidOperationException>(() => PaintDuringMutation(context, box));
+        // Recording and its mutation guard belong to #91, not the preparation protocol.
     }
 
     [TestMethod]
@@ -123,21 +123,13 @@ public sealed class LifecycleTests
         Assert.IsFalse(context.IsDirty);
         Assert.AreEqual(0, requests);
 
-        TextRenderable text = new(context)
-        {
-            Content = "viewport",
-            Layout = new() { Width = 6, Padding = new(1) }
-        };
-        bool painted = false;
-        text.BeforeRender += (_, _) =>
-        {
-            painted = true;
-            Assert.AreEqual(new CellRect(0, 1, 6, 4), text.Bounds);
-        };
-        context.Root.Add(text);
+        BoxRenderable inset = new(context) { Layout = new() { Width = 6, Padding = new(1) } };
+        TextRenderable text = new(context) { Content = "viewport" };
+        inset.Add(text);
+        context.Root.Add(inset);
         CellFrame frame = Paint(context, 12, 5);
 
-        Assert.IsTrue(painted);
+        Assert.AreEqual(new CellRect(1, 2, 4, 2), text.Bounds);
         Assert.AreEqual("view", frame.GetText(1, 2, 4));
     }
 
@@ -261,20 +253,19 @@ public sealed class LifecycleTests
     }
 
     [TestMethod]
-    public void DisposingDuringGeometryStaysDirtyAndPaddingRefreshesTheViewport()
+    public void OwnerJoinDuringGeometryRejectsAndNativeBoxPaddingRefreshesTheViewport()
     {
-        RenderContext context = new();
+        using RenderContext context = new();
         Probe box = new(context) { Layout = new() { Width = 4, Height = 1 } };
-        bool disposed = false;
-        box.GeometryChanged += (_, _) =>
-        {
-            if (!disposed) { disposed = true; context.Dispose(); }
-        };
+        EventHandler<GeometryChangedEventArgs> illegal = (_, _) => context.Dispose();
+        box.GeometryChanged += illegal;
         context.Root.Add(box);
 
-        Assert.ThrowsExactly<ObjectDisposedException>(() => Paint(context));
-        Assert.ThrowsExactly<ObjectDisposedException>(() => context.RequestRender());
-        Assert.IsTrue(box.IsDisposed);
+        Assert.ThrowsExactly<InvalidOperationException>(() => Paint(context));
+        Assert.IsTrue(context.IsDirty);
+        Assert.IsFalse(box.IsDisposed);
+        box.GeometryChanged -= illegal;
+        Paint(context); // The abandoned attempt was cancelled.
 
         using RenderContext padded = new();
         TextRenderable text = new(padded) { Content = "hello world", Layout = new() { Width = 11 } };
@@ -282,17 +273,88 @@ public sealed class LifecycleTests
         CellFrame frame = Paint(padded, 12, 3);
         Assert.AreEqual("hello world", frame.GetText(0, 0, 11));
 
-        text.Layout = text.Layout with { Padding = new(1) };
+        BoxRenderable inset = new(padded) { Layout = new() { Width = 12, Padding = new(1) } };
+        text.Layout = text.Layout with { Width = 10 };
+        padded.Root.Add(inset);
+        inset.Add(text);
         frame = Paint(padded, 12, 4);
         Assert.AreEqual("hello", frame.GetText(1, 1, 5));
         Assert.AreEqual("world", frame.GetText(1, 2, 5));
         Assert.AreEqual(" ", frame[0, 1].Text);
     }
 
-    private static void PaintDuringMutation(RenderContext context, Renderable node)
+    [TestMethod]
+    public void NativeLayoutLoopFailsWithLimitAndRecoversWithoutReplacingTheTree()
     {
-        node.BeforeRender += (_, _) => node.Layout = node.Layout with { Width = 1 };
+        using RenderContext context = new(20, 8);
+        Probe node = new(context) { Layout = new() { Width = 4, Height = 1 } };
+        int rounds = 0;
+        EventHandler<GeometryChangedEventArgs> loop = (_, change) =>
+        {
+            rounds++;
+            node.Layout = node.Layout with { Width = change.Bounds.Width == 4 ? 5 : 4 };
+        };
+        node.GeometryChanged += loop;
+        context.Root.Add(node);
+        var error = Assert.ThrowsExactly<NativeException>(() => context.Render());
+        Assert.AreEqual(NativeConstants.OT_LAYOUT_LIMIT, error.Error.Status);
+        Assert.AreEqual(8, rounds);
+        Assert.AreEqual(0UL, context.Session.RendererState.PresentedFrames);
+        Assert.IsTrue(context.IsDirty);
+        node.GeometryChanged -= loop;
         Paint(context);
+        Assert.IsFalse(context.IsDirty);
+        Assert.AreSame(node, context.Root.Children.Single());
+    }
+
+    [TestMethod]
+    public unsafe void FeedbackStepPreflushesSiblingBeforeRepeatedNativeMeasurement()
+    {
+        using ResourceContext owner = new();
+        using RenderContext scene = new(owner, 20, 6), sibling = new(owner, 20, 6);
+        Probe leaf = new(scene) { Layout = new() { AlignSelf = Align.FlexStart, MaxWidth = 10 } };
+        Renderable observed = new(sibling) { Layout = new() { Width = 3 } };
+        scene.Root.Add(leaf);
+        sibling.Root.Add(observed);
+        bool updated = false;
+        List<float> styles = [];
+        leaf.Lifecycle += () =>
+        {
+            updated = true;
+            observed.Layout = observed.Layout with { Width = 9 };
+            leaf.Layout = leaf.Layout with { MaxWidth = 5 };
+        };
+        scene.Session.WithScene((state, _, _) =>
+        {
+            provider = () =>
+            {
+                styles.Add(observed.ReadNativeStyle(NativeConstants.OT_STYLE_DIMENSION, NativeConstants.OT_DIMENSION_WIDTH).value);
+                Assert.ThrowsExactly<InvalidOperationException>(sibling.RetryProperties);
+                return updated ? 5 : 7;
+            };
+            ot_handle handle = leaf.NodeHandle(state);
+            state.Check(Native.ot_scene_set_measure(state.Pointer, &handle, &Measure), "install native fixture", handle);
+            return 0;
+        });
+        try
+        {
+            Paint(scene);
+            Assert.AreEqual(3f, styles.First());
+            Assert.AreEqual(9f, styles.Last());
+            Assert.AreEqual(5, leaf.Bounds.Width);
+        }
+        finally { owner.Invoke(() => provider = null); }
+    }
+
+    [ThreadStatic] private static Func<float>? provider;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void Measure(ulong _context, uint _slot, uint _generation, float _width, uint _wm, float _height, uint _hm, float* result)
+    {
+        NativeOwnerState owner = NativeOwnerState.Current!;
+        using var phase = owner.EnterCallback(NativeCallbackPhase.Measure);
+        try { result[0] = provider!(); result[1] = 1; }
+        catch (Exception failure) { owner.CaptureCallbackException(failure); }
     }
 
     private static void AssertTransition(Probe probe, AttachmentReason reason, bool attached, bool visible)

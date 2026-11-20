@@ -34,7 +34,7 @@ public sealed class TextRenderable : Renderable
             _ = TextCoordinates.Utf8.GetByteCount(value);
             if (root.Children.Count == 0 && root.Text == value) return;
             root.Replace(value, [], SetNativeContent);
-            RequestRender();
+            Context.Invalidate();
         });
     }
 
@@ -46,7 +46,7 @@ public sealed class TextRenderable : Renderable
         {
             ArgumentNullException.ThrowIfNull(value);
             root.Replace("", value.Chunks, SetNativeContent);
-            RequestRender();
+            Context.Invalidate();
         });
     }
 
@@ -84,7 +84,7 @@ public sealed class TextRenderable : Renderable
         Context.Session.SceneProperties.Flush();
         owner.Check(Native.ot_scene_set_text_options(owner.Pointer, &node, &native), "ot_scene_set_text_options", node);
         options = value;
-        RequestRender();
+        Context.Invalidate();
     }
 
     private void SetNativeContent(StyledChunk[] chunks)

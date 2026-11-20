@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui;
 
@@ -12,4 +13,7 @@ public sealed record CliRendererOptions
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     public TerminalInputOptions Input { get; init; } = new();
+
+    internal uint MaxLayoutRounds { get; init; } = NativeSession.DefaultLayoutRounds;
+    internal uint MaxHostRequests { get; init; } = NativeSession.DefaultHostRequests;
 }
