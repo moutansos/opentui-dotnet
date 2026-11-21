@@ -29,7 +29,7 @@ public class BoxRenderable(RenderContext context, string? id = null) : Renderabl
             if (shouldFill == value) return;
             StagePaint(nameof(ShouldFill), OT_SCENE_PROPERTY_SHOULD_FILL, value ? 1u : 0u);
             shouldFill = value;
-            RequestRender();
+            Context.Invalidate();
         });
     }
 
@@ -88,6 +88,6 @@ public class BoxRenderable(RenderContext context, string? id = null) : Renderabl
             owner.Check(Native.ot_scene_set_box_details(owner.Pointer, &node, &native, a, (uint)top.Length, b, (uint)bottom.Length),
                 "ot_scene_set_box_details", node);
         details = value;
-        RequestRender();
+        Context.Invalidate();
     }
 }

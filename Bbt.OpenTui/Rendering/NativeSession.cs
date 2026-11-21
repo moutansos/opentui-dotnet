@@ -8,6 +8,7 @@ namespace Bbt.OpenTui.Rendering;
 /// stdin, terminal setup, mode changes, geometry ioctls or output. Transport is fixed for life.</summary>
 public sealed class NativeSession : IDisposable, IAsyncDisposable
 {
+    internal const uint DefaultLayoutRounds = 8, DefaultHostRequests = 65_536;
     private readonly NativeRegistration registration;
     private readonly NativeSessionState state;
     private readonly SessionOutput output; // The state/owner keep only a weak transport reference.
@@ -80,6 +81,9 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         ResourceContext.Native.Invoke(operation, owner =>
         { registration.GetHandle(owner); return state.WithScene(action, operation); });
     internal ScenePropertyStream SceneProperties => state.Properties;
+    internal ulong DeliveryVersion => state.DeliveryVersion; // owner only
+    internal Exception? OutputFailure => state.OutputFailure;
+    internal void ObserveOutput(Action? observer) => state.ObserveOutput(observer); // owner only
     public SessionState State => Control(core => core.State());
     public TerminalState TerminalState => Control(core => core.Terminal());
     public RendererState RendererState => Control(core => core.RendererState());
@@ -115,13 +119,29 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         return limit;
     });
 
-    public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => BeginSceneFrame(background, useMouse, 0);
-    internal FrameDraft BeginSceneFrame(Color? background, bool useMouse, uint excludedHitNumber) => Invoke(core =>
+    // Reserve synchronously at RunAsync admission without waiting for (or creating) an owner turn.
+    private int hosted;
+    internal bool Hosted => Volatile.Read(ref hosted) != 0;
+    internal bool TryAcquireHost() => Interlocked.CompareExchange(ref hosted, 1, 0) == 0;
+    internal void ReleaseHost() => Volatile.Write(ref hosted, 0);
+    internal bool PreparingScene { get; set; } // Canonical owner only.
+    internal void RequireNoRetainedDraft() => Invoke(core => core.HasRetainedFrame
+        ? throw new InvalidOperationException("Dispose or commit the existing frame draft before starting a host.") : 0);
+    public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => Invoke(_ =>
     {
-        var draft = core.Begin(background ?? Color.Black, useMouse, excludedHitNumber);
+        if (Hosted || PreparingScene) throw new InvalidOperationException("The scene already owns frame submission.");
+        return BeginSceneFrame(background, useMouse)!;
+    });
+    internal FrameDraft? BeginSceneFrame(Color? background, bool useMouse, Func<uint>? getExcludedHitNumber = null,
+        Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest = null,
+        uint layoutRounds = DefaultLayoutRounds, uint hostRequests = DefaultHostRequests, Action? painted = null) => Invoke(core =>
+    {
+        if (core.Begin(background ?? Color.Black, useMouse, getExcludedHitNumber, handleRequest, layoutRounds, hostRequests) is not { } draft)
+            return null;
         try
         {
-            SceneLayoutCompleted?.Invoke();
+            if (painted is null) SceneLayoutCompleted?.Invoke();
+            else painted();
             return new FrameDraft(this, draft.Request, draft.Epoch);
         }
         catch (Exception primary)
@@ -172,7 +192,16 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
-    private async Task<Task> RequestCloseTurn()
+    // After a terminal host's bounded graceful attempt fails, wait for explicit abandonment
+    // and retirement before releasing its input lease. A copied Stream write may still be in flight.
+    internal async Task AbandonTransportAndWaitAsync()
+    {
+        Task close = await RequestCloseTurn(cancelTransport: true).ConfigureAwait(false);
+        await close.ConfigureAwait(false);
+        GC.KeepAlive(output);
+    }
+
+    private async Task<Task> RequestCloseTurn(bool cancelTransport = false)
     {
         bool entered = false;
         try
@@ -180,6 +209,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
             return await ResourceContext.Native.ControlAsync(_ =>
             {
                 entered = true;
+                if (cancelTransport && !state.IsDestroyed) state.Cancel();
                 return state.BeginClose();
             }).ConfigureAwait(false);
         }

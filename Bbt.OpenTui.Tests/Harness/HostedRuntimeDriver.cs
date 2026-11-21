@@ -1,11 +1,12 @@
 using System.Text;
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Runtime;
 
 namespace Bbt.OpenTui.Tests.Harness;
 
-/// <summary>Drives the production host, dispatcher, scheduler, input decoder, tree, Yoga and native memory renderer
+/// <summary>Drives the production host, Context owner, scheduler, legacy decoder seam and native scene
 /// with a manual clock. There are no wall-clock sleeps, terminal I/O or second runtime: raw bytes, resizes and EOF
 /// enter through the host's input-source seam, exactly as a terminal reader delivers them. Call operations from the
 /// test, not from UI callbacks, where they run inline and cannot wait for queued work.</summary>
@@ -22,22 +23,25 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal CliRenderer Host { get; }
     /// <summary>The host-created native backend once started. The host disposes it when the run ends.</summary>
     internal Renderer? Backend { get; private set; }
-    /// <summary>Every commit attempt, appended on the UI thread. Read it through dispatch while running.</summary>
+    /// <summary>Every presentation, appended on the owner. Read it through dispatch while running.</summary>
     internal List<FrameRenderedEventArgs> Frames { get; } = [];
+    internal List<FrameRenderedEventArgs> Attempts { get; } = [];
     internal bool InputDisposed => source.Disposed;
 
     /// <param name="terminal">Runs native terminal setup against memory output, so startup queries and
     /// protocol negotiation follow the terminal path without touching a real terminal.</param>
-    internal HostedRuntimeDriver(int width = 20, int height = 3, Func<Renderer, bool, FrameStatus>? commit = null,
-        bool terminal = false, TerminalInputOptions? input = null)
+    internal HostedRuntimeDriver(int width = 20, int height = 3, bool terminal = false, TerminalInputOptions? input = null,
+        SessionOutput? output = null, SessionOptions? sessionOptions = null)
     {
         input ??= new();
-        Host = new(() => Backend = terminal ? Renderer.CreateMemoryTerminal(width, height, input.KittyKeyboard) : new(width, height),
-            null, () => source, true, new() { TimeProvider = Clock, TargetFps = 10, Input = input }, commit);
+        RenderContext scene = new(new NativeSession(width, height, output, sessionOptions, timeProvider: Clock));
+        Host = new(scene, null, true, new() { TimeProvider = Clock, TargetFps = 10, Input = input },
+            () => source, setupAlternateScreen: terminal ? true : null);
         Host.FrameRendered += (_, frame) => Frames.Add(frame);
+        Host.FrameAttempted += (_, frame) => Attempts.Add(frame);
     }
 
-    /// <summary>Starts the run and returns after startup, the initial Resized event and the initial frame.</summary>
+    /// <summary>Starts and drains ready work, but does not wait for blocked frame delivery.</summary>
     internal async Task StartAsync()
     {
         _ = RunAsync();
@@ -45,7 +49,11 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     }
 
     /// <summary>Starts the run without waiting for startup, for tests that block it. Prefer <see cref="StartAsync"/>.</summary>
-    internal Task RunAsync() => run = Host.RunAsync();
+    internal Task RunAsync()
+    {
+        Backend = Host.Backend;
+        return run = Host.RunAsync();
+    }
 
     /// <summary>Runs a callback on the UI thread after previously queued work, then drains the work it caused.
     /// A callback failure is reported here and the host keeps running.</summary>
@@ -122,24 +130,27 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal async Task<int> RunUntilIdleAsync(int maxPasses = DefaultMaxPasses)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxPasses);
-        DriverState state = await StateAsync();
-        long first = state.Scheduler.FrameId;
+        long? first = null;
         try
         {
+            DriverState state = await StateAsync();
+            first = state.Scheduler.FrameId;
             for (int pass = 0; !state.IsIdle; pass++)
             {
                 if (pass == maxPasses)
                 {
-                    string frame = (await CaptureAsync()).ToPlainText(trimTrailingSpaces: true);
-                    throw new TimeoutException($"The host was not idle after {maxPasses} passes: {state}\nLast committed frame:\n{frame}");
+                    string frame = await ReadAsync(() => Host.Context.Session.RendererState.PresentedFrames == 0
+                        ? "(none)" : Host.CaptureFrame().ToPlainText(trimTrailingSpaces: true));
+                    throw new TimeoutException($"The host was not idle after {maxPasses} passes: {state}\nLast presented frame:\n{frame}");
                 }
                 if (state.NextTimer is { } due) await AdvanceAsync(due);
                 state = await StateAsync();
             }
-            return checked((int)(state.Scheduler.FrameId - first));
+            return checked((int)(state.Scheduler.FrameId - first.Value));
         }
-        // Frames records every attempt and is complete once the run has ended.
-        catch (Exception error) when (StoppedNormally(error)) { return checked((int)(Frames.Count - first)); }
+        // Attempts is complete once the run has ended. If no initial snapshot was
+        // available, there is no dispatched work left for this call to advance.
+        catch (Exception error) when (StoppedNormally(error)) { return first is { } id ? checked((int)(Attempts.Count - id)) : 0; }
     }
 
     /// <summary>Copies the last committed frame. It does not paint pending changes; see <see cref="RunUntilIdleAsync"/>.</summary>
@@ -152,10 +163,46 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         return JoinAsync();
     }
 
-    private async Task JoinAsync()
+    internal async Task JoinAsync()
     {
-        runObserved = true;
-        await (run ?? throw new InvalidOperationException("The driver was not started.")).WaitAsync(Timeout);
+        Task activeRun = run ?? throw new InvalidOperationException("The driver was not started.");
+        try { await AwaitShutdownAsync(activeRun); runObserved = true; }
+        catch (Exception error) when (ReferenceEquals(error, activeRun.Exception?.InnerException))
+        { runObserved = true; throw; }
+    }
+
+    private async Task AwaitShutdownAsync(Task completion)
+    {
+        using CancellationTokenSource bound = new(Timeout);
+        try { await DriveCloseDeadlinesAsync(completion, bound.Token); }
+        catch (OperationCanceledException error) when (error.CancellationToken == bound.Token)
+        { throw new TimeoutException("Owner shutdown did not settle within the harness wait budget.", error); }
+    }
+
+    private async Task DriveCloseDeadlinesAsync(Task completion, CancellationToken cancellation)
+    {
+        NativeSession session = Host.Context.Session;
+        int advances = 0;
+        while (!completion.IsCompleted && !session.IsDestroyed)
+        {
+            // Acquire the signal before the FIFO snapshot so a newly armed timer can't be missed.
+            Task changed = Clock.TimerChanged;
+            bool advanced;
+            try
+            {
+                advanced = await session.ResourceContext.Native.ControlAsync(_ => session.Control(state =>
+                {
+                    if (cancellation.IsCancellationRequested) return false; // An admitted turn can run after the test stops waiting.
+                    if (state.ClosingPumpDelay is not { } delay) return false;
+                    if (++advances > DefaultMaxPasses) throw new TimeoutException("Native close is still scheduling deadlines.");
+                    Clock.Advance(delay);
+                    return true;
+                })).WaitAsync(cancellation);
+            }
+            catch (ObjectDisposedException) when (session.IsDestroyed) { break; }
+            if (!advanced) await Task.WhenAny(changed, completion).WaitAsync(cancellation);
+        }
+        await completion.WaitAsync(cancellation);
     }
 
     // When the host stops instead of running the callback, rethrows a run failure rather than a cancellation.
@@ -197,14 +244,21 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         if (disposed) return;
         disposed = true;
         Host.Stop();
-        try { if (run is not null) await run.WaitAsync(Timeout); }
-        catch when (run!.IsFaulted)
+        Exception? primary = null;
+        try { if (run is not null) await AwaitShutdownAsync(run); }
+        catch (Exception error)
         {
-            // Awaiting a run reports only its first failure; report cleanup failures behind an observed one too.
-            if (run.Exception!.InnerExceptions.Count > 1) throw run.Exception;
-            if (!runObserved) throw;
+            if (ReferenceEquals(error, run?.Exception?.InnerException))
+            {
+                // Awaiting a run reports only its first failure; preserve any independent cleanup failures.
+                if (run!.Exception!.InnerExceptions.Count > 1) primary = run.Exception;
+                else if (!runObserved) primary = error;
+            }
+            else primary = error; // The harness wait itself failed. It is not an observed run failure.
         }
-        finally { await Host.DisposeAsync().AsTask().WaitAsync(Timeout); }
+        try { await AwaitShutdownAsync(Host.DisposeAsync().AsTask()); }
+        catch (Exception cleanup) when (primary is not null) { throw new AggregateException(primary, cleanup); }
+        if (primary is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw();
     }
 
     // The host's run-scoped input source: the seam the terminal reader uses.

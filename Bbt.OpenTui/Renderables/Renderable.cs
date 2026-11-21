@@ -35,6 +35,9 @@ public class Renderable : BaseRenderable
     private double translateX, translateY;
     private LayoutOptions layout = new();
     private EventHandler<AttachmentChangedEventArgs>? attachmentChanged;
+    private EventHandler<GeometryChangedEventArgs>? geometryChanged;
+    private ulong hookGeneration;
+    private uint hookFlags;
     private EventHandler<KeyEventArgs>? keyDown, keyUp;
     private EventHandler<PasteEventArgs>? paste;
     private EventHandler<PointerEventArgs>? pointerDown, pointerUp, pointerMove, pointerDrag, pointerDragEnd, pointerDrop;
@@ -134,10 +137,56 @@ public class Renderable : BaseRenderable
         ot_scene_layout value = ReadNativeLayout(LayoutObservation.Paint, flush: false);
         // Native PAINT has already bounded these values. Integer conversion matches Zig's
         // @intFromFloat for the actual paint coordinates; do not round or compose ancestors here.
-        return new(checked((int)value.screen_x), checked((int)value.screen_y), checked((int)value.width), checked((int)value.height));
+        return ProjectBounds(value);
     }
 
+    internal static CellRect ProjectBounds(ot_scene_layout value) =>
+        new(checked((int)value.screen_x), checked((int)value.screen_y), checked((int)value.width), checked((int)value.height));
+
     internal void AcceptBounds(CellRect value) => bounds = value;
+    internal CellRect BoundsCore => bounds;
+    internal ulong HookGeneration => hookGeneration;
+    internal unsafe void SetHook(uint flag, bool enabled)
+    {
+        uint flags = enabled ? hookFlags | flag : hookFlags & ~flag;
+        if (flags == hookFlags) return;
+        NativeOwnerState owner = Context.ResourceContext.Native.State;
+        ot_handle node = NodeHandle(owner);
+        ot_scene_hooks hooks = ot_scene_hooks.Init();
+        hooks.flags = flags;
+        hooks.generation = checked(hookGeneration + 1);
+        hooks.initial_width = bounds.Width;
+        hooks.initial_height = bounds.Height;
+        owner.Check(Native.ot_scene_set_hooks(owner.Pointer, &node, &hooks), "ot_scene_set_hooks", node);
+        hookFlags = flags;
+        hookGeneration = hooks.generation;
+    }
+
+    /// <summary>Receives changed native paint bounds on the owner during preparation, or at DONE
+    /// for changes without a native geometry request. DONE handlers affect later frames only.
+    /// Topology or visibility changes stop delivery of the superseded observation.</summary>
+    public event EventHandler<GeometryChangedEventArgs> GeometryChanged
+    {
+        add => Mutate(() => ChangeGeometryHandlers(geometryChanged + value));
+        remove => Mutate(() => ChangeGeometryHandlers(geometryChanged - value));
+    }
+
+    private void ChangeGeometryHandlers(EventHandler<GeometryChangedEventArgs>? handlers)
+    {
+        if ((geometryChanged is null) != (handlers is null)) Context.SetGeometrySubscription(this, handlers is not null);
+        geometryChanged = handlers;
+    }
+
+    internal void NotifyGeometry(CellRect previous, CellRect current, Func<bool> stopDelivery)
+    {
+        if (geometryChanged is not { } handlers || previous == current) return;
+        GeometryChangedEventArgs args = new(this, previous, current);
+        foreach (EventHandler<GeometryChangedEventArgs> handler in handlers.GetInvocationList())
+        {
+            if (stopDelivery() || IsDisposed || bounds != current) return;
+            if (geometryChanged?.GetInvocationList().Contains(handler) == true) handler(this, args);
+        }
+    }
 
     internal bool IsLiveEligible => IsEffectivelyVisible;
 
@@ -152,7 +201,7 @@ public class Renderable : BaseRenderable
             StagePaint(nameof(Focusable), OT_SCENE_PROPERTY_FOCUSABLE, value ? 1u : 0u);
             focusable = value;
             if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable);
-            RequestRender();
+            Context.Invalidate();
         });
     }
 
@@ -425,7 +474,7 @@ public class Renderable : BaseRenderable
             ArgumentNullException.ThrowIfNull(value);
             Context.Session.SceneProperties.AddRange(SceneStyle.Encode(NodeHandle(Context.ResourceContext.Native.State), NativeNumber, value));
             layout = value;
-            RequestRender();
+            Context.Invalidate();
         });
     }
 
@@ -440,13 +489,14 @@ public class Renderable : BaseRenderable
             Context.Session.SceneProperties.Add(record);
             visible = value;
             visibilityRevision++;
+            Context.MarkPlacementChanged();
             // Local show/hide is meaningful only under this exact ancestry/visibility path.
             // Capture it before cleanup or notifications can make a reentrant change.
             var path = attached ? CaptureVisibilityPath() : null;
             bool StillCurrent() => path is not null && path.All(stamp => stamp.VisibilityIsCurrent);
             List<Exception> failures = [];
             RenderContext.TryCleanup(ApplyEligibility, failures);
-            RenderContext.TryCleanup(Context.RequestRender, failures);
+            RenderContext.TryCleanup(Context.Invalidate, failures);
             if (StillCurrent()) RenderContext.TryCleanup(() => NotifyVisibility(StillCurrent), failures);
             RenderContext.ThrowCleanup(failures);
         });
@@ -515,7 +565,7 @@ public class Renderable : BaseRenderable
         remove => Mutate(() => attachmentChanged -= value);
     }
 
-    /// <summary>Participates in the pre-layout update phase while attached and effectively visible.
+    /// <summary>Participates in native preparation updates while selected by the native scene.
     /// Registration is released automatically on disposal and is a no-op while already registered.</summary>
     protected void RegisterLifecycle() => Mutate(() => Context.RegisterLifecycle(this));
 
@@ -532,7 +582,8 @@ public class Renderable : BaseRenderable
     /// <summary>Allows suspended cleanup to run again the next time this node becomes ineligible.</summary>
     protected void RestoreRegistrations() => Context.MutateCleanup(() => Context.RestoreRegistrations(this));
 
-    /// <summary>Runs before layout for a registered, attached and effectively visible node. May update content that measurement reads.</summary>
+    /// <summary>Runs at most once per attempt on native UPDATE. Yoga may already have solved;
+    /// layout-affecting mutations can require another preparation round.</summary>
     protected virtual void OnLifecyclePass() { }
 
     internal void RunLifecyclePass() => OnLifecyclePass();
@@ -559,7 +610,7 @@ public class Renderable : BaseRenderable
         CheckMutable();
         if (EqualityComparer<T>.Default.Equals(field, value)) return;
         field = value;
-        RequestRender();
+        Context.Invalidate();
     }
 
     private protected void StagePaint<T>(string property, uint mask, T value) where T : unmanaged =>
@@ -570,7 +621,7 @@ public class Renderable : BaseRenderable
         if (EqualityComparer<T>.Default.Equals(field, value)) return;
         StagePaint(property, mask, value);
         field = value;
-        Context.RequestRender();
+        Context.Invalidate();
     }
 
     public override void RequestRender() => Mutate(Context.RequestRender);
@@ -603,10 +654,11 @@ public class Renderable : BaseRenderable
         child.MoveNative(this, inserted);
         previousParent?.children.RemoveAt(previousIndex);
         children.Insert(inserted, child);
+        Context.MarkPlacementChanged();
         if (sameParent)
         {
             // A Yoga reorder changes child order, not attachment, ancestor path or eligibility.
-            Context.RequestRender();
+            Context.Invalidate();
             return inserted;
         }
         child.parent = this;
@@ -615,7 +667,7 @@ public class Renderable : BaseRenderable
         Context.ReconcileFocusedAncestors();
         List<Exception> failures = [];
         RenderContext.TryCleanup(child.ApplyEligibility, failures);
-        RenderContext.TryCleanup(Context.RequestRender, failures);
+        RenderContext.TryCleanup(Context.Invalidate, failures);
         if (child.IsCurrentAttachment(revision) && (childWasAttached || attached))
             RenderContext.TryCleanup(() => child.NotifyAttachment(previousParent, this, childWasAttached
                 ? attached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
@@ -664,6 +716,7 @@ public class Renderable : BaseRenderable
         if (previous is not null) previous.children.RemoveAt(previous.ChildIndex(this));
         parent = null;
         SetAttached(false);
+        Context.MarkPlacementChanged();
         long revision = ++attachmentRevision;
         List<Exception> failures = [];
         Context.ReconcileFocusedAncestors();
@@ -839,6 +892,7 @@ public class Renderable : BaseRenderable
         }
         finally { disposing = false; }
         attachmentChanged = null;
+        geometryChanged = null;
         keyDown = keyUp = null;
         paste = null;
         pointerDown = pointerUp = pointerMove = pointerDrag = pointerDragEnd = pointerDrop = null;

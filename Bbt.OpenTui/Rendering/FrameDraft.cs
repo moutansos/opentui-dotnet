@@ -40,9 +40,17 @@ public sealed class FrameDraft : IDisposable
             return 0;
         }));
     }
-    public FrameSubmission Commit(bool force = false) => session.Invoke(core =>
+    /// <summary>Submits this draft. Host reservation rejects a low-level commit without consuming the draft.</summary>
+    public FrameSubmission Commit(bool force = false) => CommitCore(force, scene: false);
+    internal FrameSubmission CommitScene(bool force) => CommitCore(force, scene: true);
+
+    private FrameSubmission CommitCore(bool force, bool scene) => session.Invoke(core =>
     {
         ObjectDisposedException.ThrowIf(consumed, this);
+        // Check on the same owner turn as commit. Startup follows any commit admitted
+        // before reservation; a draft still retained when startup runs blocks the host.
+        if (scene ? !session.PreparingScene : session.Hosted || session.PreparingScene)
+            throw new InvalidOperationException("The scene owns frame submission during this operation.");
         FrameSubmission result = core.Commit(request, epoch, force);
         consumed = true;
         return result;

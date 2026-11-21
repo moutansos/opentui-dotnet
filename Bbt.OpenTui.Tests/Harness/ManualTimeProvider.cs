@@ -6,6 +6,15 @@ internal sealed class ManualTimeProvider : TimeProvider
     private readonly object gate = new();
     private readonly List<ManualTimer> timers = [];
     private long timestamp;
+    private TaskCompletionSource timerChanged = NewSignal();
+
+    internal Task TimerChanged { get { lock (gate) return timerChanged.Task; } }
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private void SignalTimerChanged()
+    {
+        timerChanged.TrySetResult();
+        timerChanged = NewSignal();
+    }
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() { lock (gate) return timestamp; }
@@ -42,6 +51,7 @@ internal sealed class ManualTimeProvider : TimeProvider
             due = timers.Where(timer => timer.Due <= timestamp).ToList();
             foreach (ManualTimer timer in due)
                 timer.Due = timer.Period == Timeout.InfiniteTimeSpan ? null : timestamp + timer.Period.Ticks;
+            if (due.Count != 0) SignalTimerChanged();
         }
         foreach (ManualTimer timer in due) timer.Fire();
     }
@@ -57,7 +67,9 @@ internal sealed class ManualTimeProvider : TimeProvider
             lock (clock.gate)
             {
                 if (disposed) return false;
-                Due = dueTime == Timeout.InfiniteTimeSpan ? null : clock.timestamp + dueTime.Ticks;
+                long? due = dueTime == Timeout.InfiniteTimeSpan ? null : clock.timestamp + dueTime.Ticks;
+                if (due != Due) clock.SignalTimerChanged();
+                Due = due;
                 Period = period;
                 return true;
             }
@@ -70,6 +82,7 @@ internal sealed class ManualTimeProvider : TimeProvider
             lock (clock.gate)
             {
                 disposed = true;
+                if (Due.HasValue) clock.SignalTimerChanged();
                 Due = null;
                 clock.timers.Remove(this);
             }

@@ -1,14 +1,18 @@
 # CliRenderer lifecycle and dispatch
 
-`CliRenderer` composes the existing `RenderContext` (tree and Yoga owner) and
-`Rendering.Renderer` (native backend). `Root` is exactly `Context.Root`;
-construct built-in or custom renderables with `host.Context`.
+`CliRenderer` runs the native scene on the existing `RenderContext.ResourceContext`
+owner. Its `Renderer` uses that scene's exact Session. `Root` is exactly
+`Context.Root`; construct renderables with `host.Context`.
+
+This is the [#90 integration slice](../../native/CONTEXT-FRAMES.md), not the full
+package/build cutover. The terminal protocol and widget sections below describe
+the legacy adapter/future cutover surface; the focused frame gate does not validate them.
 
 ```csharp
 using Bbt.OpenTui;
 using Bbt.OpenTui.Renderables;
 
-await using CliRenderer host = CliRenderer.CreateTerminal();
+await using CliRenderer host = new(40, 5);
 TextRenderable text = new(host.Context) { Content = "Starting…" };
 host.Root.Add(text);
 using CancellationTokenSource lifetime = new(TimeSpan.FromSeconds(5));
@@ -26,9 +30,9 @@ finally
 }
 ```
 
-The compiling counterpart is the sandbox's `--host-check` (`--interactive` for
-terminal output). `new CliRenderer(width, height)` uses the same production host
-with native memory output, without terminal discovery, setup, or stdin reads.
+The source-linked `FrameVerifier` exercises the same host and native memory
+output without terminal discovery, setup or stdin reads. The full sandbox is
+still blocked by unmigrated library sources.
 
 ## Ownership and lifetime decisions
 
@@ -41,39 +45,40 @@ text input widgets remain pending.
 | Resource/operation | Contract |
 | --- | --- |
 | Created context | Host owns it, including detached renderables; disposed by `DisposeAsync`. |
-| Supplied context/backend | Borrowed; caller keeps them alive and exclusively available until shutdown/disposal completes. |
-| Omitted context with supplied backend | Host creates and owns the context, but borrows the backend. |
-| Created backend | Created at startup, disposed at the end of the run, including failures. |
+| Supplied context/backend | Borrowed; require the same Session and keep both alive until shutdown completes. A supplied renderer requires its explicit context. |
+| Created backend | The native backend is part of the Context/Session group at construction. Terminal mode setup is deferred. Stopping a memory host disposes only its borrowed renderer facade, not the native group. |
 | `Root.Add`, `Remove`, node disposal | Existing tree semantics: add/reparent; detach without disposal; recursive subtree disposal. |
 | `RunAsync` | One run per host; acquires context execution immediately. Queued work may be submitted as soon as it returns. |
-| Cancellation / `Stop` / input EOF | Normal completion after input joins and backend cleanup. Pending invocations are canceled; pending posts discarded. |
-| Stopped host | Context remains usable on the caller's application thread. Start another host to run it again. |
+| Cancellation / `Stop` / input EOF | Normal completion after input joins and run cleanup. Pending invocations are canceled; pending posts discarded. |
+| Stopped memory/borrowed host | Tree and Session remain usable. Start another host over the same Session (with a live renderer facade) to run it again. |
 | `DisposeAsync` | Idempotent stop/join plus owned context disposal, also valid before startup. Observe run failures through `RunAsync`. |
 
-Never dispose supplied resources during a run. The native global gate serializes
-native ABI calls; it does **not** dispatch managed tree operations.
+Never dispose supplied resources during a run. There is no second UI thread or
+native global frame lock.
 
 ## Execution and errors
 
-- Construction and tree setup happen before running. During execution, tree
-  reads, property changes, construction, tree operations, and disposal belong to
-  the dedicated UI thread. Built-in property access and tree entry points diagnose
-  off-thread access. Previously retained child-list views and custom widget state
-  remain subject to the same rule; they are not thread-safe snapshots.
+- Built-in tree operations dispatch to the canonical owner. Use host dispatch for
+  compound operations and custom widget/application state while running. Do not
+  hold locks across synchronous dispatch. `Children` is a membership snapshot.
 - `Post(Action)` queues FIFO work. Unhandled posted callback, event handler,
   paint, startup, and input failures stop the host and fault `RunAsync` **after**
   cleanup. Cleanup failures are also reported by that task.
 - `InvokeAsync(Action)` reports callback exceptions to its returned task and keeps
   the host running. On the UI thread it executes inline. Completion acknowledges
-  the callback, not presentation. `CaptureFrame` returns the last committed frame;
-  observe `FrameRendered` with `Status == FrameStatus.Rendered` to wait for presentation.
+  the callback, not presentation. `CaptureFrame` returns the last presented frame;
+  observe `FrameRendered` to wait for presentation.
 - Callbacks are synchronous: do not pass `async void` lambdas, block on work that
   needs the UI thread, or await host disposal inside a callback. Perform async I/O
   outside dispatch, then dispatch its result. Call `Stop` inside callbacks.
 - `Resized` runs on the UI thread with dimensions in cells, initially and after
   backend resize, before painting. `Resize` and `CaptureFrame` require UI access.
-- The initial frame precedes queued dispatch. Later mutations coalesce into a
-  scheduled frame. There is one UI dispatcher, layout tree and render pipeline.
+  Sizes reported during preparation or pending presentation are coalesced. The latest
+  is applied after that work, including `FrameRendered` callbacks, before the next
+  attempt (also while paused). Stop discards unapplied sizes.
+- An unblocked memory host makes its initial attempt before queued dispatch;
+  delivery, terminal readiness and an already-pending external frame can take
+  additional owner turns. Later mutations coalesce into a scheduled frame.
 
 ## Demand-driven frames and animation
 
@@ -91,7 +96,7 @@ has no frame timer or polling loop. Late frames do not trigger catch-up bursts.
 | `Start` | UI-thread operation; explicitly requests continuous frames and resumes scheduling. Repeated calls are idempotent. |
 | `Pause` | UI-thread operation; suspends automatic painting and frame callbacks, cancels queued/timed frame work, preserves dirty state and live leases. Input and dispatch continue; terminal ownership is retained. |
 | `Resume` | UI-thread operation; restores demand-driven/live or explicitly started rendering. The next frame callback has zero elapsed time, excluding paused time. |
-| `Stop` / cancellation | Ends the run, joins input and cancels frame work. Does not dispose the context; the same host cannot restart. |
+| `Stop` / cancellation | Ends the run, joins input and cancels uncommitted frame work. Accepted bytes still belong to Session. The same host cannot restart. |
 | `DisposeAsync` | Stops/joins the run, releases host-owned leases and disposes owned resources. |
 
 `host.RequestLive()`, `context.RequestLive()` and `node.RequestLive()` return
@@ -124,23 +129,26 @@ further callback delivery and prevents that attempt's paint.
 Node leases are active only when attached to `Context.Root` and visible through all
 ancestors. Hiding/detaching suspends them; showing/reattaching restores them. Node
 disposal releases them permanently, including descendants. Opacity and clipping do
-not change live eligibility. Host leases end with the host run; context/node leases
+not change live eligibility. Host leases are active only in that host's run and
+end with it; context/node leases
 belong to the context and survive a stopped borrowed host for use by a later host.
 
-`FrameRendered` is a typed observation event after each commit attempt, containing
-`FrameId`, `Elapsed` and `Status`; subscribing does not keep the host live. Capture
-from this event to observe committed cells. A skipped commit preserves dirty state
-and schedules one retry at the next allowed interval, continuing at that bounded
-rate until committed or stopped/paused. There are no overlapping frame passes;
-requests made during paint or commit observation remain pending for a later frame.
-Paint hooks remain mutation-free; use pre-layout frame callbacks for animation.
-The renderable guide specifies the lifecycle pass and geometry phase that run
-between those callbacks and paint. A geometry callback gets one follow-up pass.
+`FrameAttempted` reports every native commit outcome; `FrameRendered` reports
+only delivered frames, with the same `FrameId` and `Elapsed`. Neither keeps the
+host live. Capture from `FrameRendered` to observe delivered cells. A skipped
+commit keeps dirty work and retries a fresh draft at the paced rate only after
+real output progress. Failed commits fault the run rather than retrying. Pending
+frames wait for their own endpoint, not for an empty output queue. A later output
+failure can fault the run but does not erase an endpoint that already delivered.
+Requests during
+native preparation or event delivery can schedule later frames; native layout
+feedback is bounded, not limited to a single follow-up. Recording is #91.
 
-Low-level `RenderContext.Paint`/`Render` and `Renderer.RenderOnce` remain explicit,
-synchronous operations without scheduling, suitable for headless use outside an
-active host. Their callers control clearing/commit as documented in the renderable
-guide. They do not run hosted frame callbacks or raise `FrameRendered`.
+Explicit `RenderContext.Render` and `Renderer.RenderOnce` work outside an active
+host; await the returned `Presentation` for delivery. They do not run hosted frame
+callbacks or raise host events. Commit or dispose a retained low-level `FrameDraft`
+before `RunAsync`; the host reservation rejects new low-level commits, and startup
+fails if a draft is still retained. There is no arbitrary-destination `Context.Paint`.
 
 ## Terminal lifecycle and test seams
 
@@ -149,10 +157,11 @@ stdin termios, enters raw mode, and polls raw bytes with bounded cancellable del
 It also samples terminal dimensions. It has a single-reader lease and injected
 `TimeProvider`; it never leaves a blocked stdin read behind. The native renderer
 owns ANSI setup/alternate screen and restoration through its existing disposal
-path. Shutdown cancels and joins input, disposes the native renderer, then
-restores termios and releases the input source's terminal lease. This keeps a new
-host from acquiring the terminal before native restoration finishes. Native setup
-failure and managed callback failure use the same cleanup.
+path. Shutdown cancels and joins input, closes the owned Session, then restores
+termios and releases the input source's terminal lease. If graceful close fails,
+the run faults, remaining restoration is abandoned by explicit native cancellation,
+and the lease stays held until the old Session and any accepted managed output settle.
+Native setup failure and managed callback failure use the same cleanup.
 
 Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
 replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Keyboard and paste
@@ -162,12 +171,9 @@ then follow the [focused target](#focus-and-keyboardpaste-dispatch). Mouse repor
 The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
 
-Internal backend/input factories let lifecycle tests inject input/startup failures
-while exercising the production host and native memory renderer. The
-[deterministic headless driver](#deterministic-headless-driver) is built on these
-seams. An internal commit delegate injects skipped outcomes while retaining native
-layout/painting and successful commits. The pinned synchronous memory renderer does
-not naturally backpressure.
+The [deterministic headless driver](#deterministic-headless-driver) shares the
+canonical Session and uses explicit controlled transports for real native
+backpressure, not injected commit outcomes.
 `native/verify-host.py` runs the
 production terminal host in a PTY, verifies raw mode, output, cancellation and
 handler-failure shutdown, exact termios restoration and alternate-screen exit. It also
@@ -379,27 +385,29 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 
 | Operation | Behavior |
 | --- | --- |
-| `StartAsync` | Starts the run; returns after startup, the initial `Resized` and the initial frame. |
+| `StartAsync` | Starts the run and drains ready owner work. This can include the first presentation with memory output, but does not wait for a blocked transport. |
 | `DispatchAsync` / `ReadAsync` | Runs a callback on the UI thread after previously queued work. A callback failure is reported to the caller and the host keeps running. Read tree state, geometry and `Frames` this way. |
 | `InputAsync(bytes or string)` | Raw terminal bytes (UTF-8 for a string) through the host's input source, as the terminal reader delivers them. |
 | `InputAsync(InputEventArgs)` | Routes a copy of a normalized payload like decoded input. |
-| `ResizeAsync` | Reports dimensions through the same input source: backend resize, `Resized`, then a repaint. |
+| `ResizeAsync` | Reports dimensions through the input source; if deferred, the latest size applies after preparation or presentation completes. |
 | `EndInputAsync` | Terminal EOF: queued bytes decode, pending Escape/UTF-8/paste resolve, the host stops and the run is joined. |
 | `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
-| `StateAsync` | Snapshot of the scheduler (`FrameId`, dirty, live, paused, scheduled), queued dispatcher items, pending timers and the next due time. |
+| `StateAsync` | Snapshot of commit ID, dirty/live/paused/scheduled/output-wait state, queued owner work, pending timers and the next due time. |
 | `RunUntilIdleAsync(maxPasses)` | Advances time exactly to each next due timer until idle and returns the frame attempts made. A live loop or other work remaining after the bound (default 20 passes) throws `TimeoutException` with the state and last committed frame. A host that stops normally on the way is idle. |
-| `CaptureAsync` | `FrameSnapshot` of the last committed frame. It never paints pending changes. |
+| `CaptureAsync` | `FrameSnapshot` of the last presented frame. It never paints pending changes. |
 | `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node; repeated disposal does nothing. |
 
-Every operation returns once the dispatcher is quiescent. Everything it caused at the
-current clock time has run, including follow-up work such as a frame that was already
-due. Only `AdvanceAsync` and `RunUntilIdleAsync` move time. So a mutation inside the
-pacing interval waits for the clock, while one made after an idle interval commits
-before the operation returns. Work that keeps requeueing itself throws `TimeoutException`
-after a bounded number of passes.
+Dispatcher operations drain ready owner work, including a frame that was already
+due. This is not a presentation fence. Outside shutdown, only `AdvanceAsync` and
+`RunUntilIdleAsync` move time. A mutation inside the pacing interval waits for the
+clock, while one made after an idle interval can commit without an advance. Work
+that keeps requeueing itself throws `TimeoutException` after a bounded number of
+passes. Terminal shutdown also advances exactly to armed native close deadlines
+after dispatch stops; blocked output still requires actual transport progress.
 
-Idle means no queued dispatcher work, no scheduled or requested frame and no pending
-timer. A paused host requests no frames, so it is idle even when dirty or live.
+Idle means no queued owner work, no scheduled or requested frame, no blocked frame
+delivery/retry and no pending timer. A paused host requests no frames, so it may
+be idle while dirty or live; it can still have a pending presentation.
 Escape/reply timeouts and the terminal capability window are timers too, so
 `RunUntilIdleAsync` advances to them. A `terminal: true` driver therefore moves its
 clock by `CapabilityTimeout` the first time it settles.
