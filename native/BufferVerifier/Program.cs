@@ -327,7 +327,7 @@ internal static class Program
             {
                 ot_handle value = document;
                 return Native.ot_text_buffer_view_create(context, &value, result);
-            }, registration => new Fixture(ResourceContext, registration)));
+            }, registration => new Fixture(ResourceContext, registration), owningDocument: document));
         internal static unsafe Fixture Image(ResourceContext owner) => owner.Native.CreateResource(NativeResourceKind.Image,
             (ot_context* context, ot_handle* result) =>
             {

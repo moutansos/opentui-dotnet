@@ -99,7 +99,7 @@ internal static class Program
             {
                 ot_handle value = document;
                 return Native.ot_text_buffer_view_create(context, &value, result);
-            }, registration => new Probe(ResourceContext, registration)));
+            }, registration => new Probe(ResourceContext, registration), owningDocument: document));
         internal unsafe void Resize(uint width = 3, uint height = 2) => Use(NativeOperation.Mutation, (state, handle) =>
         {
             state.Check(Native.ot_buffer_resize(state.Pointer, &handle, width, height), "ot_buffer_resize", handle);

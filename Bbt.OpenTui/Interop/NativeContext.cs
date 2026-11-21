@@ -2,7 +2,7 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Interop;
 
-// Read is NOT callback permission. Only reviewed header-allowlisted scene queries
+// Read is NOT callback permission. Only reviewed header-allowlisted queries
 // may use MeasurementRead; generic resource/lease getters must use Read instead.
 internal enum NativeOperation { Mutation, Read, Measurement, MeasurementRead, Diagnostic, Release, Control }
 internal enum NativeCallbackPhase { None, Measure, EditObserver, Writer }
@@ -26,16 +26,19 @@ internal sealed class NativeContext
     internal Task<T> ControlAsync<T>(Func<NativeOwnerState, T> action) => State.InvokeAsync(NativeOperation.Control, action, control: true);
     internal T Control<T>(Func<NativeOwnerState, T> action) => State.Invoke(NativeOperation.Control, action, control: true);
 
-    internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish, ot_handle? owningSession = null) =>
+    internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish,
+        ot_handle? owningSession = null, ot_handle? owningDocument = null, NativeRetirementState? retirement = null) =>
         Invoke(NativeOperation.Mutation, state =>
         {
-            NativeOwnerState.ValidateRegistration(kind, owningSession);
+            state.ValidateRegistration(kind, owningSession, owningDocument);
+            WeakReference<NativeRetirementState>? observer = retirement is null ? null : new(retirement);
             ot_handle handle = default;
             state.Check(create(state.Pointer, &handle), "create " + kind);
             NativeReleaseRecord? record = null;
             try
             {
-                record = state.Register(handle, kind, owningSession);
+                record = state.Register(handle, kind, owningSession, owningDocument);
+                record.Retirement = observer;
                 T published = publish(new NativeRegistration(state, record));
                 if (published is null) throw new InvalidOperationException("Native resource publication returned null.");
                 return published;
@@ -66,14 +69,23 @@ internal sealed class NativeContext
     internal Task CloseAsync(TimeSpan timeout, CancellationToken cancellationToken) => State.CloseAsync(timeout, cancellationToken);
 }
 
+// Managed slot cleanup only. Never call application code or native APIs here. The owner ledger
+// holds a weak reference so a subscription or borrowed resource cannot root its own wrapper graph.
+internal abstract class NativeRetirementState
+{
+    internal abstract void Retire();
+}
+
 // A finalizable token, not a SafeHandle containing a truncated native handle. The ledger never
 // retains this object. Its single preallocated record is the mailbox message/retry obligation.
 internal sealed class NativeRegistration(NativeOwnerState state, NativeReleaseRecord record) : IDisposable
 {
     internal bool BelongsTo(NativeOwnerState owner) => ReferenceEquals(owner, state);
+    internal bool IsLive => Volatile.Read(ref record.Requested) == 0 && !record.Retired && !state.IsNativeDestroyed &&
+        (record.Document is not { } document || Volatile.Read(ref document.Requested) == 0);
     internal ot_handle GetHandle(NativeOwnerState caller)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref record.Requested) != 0 || record.Retired || state.IsNativeDestroyed, this);
+        ObjectDisposedException.ThrowIf(!IsLive, this);
         if (!ReferenceEquals(caller, state)) throw caller.Error(OT_WRONG_CONTEXT, "managed registration Context check", record.Handle, query: false);
         return record.Handle;
     }
@@ -92,6 +104,9 @@ internal sealed class NativeReleaseRecord(ot_handle handle, NativeResourceKind k
     internal readonly NativeResourceKind Kind = kind;
     // Only scene nodes have this native ownership edge. Never a managed Session/wrapper reference.
     internal readonly NativeResourceIdentity? OwningSession = owningSession;
+    // Owner-thread-only links between ledger records, never managed resource wrappers.
+    internal NativeReleaseRecord? Document, FirstView, PreviousView, NextView;
+    internal WeakReference<NativeRetirementState>? Retirement;
     internal int Requested;
     internal volatile bool Retired;
     internal bool Queued;

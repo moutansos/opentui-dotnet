@@ -4,7 +4,9 @@
 `d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI **2**. Existing
 unmigrated public wrappers still use the incompatible 0.5.11 implementation;
 the complete library does not compile yet. See the focused [frame-driver slice](CONTEXT-FRAMES.md)
-and [scene-node slice](CONTEXT-SCENE-NODES.md) for links to the earlier Context, buffer, and Session slices.
+and the [scene-node](CONTEXT-SCENE-NODES.md) and [text/edit](CONTEXT-TEXT.md) slices for links
+to the earlier Context, buffer, and Session slices. The pinned 0.5.11 [text retention notes](legacy-0.5.11.md)
+are historical only: #87 removes the retained input pins and managed registry bookkeeping.
 Do not publish this intermediate package. Stages E/F/G integrate on `native-0.8`; main
 remains legacy green until #104's full CI/cutover gate. See
 [ADR004](../plans/004-native-scene-architecture.md).

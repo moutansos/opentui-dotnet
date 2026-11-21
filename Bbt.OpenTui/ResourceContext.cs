@@ -43,6 +43,18 @@ public sealed class ResourceContext : IDisposable, IAsyncDisposable
     /// <summary>Zero capacity peeks pressure. Never implicitly drains diagnostics on an error.</summary>
     public NativeDiagnosticBatch DrainDiagnostics(uint capacity = 64) => Native.DrainDiagnostics(capacity);
 
+    /// <summary>Copies the URL of a live link ID in this Context. Unknown or retired IDs are rejected.
+    /// Resolve while the native text or surface retaining the link is live; a cell snapshot does not retain the pool entry.</summary>
+    public unsafe string GetLinkUrl(uint linkId) => Native.Invoke(NativeOperation.Read, state =>
+    {
+        uint count;
+        state.Check(Interop.Native.ot_context_get_link_url(state.Pointer, linkId, null, 0, &count), "ot_context_get_link_url");
+        byte[] bytes = new byte[checked((int)count)];
+        fixed (byte* data = bytes)
+            state.Check(Interop.Native.ot_context_get_link_url(state.Pointer, linkId, data, count, &count), "ot_context_get_link_url");
+        return System.Text.Encoding.UTF8.GetString(bytes, 0, checked((int)count));
+    });
+
     /// <summary>One immediate close attempt. BUSY reports blockers instead of polling or hanging.</summary>
     public void Dispose()
     {

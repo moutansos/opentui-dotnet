@@ -1,214 +1,272 @@
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Rendering;
+using System.Text;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Text;
 
+/// <summary>Owned native view retaining its edit document. Document disposal invalidates this view.</summary>
 public sealed unsafe class EditorView : NativeResource
 {
-    internal event Action? SelectionChanged;
+    private readonly TextResourceState<Action> lifetime;
+    public EditBuffer Document { get; }
+    internal event Action? SelectionChanged
+    {
+        add => lifetime.Add(this, value);
+        remove => lifetime.Remove(value);
+    }
     internal Color SelectionBackground { get; private set; } = Color.Rgb(0x26, 0x4f, 0x78);
     internal Color SelectionForeground { get; private set; } = Color.White;
-    internal EditorView(EditBuffer owner, int width, int height) :
-        base(Native.CreateEditor(owner.Id, (uint)width, (uint)height), Native.DestroyEditor, owner)
-    { }
+
+    private EditorView(EditBuffer document, NativeRegistration registration, TextResourceState<Action> lifetime)
+        : base(document.ResourceContext, registration)
+    {
+        Document = document;
+        this.lifetime = lifetime;
+    }
+
+    internal static EditorView Create(EditBuffer owner, ot_handle document, uint width, uint height)
+    {
+        TextResourceState<Action> lifetime = new();
+        return owner.ResourceContext.Native.CreateResource(NativeResourceKind.EditorView, (ot_context* context, ot_handle* result) =>
+        {
+            ot_handle handle = document;
+            return Native.ot_editor_view_create(context, &handle, width, height, result);
+        }, registration => new EditorView(owner, registration, lifetime), owningDocument: document, retirement: lifetime);
+    }
+
+    private T Mutate<T>(Func<NativeOwnerState, ot_handle, T> action, bool selectionChanged = false) =>
+        Use(NativeOperation.Mutation, (state, view) => Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null));
+
+    private void NotifySelection()
+    {
+        if (lifetime.Snapshot() is not { } handlers) return;
+        List<Exception>? errors = null;
+        foreach (Action handler in handlers.GetInvocationList())
+        {
+            if (!IsLive || !Document.IsLive) break;
+            try { handler(); }
+            catch (Exception error) { (errors ??= []).Add(error); }
+        }
+        if (errors is { Count: 1 }) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        if (errors is not null) throw new AggregateException(errors);
+    }
 
     public void SetWrapMode(WrapMode mode)
     {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
-
-        lock (NativeRuntime.Gate)
-            Native.EditorWrap(Id, (byte)mode);
+        Command(OT_EDITOR_WRAP_MODE, (uint)mode);
     }
 
-    public void SetViewport(int x, int y, int width, int height, bool moveCursor = false)
+    public void SetViewport(int x, int y, int width, int height, bool moveCursor = false) =>
+        SetViewport(TextAbi.Viewport(x, y, width, height), sizeOnly: false, moveCursor);
+
+    public void SetViewportSize(int width, int height) => SetViewport(TextAbi.Viewport(0, 0, width, height), sizeOnly: true, moveCursor: false);
+
+    private void SetViewport(ot_editor_viewport viewport, bool sizeOnly, bool moveCursor) => Mutate((state, handle) =>
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(x); ArgumentOutOfRangeException.ThrowIfNegative(y);
-        OptimizedBuffer.Dimensions(width, height);
+        var options = viewport;
+        state.Check(Native.ot_editor_view_set_viewport(state.Pointer, &handle, &options, sizeOnly ? 1u : 0, moveCursor ? 1u : 0),
+            "ot_editor_view_set_viewport", handle);
+        return 0;
+    });
 
-        lock (NativeRuntime.Gate)
-            Native.EditorViewport(Id, (uint)x, (uint)y, (uint)width, (uint)height, (byte)(moveCursor ? 1 : 0));
-    }
-
-    /// <summary>Changes the viewport size and keeps the current content offsets. Native scrolling then
-    /// keeps the caret inside the new size.</summary>
-    public void SetViewportSize(int width, int height)
+    /// <summary>Current content viewport. Reading it may apply a pending scroll to the caret.</summary>
+    public EditorViewport? Viewport => Use(NativeOperation.MeasurementRead, static (state, handle) =>
     {
-        OptimizedBuffer.Dimensions(width, height);
-        lock (NativeRuntime.Gate)
-            Native.EditorViewportSize(Id, (uint)width, (uint)height);
-    }
+        var options = ot_editor_viewport.Init();
+        state.Check(Native.ot_editor_view_get_viewport(state.Pointer, &handle, &options), "ot_editor_view_get_viewport", handle);
+        return (EditorViewport?)new EditorViewport((int)options.x, (int)options.y, (int)options.width, (int)options.height);
+    });
 
-    /// <summary>The current content viewport, or null when the view has none. Offsets are content cells, not frame cells.</summary>
-    public EditorViewport? Viewport
-    {
-        get
-        {
-            lock (NativeRuntime.Gate)
-            {
-                if (Native.EditorGetViewport(Id, out uint x, out uint y, out uint width, out uint height) == 0) return null;
-                return new((int)x, (int)y, (int)width, (int)height);
-            }
-        }
-    }
-
-    /// <summary>Fraction of the viewport, from 0 to 0.5, kept clear around the caret when native scrolling follows it.
-    /// Values outside that range are clamped by native.</summary>
+    /// <summary>Fraction of the viewport, clamped by native to [0, 0.5].</summary>
     public void SetScrollMargin(float margin)
     {
         if (!float.IsFinite(margin)) throw new ArgumentOutOfRangeException(nameof(margin));
-        lock (NativeRuntime.Gate)
-            Native.EditorScrollMargin(Id, margin);
-    }
-
-    /// <summary>Wrapped lines currently inside the viewport.</summary>
-    public int VirtualLineCount
-    {
-        get
+        Use(NativeOperation.Mutation, (state, handle) =>
         {
-            lock (NativeRuntime.Gate)
-                return checked((int)Native.EditorVirtualLines(Id));
-        }
+            state.Check(Native.ot_editor_view_set_scroll_margin(state.Pointer, &handle, margin), "ot_editor_view_set_scroll_margin", handle);
+            return 0;
+        });
     }
 
-    /// <summary>Wrapped lines in the whole document, including lines scrolled out of the viewport.</summary>
-    public int TotalVirtualLineCount
+    private static ot_editor_view_info Info(NativeOwnerState state, ot_handle handle, bool followCursor)
     {
-        get
-        {
-            lock (NativeRuntime.Gate)
-                return checked((int)Native.EditorTotalVirtualLines(Id));
-        }
+        var info = ot_editor_view_info.Init();
+        state.Check(Native.ot_editor_view_get_info(state.Pointer, &handle, followCursor ? 1u : 0, &info), "ot_editor_view_get_info", handle);
+        return info;
     }
 
-    /// <summary>Native measurement of the wrapped document without changing the viewport.
-    /// Width zero requests the intrinsic (unwrapped) size.</summary>
+    public int VirtualLineCount => checked((int)Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle, true).virtual_line_count));
+    public int TotalVirtualLineCount => checked((int)Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle, false).total_virtual_line_count));
+
+    /// <summary>Native measurement without changing the viewport. Width zero requests intrinsic size.</summary>
     public TextMeasurement Measure(int width, int height)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(width); ArgumentOutOfRangeException.ThrowIfNegative(height);
-
-        lock (NativeRuntime.Gate)
+        return Use(NativeOperation.MeasurementRead, (state, handle) =>
         {
-            if (Native.MeasureText(Native.EditorTextView(Id), (uint)width, (uint)height, out TextMeasurement result) == 0)
-                throw new InvalidOperationException("Native editor measurement failed.");
-
-            return result;
-        }
+            var result = ot_editor_measure.Init();
+            state.Check(Native.ot_editor_view_measure(state.Pointer, &handle, (uint)width, (uint)height, &result), "ot_editor_view_measure", handle);
+            return new TextMeasurement(result.line_count, result.width_cols_max);
+        });
     }
 
-    /// <summary>Viewport-relative visual position of the caret, with the matching logical position and display-column offset.
-    /// Visual row 0 is the first line currently visible, not the first line of the document. Reading it also scrolls
-    /// the viewport so the caret stays inside the scroll margin.</summary>
-    public VisualCursor VisualCursor
+    /// <summary>Viewport-relative caret. Reading it can lay out text and apply a due scroll.
+    /// Use <see cref="LogicalCursor"/> if only document coordinates are needed.</summary>
+    public VisualCursor VisualCursor => Position(OT_EDITOR_POSITION_CURSOR);
+    public VisualCursor VisualLineStart => Position(OT_EDITOR_POSITION_VISUAL_SOL);
+    public VisualCursor VisualLineEnd => Position(OT_EDITOR_POSITION_VISUAL_EOL);
+    public LogicalCursor LogicalCursor => Use(NativeOperation.MeasurementRead, (_, _) => Document.CursorPosition);
+    public uint CursorOffset => LogicalCursor.Offset;
+
+    private VisualCursor Position(uint query) => Use(NativeOperation.MeasurementRead, (state, handle) =>
     {
-        get
-        {
-            lock (NativeRuntime.Gate)
-            {
-                VisualCursor cursor;
-                Native.EditorVisualCursor(Id, &cursor);
-                return cursor;
-            }
-        }
-    }
+        var cursor = ot_editor_position.Init();
+        state.Check(Native.ot_editor_view_get_position(state.Pointer, &handle, query, &cursor), "ot_editor_view_get_position", handle);
+        return new VisualCursor(cursor.visual_row, cursor.visual_col, cursor.logical_row, cursor.logical_col, cursor.offset);
+    });
 
-    /// <summary>Start of the caret's current wrapped line, in viewport-relative visual coordinates.</summary>
-    public VisualCursor VisualLineStart
+    public void MoveUpVisual() => Command(OT_EDITOR_MOVE_UP);
+    public void MoveDownVisual() => Command(OT_EDITOR_MOVE_DOWN);
+    public void GotoVisualLineEnd() => Command(OT_EDITOR_GOTO_LINE_END);
+    /// <summary>Moves the logical caret; scrolling remains due until a native view observation or render.</summary>
+    public void SetCursorByOffset(uint offset) => Command(OT_EDITOR_CURSOR_OFFSET, offset);
+    public void SetTabIndicator(Rune? indicator) => Command(OT_EDITOR_TAB_INDICATOR, (uint)(indicator?.Value ?? 0));
+    public void DeleteSelection() => Command(OT_EDITOR_DELETE_SELECTION, selectionChanged: true);
+
+    private void Command(uint command, uint argument = 0, bool selectionChanged = false) => Mutate((state, handle) =>
     {
-        get
-        {
-            lock (NativeRuntime.Gate)
-            {
-                VisualCursor cursor;
-                Native.EditorVisualSol(Id, &cursor);
-                return cursor;
-            }
-        }
-    }
+        state.Check(Native.ot_editor_view_command(state.Pointer, &handle, command, argument), "ot_editor_view_command", handle);
+        return 0;
+    }, selectionChanged);
 
-    /// <summary>End of the caret's current wrapped line, in viewport-relative visual coordinates.</summary>
-    public VisualCursor VisualLineEnd
+    public void SetTabIndicatorColor(Color? color) => Use(NativeOperation.Mutation, (state, handle) =>
     {
-        get
-        {
-            lock (NativeRuntime.Gate)
-            {
-                VisualCursor cursor;
-                Native.EditorVisualEol(Id, &cursor);
-                return cursor;
-            }
-        }
-    }
+        ushort* packed = stackalloc ushort[4];
+        if (color is { } value) OptimizedBuffer.Pack(packed, value);
+        state.Check(Native.ot_editor_view_set_tab_color(state.Pointer, &handle, color.HasValue ? packed : null), "ot_editor_view_set_tab_color", handle);
+        return 0;
+    });
 
-    /// <summary>Moves one wrapped visual line up, keeping the display column, and scrolls to keep the caret visible.</summary>
-    public void MoveUpVisual() { lock (NativeRuntime.Gate) Native.EditorMoveUp(Id); }
+    /// <summary>Half-open native display-column selection, or null for no selection. Does not lay out text.</summary>
+    public (uint Start, uint End)? Selection => Use(NativeOperation.MeasurementRead, static (state, handle) => TextAbi.SelectionRange(SelectionInfo(state, handle)));
+    public bool HasSelection => Selection.HasValue;
 
-    /// <summary>Moves one wrapped visual line down, keeping the display column, and scrolls to keep the caret visible.</summary>
-    public void MoveDownVisual() { lock (NativeRuntime.Gate) Native.EditorMoveDown(Id); }
-
-    /// <summary>Moves to the end of the caret's current wrapped line and scrolls to keep it visible.</summary>
-    public void GotoVisualLineEnd() { lock (NativeRuntime.Gate) Native.EditorGotoVisualLineEnd(Id); }
-
-    /// <summary>Moves the caret to a flattened display-column offset and scrolls to keep it visible.</summary>
-    public void SetCursorByOffset(uint offset)
+    private static ot_editor_view_info SelectionInfo(NativeOwnerState state, ot_handle handle)
     {
-        lock (NativeRuntime.Gate)
-            Native.EditorCursorByOffset(Id, offset);
+        var info = ot_editor_view_info.Init();
+        state.Check(Native.ot_editor_view_get_selection(state.Pointer, &handle, &info), "ot_editor_view_get_selection", handle);
+        return info;
     }
 
-    public void ClearSelection()
-    {
-        lock (NativeRuntime.Gate)
-            Native.ResetEditorSelection(Id);
-        SelectionChanged?.Invoke();
-    }
-
-    /// <summary>The half-open native display-column selection, or null when there is none.
-    /// A zero-width native selection is reported as none.</summary>
-    public (uint Start, uint End)? Selection
-    {
-        get
-        {
-            lock (NativeRuntime.Gate)
-            {
-                ulong packed = Native.EditorGetSelection(Id);
-                if (packed == ulong.MaxValue) return null;
-                return ((uint)(packed >> 32), (uint)packed);
-            }
-        }
-    }
+    /// <summary>Half-open native display-column offsets, with explicit colors.</summary>
+    public void Select(uint start, uint end, Color background, Color foreground) => Select(start, end, (Color?)background, foreground);
 
     /// <summary>Half-open native display-column offsets.</summary>
-    public void Select(uint start, uint end, Color background, Color foreground)
+    public void Select(uint start, uint end, Color? background = null, Color? foreground = null)
     {
         if (end < start) throw new ArgumentOutOfRangeException(nameof(end));
+        var selection = TextAbi.Selection(OT_SELECT_DOCUMENT_SET, background, foreground);
+        selection.start = start; selection.end = end;
+        Select(selection, background, foreground);
+    }
 
-        lock (NativeRuntime.Gate)
+    public void ClearSelection() => Select(TextAbi.Selection(OT_SELECT_DOCUMENT_RESET));
+
+    /// <summary>Native viewport-local cell columns (x) and virtual rows (y).</summary>
+    public bool SetLocalSelection(int anchorX, int anchorY, int focusX, int focusY, Color? background = null, Color? foreground = null,
+        SelectionBehavior behavior = SelectionBehavior.Cell, bool updateCursor = false, bool followCursor = false) =>
+        SelectLocal(false, anchorX, anchorY, focusX, focusY, background, foreground, behavior, updateCursor, followCursor);
+
+    public bool UpdateLocalSelection(int anchorX, int anchorY, int focusX, int focusY, Color? background = null, Color? foreground = null,
+        SelectionBehavior behavior = SelectionBehavior.Cell, bool updateCursor = false, bool followCursor = false) =>
+        SelectLocal(true, anchorX, anchorY, focusX, focusY, background, foreground, behavior, updateCursor, followCursor);
+
+    private bool SelectLocal(bool update, int anchorX, int anchorY, int focusX, int focusY, Color? background, Color? foreground,
+        SelectionBehavior behavior, bool updateCursor, bool followCursor)
+    {
+        var selection = TextAbi.LocalSelection(update, anchorX, anchorY, focusX, focusY, background, foreground, behavior);
+        selection.update_cursor = updateCursor ? 1u : 0;
+        selection.follow_cursor = followCursor ? 1u : 0;
+        return Select(selection, background, foreground);
+    }
+
+    public void ClearLocalSelection() => Select(TextAbi.Selection(OT_SELECT_VIEWPORT_RESET));
+
+    public SelectionOccupancy SelectionOccupancy
+    {
+        get => Use(NativeOperation.MeasurementRead, static (state, handle) => (SelectionOccupancy)SelectionInfo(state, handle).selection_occupancy);
+        set { var options = TextAbi.Selection(OT_EDITOR_SELECT_OCCUPANCY); options.behavior = (uint)value; Select(options); }
+    }
+
+    private bool Select(ot_editor_selection selection, Color? background = null, Color? foreground = null) => Mutate((state, handle) =>
+    {
+        var options = selection;
+        uint changed;
+        state.Check(Native.ot_editor_view_select(state.Pointer, &handle, &options, &changed), "ot_editor_view_select", handle);
+        if (background is { } bg) SelectionBackground = bg;
+        if (foreground is { } fg) SelectionForeground = fg;
+        return changed != 0;
+    }, selectionChanged: true);
+
+    /// <summary>Copies the selected view text, including placeholder text when shown, without changing the edit document.</summary>
+    public string GetSelectedText() => Use(NativeOperation.MeasurementRead, static (state, handle) =>
+        TextAbi.ReadUtf8(state, "ot_editor_view_get_selected_text", handle, (bytes, capacity, count) =>
+        { ot_handle id = handle; return Native.ot_editor_view_get_selected_text(state.Pointer, &id, bytes, capacity, count); }));
+
+    /// <summary>Atomically replaces the selection (or inserts at the caret) using native editor history.</summary>
+    public void ReplaceSelection(string text)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        Mutate((state, handle) =>
         {
-            Native.EditorSelection(Id, start, end, &background, &foreground);
-            SelectionBackground = background;
-            SelectionForeground = foreground;
-        }
-        SelectionChanged?.Invoke();
+            uint steps;
+            fixed (byte* data = bytes)
+                state.Check(Native.ot_editor_view_replace_selection(state.Pointer, &handle, data, (uint)bytes.Length, &steps),
+                    "ot_editor_view_replace_selection", handle);
+            return 0;
+        }, selectionChanged: true);
     }
 
-    public void DeleteSelection()
-    {
-        lock (NativeRuntime.Gate)
-            Native.DeleteSelection(Id);
-        SelectionChanged?.Invoke();
-    }
-
+    public IReadOnlyList<TextLineInfo> GetLineInfo() => GetLines(false);
     /// <summary>Copies all native visual lines, including rows outside the editor viewport.</summary>
-    public IReadOnlyList<TextLineInfo> GetLogicalLineInfo()
+    public IReadOnlyList<TextLineInfo> GetLogicalLineInfo() => GetLines(true);
+
+    private IReadOnlyList<TextLineInfo> GetLines(bool all) => Use(NativeOperation.MeasurementRead, (state, handle) =>
+        TextAbi.ReadLines(state, handle, "ot_editor_view_get_lines", (lines, capacity, info) =>
+        {
+            ot_handle id = handle;
+            return Native.ot_editor_view_get_lines(state.Pointer, &id, all ? 1u : 0, lines, capacity, info);
+        }));
+
+    /// <summary>Sets copied styled placeholder text shown while the document has zero native display extent,
+    /// including a non-empty string of zero-width text. Selection may copy the placeholder without editing the document.
+    /// Pass an empty styled value to clear the placeholder. Links are not supported.</summary>
+    public void SetPlaceholder(StyledText value)
     {
-        lock (NativeRuntime.Gate) return TextBufferView.ReadLines(Native.EditorTextView(Id), all: true);
+        var (bytes, chunks, _) = TextAbi.EncodeStyled(value, allowLinks: false);
+        Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            fixed (byte* data = bytes)
+            fixed (ot_styled_text_chunk* records = chunks)
+                state.Check(Native.ot_editor_view_set_placeholder(state.Pointer, &handle, data, (uint)bytes.Length, records, (uint)chunks.Length),
+                    "ot_editor_view_set_placeholder", handle);
+            return 0;
+        });
     }
 
     public void Draw(OptimizedBuffer buffer, int x = 0, int y = 0)
     {
-        ArgumentNullException.ThrowIfNull(buffer);
-
-        lock (NativeRuntime.Gate)
-            Native.DrawEditor(buffer.Id, Id, x, y);
+        RequireSameContext(buffer);
+        Use(NativeOperation.Mutation, (_, view) => buffer.Use(NativeOperation.Mutation, (state, destination) =>
+        {
+            ot_handle handle = view;
+            state.Check(Native.ot_buffer_draw_editor_view(state.Pointer, &destination, null, &handle, x, y), "ot_buffer_draw_editor_view", handle);
+            return 0;
+        }));
     }
+
+    internal static void Bind(ResourceContext owner, Func<NativeOwnerState, ot_handle> nodeHandle, EditorView? view) =>
+        TextAbi.BindView(owner, nodeHandle, view, editor: true);
 }
