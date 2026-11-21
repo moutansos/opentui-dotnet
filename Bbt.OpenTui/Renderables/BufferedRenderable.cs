@@ -84,7 +84,9 @@ public class BufferedRenderable : Renderable
 
     internal void RetireSurfaceFromRecording()
     {
-        if (surface is { IsLive: true }) surface.RetireFromRecording();
+        // An off-owner Dispose may have claimed this wrapper without yet destroying its
+        // native handle. Retire that handle now; the queued release becomes a no-op.
+        surface?.RetireFromRecording(coalesceBufferRelease: true);
         surface = null;
         bound = false;
     }

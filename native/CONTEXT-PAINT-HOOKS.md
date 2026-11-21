@@ -94,13 +94,24 @@ facades. `RecordingSurface.RequestRetirement` is the explicit #91 exception:
   batch and cancels the attempt. Earlier accepted releases are not rolled back;
   rejected/unattempted independent targets are not treated as retired. Native
   skips the destroyed members, their hits, and commands naming stale sources.
-- After step/cancel returns, send accepted nodes' captured cleanup, focus/capture
-  and attachment notifications on the owner, before commit. Callbacks see the
-  retired nodes as disposed. Attempt independent notifications and virtual cleanup
-  even if another handler throws. A notification failure cancels an otherwise valid
-  draft; a playback failure plus a notification failure reports both. Neither
-  restores accepted identities. Mutations made by notifications do not affect
-  playback of the just-painted draft. Native reflow is scheduled on a later attempt.
+- After commit consumes the draft (or on the error/cancellation path), send accepted
+  nodes' captured cleanup, focus/capture and attachment notifications on the owner.
+  Those attempts' DONE geometry notifications also wait until this checkpoint.
+  Callbacks see retired nodes as disposed. Refocus requests from retirement callbacks
+  run through the normal focus queue after delivery of the disposed loss. Attempt
+  independent notifications and virtual cleanup even if another handler throws. A
+  playback failure plus a notification failure reports both. For standalone `Render`, a
+  callback error may throw even after the frame was accepted; it does not retract the
+  accepted commit. Hosted commits still raise `FrameAttempted`; an accepted frame's
+  callback error is reported after its presentation outcome, or during host teardown
+  if that outcome is still pending. Pending transport still obeys normal native
+  controls: use `CliRenderer.Resize` to resize after hosted publication rather than
+  low-level `Renderer.Resize`, which rejects while output is pending. Native reflow
+  is scheduled on a later attempt.
+- If an off-owner caller has already queued release of a retiring node's borrowed
+  surface, the owner coalesces that release with retirement after dropping the binding.
+  A release request alone is not proof of native destruction; any earlier composition
+  must still name a stale handle when playback starts.
 
 Public wrapper tests cover same-frame survivor presentation, subtree/hits,
 source skip, normal disposal rejection, interruption by a hook exception and
@@ -144,7 +155,7 @@ migrations, not a dormant fake overload. No full xUnit/MSTest, sandbox `--check`
 TTY demo, packaging/consumer or full `--ci` pass is inferred. #104 remains the gate.
 
 Observed on Linux x64 / .NET SDK 10.0.114, in each of JIT, self-contained trimmed
-JIT and NativeAOT: FrameVerifier **71 cases** (plus the real DragDemo PTY in
+JIT and NativeAOT: FrameVerifier **77 cases** (plus the real DragDemo PTY in
 each mode), SceneVerifier **48 cases**,
 SessionVerifier **177 assertions** (plus its stdin and stdout PTY fixtures),
 OwnerVerifier **169 assertions**, BufferVerifier **589 assertions**,

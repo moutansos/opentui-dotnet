@@ -121,7 +121,7 @@ tree/style/property/disposal mutation while recording. `RequestRender` is for
 later work. Use frame/preparation callbacks for general same-frame mutations.
 [#91](CONTEXT-PAINT-HOOKS.md) consumes `RECORD` and permits only an explicit,
 queued retirement exception: checked destruction before playback skips stale
-identities, with notifications deferred until playback or cancellation.
+identities, with notifications deferred until commit or cancellation.
 
 ## Tests and limits
 

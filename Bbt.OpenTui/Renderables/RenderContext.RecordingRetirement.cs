@@ -7,8 +7,8 @@ namespace Bbt.OpenTui.Renderables;
 public sealed partial class RenderContext
 {
     // Private frame journal. During user recording, populate intent only. Apply runs
-    // after the final preflush and invokes no user code. Settle runs after the exact
-    // request is acknowledged or cancelled, even when playback has failed.
+    // after the final preflush and invokes no user code. Settle runs only after
+    // commit/cancellation, including when playback failed.
     internal sealed class RecordingRetirement(RenderContext context)
     {
         private HashSet<Renderable>? pendingNodes;
@@ -18,6 +18,7 @@ public sealed partial class RenderContext
         private List<OptimizedBuffer>? sources;
         private List<Action>? notifications;
         private bool changed, resetRootHook;
+        internal bool HasAccepted => changed;
 
         internal bool Contains(Renderable node) => pendingNodes?.Contains(node) == true;
         internal bool Contains(OptimizedBuffer source) => pendingSources?.Contains(source) == true || pendingNodeSurfaces?.Contains(source) == true;
@@ -90,11 +91,19 @@ public sealed partial class RenderContext
             // retirement. A later attempt must resolve Yoga and any notification mutations.
             context.requestedRevision++;
             List<Exception> failures = [];
-            if (resetRootHook && context.geometrySubscribers.Count == 0)
-                TryCleanup(() => context.Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, false), failures);
-            if (notifications is not null)
-                foreach (Action notify in notifications) TryCleanup(notify, failures);
-            TryCleanup(context.Invalidate, failures);
+            // The actual focus was cleared on native acceptance. Keep refocus requests
+            // FIFO and prevent any gain from overtaking the captured disposed loss.
+            context.focusDepth++;
+            try
+            {
+                if (resetRootHook && context.geometrySubscribers.Count == 0)
+                    TryCleanup(() => context.Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, false), failures);
+                if (notifications is not null)
+                    foreach (Action notify in notifications) TryCleanup(notify, failures);
+                TryCleanup(context.Invalidate, failures);
+            }
+            finally { context.focusDepth--; }
+            if (context.focusDepth == 0) context.DrainFocus(failures);
             ThrowCleanup(failures);
         }
     }

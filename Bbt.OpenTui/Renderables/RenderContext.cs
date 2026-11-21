@@ -297,7 +297,7 @@ public sealed partial class RenderContext : IDisposable
         else RunTransition(FocusRequest.Loss(target, reason));
     }
 
-    private void RunTransition(FocusRequest request)
+    private void RunTransition(FocusRequest request, bool drain = true)
     {
         focusDepth++;
         try
@@ -308,7 +308,7 @@ public sealed partial class RenderContext : IDisposable
         finally
         {
             focusDepth--;
-            if (focusDepth == 0) DrainFocus();
+            if (drain && focusDepth == 0) DrainFocus();
         }
     }
 
@@ -361,12 +361,13 @@ public sealed partial class RenderContext : IDisposable
     private bool CanPublishGain(Renderable target) => ReferenceEquals(focused, target) && target.IsFocusEligible
         && !target.IsDisposed && !focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target));
 
-    private void DrainFocus()
+    private void DrainFocus(List<Exception>? failures = null)
     {
         while (focusQueue.TryDequeue(out FocusRequest request))
         {
             if (request.Target.IsDisposed && !request.Blur) continue;
-            RunTransition(request);
+            if (failures is null) RunTransition(request);
+            else TryCleanup(() => RunTransition(request, drain: false), failures);
         }
     }
 
@@ -460,6 +461,7 @@ public sealed partial class RenderContext : IDisposable
     public void RetryProperties() => Mutate(() => Session.SceneProperties.Retry());
 
     /// <summary>Prepare, paint and submit one frame. Await Presentation for delivered cells.</summary>
+    /// <remarks>Retirement notification failures may throw after commit. They do not undo an accepted frame.</remarks>
     public FrameSubmission Render(Color? background = null, bool force = false) => Mutate(() =>
     {
         if (Session.Hosted) throw new InvalidOperationException("The host owns frame submission during its run.");
@@ -468,7 +470,7 @@ public sealed partial class RenderContext : IDisposable
     });
 
     internal FrameSubmission? RenderAttempt(Color? background, bool force, bool useMouse, Func<bool> interrupted,
-        uint layoutRounds, uint hostRequests, Action? beforeLayout = null)
+        uint layoutRounds, uint hostRequests, Action? beforeLayout = null, Action<Exception>? reportPostCommitFailure = null)
     {
         CheckMutable();
         if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
@@ -482,31 +484,54 @@ public sealed partial class RenderContext : IDisposable
             long requestAtStart = requestedRevision;
             long revisionAtDone = revision;
             bool preparationHooks = lifecycle.Count != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0;
-            FrameDraft? frame = Session.BeginSceneFrame(background, useMouse, () => captured?.NativeNumber ?? 0,
-                preparationHooks ? HandleRequest : null, layoutRounds, hostRequests,
-                painted: () =>
-                {
-                    revisionAtDone = revision;
-                    if (!interrupted()) ObserveGeometry(nodes.Values, interrupted);
-                }, recordPaint: preparationHooks || paintHookNodes != 0 ? RecordPaint : null,
-                beforePlayback: () =>
-                {
-                    if (interrupted()) return false;
-                    retirements?.Apply();
-                    return !interrupted();
-                }, settlePlayback: () => retirements?.Settle());
-            if (frame is null) return null;
             FrameSubmission? result = null;
-            OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
+            bool completedLayout = false;
+            try
             {
-                if (!interrupted()) result = frame.CommitScene(force);
-            });
-            if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
-            {
-                pendingPaint = (result.Presentation, revisionAtDone, requestAtStart);
-                SettlePaint();
+                var frame = Session.BeginSceneFrame(background, useMouse, () => captured?.NativeNumber ?? 0,
+                    preparationHooks ? HandleRequest : null, layoutRounds, hostRequests,
+                    painted: () =>
+                    {
+                        completedLayout = true;
+                        revisionAtDone = revision;
+                        // On a retirement attempt, DONE observations also must not call application
+                        // code ahead of the retired focus loss or while the draft can be invalidated.
+                        if (retirements?.HasAccepted != true && !interrupted()) ObserveGeometry(nodes.Values, interrupted);
+                    }, recordPaint: preparationHooks || paintHookNodes != 0 ? RecordPaint : null,
+                    beforePlayback: () =>
+                    {
+                        if (interrupted()) return false;
+                        retirements?.Apply();
+                        return !interrupted();
+                    });
+                if (frame is not null)
+                    OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
+                    {
+                        if (!interrupted()) result = frame.CommitScene(force);
+                    });
+                if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
+                {
+                    pendingPaint = (result.Presentation, revisionAtDone, requestAtStart);
+                    SettlePaint();
+                }
+                else if (result is not null) revision++; // A consumed but unpresented draft is not clean.
             }
-            else if (result is not null) revision++; // A consumed but unpresented draft is not clean.
+            catch (Exception primary)
+            {
+                // The draft/attempt has already been cancelled (or cancellation attempted).
+                try { retirements?.Settle(); }
+                catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+                throw;
+            }
+            if (retirements?.HasAccepted == true)
+            {
+                List<Exception> failures = [];
+                TryCleanup(retirements.Settle, failures);
+                if (completedLayout && !interrupted()) TryCleanup(() => ObserveGeometry(nodes.Values, interrupted), failures);
+                try { ThrowCleanup(failures); }
+                catch (Exception error) when (result is not null && reportPostCommitFailure is not null)
+                { reportPostCommitFailure(error); }
+            }
             return result;
         }
         catch { revision++; throw; }

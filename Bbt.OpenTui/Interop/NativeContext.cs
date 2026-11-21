@@ -95,9 +95,9 @@ internal sealed class NativeRegistration(NativeOwnerState state, NativeReleaseRe
         state.DisposeResource(record);
         GC.SuppressFinalize(this);
     }
-    internal void RetireFromRecording()
+    internal void RetireFromRecording(bool coalesceBufferRelease = false)
     {
-        state.ReleaseRecordingTarget(record);
+        state.ReleaseRecordingTarget(record, coalesceBufferRelease);
         GC.SuppressFinalize(this);
     }
     ~NativeRegistration() => state.PostRelease(record);

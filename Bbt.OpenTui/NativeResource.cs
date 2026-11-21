@@ -42,5 +42,5 @@ public abstract class NativeResource : IDisposable
 
     public void Dispose() => registration.Dispose();
 
-    internal void RetireFromRecording() => registration.RetireFromRecording();
+    internal void RetireFromRecording(bool coalesceBufferRelease = false) => registration.RetireFromRecording(coalesceBufferRelease);
 }

@@ -148,8 +148,10 @@ sealed class Rule : Renderable
   the same Context, not a node surface. Later phases of pending nodes and later compositions
   of pending buffers are skipped. If recording aborts before applying requests, they are
   dropped; once accepted, retirement survives any later failure. Cleanup and notifications
-  run on the owner after playback/cancellation, before commit. Those callbacks see the
-  retired topology; a notification mutation affects later frames, not the painted draft.
+  run on the owner after commit or cancellation. Those callbacks see the retired topology;
+  a notification mutation affects later frames, not the painted draft. Refocus requests
+  wait for the disposed focus loss. In hosted callbacks, use `CliRenderer.Resize` to defer
+  resizing until publication. A callback failure does not undo an accepted commit.
 - A custom measure provider runs synchronously on the owner *inside* native Yoga. It is a
   leaf-only provider; return finite nonnegative sizes in cells. Completed layout, scene
   style/text/provider queries are read-only and do not flush. Production flushes all open

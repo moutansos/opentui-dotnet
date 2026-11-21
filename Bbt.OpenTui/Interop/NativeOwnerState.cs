@@ -446,12 +446,15 @@ internal sealed class NativeOwnerState
 
     // A recording intent owns no release obligation unless native accepts this exact identity.
     // Do not claim Requested on failure, or erase a concurrent independently posted release.
-    internal void ReleaseRecordingTarget(NativeReleaseRecord record)
+    internal void ReleaseRecordingTarget(NativeReleaseRecord record, bool coalesceBufferRelease = false)
     {
         VerifyOperation(NativeOperation.Release);
         if (record.Kind is not (NativeResourceKind.SceneNode or NativeResourceKind.Buffer))
             throw new InvalidOperationException("Not a recording retirement target.");
-        ObjectDisposedException.ThrowIf(record.Retired || Volatile.Read(ref record.Requested) != 0, typeof(NativeRegistration));
+        if (coalesceBufferRelease && record.Kind != NativeResourceKind.Buffer)
+            throw new InvalidOperationException("Only an owned buffer release can coalesce with the mailbox.");
+        if (coalesceBufferRelease && record.Retired) return; // Proven native acceptance, not just Requested.
+        ObjectDisposedException.ThrowIf(record.Retired || (!coalesceBufferRelease && Volatile.Read(ref record.Requested) != 0), typeof(NativeRegistration));
         ReleaseUnregistered(record.Handle, record.Kind);
         Retire(record);
     }

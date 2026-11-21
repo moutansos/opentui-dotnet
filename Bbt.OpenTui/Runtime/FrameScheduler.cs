@@ -22,7 +22,7 @@ internal sealed class FrameScheduler : IDisposable
     private long repaintVersion, committedRepaint;
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
-    private (FrameRenderedEventArgs Attempt, FrameSubmission Submission)? awaiting;
+    private (FrameRenderedEventArgs Attempt, FrameSubmission Submission, Exception? CallbackFailure)? awaiting;
     private readonly CliRendererOptions options;
 
     internal FrameScheduler(RenderContext context, CliRenderer host, CliRendererOptions options, Action<Action> deliver,
@@ -58,6 +58,7 @@ internal sealed class FrameScheduler : IDisposable
     {
         if (disposed || stopping()) return;
         Exception? callbackError = null;
+        Exception? retirementError = null;
         if (awaiting is { } pending && pending.Submission.Presentation.IsCompleted)
         {
             // An earlier pump turn may have completed this fence before a later turn failed.
@@ -71,10 +72,12 @@ internal sealed class FrameScheduler : IDisposable
             }
             else if (pending.Submission.Presentation.IsFaulted)
                 callbackError = pending.Submission.Presentation.Exception!.InnerException;
+            retirementError = pending.CallbackFailure;
             awaiting = null;
         }
         if (context.Session.OutputFailure is { } failure && !ReferenceEquals(failure, callbackError))
-            callbackError = callbackError is null ? failure : new AggregateException(callbackError, failure);
+            callbackError = Combine(callbackError, failure);
+        if (retirementError is not null) callbackError = Combine(callbackError, retirementError);
         if (callbackError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackError).Throw();
         if (stopping()) return;
         ObjectDisposedException.ThrowIf(context.Session.IsDestroyed || context.Session.State != SessionState.Open, context.Session);
@@ -164,8 +167,10 @@ internal sealed class FrameScheduler : IDisposable
             TimeSpan elapsed = lastCallback is { } previous ? clock.GetElapsedTime(previous, now) : TimeSpan.Zero;
             lastAttempt = lastCallback = now;
             long repaint = repaintVersion;
+            Exception? retirementError = null;
             FrameSubmission? submission = context.RenderAttempt(null, repaint != committedRepaint, useMouse: true, Interrupted,
-                options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted));
+                options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted),
+                error => retirementError = error);
             if (submission is null)
             {
                 // Pause can abandon a native request without any transport notification.
@@ -180,7 +185,8 @@ internal sealed class FrameScheduler : IDisposable
                 case FrameStatus.Pending or FrameStatus.Rendered:
                     initial = retrySkipped = false;
                     committedRepaint = repaint;
-                    awaiting = (frame, submission);
+                    awaiting = (frame, submission, retirementError);
+                    retirementError = null; // Report at the endpoint, or at teardown if it never settles.
                     break;
                 case FrameStatus.Skipped:
                     retrySkipped = true;
@@ -188,8 +194,11 @@ internal sealed class FrameScheduler : IDisposable
                     skippedAt = context.Session.DeliveryVersion;
                     break;
             }
-            attempted(frame);
-            if (submission.Status == FrameStatus.Failed) throw new InvalidOperationException("Native frame commit failed; no output was accepted.");
+            try { attempted(frame); }
+            catch (Exception error) when (retirementError is not null) { throw new AggregateException(error, retirementError); }
+            if (submission.Status == FrameStatus.Failed)
+                throw Combine(retirementError, new InvalidOperationException("Native frame commit failed; no output was accepted."));
+            if (retirementError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(retirementError).Throw();
             OutputProgress();
         }
         finally
@@ -211,8 +220,14 @@ internal sealed class FrameScheduler : IDisposable
     {
         disposed = true;
         context.Invalidated -= UpdateSchedule;
+        Exception? failure = awaiting?.CallbackFailure;
+        awaiting = null;
         CancelScheduled();
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
+
+    private static Exception Combine(Exception? first, Exception second) =>
+        first is null || ReferenceEquals(first, second) ? second : new AggregateException(first, second);
 }
 
 /// <summary>UI-thread scheduler snapshot for diagnostics and the deterministic headless driver.

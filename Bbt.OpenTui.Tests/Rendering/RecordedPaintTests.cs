@@ -402,7 +402,7 @@ public sealed class RecordedPaintTests
     }
 
     [TestMethod]
-    public void PostPlaybackCleanupFailureCancelsDoneDraftWithoutReversingRetirement()
+    public void PostCommitCleanupFailureDoesNotUndoSubmissionOrRetirement()
     {
         using RenderContext scene = new(8, 2);
         int cleanupCount = 0;
@@ -423,7 +423,9 @@ public sealed class RecordedPaintTests
         };
         trigger.AfterRender += retire;
         Assert.AreEqual("cleanup failed", Assert.ThrowsExactly<ApplicationException>(() => scene.Render()).Message);
-        Assert.AreSame(first, scene.Session.CaptureFrame());
+        scene.Session.Pump(); // Advance real memory output; the callback error did not revoke the accepted frame.
+        Assert.AreNotSame(first, scene.Session.CaptureFrame());
+        Assert.AreEqual("new", scene.Session.CaptureFrame().GetText(1, 0, 3));
         Assert.IsTrue(victim.IsDisposed);
         Assert.AreEqual(1, cleanupCount);
         Assert.ThrowsExactly<ObjectDisposedException>(() => expired!.RequestRetirement(trigger));
@@ -431,6 +433,146 @@ public sealed class RecordedPaintTests
         Assert.AreEqual(1, cleanupCount);
         trigger.AfterRender -= retire;
         Assert.AreEqual(" ", Present(scene)[1, 0].Text);
+    }
+
+    [TestMethod]
+    public async Task RetirementResizePreservesHostedAttemptAndDeliveredSurvivor()
+    {
+        await using HostedRuntimeDriver driver = new(8, 2);
+        RenderContext scene = driver.Host.Context;
+        using Renderer renderer = new(scene.Session);
+        BoxRenderable victim = new(scene) { Layout = At(0, 0, 1, 1) };
+        Renderable survivor = new(scene) { Layout = At(1, 0, 4, 1) };
+        scene.Root.Add(victim); scene.Root.Add(survivor);
+        List<string> order = [];
+        survivor.AfterRender += (_, surface) =>
+        {
+            if (!victim.IsDisposed) surface.RequestRetirement(victim);
+            surface.DrawText("kept", 1, 0, Color.White);
+        };
+        victim.AttachmentChanged += (_, _) =>
+        {
+            order.Add("retired");
+            Assert.AreEqual(OT_OUTPUT_BUSY, Assert.ThrowsExactly<NativeException>(() => renderer.Resize(9, 2)).Error.Status);
+            driver.Host.Resize(9, 2);
+        };
+        driver.Host.FrameAttempted += (_, frame) => { if (frame.FrameId == 1) order.Add("attempted"); };
+        driver.Host.FrameRendered += (_, frame) =>
+        {
+            if (frame.FrameId != 1) return;
+            order.Add("presented");
+            CellFrame delivered = driver.Host.CaptureFrame();
+            Assert.AreEqual(8, delivered.Width);
+            Assert.AreEqual("kept", delivered.GetText(1, 0, 4));
+            Assert.AreEqual(8, scene.Session.RendererState.Width);
+        };
+        driver.Host.Resized += (_, size) => { if (size.Width == 9) order.Add("resized"); };
+        await driver.StartAsync();
+        CollectionAssert.AreEqual(new[] { "retired", "attempted", "presented", "resized" }, order);
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual(9, (await driver.CaptureAsync()).Width);
+    }
+
+    [TestMethod]
+    public async Task HostedRetirementFailureReportsAfterAcceptedPresentation()
+    {
+        bool writable = false;
+        await using HostedRuntimeDriver driver = new(8, 2, output: SessionOutput.ToWriter(bytes => writable ? bytes.Length : 0));
+        RenderContext scene = driver.Host.Context;
+        var failure = new ApplicationException("retirement cleanup");
+        RetiringNode victim = new(scene, () => throw failure) { Layout = At(0, 0, 1, 1) };
+        Renderable survivor = new(scene) { Layout = At(1, 0, 4, 1) };
+        scene.Root.Add(victim); scene.Root.Add(survivor);
+        survivor.AfterRender += (_, surface) => { surface.RequestRetirement(victim); surface.DrawText("kept", 1, 0, Color.White); };
+        var run = driver.RunAsync();
+        var state = await driver.ReadAsync(() => (driver.Attempts.Single().Status, driver.Frames.Count));
+        Assert.AreEqual((FrameStatus.Pending, 0), state);
+        Assert.IsTrue(victim.IsDisposed);
+        Assert.IsFalse(run.IsCompleted);
+        scene.ResourceContext.Invoke(() => { writable = true; scene.Session.NotifyWritable(); });
+        Assert.AreSame(failure, await Assert.ThrowsExactlyAsync<ApplicationException>(driver.JoinAsync));
+        Assert.AreEqual(driver.Attempts.Single().FrameId, driver.Frames.Single().FrameId);
+        Assert.AreEqual("kept", scene.Session.CaptureFrame().GetText(1, 0, 4));
+    }
+
+    [TestMethod]
+    public void RetirementAllowsLowLevelResizeOnceTheDraftIsConsumed()
+    {
+        using RenderContext scene = new(8, 2);
+        using Renderer renderer = new(scene.Session);
+        BoxRenderable victim = new(scene) { Layout = At(0, 0, 1, 1) };
+        Renderable survivor = new(scene) { Layout = At(1, 0, 4, 1) };
+        scene.Root.Add(victim); scene.Root.Add(survivor);
+        bool retire = false;
+        survivor.AfterRender += (_, surface) =>
+        {
+            if (retire && !victim.IsDisposed) surface.RequestRetirement(victim);
+            surface.DrawText("kept", 1, 0, Color.White);
+        };
+        Assert.AreEqual("kept", Present(scene).GetText(1, 0, 4));
+        victim.AttachmentChanged += (_, _) => renderer.Resize(9, 2);
+        retire = true; // Same cells => real no-byte immediate presentation; only the hit list changes.
+        FrameSubmission frame = scene.Render();
+        Assert.AreEqual(FrameStatus.Rendered, frame.Status);
+        Assert.AreEqual(8, frame.Presentation.GetAwaiter().GetResult()!.Width);
+        Assert.AreEqual(9, scene.Session.RendererState.Width);
+        Assert.IsTrue(victim.IsDisposed);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void RetirementFocusLossPrecedesRefocus(bool fromLostFocus)
+    {
+        using RenderContext scene = new(8, 2);
+        BoxRenderable victim = new(scene) { Layout = At(0, 0, 1, 1), Focusable = true };
+        BoxRenderable survivor = new(scene) { Layout = At(1, 0, 4, 1), Focusable = true };
+        scene.Root.Add(victim); scene.Root.Add(survivor); victim.Focus();
+        List<FocusChangeReason> changes = [];
+        scene.WidgetFocusChanged += (_, change) =>
+        {
+            Assert.AreSame(change.Current, scene.Focused);
+            changes.Add(change.Reason);
+        };
+        if (fromLostFocus) victim.LostFocus += (_, _) => Refocus();
+        else victim.AttachmentChanged += (_, _) => Refocus();
+        survivor.AfterRender += (_, surface) => surface.RequestRetirement(victim);
+        Present(scene);
+        CollectionAssert.AreEqual(new[] { FocusChangeReason.Disposed, FocusChangeReason.Explicit }, changes);
+        Assert.AreSame(survivor, scene.Focused);
+
+        void Refocus()
+        {
+            Assert.IsTrue(victim.IsDisposed);
+            Assert.IsNull(scene.Focused);
+            survivor.Focus();
+            Assert.IsNull(scene.Focused);
+        }
+    }
+
+    [TestMethod]
+    public void QueuedSurfaceReleaseDoesNotLetEarlierCompositionDraw()
+    {
+        using RenderContext scene = new(8, 2);
+        FrameBufferRenderable victim = new(scene, 2, 1) { Layout = At(0, 1, 2, 1) };
+        OptimizedBuffer source = victim.FrameBuffer;
+        source.DrawText("XY", 0, 0, Color.White);
+        Renderable survivor = new(scene) { Layout = At(0, 0, 8, 1) };
+        scene.Root.Add(victim); scene.Root.Add(survivor);
+        Task? release = null;
+        survivor.AfterRender += (_, surface) =>
+        {
+            surface.Compose(source, 0, 0);
+            surface.RequestRetirement(victim);
+            release = Task.Run(source.Dispose); // Misuse of a borrowed facade: claim from a non-owner.
+            Assert.IsTrue(SpinWait.SpinUntil(() => !source.IsLive, TimeSpan.FromSeconds(5)));
+            surface.DrawText("S", 2, 0, Color.White);
+        };
+        CellFrame frame = Present(scene);
+        release!.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        Assert.AreEqual("  S", frame.GetText(0, 0, 3));
+        Assert.AreEqual("  ", frame.GetText(0, 1, 2));
+        Assert.IsTrue(victim.IsDisposed);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
