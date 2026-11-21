@@ -211,7 +211,8 @@ Attach a `SyntaxStyle` to one or more same-Context documents and use its `Regist
 tokens with `AddHighlight` (global) or `AddLineHighlight` (line-local). Priority defaults to 2,
 above styled runs' native priority 1. `GetLineHighlights` copies line-local spans including styled
 runs. `RemoveHighlights(reference)`, `ClearLineHighlights` and `ClearHighlights` act on native
-records. Content replacement clears highlights, but named style tokens survive. Low-level
+records. Plain replacement, file load and `Clear()` on a `TextBuffer` clear highlights;
+replacing an `EditBuffer` retains named highlights on rows that still exist. Named style tokens survive. Low-level
 highlight offsets are fixed columns: reapply highlights if tab-width changes affect them.
 See the [Context text guide](../../native/CONTEXT-TEXT.md) for viewport-local selection, links,
 editor notifications, history and exact pin differences.

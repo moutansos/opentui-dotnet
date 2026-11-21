@@ -5,6 +5,7 @@ TextTests text = new();
 StyledTextTests styled = new();
 EditEventTests events = new();
 TextContextTests context = new();
+TextRetirementTests retirement = new();
 Action[] tests =
 [
     text.CopiedTextBytesSurviveCompactingCollections,
@@ -32,11 +33,19 @@ Action[] tests =
     events.ObserverIdentityMismatchCannotUnwindNativeOrPoisonTheNextCapture,
     events.AbandonedSubscribedDocumentViewAndOwnerAreCollectible,
     context.FileAndEditReplacementKeepNativeNewlinesCoordinatesAndHistory,
+    context.PlainReplacementClearsNativeHighlightQueriesAndPaintImmediately,
+    context.LoadFileClearsHighlightsOnlyAfterAcceptedReplacement,
+    context.ClearEmptiesTextAndHighlightsButKeepsTheViewAndSyntaxTableUsable,
+    context.EditReplacementsRetainNativeNamedHighlightsOnSurvivingRows,
     context.LocalSelectionOccupancyAndAlignmentUseNativeViewGeometry,
     context.PlaceholderUsesNativeRowsColorsAndVisibility,
     context.BothViewKindsBindOnceAndNativeDocumentDestructionUnbindsAndRetiresOnlyDependents,
     context.SharedStyleUpdateLineRangeQueriesAndDisposalUseNativePaint,
     context.LiveViewKeepsDocumentAndStyleDuringCompaction,
+    retirement.RetainedWrappersDropSubscribersAfterIndividualAndDependentRetirement,
+    retirement.SharedSyntaxTableStaysLiveUntilLastBorrowerRetiresEvenIfWrappersRemain,
+    retirement.BusyCloseRetainsLiveStateButSuccessfulContextRetirementClearsIt,
+    retirement.ColorMethodsSupportOriginalMethodGroupsAndNullableReset,
 ];
 int failures = 0;
 foreach (Action test in tests)

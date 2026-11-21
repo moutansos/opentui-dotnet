@@ -468,6 +468,11 @@ internal sealed class NativeOwnerState
         // Native has already destroyed exactly these dependent views. No allocation or
         // native release after successful document destruction, including mailbox races.
         while (record.FirstView is { } child) Retire(child);
+        if (record.Retirement is { } weak && weak.TryGetTarget(out NativeRetirementState? lifetime)) lifetime.Retire();
+        record.Retirement = null;
+        // Publish retirement after managed cleanup, and before severing the document link.
+        // An off-owner subscriber must not see a live view with no pending parent release.
+        record.Retired = true; record.Failure = null;
         if (record.Document is { } document)
         {
             if (record.PreviousView is { } previous) previous.NextView = record.NextView;
@@ -475,7 +480,6 @@ internal sealed class NativeOwnerState
             if (record.NextView is { } next) next.PreviousView = record.PreviousView;
             record.Document = record.PreviousView = record.NextView = null;
         }
-        record.Retired = true; record.Failure = null;
         ledger.Remove(record.Identity);
         if (record.Kind == NativeResourceKind.Session)
             foreach (NativeSessionShutdown session in sessions)

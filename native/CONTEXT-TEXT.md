@@ -31,9 +31,10 @@ VisualCursor cursor = editor.VisualCursor;       // may lay out and scroll
 - `TextBuffer`, `TextBufferView`, `EditBuffer`, `EditorView`, and `SyntaxStyle` are
   checked `NativeResource`s. Constructors take the canonical `ResourceContext`; creating
   a view goes through its document. No ambient owner, hidden Session, or raw pointer escapes.
-  Views retain their document for GC. Documents retain an attached `SyntaxStyle` because native
-  **borrows** the table. Its explicit disposal detaches it from all borrowers; a live view can
-  still draw without it. Setting a different table does not rewrite existing numeric highlight IDs:
+  Views retain their document for GC. A live document retains an attached `SyntaxStyle` because
+  native **borrows** the table; successful document or Context retirement drops the reference even
+  if the disposed document wrapper is kept alive. Explicit style disposal detaches it from all
+  borrowers; a live view can still draw without it. Setting a different table does not rewrite existing numeric highlight IDs:
   clear/reapply those highlights if changing the table should also change the associations.
 - Document destruction **natively** destroys all its views. The managed ledger uses the exact
   Context/slot/generation owning edge and retires these children only on successful native deletion
@@ -54,20 +55,25 @@ VisualCursor cursor = editor.VisualCursor;       // may lay out and scroll
   the text or caret. Accepted edits are not rolled back if an observer throws; other eligible
   subscribers are attempted and failures surface at the post-native dispatch boundary. Disposal
   or a posted release stops further delivery from the affected resource, but it cannot interrupt
-  an executing handler. Already admitted work can settle while Context close rejects new work.
-  Do not synchronously join the owner from a handler.
+  an executing handler. The ledger weakly tracks wrapper-owned lifetime state. On successful
+  retirement it drops delegate references (also for view selection handlers retired through their
+  document) without invoking user code. A BUSY release/close does not retire still-live records.
+  Adding a subscriber after release has been requested or after retirement throws
+  `ObjectDisposedException`; removing remains harmless. Already admitted work can settle while
+  Context close rejects new work. Do not synchronously join the owner from a handler.
 
 ## Native behavior and C# adaptations
 
 | Surface | Contract |
 | --- | --- |
-| `TextBuffer.Text`, `Append`, `SetStyledText`, `LoadFile` | Checked calls own the copy. `LoadFile` reads UTF-8 bytes (no managed transcoding/BOM stripping) before uploading, like pinned `text-buffer.ts`; invalid input leaves native text unchanged. Plain assignment and styled chunks reject malformed UTF-16; append and editor string inputs retain .NET UTF-8 replacement fallback. Logical line breaks read back as LF. A zero-chunk styled replacement clears text and highlights. |
+| `TextBuffer.Text`, `Append`, `SetStyledText`, `LoadFile` | Checked calls own the copy. `LoadFile` reads UTF-8 bytes (no managed transcoding/BOM stripping) before uploading, like pinned `text-buffer.ts`. Plain assignment and file load preserve the C# replace-and-clear contract: only after the checked upload succeeds, the wrapper clears highlights on the same owner turn. I/O or a rejected upload leaves text/highlights unchanged. Plain assignment and styled chunks reject malformed UTF-16; append and editor string inputs retain .NET UTF-8 replacement fallback. Logical line breaks read back as LF. Styled replacement discards old highlights and installs new runs; zero chunks clears both. |
+| `TextBuffer.Clear()` | Shorthand for assigning empty `Text`; it releases old append storage and clears all highlights, without resetting the view or attached style table. This deliberately does not call checked `clear(reset=0)`, which preserves highlight records and keeps old append registrations, or expose the native storage-reset mode. |
 | Registry | In `context.zig`, `textBufferAppend` flattens native append registrations when out of slots, costing periodic full-document copies (quadratic total bytes for a long steady append stream). Plain/styled replacement reuses the reserved slot and reclaims append allocations; `edit-buffer.zig` reuses the owned replacement slot, or appends to the editor add-buffer for undoable replacement. No managed 255-slot limit or retained UTF-8 inputs; allocator, checked text size and history/storage limits still apply. |
 | Links/named styles | `ot_styled_text_chunk` carries checked packed colors, base attributes and URL offsets. Native omits empty or >512 UTF-8-byte URLs and zero-width linked chunks. Styled runs do not write to the attached table. `Cell.LinkId` names a **live, Context-local** URL; copy it with `ResourceContext.GetLinkUrl` while native text/surface retains it. A `CellFrame` does not preserve native ID lifetime, and IDs are not portable across Contexts. Style resolution returns a table token or null, not a color definition. |
 | Coordinates | Range, selection, cursor and line-start offsets count display columns plus one per logical newline; global highlights and `TextBuffer.DisplayLength` exclude newlines. Line highlights are line-local columns. Ranges include whole intersected native graphemes. The .NET conversion helpers use `StringInfo` boundaries and a same-Context native **text** prefix (not edit measurement); right-biased reverse snapping is unchanged. Checked editors render C0/DEL as two cells and C1 as four (except tab/CR/LF retain their meaning); standalone text isn't a control-notation estimator for edits. |
-| View options and selection | `SetTextAlign` and `SetFirstLineOffset` are native text-view commands; the latter reduces the first wrapped row's budget, not a managed padding transform. Document `Select` is half-open. Local methods use viewport-local cells and virtual rows. Cell occupancy includes both endpoints of a nonzero drag, boundary occupancy excludes the ending boundary, and a stationary cell press copies nothing in either mode. Updates preserve the original native anchor if one exists. The native owner resolves alignment, wrapping and scroll offsets. |
-| Edit commands and cursor | `Text` clears history; `ReplaceText` creates an undo point and resets the caret. `GetLineStartOffset` returns 0 for an invalid row, like upstream; `GetTextRangeByCoords` uses logical rows/columns. `LogicalCursor`/`CursorOffset` use edit info without preparing any view. `VisualCursor`, and view observations such as the viewport read, can apply due layout/scroll. `SetCursorByOffset` makes scroll due, rather than promising synchronous view preparation. Editor selection and selected-bytes queries use the dedicated non-preparing calls. |
-| Placeholder | `SetPlaceholder(StyledText)` copies text and style, appears only on an empty editor, and `new StyledText()` clears it. The placeholder ABI has no URL span; non-empty links on non-empty placeholder chunks reject explicitly. Line queries may show placeholder rows. |
+| View options and selection | `SetTextAlign` and `SetFirstLineOffset` are native text-view commands; the latter reduces the first wrapped row's budget, not a managed padding transform. Document `Select` is half-open. Existing explicit-`Color` selection and text-view tab-color method groups still bind; nullable overloads add omitted selection colors and tab-color reset. Local methods use viewport-local cells and virtual rows. Cell occupancy includes both endpoints of a nonzero drag, boundary occupancy excludes the ending boundary, and a stationary cell press copies nothing in either mode. Updates preserve the original native anchor if one exists. The native owner resolves alignment, wrapping and scroll offsets. |
+| Edit commands and cursor | `Text` clears history; `ReplaceText` creates an undo point. Both reset the caret and, unlike `TextBuffer.Text`, retain native named highlights on surviving logical rows at their existing columns. This follows the checked editor replacement implementation; the older C# editor exposed no public named highlights, and its underlying clear/set-from-memory sequence did not explicitly clear user highlights. Call `ClearHighlights()` when the editing application wants to discard them. `GetLineStartOffset` returns 0 for an invalid row; `GetTextRangeByCoords` uses logical rows/columns. `LogicalCursor`/`CursorOffset` use edit info without preparing any view. `VisualCursor`, and view observations such as the viewport read, can apply due layout/scroll. `SetCursorByOffset` makes scroll due, rather than promising synchronous view preparation. Editor selection and selected-bytes queries use the dedicated non-preparing calls. |
+| Placeholder | `SetPlaceholder(StyledText)` copies text and style. Native shows it when the edit document's display extent is zero (including text such as U+200B); a logical newline contributes extent. `new StyledText()` clears the placeholder. Line queries can show placeholder rows, and selection can copy placeholder bytes without inserting them into the edit document. The ABI has no URL span; non-empty links on non-empty placeholder chunks reject explicitly. |
 
 These decisions use `packages/native/include/opentui.h`, `context.zig`, `context-text-abi.zig`,
 `context-editor-abi.zig`, `edit-buffer.zig`, `editor-view.zig`, `text-buffer.zig`,
@@ -123,3 +129,25 @@ standalone `YogaDimension` and deferred widgets still using legacy overrides and
 sink. Full tests, sandbox runtime/demos, package consumer and full `--ci` were not runnable on
 this integration state; [#104](https://github.com/moutansos/opentui-dotnet/issues/104) remains the
 cutover gate. The focused text gate neither replaces nor relaxes it.
+
+### PR #145 review follow-up
+
+The focused gate passed **38 cases per mode** under JIT, trimmed JIT and NativeAOT, with
+the same headless checks (`/tmp/opencode/issue87-review-text-final.log`). New cases observe
+highlight queries and actual paint directly after plain replacement, file load, and clear, and
+verify that rejected file loads keep the old text and paint. They cover editor highlight retention,
+zero-extent placeholder paint and copy, and the original explicit-color method groups. Retained
+disposed wrappers are kept alive across compacting collections to verify subscriber and style
+release, including actual BUSY Context close and retry; an abandoned syntax table's native handle
+is observed stale after its owner processes the finalizer release.
+
+The three new `TextBuffer` replacement/clear cases fail against untouched `2f97c10`: both
+nonempty replacements still paint red, and `Clear()` still reports a highlight. The edit and
+placeholder cases pass there as native behavior controls (`/tmp/opencode/issue87-review-baseline-sdI37v/cases.log`).
+
+The existing Owner, Buffer, Scene, Session and Frame gates passed again in all three modes
+(`/tmp/opencode/issue87-review-<VerifierName>.log`). The independent parity and lifecycle probes
+were also rebuilt against the corrected wrappers and run under JIT; lifecycle passed all 16 cases,
+including the original 64 release races, and the parity output confirms both text and editor
+highlight behaviors. Logs are under `/tmp/opencode/issue87-review-rerun-x4xMGs/`. No additional
+full-library, package, sandbox, or cutover pass is claimed.

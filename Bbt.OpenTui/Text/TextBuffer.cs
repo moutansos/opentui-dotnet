@@ -9,19 +9,26 @@ namespace Bbt.OpenTui.Text;
 public sealed unsafe class TextBuffer : NativeResource
 {
     private readonly WidthMethod widthMethod;
-    private SyntaxStyle? syntaxStyle;
+    private readonly TextResourceState lifetime;
 
     public TextBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode)
-        : base(owner, Create(owner, widthMethod)) => this.widthMethod = widthMethod;
+        : this(owner, widthMethod, new()) { }
 
-    private static NativeRegistration Create(ResourceContext owner, WidthMethod method)
+    private TextBuffer(ResourceContext owner, WidthMethod widthMethod, TextResourceState lifetime)
+        : base(owner, Create(owner, widthMethod, lifetime))
+    {
+        this.widthMethod = widthMethod;
+        this.lifetime = lifetime;
+    }
+
+    private static NativeRegistration Create(ResourceContext owner, WidthMethod method, TextResourceState lifetime)
     {
         ArgumentNullException.ThrowIfNull(owner);
         return owner.Native.CreateResource(NativeResourceKind.TextBuffer, (ot_context* context, ot_handle* result) =>
         {
             var options = TextAbi.DocumentOptions(method);
             return Native.ot_text_buffer_create(context, &options, result);
-        }, static registration => registration);
+        }, static registration => registration, retirement: lifetime);
     }
 
     private static ot_text_buffer_info Info(NativeOwnerState state, ot_handle handle)
@@ -48,23 +55,38 @@ public sealed unsafe class TextBuffer : NativeResource
         });
     }
 
+    /// <summary>Plain document text. Successful replacement clears all highlights but preserves views and the attached style table.</summary>
     public string Text
     {
         get => Use(NativeOperation.MeasurementRead, ReadText);
-        set => Write(TextCoordinates.Utf8.GetBytes(value), append: false);
+        set => ReplacePlain(TextCoordinates.Utf8.GetBytes(value));
     }
 
-    /// <summary>Replaces the document with a UTF-8 file, using native newline normalization.</summary>
-    public void LoadFile(string path) => Write(File.ReadAllBytes(path), append: false);
+    /// <summary>Replaces the document with a UTF-8 file, using native newline normalization. Clears highlights on success.</summary>
+    public void LoadFile(string path) => ReplacePlain(File.ReadAllBytes(path));
 
-    public void Append(string text) => Write(Encoding.UTF8.GetBytes(text), append: true);
-    public void Clear() => Write([], append: false);
+    public void Append(string text)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            fixed (byte* data = bytes)
+                state.Check(Native.ot_text_buffer_append(state.Pointer, &handle, data, (uint)bytes.Length), "ot_text_buffer_append", handle);
+            return 0;
+        });
+    }
 
-    private void Write(byte[] bytes, bool append) => Use(NativeOperation.Mutation, (state, handle) =>
+    /// <summary>Equivalent to assigning an empty <see cref="Text"/>: clears text and highlights and reclaims append storage.</summary>
+    public void Clear() => ReplacePlain([]);
+
+    private void ReplacePlain(byte[] bytes) => Use(NativeOperation.Mutation, (state, handle) =>
     {
         fixed (byte* data = bytes)
-            if (append) state.Check(Native.ot_text_buffer_append(state.Pointer, &handle, data, (uint)bytes.Length), "ot_text_buffer_append", handle);
-            else state.Check(Native.ot_text_buffer_set_text(state.Pointer, &handle, data, (uint)bytes.Length), "ot_text_buffer_set_text", handle);
+            state.Check(Native.ot_text_buffer_set_text(state.Pointer, &handle, data, (uint)bytes.Length), "ot_text_buffer_set_text", handle);
+        // 0.8.4 retains user highlights on surviving rows in set_text. Preserve the C#
+        // replacement contract with the non-allocating clear, only after native accepts
+        // the bytes. Both calls share one owner turn, with no application callback between them.
+        ApplyHighlight(state, handle, OT_EDIT_HIGHLIGHT_CLEAR_ALL, 0, null);
         return 0;
     });
 
@@ -95,7 +117,7 @@ public sealed unsafe class TextBuffer : NativeResource
             }
             if (style is null) Attach(null);
             else style.Use(NativeOperation.Mutation, (_, handle) => { Attach(&handle); return 0; });
-            syntaxStyle = style;
+            lifetime.SyntaxStyle = style;
             return 0;
         });
     }
@@ -122,11 +144,13 @@ public sealed unsafe class TextBuffer : NativeResource
     private void Highlight(uint operation, uint argument, TextHighlightStyle? style = null, uint start = 0,
         uint end = 0, byte priority = 0, ushort reference = 0) => Use(NativeOperation.Mutation, (state, handle) =>
     {
-        ot_edit_highlight record = new() { start = start, end = end, style_id = style?.RequireBound(syntaxStyle) ?? 0, priority = priority, @ref = reference };
-        state.Check(Native.ot_text_buffer_highlight(state.Pointer, &handle, operation, argument, style is null ? null : &record),
-            "ot_text_buffer_highlight", handle);
+        ot_edit_highlight record = new() { start = start, end = end, style_id = style?.RequireBound(lifetime.SyntaxStyle) ?? 0, priority = priority, @ref = reference };
+        ApplyHighlight(state, handle, operation, argument, style is null ? null : &record);
         return 0;
     });
+
+    private static void ApplyHighlight(NativeOwnerState state, ot_handle handle, uint operation, uint argument, ot_edit_highlight* record) =>
+        state.Check(Native.ot_text_buffer_highlight(state.Pointer, &handle, operation, argument, record), "ot_text_buffer_highlight", handle);
 
     public IReadOnlyList<TextHighlight> GetLineHighlights(uint line) => Use(NativeOperation.MeasurementRead, (state, handle) =>
         TextAbi.ReadHighlights(state, handle, line, "ot_text_buffer_get_highlights", Native.ot_text_buffer_get_highlights));

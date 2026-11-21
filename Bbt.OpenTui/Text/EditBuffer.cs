@@ -15,13 +15,16 @@ public enum EditChangeKind : uint
 /// <summary>An editable document. Its views share content and a logical caret, but own their viewport and selection.</summary>
 public sealed unsafe class EditBuffer : NativeResource
 {
-    private SyntaxStyle? syntaxStyle;
+    private readonly TextResourceState<EventHandler<EditChangeKind>> lifetime;
     private readonly Queue<(uint Kind, Action? After)> notifications = new();
     private bool delivering;
 
-    public EditBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode) : base(owner, Create(owner, widthMethod)) { }
+    public EditBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode) : this(owner, widthMethod, new()) { }
 
-    private static NativeRegistration Create(ResourceContext owner, WidthMethod method)
+    private EditBuffer(ResourceContext owner, WidthMethod method, TextResourceState<EventHandler<EditChangeKind>> lifetime)
+        : base(owner, Create(owner, method, lifetime)) => this.lifetime = lifetime;
+
+    private static NativeRegistration Create(ResourceContext owner, WidthMethod method, TextResourceState<EventHandler<EditChangeKind>> lifetime)
     {
         ArgumentNullException.ThrowIfNull(owner);
         var options = TextAbi.DocumentOptions(method);
@@ -32,13 +35,18 @@ public sealed unsafe class EditBuffer : NativeResource
             {
                 var args = options;
                 return Native.ot_edit_buffer_create(context, &args, result);
-            }, static registration => registration);
+            }, static registration => registration, retirement: lifetime);
         });
     }
 
     /// <summary>Native notifications delivered on the Context owner after native returns, in document order.
-    /// They are invalidation signals, not snapshots. Reentrant edits queue their notifications behind the current batch.</summary>
-    public event EventHandler<EditChangeKind>? Changed;
+    /// They are invalidation signals, not snapshots. Reentrant edits queue their notifications behind the current batch.
+    /// Subscriptions are dropped on retirement. Adding after release is requested or retirement throws; removing is harmless.</summary>
+    public event EventHandler<EditChangeKind>? Changed
+    {
+        add => lifetime.Add(this, value);
+        remove => lifetime.Remove(value);
+    }
 
     internal T Mutate<T>(Func<NativeOwnerState, ot_handle, T> operation, Action? after = null) =>
         Use(NativeOperation.Mutation, (state, handle) => state.RunEditMutation(handle, () => operation(state, handle),
@@ -64,7 +72,7 @@ public sealed unsafe class EditBuffer : NativeResource
             while (IsLive && notifications.TryDequeue(out var next))
             {
                 if (next.After is { } notify) Run(notify);
-                else if (Changed is { } handlers)
+                else if (lifetime.Snapshot() is { } handlers)
                     foreach (EventHandler<EditChangeKind> handler in handlers.GetInvocationList())
                     {
                         if (!IsLive) break;
@@ -84,7 +92,8 @@ public sealed unsafe class EditBuffer : NativeResource
         return info;
     }
 
-    /// <summary>Replacement clears undo/redo and resets the caret. Logical line breaks read back as LF.</summary>
+    /// <summary>Replacement clears undo/redo and resets the caret. Native named highlights on surviving rows are retained.
+    /// Logical line breaks read back as LF.</summary>
     public string Text
     {
         get => Use(NativeOperation.MeasurementRead, static (state, handle) => TextAbi.ReadUtf8(state, "ot_edit_buffer_get_text", handle,
@@ -92,7 +101,8 @@ public sealed unsafe class EditBuffer : NativeResource
         set => SetText(value, preserveHistory: false);
     }
 
-    /// <summary>Replaces the entire document and resets the caret, creating an undo point.</summary>
+    /// <summary>Replaces the entire document and resets the caret, creating an undo point.
+    /// Native named highlights on surviving rows are retained.</summary>
     public void ReplaceText(string text) => SetText(text, preserveHistory: true);
 
     private void SetText(string text, bool preserveHistory)
@@ -272,7 +282,7 @@ public sealed unsafe class EditBuffer : NativeResource
             }
             if (style is null) Attach(null);
             else style.Use(NativeOperation.Mutation, (_, handle) => { Attach(&handle); return 0; });
-            syntaxStyle = style;
+            lifetime.SyntaxStyle = style;
             return 0;
         });
     }
@@ -299,7 +309,7 @@ public sealed unsafe class EditBuffer : NativeResource
     private void Highlight(uint operation, uint argument, TextHighlightStyle? style = null, uint start = 0,
         uint end = 0, byte priority = 0, ushort reference = 0) => Use(NativeOperation.Mutation, (state, handle) =>
     {
-        ot_edit_highlight record = new() { start = start, end = end, style_id = style?.RequireBound(syntaxStyle) ?? 0, priority = priority, @ref = reference };
+        ot_edit_highlight record = new() { start = start, end = end, style_id = style?.RequireBound(lifetime.SyntaxStyle) ?? 0, priority = priority, @ref = reference };
         state.Check(Native.ot_edit_buffer_highlight(state.Pointer, &handle, operation, argument, style is null ? null : &record),
             "ot_edit_buffer_highlight", handle);
         return 0;

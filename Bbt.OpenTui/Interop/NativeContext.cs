@@ -27,16 +27,18 @@ internal sealed class NativeContext
     internal T Control<T>(Func<NativeOwnerState, T> action) => State.Invoke(NativeOperation.Control, action, control: true);
 
     internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish,
-        ot_handle? owningSession = null, ot_handle? owningDocument = null) =>
+        ot_handle? owningSession = null, ot_handle? owningDocument = null, NativeRetirementState? retirement = null) =>
         Invoke(NativeOperation.Mutation, state =>
         {
             state.ValidateRegistration(kind, owningSession, owningDocument);
+            WeakReference<NativeRetirementState>? observer = retirement is null ? null : new(retirement);
             ot_handle handle = default;
             state.Check(create(state.Pointer, &handle), "create " + kind);
             NativeReleaseRecord? record = null;
             try
             {
                 record = state.Register(handle, kind, owningSession, owningDocument);
+                record.Retirement = observer;
                 T published = publish(new NativeRegistration(state, record));
                 if (published is null) throw new InvalidOperationException("Native resource publication returned null.");
                 return published;
@@ -65,6 +67,13 @@ internal sealed class NativeContext
 
     internal void Close() => State.Close();
     internal Task CloseAsync(TimeSpan timeout, CancellationToken cancellationToken) => State.CloseAsync(timeout, cancellationToken);
+}
+
+// Managed slot cleanup only. Never call application code or native APIs here. The owner ledger
+// holds a weak reference so a subscription or borrowed resource cannot root its own wrapper graph.
+internal abstract class NativeRetirementState
+{
+    internal abstract void Retire();
 }
 
 // A finalizable token, not a SafeHandle containing a truncated native handle. The ledger never
@@ -97,6 +106,7 @@ internal sealed class NativeReleaseRecord(ot_handle handle, NativeResourceKind k
     internal readonly NativeResourceIdentity? OwningSession = owningSession;
     // Owner-thread-only links between ledger records, never managed resource wrappers.
     internal NativeReleaseRecord? Document, FirstView, PreviousView, NextView;
+    internal WeakReference<NativeRetirementState>? Retirement;
     internal int Requested;
     internal volatile bool Retired;
     internal bool Queued;

@@ -67,6 +67,9 @@ public sealed unsafe class TextBufferView : NativeResource
     /// <summary>Sets a native tab marker (one Unicode scalar), or null to hide it.</summary>
     public void SetTabIndicator(Rune? indicator) => Command(OT_TEXT_VIEW_TAB_INDICATOR, (uint)(indicator?.Value ?? 0));
 
+    public void SetTabIndicatorColor(Color color) => SetTabIndicatorColor((Color?)color);
+
+    /// <summary>Sets a tab color, or resets it with null.</summary>
     public void SetTabIndicatorColor(Color? color) => Use(NativeOperation.Mutation, (state, handle) =>
     {
         ushort* packed = stackalloc ushort[4];
@@ -105,6 +108,9 @@ public sealed unsafe class TextBufferView : NativeResource
             "ot_text_buffer_view_set_viewport", handle);
         return 0;
     });
+
+    /// <summary>Half-open native display-column offsets, with explicit colors.</summary>
+    public void Select(uint start, uint end, Color background, Color foreground) => Select(start, end, (Color?)background, foreground);
 
     /// <summary>Half-open native display-column offsets, counting one per logical newline.</summary>
     public void Select(uint start, uint end, Color? background = null, Color? foreground = null)

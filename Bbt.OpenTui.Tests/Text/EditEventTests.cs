@@ -120,6 +120,7 @@ public sealed class EditEventTests
             Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
             close = Task.Run(edit.Dispose);
             Assert.IsTrue(SpinWait.SpinUntil(() => !edit.IsLive, TimeSpan.FromSeconds(5)), "Dispose posted to the blocked owner");
+            Assert.ThrowsExactly<ObjectDisposedException>(() => edit.Changed += (_, _) => Assert.Fail("late subscription"));
         }
         finally { resume.Set(); }
         change.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();

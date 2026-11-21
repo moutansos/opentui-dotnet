@@ -64,6 +64,151 @@ public sealed unsafe class TextContextTests
     }
 
     [TestMethod]
+    public void PlainReplacementClearsNativeHighlightQueriesAndPaintImmediately()
+    {
+        using ResourceContext owner = new();
+        using SyntaxStyle styles = new(owner);
+        using TextBuffer text = new(owner) { Text = "before\nother" };
+        using TextBufferView view = text.CreateView();
+        using OptimizedBuffer surface = new(owner, 8, 2);
+        view.SetViewport(0, 0, 8, 2);
+        text.SetStyle(Color.White, Color.Black);
+        text.SetSyntaxStyle(styles);
+        Color accent = Color.Rgb(255, 0, 0);
+        TextHighlightStyle token = styles.Register("accent", new(accent));
+        text.AddLineHighlight(0, 0, 1, token, reference: 51);
+        text.AddLineHighlight(1, 0, 1, token, reference: 52);
+        Assert.AreEqual(accent, Paint(surface, view.Draw)[0, 0].Foreground);
+
+        text.Text = "after\nsecond";
+        CellFrame replaced = Paint(surface, view.Draw);
+        Assert.AreEqual("after", replaced.GetText(0, 0, 5));
+        Assert.AreEqual(Color.White, replaced[0, 0].Foreground, "Plain replacement must not paint an old highlight on a surviving row");
+        Assert.AreEqual(Color.White, replaced[0, 1].Foreground);
+        Assert.AreEqual(0u, text.HighlightCount);
+        Assert.IsEmpty(text.GetLineHighlights(0));
+        Assert.IsEmpty(text.GetLineHighlights(1));
+
+        text.AddLineHighlight(0, 0, 1, token);
+        text.Text = "after\nsecond";
+        Assert.IsEmpty(text.GetLineHighlights(0), "Replacing with identical bytes still clears highlights");
+        Assert.AreEqual(Color.White, Paint(surface, view.Draw)[0, 0].Foreground);
+    }
+
+    [TestMethod]
+    public void LoadFileClearsHighlightsOnlyAfterAcceptedReplacement()
+    {
+        using ResourceContext owner = new();
+        using SyntaxStyle styles = new(owner);
+        using TextBuffer text = new(owner) { Text = "original" };
+        using TextBufferView view = text.CreateView();
+        using OptimizedBuffer surface = new(owner, 8, 2);
+        text.SetStyle(Color.White, Color.Black);
+        text.SetSyntaxStyle(styles);
+        Color accent = Color.Rgb(255, 0, 0);
+        TextHighlightStyle token = styles.Register("accent", new(accent));
+        text.AddLineHighlight(0, 0, 1, token, reference: 17);
+        TextHighlight original = text.GetLineHighlights(0).Single();
+
+        string path = Path.Combine(Path.GetTempPath(), $"opentui-highlight-{Guid.NewGuid():N}.txt");
+        try
+        {
+            Assert.ThrowsExactly<FileNotFoundException>(() => text.LoadFile(path));
+            Assert.AreEqual(original, text.GetLineHighlights(0).Single());
+            File.WriteAllBytes(path, [0xff]);
+            NativeException rejected = Assert.ThrowsExactly<NativeException>(() => text.LoadFile(path));
+            Assert.AreEqual("ot_text_buffer_set_text", rejected.Error.Operation);
+            Assert.AreEqual("original", text.Text);
+            Assert.AreEqual(original, text.GetLineHighlights(0).Single());
+            Assert.AreEqual(accent, Paint(surface, view.Draw)[0, 0].Foreground);
+
+            File.WriteAllText(path, "loaded\r\nfile");
+            text.LoadFile(path);
+            Assert.AreEqual("loaded\nfile", text.Text);
+            Assert.AreEqual(Color.White, Paint(surface, view.Draw)[0, 0].Foreground);
+            Assert.IsEmpty(text.GetLineHighlights(0));
+            Assert.AreEqual(0u, text.HighlightCount);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [TestMethod]
+    public void ClearEmptiesTextAndHighlightsButKeepsTheViewAndSyntaxTableUsable()
+    {
+        using ResourceContext owner = new();
+        using SyntaxStyle styles = new(owner);
+        using TextBuffer text = new(owner);
+        using TextBufferView view = text.CreateView();
+        using OptimizedBuffer surface = new(owner, 8, 2);
+        text.SetStyle(Color.White, Color.Black);
+        text.SetSyntaxStyle(styles);
+        Color accent = Color.Rgb(255, 0, 0);
+        TextHighlightStyle token = styles.Register("accent", new(accent));
+        text.SetStyledText(new(new StyledChunk("old", new(Link: "https://example.com/old"))));
+        text.Append(" app");
+        text.AddLineHighlight(0, 0, 1, token);
+        CellFrame before = Paint(surface, view.Draw);
+        Assert.AreNotEqual(0u, before[1, 0].LinkId);
+        Assert.AreEqual(accent, before[0, 0].Foreground);
+
+        text.Clear();
+        Assert.AreEqual("", text.Text);
+        Assert.AreEqual(0, text.ByteSize);
+        Assert.AreEqual(0u, text.HighlightCount);
+        Assert.IsEmpty(text.GetLineHighlights(0));
+        Assert.AreEqual("        ", Paint(surface, view.Draw).GetText(0, 0, 8));
+        Assert.ThrowsExactly<NativeException>(() => owner.GetLinkUrl(before[1, 0].LinkId));
+
+        text.Append("new");
+        CellFrame next = Paint(surface, view.Draw);
+        Assert.AreEqual("new", next.GetText(0, 0, 3));
+        Assert.AreEqual(Color.White, next[0, 0].Foreground);
+        Assert.AreEqual(0u, next[0, 0].LinkId);
+        text.AddLineHighlight(0, 0, 1, token);
+        Assert.AreEqual(accent, Paint(surface, view.Draw)[0, 0].Foreground);
+    }
+
+    [TestMethod]
+    public void EditReplacementsRetainNativeNamedHighlightsOnSurvivingRows()
+    {
+        using ResourceContext owner = new();
+        using SyntaxStyle styles = new(owner);
+        using EditBuffer edit = new(owner) { Text = "start\nother" };
+        using EditorView view = edit.CreateView(8, 2);
+        using OptimizedBuffer surface = new(owner, 8, 2);
+        edit.SetStyle(Color.White, Color.Black);
+        edit.SetSyntaxStyle(styles);
+        Color accent = Color.Rgb(255, 0, 0);
+        TextHighlightStyle token = styles.Register("accent", new(accent));
+        edit.AddLineHighlight(0, 0, 1, token, reference: 35);
+        edit.AddLineHighlight(1, 0, 1, token, reference: 36);
+        var retained = new TextHighlight(0, 1, token.Id, 2, 35);
+        Assert.AreEqual(accent, Paint(surface, view.Draw)[0, 0].Foreground);
+
+        edit.ReplaceText("undoable");
+        Assert.IsTrue(edit.CanUndo);
+        Assert.AreEqual(retained, edit.GetLineHighlights(0).Single());
+        Assert.IsEmpty(edit.GetLineHighlights(1));
+        Assert.AreEqual(accent, Paint(surface, view.Draw)[0, 0].Foreground);
+
+        edit.Text = "reset\nagain";
+        Assert.IsFalse(edit.CanUndo);
+        Assert.AreEqual(retained, edit.GetLineHighlights(0).Single());
+        Assert.IsEmpty(edit.GetLineHighlights(1), "Growing the document doesn't revive the removed row's highlight");
+        CellFrame frame = Paint(surface, view.Draw);
+        Assert.AreEqual("reset", frame.GetText(0, 0, 5));
+        Assert.AreEqual(accent, frame[0, 0].Foreground);
+        Assert.AreEqual(Color.White, frame[0, 1].Foreground);
+    }
+
+    private static CellFrame Paint(OptimizedBuffer surface, Action<OptimizedBuffer, int, int> draw)
+    {
+        surface.Clear(Color.Black);
+        draw(surface, 0, 0);
+        return surface.Capture();
+    }
+
+    [TestMethod]
     public void LocalSelectionOccupancyAndAlignmentUseNativeViewGeometry()
     {
         using ResourceContext owner = new();
@@ -122,6 +267,26 @@ public sealed unsafe class TextContextTests
         Assert.AreEqual(TextAttributes.Italic, frame[0, 0].Attributes & (TextAttributes)255);
         Assert.AreEqual(new TextLineInfo(0, 3, 0, 0), view.GetLogicalLineInfo().Single());
         Assert.AreEqual("", edit.Text);
+        view.Select(0, 3);
+        Assert.AreEqual("e\u0301界", view.GetSelectedText());
+        Assert.AreEqual("", edit.Text, "Copying placeholder text does not insert it into the document");
+        view.ClearSelection();
+
+        edit.Text = "\u200b";
+        Assert.AreEqual(0u, edit.DocumentLength);
+        Assert.AreEqual("\u200b", edit.Text, "The edit buffer still holds the zero-width character");
+        frame = SceneHarness.Present(scene, 12, 2);
+        Assert.AreEqual("e\u0301界", frame.GetText(0, 0, 3));
+        Assert.AreEqual(green, frame[0, 0].Foreground);
+        view.Select(0, 3);
+        Assert.AreEqual("e\u0301界", view.GetSelectedText());
+        Assert.AreEqual("\u200b", edit.Text);
+        Assert.IsFalse(edit.CanUndo);
+        view.ClearSelection();
+
+        edit.Text = "\n";
+        Assert.AreEqual("   ", SceneHarness.Present(scene, 12, 2).GetText(0, 0, 3), "A logical line break contributes display extent");
+        edit.Text = "";
         Assert.ThrowsExactly<ArgumentException>(() => view.SetPlaceholder(new(new StyledChunk("link", new(Link: "https://example.com")))));
         edit.Insert("written");
         Assert.AreEqual("written", SceneHarness.Present(scene, 12, 2).GetText(0, 0, 7));

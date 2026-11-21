@@ -49,6 +49,9 @@ The [text slice](CONTEXT-TEXT.md) requires an analogous exact owning document fo
 `TextView` and `EditorView` registrations. The owner links ledger records, not wrappers;
 successful native document destruction retires every child registration without calling
 native a second time, and destroying an individual view unlinks only that registration.
+Those resources can carry a **weak** ledger reference to wrapper-owned cleanup state. On
+successful retirement, this clears managed subscriptions and attached style references, including
+on dependent and Context retirement. It cannot keep the graph alive or run application callbacks.
 Unexpected stale-handle errors are not suppressed. Native kind/context/generation
 validation remains authoritative; no universal borrower-retention rule is assumed.
 

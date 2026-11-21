@@ -8,26 +8,39 @@ namespace Bbt.OpenTui.Text;
 /// <summary>Owned native view retaining its edit document. Document disposal invalidates this view.</summary>
 public sealed unsafe class EditorView : NativeResource
 {
+    private readonly TextResourceState<Action> lifetime;
     public EditBuffer Document { get; }
-    internal event Action? SelectionChanged;
+    internal event Action? SelectionChanged
+    {
+        add => lifetime.Add(this, value);
+        remove => lifetime.Remove(value);
+    }
     internal Color SelectionBackground { get; private set; } = Color.Rgb(0x26, 0x4f, 0x78);
     internal Color SelectionForeground { get; private set; } = Color.White;
 
-    private EditorView(EditBuffer document, NativeRegistration registration) : base(document.ResourceContext, registration) => Document = document;
+    private EditorView(EditBuffer document, NativeRegistration registration, TextResourceState<Action> lifetime)
+        : base(document.ResourceContext, registration)
+    {
+        Document = document;
+        this.lifetime = lifetime;
+    }
 
-    internal static EditorView Create(EditBuffer owner, ot_handle document, uint width, uint height) =>
-        owner.ResourceContext.Native.CreateResource(NativeResourceKind.EditorView, (ot_context* context, ot_handle* result) =>
+    internal static EditorView Create(EditBuffer owner, ot_handle document, uint width, uint height)
+    {
+        TextResourceState<Action> lifetime = new();
+        return owner.ResourceContext.Native.CreateResource(NativeResourceKind.EditorView, (ot_context* context, ot_handle* result) =>
         {
             ot_handle handle = document;
             return Native.ot_editor_view_create(context, &handle, width, height, result);
-        }, registration => new EditorView(owner, registration), owningDocument: document);
+        }, registration => new EditorView(owner, registration, lifetime), owningDocument: document, retirement: lifetime);
+    }
 
     private T Mutate<T>(Func<NativeOwnerState, ot_handle, T> action, bool selectionChanged = false) =>
         Use(NativeOperation.Mutation, (state, view) => Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null));
 
     private void NotifySelection()
     {
-        if (SelectionChanged is not { } handlers) return;
+        if (lifetime.Snapshot() is not { } handlers) return;
         List<Exception>? errors = null;
         foreach (Action handler in handlers.GetInvocationList())
         {
@@ -147,6 +160,9 @@ public sealed unsafe class EditorView : NativeResource
         return info;
     }
 
+    /// <summary>Half-open native display-column offsets, with explicit colors.</summary>
+    public void Select(uint start, uint end, Color background, Color foreground) => Select(start, end, (Color?)background, foreground);
+
     /// <summary>Half-open native display-column offsets.</summary>
     public void Select(uint start, uint end, Color? background = null, Color? foreground = null)
     {
@@ -194,6 +210,7 @@ public sealed unsafe class EditorView : NativeResource
         return changed != 0;
     }, selectionChanged: true);
 
+    /// <summary>Copies the selected view text, including placeholder text when shown, without changing the edit document.</summary>
     public string GetSelectedText() => Use(NativeOperation.MeasurementRead, static (state, handle) =>
         TextAbi.ReadUtf8(state, "ot_editor_view_get_selected_text", handle, (bytes, capacity, count) =>
         { ot_handle id = handle; return Native.ot_editor_view_get_selected_text(state.Pointer, &id, bytes, capacity, count); }));
@@ -223,7 +240,9 @@ public sealed unsafe class EditorView : NativeResource
             return Native.ot_editor_view_get_lines(state.Pointer, &id, all ? 1u : 0, lines, capacity, info);
         }));
 
-    /// <summary>Sets copied styled placeholder text shown only while the edit buffer is empty. Links are not supported.</summary>
+    /// <summary>Sets copied styled placeholder text shown while the document has zero native display extent,
+    /// including a non-empty string of zero-width text. Selection may copy the placeholder without editing the document.
+    /// Pass an empty styled value to clear the placeholder. Links are not supported.</summary>
     public void SetPlaceholder(StyledText value)
     {
         var (bytes, chunks, _) = TextAbi.EncodeStyled(value, allowLinks: false);
