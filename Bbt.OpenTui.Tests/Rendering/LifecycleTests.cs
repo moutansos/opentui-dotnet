@@ -486,19 +486,20 @@ public sealed class LifecycleTests
     }
 
     [TestMethod]
-    public void WholeFrameRecordIsExplicitlyRejectedAndCancelled()
+    public void WholeFrameRecordInstalledInPreparationPlaysAndIsBounded()
     {
         using RenderContext scene = new(20, 8);
-        Probe node = new(scene);
+        Probe node = new(scene) { Layout = new() { Width = 4, Height = 1 } };
         scene.Root.Add(node);
-        // Exercise a real native RECORD request without introducing a public recording API.
-        scene.ResourceContext.Invoke(() => node.SetHook(NativeConstants.OT_SCENE_HOOK_RENDER_BEFORE, true));
-        var error = Assert.ThrowsExactly<NotSupportedException>(() => scene.Render());
-        StringAssert.Contains(error.Message, "record paint hooks");
+        Action<Renderable, RecordingSurface> draw = (_, surface) => surface.DrawText("R", 0, 0, Color.White);
+        void Install() { node.Lifecycle -= Install; node.BeforeRender += draw; }
+        node.Lifecycle += Install;
+        var error = Assert.ThrowsExactly<NativeException>(() => scene.ResourceContext.Invoke(() =>
+            scene.RenderAttempt(null, false, false, static () => false, 8, 1)));
+        Assert.AreEqual(NativeConstants.OT_FRAME_REQUEST_LIMIT, error.Error.Status);
         Assert.AreEqual(0UL, scene.Session.RendererState.PresentedFrames);
         Assert.IsTrue(scene.IsDirty);
-        scene.ResourceContext.Invoke(() => node.SetHook(NativeConstants.OT_SCENE_HOOK_RENDER_BEFORE, false));
-        Paint(scene);
+        Assert.AreEqual("R", scene.Render().Presentation.GetAwaiter().GetResult()![0, 0].Text);
         Assert.AreEqual(1UL, scene.Session.RendererState.PresentedFrames);
     }
 

@@ -306,12 +306,10 @@ public sealed class RenderableTests
         Assert.AreEqual(-1, inner.Bounds.X);
     }
 
-#if !NATIVE_SCENE_VERIFIER // The old arbitrary-buffer hook is replaced by #91 recorded phases.
     [TestMethod]
     public void HookExceptionsRestoreClipAndOpacityAndLeaveDirty()
     {
-        using RenderContext context = new();
-        using OptimizedBuffer buffer = new(10, 5);
+        using RenderContext context = new(10, 5);
 
         BoxRenderable box = Box(context, 2, 2, Color.White);
 
@@ -320,25 +318,28 @@ public sealed class RenderableTests
 
         context.Root.Add(box);
 
-        Action<Renderable, OptimizedBuffer> fail = (_, _) => throw new InvalidOperationException("hook failed");
+        Action<Renderable, RecordingSurface> fail = (_, recording) =>
+        {
+            recording.PushClip(0, 0, 0, 0);
+            recording.PushOpacity(0);
+            throw new InvalidOperationException("hook failed");
+        };
 
         box.AfterRender += fail;
-        buffer.Clear(Color.Black);
-
-        Assert.ThrowsExactly<InvalidOperationException>(() => context.Paint(buffer));
+        Assert.ThrowsExactly<InvalidOperationException>(() => context.Render());
         Assert.IsTrue(context.IsDirty);
-
-        buffer.FillRect(9, 4, 1, 1, Color.White);
-
-        Assert.AreEqual(Color.White, buffer.Capture()[9, 4].Background);
+        Assert.AreEqual(0UL, context.Session.RendererState.PresentedFrames);
 
         box.AfterRender -= fail;
         box.BeforeRender += (_, _) => Assert.ThrowsExactly<InvalidOperationException>(() => box.Border = BorderSides.All);
-        context.Paint(buffer);
+        Renderable edge = new(context) { Layout = new() { Position = PositionType.Absolute, Width = 10, Height = 5 } };
+        edge.AfterRender += (_, recording) => recording.FillRect(9, 4, 1, 1, Color.White);
+        context.Root.Add(edge);
+        var frame = context.Render().Presentation.GetAwaiter().GetResult()!;
 
+        Assert.AreEqual(Color.White, frame[9, 4].Background);
         Assert.AreEqual(BorderSides.None, box.Border);
     }
-#endif
 
     [TestMethod]
     public void PlainTextMeasuresWrapsUpdatesAndPreservesNativeGraphemes()
@@ -536,16 +537,18 @@ public sealed class RenderableTests
         Assert.AreEqual(" ", frame[11, 4].Text);
     }
 
-#if !NATIVE_SCENE_VERIFIER // Root and borrowed framebuffer hooks are not part of #89.
     [TestMethod]
-    public void RendererBorrowedHookBufferExpiresAtCommitAndHookInvalidationSurvives()
+    public void RecordingExpiresAtPhaseReturnAndHookInvalidationSurvives()
     {
-        using RenderContext context = new();
-        using Renderer renderer = new(4, 2);
+        using RenderContext context = new(4, 2);
+        using Renderer renderer = new(context.Session);
+        Renderable child = new(context);
+        context.Root.Add(child);
 
-        OptimizedBuffer? borrowed = null;
+        RecordingSurface? borrowed = null;
 
-        context.Root.BeforeRender += (node, buffer) =>
+        Assert.ThrowsExactly<InvalidOperationException>(() => context.Root.BeforeRender += (_, _) => { });
+        child.BeforeRender += (node, buffer) =>
         {
             borrowed = buffer;
             node.RequestRender();
@@ -555,7 +558,6 @@ public sealed class RenderableTests
         Assert.IsTrue(context.IsDirty);
         Assert.ThrowsExactly<ObjectDisposedException>(() => borrowed!.Clear(Color.White));
     }
-#endif
 
     private sealed class EqualRenderable(RenderContext context) : Renderable(context)
     {

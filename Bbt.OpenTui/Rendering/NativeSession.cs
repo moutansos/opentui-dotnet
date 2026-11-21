@@ -134,19 +134,31 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     });
     internal FrameDraft? BeginSceneFrame(Color? background, bool useMouse, Func<uint>? getExcludedHitNumber = null,
         Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest = null,
-        uint layoutRounds = DefaultLayoutRounds, uint hostRequests = DefaultHostRequests, Action? painted = null) => Invoke(core =>
+        uint layoutRounds = DefaultLayoutRounds, uint hostRequests = DefaultHostRequests, Action? painted = null,
+        Func<SceneRecording, ot_scene_paint_slot[], bool>? recordPaint = null,
+        Func<bool>? beforePlayback = null, Action? settlePlayback = null) => Invoke(core =>
     {
-        if (core.Begin(background ?? Color.Black, useMouse, getExcludedHitNumber, handleRequest, layoutRounds, hostRequests) is not { } draft)
-            return null;
+        (ot_scene_frame_request Request, uint Epoch)? result;
+        try { result = core.Begin(background ?? Color.Black, useMouse, getExcludedHitNumber, handleRequest, layoutRounds, hostRequests, recordPaint, beforePlayback); }
+        catch (Exception primary)
+        {
+            // Begin has already attempted cancellation. The accepted retirement prefix still
+            // owns its cleanup/notifications even if native rejected playback.
+            try { settlePlayback?.Invoke(); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
         try
         {
+            settlePlayback?.Invoke();
+            if (result is not { } draft) return null;
             if (painted is null) SceneLayoutCompleted?.Invoke();
             else painted();
             return new FrameDraft(this, draft.Request, draft.Epoch);
         }
         catch (Exception primary)
         {
-            try { core.CancelDraft(draft.Request); }
+            try { if (result is { } draft) core.CancelDraft(draft.Request); }
             catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
             throw;
         }

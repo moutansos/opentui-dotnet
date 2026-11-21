@@ -3,6 +3,11 @@
 An interactive playground for the pinned native engine. Every demo draws through the same
 public wrappers a consumer would use.
 
+On the native-scene integration branch these are cutover commands, not a claim
+that the full sandbox builds today. #91 verifies the actual `DemoPaintSurface`
+on the production owner and native headless frame driver; remaining Yoga/widget
+migrations and full demo/PTY verification are gated by #104.
+
 ```sh
 dotnet run --project Bbt.OpenTui.Sandbox                       # interactive menu
 dotnet run --project Bbt.OpenTui.Sandbox -- --list             # demo ids
@@ -88,8 +93,8 @@ public sealed class MyDemo : IDemo
 
 | Member | Purpose |
 | --- | --- |
-| `Render(draw)` | clears the next buffer, runs `draw`, commits one native frame |
-| `Render(context)` | lays out and paints a persistent renderable tree, including terminal resize; the demo owns/disposes the context |
+| `Render(draw)` | clears an owned `DemoPaintSurface`, runs `draw` synchronously on the owner in local cells, and waits for native presentation |
+| `Render(context)` | presents a caller-owned headless tree at the demo size; interactive trees use `RunTree` |
 | `RunTree(build)` | shows a persistent tree on the host's own context until the screen calls `Exit`; see below |
 | `Capture()` | immutable `CellFrame` copy of the committed frame |
 | `WaitForKey()` / `PollKey()` | blocking and non-blocking input; both return null headlessly |
@@ -121,9 +126,14 @@ Rules that keep a demo working in both modes:
   calls headlessly, as `EditorDemo` does.
 - Dispose native resources you create (`using`), including buffers, editors and layout trees.
 
-`RenderablesDemo` constructs nested boxes and wrapped text once, updates properties in its
-frame loop, and calls `host.Render(context)`. Its `using var context = new RenderContext()`
-disposes the whole tree when the demo ends. See the [renderable API and parity guide](../Bbt.OpenTui/Renderables/README.md).
+`RenderablesDemo` constructs nested boxes and wrapped text once. Interactive runs use the
+host Session and update through a frame callback; headless runs advance the same properties
+and present the caller-owned scene. `DemoPaintSurface` is a custom `BufferedRenderable`
+child used by the interactive and headless buffer demos. Its callback may read the owned
+surface, not the renderer cells. Use absolute coordinates in `BeforeRender` / `AfterRender`
+recordings, but local coordinates in `DrawSurface`. Do not register a paint hook on the root
+or dispose or resize an owned surface from a callback. Schedule tree/style changes outside
+recording. See the [renderable guide](../Bbt.OpenTui/Renderables/README.md).
 
 Interactive widgets need the host's focus and key routing, so they run with `RunTree`. The build
 callback runs on the host UI thread; create nodes with `session.Context` under `session.Screen`,

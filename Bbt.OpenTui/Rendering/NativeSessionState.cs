@@ -229,7 +229,8 @@ internal sealed class NativeSessionState : INativeSessionDriver
     }
 
     internal unsafe (ot_scene_frame_request Request, uint Epoch)? Begin(Color background, bool useMouse, Func<uint>? getExcludedHitNumber,
-        Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest, uint layoutRounds, uint hostRequests)
+        Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest, uint layoutRounds, uint hostRequests,
+        Func<SceneRecording, ot_scene_paint_slot[], bool>? recordPaint, Func<bool>? beforePlayback)
     {
         Verify(); ot_handle value = handle;
         ot_scene_frame_options frameOptions = ot_scene_frame_options.Init();
@@ -238,6 +239,8 @@ internal sealed class NativeSessionState : INativeSessionDriver
         frameOptions.max_layout_rounds = layoutRounds; frameOptions.max_host_requests = hostRequests;
         ot_scene_frame_request request = ot_scene_frame_request.Init();
         bool retained = false;
+        bool useSteps = handleRequest is not null || recordPaint is not null;
+        SceneRecording? recording = null;
         try
         {
             while (true)
@@ -245,25 +248,53 @@ internal sealed class NativeSessionState : INativeSessionDriver
                 ot_scene_frame_request next = ot_scene_frame_request.Init();
                 ot_scene_frame_geometry geometry = ot_scene_frame_geometry.Init();
                 owner.FlushSceneProperties();
+                if (recording is not null && beforePlayback?.Invoke() == false)
+                {
+                    CancelDraft(request);
+                    return null;
+                }
                 // Preparation can change capture while a request is outstanding. Only the
                 // attempt limits, not these paint options, must stay fixed on acknowledgement.
                 frameOptions.excluded_hit_num = useMouse ? getExcludedHitNumber?.Invoke() ?? 0 : 0;
-                int status = handleRequest is null
-                    ? Native.ot_scene_paint(owner.Pointer, &value, frameOptions.background, frameOptions.use_mouse, frameOptions.excluded_hit_num, &next)
-                    : Native.ot_scene_frame_step_with_geometry(owner.Pointer, &value, retained ? &request : null,
-                        &frameOptions, null, 0, &next, &geometry);
+                int status;
+                if (!useSteps)
+                    status = Native.ot_scene_paint(owner.Pointer, &value, frameOptions.background, frameOptions.use_mouse, frameOptions.excluded_hit_num, &next);
+                else
+                {
+                    ReadOnlySpan<byte> bytes = recording is null ? default : recording.Bytes;
+                    fixed (byte* data = bytes)
+                        status = Native.ot_scene_frame_step_with_geometry(owner.Pointer, &value, retained ? &request : null,
+                            &frameOptions, data, (uint)bytes.Length, &next, &geometry);
+                }
                 if (status == OT_OK)
                 {
                     request = next; // Keep all fields, including when managed measurement reported a failure.
                     activeFrame = request.frame_id;
                     retained = true;
                 }
-                CheckAfterMeasurement(status, handleRequest is null ? "ot_scene_paint" : "ot_scene_frame_step_with_geometry", value);
+                CheckAfterMeasurement(status, useSteps ? "ot_scene_frame_step_with_geometry" : "ot_scene_paint", value);
+                if (recording is not null && request.kind != OT_SCENE_FRAME_DONE)
+                    throw new InvalidDataException("Native RECORD acknowledgement did not finish painting.");
                 if (request.kind == OT_SCENE_FRAME_DONE) return (request, storageEpoch);
-                if (handleRequest is null) throw new InvalidDataException("Native paint did not return a DONE draft.");
                 if (!request.session.Equals(value) || !request.root.Equals(root))
                     throw new InvalidDataException("Native frame returned a request for another Session or root.");
-                if (handleRequest(request, geometry)) continue;
+                if (request.kind == OT_SCENE_FRAME_RECORD)
+                {
+                    if (recordPaint is null) throw new InvalidDataException("Native frame returned RECORD without a paint handler.");
+                    uint count = 0, copied = 0;
+                    owner.Check(Native.ot_scene_frame_get_paint_slots(owner.Pointer, &value, &request, null, 0, &count), "count paint slots", value);
+                    var slots = new ot_scene_paint_slot[checked((int)count)];
+                    fixed (ot_scene_paint_slot* data = slots)
+                        owner.Check(Native.ot_scene_frame_get_paint_slots(owner.Pointer, &value, &request, data, count, &copied), "copy paint slots", value);
+                    if (count == 0 || copied != count) throw new InvalidDataException("Native RECORD returned an invalid slot count.");
+                    recording = new();
+                    if (recordPaint(recording, slots)) continue;
+                }
+                else
+                {
+                    if (handleRequest is null) throw new InvalidDataException("Native frame returned an unhandled request.");
+                    if (handleRequest(request, geometry)) continue;
+                }
                 CancelDraft(request);
                 return null;
             }
@@ -276,6 +307,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
             catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
             throw;
         }
+        finally { recording?.Dispose(); }
     }
     internal void VerifyDraft(ot_scene_frame_request request, uint epoch)
     {

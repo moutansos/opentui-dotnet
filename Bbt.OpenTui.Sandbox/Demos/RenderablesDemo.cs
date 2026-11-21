@@ -11,14 +11,43 @@ public sealed class RenderablesDemo : IDemo
 
     public void Run(DemoHost host)
     {
-        using RenderContext context = new();
-        context.Root.Layout = new()
+        if (host.IsInteractive)
+        {
+            host.RunTree(session =>
+            {
+                var update = Build(session.Context, session.Screen);
+                session.KeyDown += (_, _) => session.Exit();
+                TimeSpan sinceUpdate = TimeSpan.FromMilliseconds(100);
+                session.Screen.AddFrameCallback(elapsed =>
+                {
+                    sinceUpdate += elapsed;
+                    if (sinceUpdate < TimeSpan.FromMilliseconds(100)) return;
+                    sinceUpdate = TimeSpan.Zero;
+                    update();
+                });
+                update();
+            });
+            return;
+        }
+
+        using RenderContext context = new(host.Width, host.Height);
+        var advance = Build(context, context.Root);
+        while (host.NextFrame(TimeSpan.FromMilliseconds(100)))
+        {
+            advance();
+            host.Render(context);
+        }
+    }
+
+    private static Action Build(RenderContext context, Renderable parent)
+    {
+        parent.Layout = parent.Layout with
         {
             Padding = new(1),
             Gap = 1,
             Overflow = Overflow.Hidden
         };
-        context.Root.Add(new TextRenderable(context)
+        parent.Add(new TextRenderable(context)
         {
             Content = "Persistent renderables · any key returns",
             Foreground = Palette.Accent,
@@ -34,7 +63,7 @@ public sealed class RenderablesDemo : IDemo
                 Gap = 1
             }
         };
-        context.Root.Add(row);
+        parent.Add(row);
 
         BoxRenderable sidebar = new(context)
         {
@@ -94,12 +123,11 @@ public sealed class RenderablesDemo : IDemo
         nested.Add(counter);
 
         int frame = 0;
-        while (host.NextFrame(TimeSpan.FromMilliseconds(100)))
+        return () =>
         {
             counter.Content = $"Property update #{++frame}\nNo manual element coordinates or repaint calls.";
             sidebar.Layout = sidebar.Layout with { Width = LayoutValue.Percent(28 + 4 * (float)Math.Sin(frame / 12.0)) };
             panel.BorderColor = frame % 20 < 10 ? Palette.Accent : Palette.Success;
-            host.Render(context);
-        }
+        };
     }
 }

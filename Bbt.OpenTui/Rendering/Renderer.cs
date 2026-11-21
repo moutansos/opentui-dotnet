@@ -61,6 +61,19 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
         owner.Check(Native.ot_scene_hit_test(owner.Pointer, &handle, x, y, &number), "ot_scene_hit_test", handle);
         return number;
     });
-    public void Dispose() { if (disposed) return; if (ownsSession) session.Dispose(); disposed = true; }
-    public async ValueTask DisposeAsync() { if (disposed) return; if (ownsSession) await session.DisposeAsync().ConfigureAwait(false); disposed = true; }
+    public void Dispose()
+    {
+        if (disposed) return;
+        NativeOwnerState.Current?.VerifyOperation(NativeOperation.Release);
+        if (ownsSession) session.Dispose();
+        disposed = true;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (disposed) return;
+        NativeOwnerState.Current?.VerifyOperation(NativeOperation.Release);
+        if (ownsSession) await session.DisposeAsync().ConfigureAwait(false);
+        disposed = true;
+    }
 }

@@ -4,8 +4,8 @@ namespace Bbt.OpenTui.Interop;
 
 // Read is NOT callback permission. Only reviewed header-allowlisted queries
 // may use MeasurementRead; generic resource/lease getters must use Read instead.
-internal enum NativeOperation { Mutation, Read, Measurement, MeasurementRead, Diagnostic, Release, Control }
-internal enum NativeCallbackPhase { None, Measure, EditObserver, Writer }
+internal enum NativeOperation { Mutation, Read, Measurement, MeasurementRead, RequestRender, Diagnostic, Release, Control }
+internal enum NativeCallbackPhase { None, Measure, EditObserver, Writer, Record }
 internal enum NativeResourceKind { Buffer, BufferLease, EditBuffer, TextBuffer, TextView, EditorView, SyntaxStyle, Session, SceneNode, Image, ImageLease }
 internal unsafe delegate int NativeCreate(ot_context* context, ot_handle* result);
 
@@ -93,6 +93,11 @@ internal sealed class NativeRegistration(NativeOwnerState state, NativeReleaseRe
     public void Dispose()
     {
         state.DisposeResource(record);
+        GC.SuppressFinalize(this);
+    }
+    internal void RetireFromRecording()
+    {
+        state.ReleaseRecordingTarget(record);
         GC.SuppressFinalize(this);
     }
     ~NativeRegistration() => state.PostRelease(record);

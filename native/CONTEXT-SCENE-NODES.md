@@ -133,8 +133,9 @@ and verifies cell output and presentation counts. It checks real native stale
 handles after scene disposal while another Session keeps the Context alive.
 Run the retained legacy padded-text assertion with `SceneVerifier --legacy-text-padding`
 to reproduce its known failure; the default gate runs the explicit pinned
-oracle and native-box composition test instead. The two legacy borrowed-buffer
-hook tests retain their original assertions and are not compiled in this verifier.
+oracle and native-box composition test instead. The two borrowed-buffer hook
+tests originally deferred here now use the [#91 write-only recording contract](CONTEXT-PAINT-HOOKS.md)
+and are included in this verifier.
 
 `LayoutTree`/`LayoutNode` remain a separate standalone API/source, not a hosted
 layout facade. Their checked 0.8 bridge migration, raw/standalone coverage versus

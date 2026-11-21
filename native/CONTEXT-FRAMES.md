@@ -116,13 +116,12 @@ exception: native skips the destroyed member's drawing/recording/hits now.
 Changes are not atomic application transactions. There is no framebuffer access
 or root paint hook in `RECORD`.
 
-ADR004 deliberately requires a **stricter managed rule**: no application
-tree/style/property/disposal mutation while recording, only `RequestRender` for
-later work. Use frame/preparation callbacks for same-frame mutations. #90 does
-not expose recording, invent an empty recording or reintroduce legacy paint hooks;
-an unexpected whole-frame `RECORD` is recognized before any per-node registration
-lookup, fails explicitly and cancels the attempt. #91 owns the actual API and
-its mutation guard. The native behavior above is not a new managed promise.
+ADR004 deliberately requires a **stricter managed rule**: no direct application
+tree/style/property/disposal mutation while recording. `RequestRender` is for
+later work. Use frame/preparation callbacks for general same-frame mutations.
+[#91](CONTEXT-PAINT-HOOKS.md) consumes `RECORD` and permits only an explicit,
+queued retirement exception: checked destruction before playback skips stale
+identities, with notifications deferred until playback or cancellation.
 
 ## Tests and limits
 

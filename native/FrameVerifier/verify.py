@@ -27,6 +27,7 @@ def main():
             run('dotnet', command, 'native/FrameVerifier', '-c', 'Release', '--artifacts-path', scratch / (mode + '-build'), '--output', output, *options)
             run(output / 'FrameVerifier', '--report')
             run('python3', 'native/verify-headless.py', output / 'FrameVerifier')
+            run('python3', 'native/FrameVerifier/verify-drag-pty.py', output / 'FrameVerifier')
         success = True
         print('Native frame driver contract JIT/trim/AOT passed (NOT full library compatibility).')
     finally:

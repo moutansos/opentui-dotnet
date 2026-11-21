@@ -6,11 +6,12 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 namespace Bbt.OpenTui.Renderables;
 
 /// <summary>Owns one native Session scene and the identities of all of its nodes, including detached nodes.</summary>
-public sealed class RenderContext : IDisposable
+public sealed partial class RenderContext : IDisposable
 {
     private readonly Dictionary<uint, Renderable> nodes = [];
     private readonly HashSet<Renderable> lifecycle = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Renderable> geometrySubscribers = new(ReferenceEqualityComparer.Instance);
+    private int paintHookNodes, bufferedNodes;
     private readonly List<Registration> registrations = [];
     private volatile bool disposed;
     private bool disposing;
@@ -90,6 +91,14 @@ public sealed class RenderContext : IDisposable
             if (!alreadySuspended) release();
         }
 
+        internal Action? RetireDeferred()
+        {
+            if (released) return null;
+            released = true;
+            context.registrations.Remove(this);
+            return suspended ? null : release;
+        }
+
         internal void Restore() => suspended = false;
 
         public void Dispose()
@@ -115,12 +124,14 @@ public sealed class RenderContext : IDisposable
             context.MutateCleanup(Retire);
         }
 
-        internal void Retire()
+        internal void Retire() => Retire(notify: true);
+
+        internal void Retire(bool notify)
         {
             if (released) return;
             released = true;
             context.live.Remove(this);
-            context.Invalidated?.Invoke();
+            if (notify) context.Invalidated?.Invoke();
         }
     }
 
@@ -138,7 +149,8 @@ public sealed class RenderContext : IDisposable
     internal MouseButton CapturedButton { get; private set; } = MouseButton.None;
     public bool IsDirty => Read(() =>
     {
-        if (!ResourceContext.Native.State.InMeasurementCallback) SettlePaint();
+        var owner = ResourceContext.Native.State;
+        if (!owner.InMeasurementCallback && !owner.InRecording) SettlePaint();
         return pendingPaint is not null || revision != paintedRevision || requestedRevision != paintedRequest;
     });
     internal bool IsDisposed => disposed || Session.IsDestroyed;
@@ -206,7 +218,7 @@ public sealed class RenderContext : IDisposable
     internal void UnregisterLifecycle(Renderable renderable)
     {
         if (!lifecycle.Contains(renderable)) return;
-        if (!tearingDown) renderable.SetHook(OT_SCENE_HOOK_UPDATE, false);
+        if (!tearingDown && renderable is not BufferedRenderable) renderable.SetHook(OT_SCENE_HOOK_UPDATE, false);
         lifecycle.Remove(renderable);
     }
 
@@ -214,7 +226,7 @@ public sealed class RenderContext : IDisposable
     {
         bool changeRoot = geometrySubscribers.Count == (enabled ? 0 : 1);
         if (changeRoot) Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, enabled);
-        try { renderable.SetHook(OT_SCENE_HOOK_RESIZE, enabled); }
+        try { renderable.SetHook(OT_SCENE_HOOK_RESIZE, enabled || renderable is BufferedRenderable); }
         catch (Exception primary)
         {
             try { if (changeRoot) Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, !enabled); }
@@ -384,14 +396,14 @@ public sealed class RenderContext : IDisposable
     {
         if (disposing) throw new InvalidOperationException("Cannot create nodes during scene disposal.");
         nodes.Add(renderable.NativeNumber, renderable);
+        ChangePaintHookCount(0, renderable.PaintHookFlags);
+        if (renderable is BufferedRenderable) bufferedNodes++;
         // A newly created node is detached. Invalidate when it changes or joins the tree.
     }
 
     internal void Unregister(Renderable renderable)
     {
-        lifecycle.Remove(renderable); // The native node was already retired (except the Session root).
-        bool lastGeometry = geometrySubscribers.Remove(renderable) && geometrySubscribers.Count == 0;
-        nodes.Remove(renderable.NativeNumber);
+        bool lastGeometry = UnregisterIdentity(renderable);
         List<Exception> failures = [];
         if (lastGeometry && !tearingDown && !Root.IsDisposed)
             TryCleanup(() => Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, false), failures);
@@ -400,7 +412,31 @@ public sealed class RenderContext : IDisposable
         ThrowCleanup(failures);
     }
 
-    public void RequestRender() => Mutate(() => { requestedRevision++; Invalidate(); });
+    private bool UnregisterIdentity(Renderable renderable)
+    {
+        lifecycle.Remove(renderable); // The native node was already retired (except the Session root).
+        bool lastGeometry = geometrySubscribers.Remove(renderable) && geometrySubscribers.Count == 0;
+        nodes.Remove(renderable.NativeNumber);
+        ChangePaintHookCount(renderable.PaintHookFlags, 0);
+        if (renderable is BufferedRenderable) bufferedNodes--;
+        return lastGeometry;
+    }
+
+    internal void ChangePaintHookCount(uint oldFlags, uint newFlags)
+    {
+        if ((oldFlags == 0) != (newFlags == 0)) paintHookNodes += newFlags == 0 ? -1 : 1;
+    }
+
+    public void RequestRender() => RequestRender(null);
+
+    internal void RequestRender(Renderable? node) => Session.WithScene((owner, _, _) =>
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        node?.CheckRenderRequest(owner.InRecording);
+        requestedRevision++;
+        Invalidated?.Invoke();
+        return 0;
+    }, NativeOperation.RequestRender);
 
     internal void Invalidate()
     {
@@ -437,6 +473,7 @@ public sealed class RenderContext : IDisposable
         CheckMutable();
         if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
         Session.PreparingScene = true;
+        RecordingRetirement? retirements = null;
         try
         {
             SettlePaint();
@@ -444,13 +481,20 @@ public sealed class RenderContext : IDisposable
             if (interrupted()) return null;
             long requestAtStart = requestedRevision;
             long revisionAtDone = revision;
+            bool preparationHooks = lifecycle.Count != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0;
             FrameDraft? frame = Session.BeginSceneFrame(background, useMouse, () => captured?.NativeNumber ?? 0,
-                lifecycle.Count == 0 && geometrySubscribers.Count == 0 ? null : HandleRequest, layoutRounds, hostRequests,
+                preparationHooks ? HandleRequest : null, layoutRounds, hostRequests,
                 painted: () =>
                 {
                     revisionAtDone = revision;
                     if (!interrupted()) ObserveGeometry(nodes.Values, interrupted);
-                });
+                }, recordPaint: preparationHooks || paintHookNodes != 0 ? RecordPaint : null,
+                beforePlayback: () =>
+                {
+                    if (interrupted()) return false;
+                    retirements?.Apply();
+                    return !interrupted();
+                }, settlePlayback: () => retirements?.Settle());
             if (frame is null) return null;
             FrameSubmission? result = null;
             OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
@@ -465,14 +509,12 @@ public sealed class RenderContext : IDisposable
             else if (result is not null) revision++; // A consumed but unpresented draft is not clean.
             return result;
         }
+        catch { revision++; throw; }
         finally { Session.PreparingScene = false; }
 
         bool HandleRequest(ot_scene_frame_request ticket, ot_scene_frame_geometry geometry)
         {
             if (interrupted()) return false;
-            // RECORD names the frame/root, not a per-node hook generation or public number.
-            if (ticket.kind == OT_SCENE_FRAME_RECORD)
-                throw new NotSupportedException("This frame driver does not register or record paint hooks.");
             NativeOwnerState owner = ResourceContext.Native.State;
             if (!nodes.TryGetValue(ticket.num, out Renderable? node) || node.IsDisposed ||
                 !node.NodeHandle(owner).Equals(ticket.node) || node.HookGeneration != ticket.hook_generation)
@@ -480,6 +522,10 @@ public sealed class RenderContext : IDisposable
             switch (ticket.kind)
             {
                 case OT_SCENE_FRAME_UPDATE:
+                    if (node is BufferedRenderable buffered)
+                        buffered.PrepareSurface((geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
+                            ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds(), sizeChangedOnly: false);
+                    if (interrupted() || node.IsDisposed) break;
                     if (lifecycle.Contains(node)) node.RunLifecyclePass();
                     break;
                 case OT_SCENE_FRAME_LAYOUT_CHANGED:
@@ -488,12 +534,44 @@ public sealed class RenderContext : IDisposable
                     break;
                 case OT_SCENE_FRAME_RESIZE:
                     Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
-                    PublishGeometry(node, (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
-                        ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds(), stopDelivery);
+                    CellRect nextBounds = (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
+                        ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds();
+                    if (node is BufferedRenderable resized) resized.PrepareSurface(nextBounds, sizeChangedOnly: true);
+                    if (!stopDelivery() && !node.IsDisposed) PublishGeometry(node, nextBounds, stopDelivery);
                     break;
                 default: throw new InvalidDataException($"Unexpected native scene request {ticket.kind}.");
             }
             return !interrupted();
+        }
+
+        bool RecordPaint(SceneRecording recording, ot_scene_paint_slot[] slots)
+        {
+            NativeOwnerState owner = ResourceContext.Native.State;
+            var pending = retirements = new(this);
+            using var scope = owner.EnterCallback(NativeCallbackPhase.Record);
+            for (int index = 0; index < slots.Length; index++)
+            {
+                if (interrupted()) return false;
+                var slot = slots[index];
+                if ((slot.flags & OT_SCENE_GEOMETRY_PAINT) == 0 || slot.hooks == 0 ||
+                    !nodes.TryGetValue(slot.num, out Renderable? node) || node.IsDisposed ||
+                    !node.NodeHandle(owner).Equals(slot.node) || node.HookGeneration != slot.hook_generation || node.PaintHookFlags != slot.hooks)
+                    throw new InvalidDataException("Native paint slot did not match its current managed registration.");
+                if (!Run(OT_SCENE_HOOK_RENDER_BEFORE, OT_SCENE_RECORD_PHASE_BEFORE) ||
+                    !Run(OT_SCENE_HOOK_RENDER_SELF, OT_SCENE_RECORD_PHASE_SELF) ||
+                    !Run(OT_SCENE_HOOK_RENDER_AFTER, OT_SCENE_RECORD_PHASE_AFTER)) return false;
+
+                bool Run(uint hook, uint phase)
+                {
+                    if ((slot.hooks & hook) == 0 || pending.Contains(node)) return true;
+                    recording.StartPhase((uint)index, phase);
+                    RecordingSurface surface = new(owner, recording, slot, pending);
+                    try { node.RecordPhase(phase, surface); }
+                    finally { surface.Revoke(); }
+                    return !interrupted();
+                }
+            }
+            return true;
         }
     }
 

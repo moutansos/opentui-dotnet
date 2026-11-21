@@ -77,12 +77,12 @@ a new default style resets previous values. Width/height/basis accept `LayoutVal
 padding, and gaps reject auto. Margins and insets allow negative values. `LayoutEdges`
 specifies physical left/top/right/bottom, or `new(value)` sets all four.
 
-Yoga is the sole layout authority. Its native points become rounded terminal-cell `Bounds`
-(`X`, `Y`, `Width`, `Height`), available after painting. They are absolute frame coordinates,
-not UTF-16 indices or percentages. The context root's width/height are set from the supplied
-buffer every frame; put constrained or positioned layouts beneath that root. Box borders
-reserve one cell per enabled side, in addition to padding. Text uses native computed padding
-and native measurement, then updates its native viewport to the resulting content bounds.
+Yoga in the native scene is the sole layout authority. `Bounds` caches completed native
+paint geometry in absolute frame cells, not UTF-16 indices or percentages. `GetLayout`
+reads the native observation without solving, and `MeasureLayout` explicitly solves without
+painting. The renderer sizes the root; put constrained or positioned layouts beneath it.
+Native borders reserve one cell per enabled side. Use an enclosing padded box to inset the
+pinned native text viewport.
 
 `Visible = false` removes the subtree from layout and painting. Stable ascending `ZIndex`
 controls painting without rearranging Yoga children. `Opacity` is clamped to 0–1 (nonfinite
@@ -92,18 +92,79 @@ its content viewport. Clip and opacity stacks restore in `finally`, including wh
 `Overflow.Scroll` uses the same drawing/hit clipping but lets Yoga measure unbounded content
 along the flex main axis. It does not create offsets by itself; `ScrollBoxRenderable` supplies those.
 
-`BeforeRender` and `AfterRender` are drawing events surrounding the node's own drawing,
-before its children. Their buffer is frame-scoped: do not retain/dispose it, commit or resize
-its renderer, or leave custom drawing stacks unbalanced. Tree/style mutations and recursive
-context rendering during a hook throw; call `RequestRender` to retain invalidation for the
-next frame instead. `RenderSelf` is the corresponding subclass drawing hook.
+### Custom painting and intrinsic measurement
+
+`BeforeRender` and `AfterRender` take a **write-only `RecordingSurface`**, not
+`OptimizedBuffer`. For a subclass body, opt in with `base(context, recordSelf: true)`
+and override `RenderSelf(RecordingSurface)` (or call protected `SetRecordedBody` when
+deliberately replacing a built-in body). No opt-in or reflection is needed for the events.
+Native orders those phases around the body, all before descendants. A childless
+example with custom measurement:
+
+```csharp
+sealed class Rule : Renderable
+{
+    private int columns;
+
+    public Rule(RenderContext context, int columns) : base(context, recordSelf: true)
+    {
+        this.columns = Math.Max(0, columns);
+        Layout = Layout with { AlignSelf = Align.FlexStart };
+        SetMeasureProvider((_, _, _, _) => new(this.columns, 1));
+    }
+
+    public void SetColumns(int value) => Mutate(() =>
+    {
+        columns = Math.Max(0, value);
+        InvalidateIntrinsicSize();
+    });
+
+    protected override void RenderSelf(RecordingSurface surface)
+    {
+        CellRect prepared = surface.Bounds;
+        surface.DrawText(new string('-', prepared.Width), prepared.X, prepared.Y, Color.White);
+    }
+}
+```
+
+- Draw in absolute frame cells using `surface.Bounds`, not potentially older node `Bounds`.
+  The slot supplies its native clip and opacity. Custom stacks cannot remove the inherited
+  entry and are reset between phases. `Clear` and color matrices explicitly affect the
+  entire frame, independent of the slot clip/opacity.
+- The root does not accept paint hooks. Attach a custom child at the required paint order.
+  A recording cannot read or borrow any frame plane and expires on return from that phase.
+  Use `BufferedRenderable.DrawSurface(OptimizedBuffer)` to draw/read an owned local surface
+  in preparation. It resizes to positive native layout dimensions and is composed by native
+  as the node's body, not its whole subtree. `FrameBufferRenderable` additionally supplies
+  an initially sized surface you can draw into before attachment. The node owns that buffer;
+  do not resize or dispose a borrowed reference to it. Call `RequestRender` after editing it
+  outside preparation. Use an explicit same-Context offscreen buffer plus `Compose` when
+  a recording needs a copy of an existing surface.
+- Direct tree, style, resource writes, disposal and nested rendering reject during recording.
+  Prepare mutations before recording; `RequestRender` schedules a later frame. To remove a
+  node or independently owned composition source from **this** frame, call
+  `surface.RequestRetirement(nodeOrBuffer)`. The request does not dispose in the hook.
+  A node must be non-root in the same Session; a buffer must be live, independently owned in
+  the same Context, not a node surface. Later phases of pending nodes and later compositions
+  of pending buffers are skipped. If recording aborts before applying requests, they are
+  dropped; once accepted, retirement survives any later failure. Cleanup and notifications
+  run on the owner after playback/cancellation, before commit. Those callbacks see the
+  retired topology; a notification mutation affects later frames, not the painted draft.
+- A custom measure provider runs synchronously on the owner *inside* native Yoga. It is a
+  leaf-only provider; return finite nonnegative sizes in cells. Completed layout, scene
+  style/text/provider queries are read-only and do not flush. Production flushes all open
+  scenes sharing the owner before any measurement-capable native call. Recursive measure,
+  mutation, `RequestRender` and disposal are forbidden during measurement. Exceptions are
+  captured and rethrown only after the native call returns. `SetMeasureProvider(null)` clears
+  the provider; it does not restore an overridden built-in provider. `RequestRender` alone
+  does not invalidate Yoga's measurement cache; use `InvalidateIntrinsicSize`.
 
 Content/style/tree mutations set context-wide `IsDirty` (also exposed on renderables).
-`Paint(buffer)` runs the frame phases below without clearing or committing. `Render(renderer, ... )`
-clears, paints, and commits, obtaining a fresh borrowed buffer each time. Both always perform
-a synchronous pass, including when clean, so external buffer/renderer resizing is reflected
-on the next call. Successful painting clears invalidation unless a hook requested another
-pass; failures and skipped commits leave it dirty. When hosted by `CliRenderer`,
+`Render()` attempts one frame and returns `FrameSubmission`; await `Presentation` for an
+owned copy of delivered cells. `Render(renderer, ...)` requires the exact same Session.
+There is no `Paint(buffer)` traversal. Successful presentation clears captured invalidation;
+requests made from hooks affect a later frame, and failures and skipped commits stay dirty.
+When hosted by `CliRenderer`,
 invalidation automatically schedules paced frames and skipped-commit retries.
 `node.RequestLive()` and `node.AddFrameCallback(Action<TimeSpan>)` return independent
 disposable leases, active while attached and effectively visible. Frame callbacks
@@ -113,15 +174,17 @@ See the [runtime scheduling contract](../Runtime/README.md#demand-driven-frames-
 
 ## Lifecycle and geometry phases
 
-Every `Paint`/`Render` pass uses one order: pre-layout lifecycle passes, Yoga calculation,
-geometry synchronization, then paint. There is no second layout engine.
+Native drives one layout/paint model. Host frame callbacks run before the attempt; within
+the attempt native selects work and can require additional preparation rounds.
 
 | Phase | What runs | What may change |
 | --- | --- | --- |
-| Update | `OnLifecyclePass` for nodes registered with `RegisterLifecycle`, in registration order, while attached and effectively visible; then internal native-state preparation for all visible nodes | Content that measurement reads. A disposed, detached, hidden or unregistered node is skipped, including one removed earlier in the same pass. Pending text uploads flush after all callbacks, even when fixed-size Yoga leaves skip measurement. |
-| Layout | One Yoga calculation from the root at the buffer size | Computed layout only. Measurement callbacks still cannot mutate the tree. |
-| Geometry | `Bounds` is refreshed top-down. A changed border box calls `OnGeometryChanged`, then `GeometryChanged` | Layout-dependent native viewports. `TextRenderable` sets its content viewport here, so `RenderSelf` only draws. One `RequestRender` during this phase schedules a second update/layout/geometry pass; a request during that follow-up stays dirty for the next frame. |
-| Paint | Existing `BeforeRender`, `RenderSelf`, `AfterRender` and children | Drawing only. Tree, style and layout mutation still throws. `RequestRender` retains another frame. |
+| Preparation | Native `UPDATE`, `RESIZE` and root `LAYOUT_CHANGED` requests. `OnLifecyclePass` is selected at most once per attempt, possibly after Yoga has solved. No cross-node callback order is promised. | Geometry/preparation callbacks may mutate; native decides whether to solve or prepare again within fixed bounds. Custom owned surfaces redraw here. |
+| Recording | One `RECORD` request, then `BeforeRender`, recorded self (if opted in), and `AfterRender` for native-selected slots, in paint order. | Drawing only; `RequestRender` retains another frame. Native plays the recording at each node's paint position. |
+| Draft/presentation | `DONE` synchronizes remaining native geometry; commit and output delivery then complete. | Geometry handlers at `DONE` affect later frames. Capture and hits publish at the presentation endpoint, not at `DONE`. |
+
+See [the #91 integration contract](../../native/CONTEXT-PAINT-HOOKS.md) for bounds,
+failure handling and pinned native/managed differences. Full integration remains gated by #104.
 
 `IsEffectivelyVisible` means attached to `Context.Root` and `Visible` through every ancestor.
 Opacity and clipping do not change it. `AttachmentChanged` reports the node, its previous and

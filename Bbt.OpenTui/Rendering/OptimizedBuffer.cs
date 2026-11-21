@@ -11,15 +11,20 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     // Only native-accepted dimensions are cached. Every access is dispatched and checks lifetime.
     private int width, height;
     private readonly WidthMethod widthMethod;
+    internal bool IsNodeSurface { get; }
     public WidthMethod WidthMethod => Use(NativeOperation.Read, (_, _) => widthMethod);
 
     public OptimizedBuffer(ResourceContext owner, int width, int height, bool respectAlpha = false,
         WidthMethod widthMethod = WidthMethod.Unicode)
-        : this(owner, Create(owner, width, height, respectAlpha, widthMethod)) { }
+        : this(owner, width, height, respectAlpha, widthMethod, isNodeSurface: false) { }
 
-    private OptimizedBuffer(ResourceContext owner, Creation created) : base(owner, created.Registration)
+    internal OptimizedBuffer(ResourceContext owner, int width, int height, bool respectAlpha, WidthMethod widthMethod, bool isNodeSurface)
+        : this(owner, Create(owner, width, height, respectAlpha, widthMethod), isNodeSurface) { }
+
+    private OptimizedBuffer(ResourceContext owner, Creation created, bool isNodeSurface) : base(owner, created.Registration)
     {
         width = created.Width; height = created.Height; widthMethod = created.Method;
+        IsNodeSurface = isNodeSurface;
     }
 
     private sealed record Creation(NativeRegistration Registration, int Width, int Height, WidthMethod Method);
@@ -48,7 +53,7 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         _ = checked(width * height);
     }
 
-    private static void Rectangle(int x, int y, int width, int height)
+    internal static void Rectangle(int x, int y, int width, int height)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(width);
         ArgumentOutOfRangeException.ThrowIfNegative(height);
@@ -66,10 +71,16 @@ public sealed unsafe class OptimizedBuffer : NativeResource
 
     internal static void ClearCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame, Color background)
     {
+        var draw = ClearRecord(background);
+        state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null, null, 0, null, 0), "ot_buffer_draw clear", handle);
+    }
+
+    internal static ot_buffer_draw_clear ClearRecord(Color background)
+    {
         ot_buffer_draw_clear draw = ot_buffer_draw_clear.Init();
         draw.header.operation = OT_BUFFER_DRAW_CLEAR;
         Pack(draw.background, background);
-        state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null, null, 0, null, 0), "ot_buffer_draw clear", handle);
+        return draw;
     }
 
     /// <summary>Same size is a no-op. A successful size change clears to opaque black;
@@ -101,15 +112,21 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     internal static void TextCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame, byte[] utf8,
         int x, int y, Color foreground, Color? background, TextAttributes attributes)
     {
+        var draw = TextRecord(x, y, foreground, background, attributes);
+        fixed (byte* bytes = utf8)
+            state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null,
+                bytes, (uint)utf8.Length, null, 0), "ot_buffer_draw text", handle);
+    }
+
+    internal static ot_buffer_draw_text_record TextRecord(int x, int y, Color foreground, Color? background, TextAttributes attributes)
+    {
         ot_buffer_draw_text_record draw = ot_buffer_draw_text_record.Init();
         draw.header.operation = OT_BUFFER_DRAW_TEXT;
         draw.header.flags = background.HasValue ? OT_BUFFER_DRAW_HAS_BACKGROUND : 0;
         draw.x = x; draw.y = y; draw.attributes = (uint)attributes;
         Pack(draw.foreground, foreground);
         Pack(draw.background, background.GetValueOrDefault());
-        fixed (byte* bytes = utf8)
-            state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null,
-                bytes, (uint)utf8.Length, null, 0), "ot_buffer_draw text", handle);
+        return draw;
     }
 
     /// <summary>Zero extents draw nothing; negative extents are rejected.</summary>
@@ -126,11 +143,17 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     internal static void FillCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame,
         int x, int y, int width, int height, Color background)
     {
+        var draw = FillRecord(x, y, width, height, background);
+        state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null, null, 0, null, 0), "ot_buffer_draw fill", handle);
+    }
+
+    internal static ot_buffer_draw_fill FillRecord(int x, int y, int width, int height, Color background)
+    {
         ot_buffer_draw_fill draw = ot_buffer_draw_fill.Init();
         draw.header.operation = OT_BUFFER_DRAW_FILL;
         draw.x = x; draw.y = y; draw.width = (uint)width; draw.height = (uint)height;
         Pack(draw.background, background);
-        state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null, null, 0, null, 0), "ot_buffer_draw fill", handle);
+        return draw;
     }
 
     /// <summary>Compose same-owner native cells/pool references. Omitted extents mean remaining
@@ -141,22 +164,29 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         ArgumentNullException.ThrowIfNull(source);
         if (ReferenceEquals(this, source)) throw new ArgumentException("Source and destination must differ.", nameof(source));
         RequireSameContext(source);
-        ArgumentOutOfRangeException.ThrowIfNegative(sourceX); ArgumentOutOfRangeException.ThrowIfNegative(sourceY);
-        if (sourceWidth < 0) throw new ArgumentOutOfRangeException(nameof(sourceWidth));
-        if (sourceHeight < 0) throw new ArgumentOutOfRangeException(nameof(sourceHeight));
+        var command = ComposeRecord(x, y, sourceX, sourceY, sourceWidth, sourceHeight);
         Use(NativeOperation.Mutation, (state, handle) => source.Use(NativeOperation.Read, (_, sourceHandle) =>
         {
             ot_handle targetHandle = handle;
-            ot_buffer_draw_compose draw = ot_buffer_draw_compose.Init();
-            draw.header.operation = OT_BUFFER_DRAW_COMPOSE;
-            draw.header.flags = (sourceWidth.HasValue ? OT_BUFFER_DRAW_HAS_SOURCE_WIDTH : 0)
-                | (sourceHeight.HasValue ? OT_BUFFER_DRAW_HAS_SOURCE_HEIGHT : 0);
-            draw.x = x; draw.y = y; draw.source_x = (uint)sourceX; draw.source_y = (uint)sourceY;
-            draw.source_width = (uint)sourceWidth.GetValueOrDefault(); draw.source_height = (uint)sourceHeight.GetValueOrDefault();
+            var draw = command;
             state.Check(Native.ot_buffer_draw(state.Pointer, &targetHandle, null, &draw.header, &sourceHandle,
                 null, 0, null, 0), "ot_buffer_draw compose", handle);
             return 0;
         }));
+    }
+
+    internal static ot_buffer_draw_compose ComposeRecord(int x, int y, int sourceX, int sourceY, int? sourceWidth, int? sourceHeight)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(sourceX); ArgumentOutOfRangeException.ThrowIfNegative(sourceY);
+        if (sourceWidth < 0) throw new ArgumentOutOfRangeException(nameof(sourceWidth));
+        if (sourceHeight < 0) throw new ArgumentOutOfRangeException(nameof(sourceHeight));
+        ot_buffer_draw_compose draw = ot_buffer_draw_compose.Init();
+        draw.header.operation = OT_BUFFER_DRAW_COMPOSE;
+        draw.header.flags = (sourceWidth.HasValue ? OT_BUFFER_DRAW_HAS_SOURCE_WIDTH : 0)
+            | (sourceHeight.HasValue ? OT_BUFFER_DRAW_HAS_SOURCE_HEIGHT : 0);
+        draw.x = x; draw.y = y; draw.source_x = (uint)sourceX; draw.source_y = (uint)sourceY;
+        draw.source_width = (uint)sourceWidth.GetValueOrDefault(); draw.source_height = (uint)sourceHeight.GetValueOrDefault();
+        return draw;
     }
 
     /// <summary>Pushes even an empty clip. Push/draw/pop are separate operations; wrap a
@@ -259,6 +289,14 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     internal static void BoxCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame,
         int x, int y, int width, int height, BoxDrawingOptions options, byte[] top, byte[] bottom)
     {
+        var draw = BoxRecord(x, y, width, height, options);
+        fixed (byte* t = top) fixed (byte* b = bottom)
+            state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null,
+                t, (uint)top.Length, b, (uint)bottom.Length), "ot_buffer_draw box", handle);
+    }
+
+    internal static ot_buffer_draw_box BoxRecord(int x, int y, int width, int height, BoxDrawingOptions options)
+    {
         ot_buffer_draw_box draw = ot_buffer_draw_box.Init();
         draw.header.operation = OT_BUFFER_DRAW_BOX;
         draw.x = x; draw.y = y; draw.width = (uint)width; draw.height = (uint)height;
@@ -274,9 +312,7 @@ public sealed unsafe class OptimizedBuffer : NativeResource
             _ => ['┌', '┐', '└', '┘', '─', '│', '┬', '┴', '├', '┤', '┼']
         };
         chars.CopyTo(new Span<uint>(draw.border_chars, 11));
-        fixed (byte* t = top) fixed (byte* b = bottom)
-            state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null,
-                t, (uint)top.Length, b, (uint)bottom.Length), "ot_buffer_draw box", handle);
+        return draw;
     }
 
     /// <summary>Owned immutable copy, resolved using native per-cell UTF-8 lengths. Image cells

@@ -23,28 +23,29 @@ public sealed class DragDemo : IDemo
             return;
         }
 
-        CliRenderer runtime = host.Runtime ?? throw new InvalidOperationException("Pointer routing needs the interactive host.");
-        Panel panel = new(runtime.Context)
+        host.RunTree(session =>
         {
-            Layout = new()
+            Panel panel = new(session.Context)
             {
-                Position = PositionType.Absolute,
-                Inset = new() { Left = 4, Top = 3 },
-                Width = 16,
-                Height = 5
-            },
-            BorderStyle = BorderStyle.Rounded,
-            Title = " drag "
-        };
-        runtime.Root.BeforeRender += (_, buffer) => buffer.Clear(Palette.Background);
-        runtime.Root.Add(panel);
-        panel.PointerDrag += (_, _) => runtime.RequestRender();
-        runtime.RequestRender();
-        runtime.KeyDown += (_, key) =>
-        {
-            if (key.Key is "escape" or "q") runtime.Stop();
-        };
-        host.WaitForKey();
+                Layout = new()
+                {
+                    Position = PositionType.Absolute,
+                    Inset = new() { Left = 4, Top = 3 },
+                    Width = 16,
+                    Height = 5
+                },
+                Border = BorderSides.All,
+                BorderColor = Palette.Accent,
+                BackgroundColor = Palette.Panel,
+                BorderStyle = BorderStyle.Rounded,
+                Title = " drag "
+            };
+            session.Screen.Add(panel);
+            session.KeyDown += (_, key) =>
+            {
+                if (key.Key is "escape" or "q") session.Exit();
+            };
+        });
     }
 
     private sealed class Panel : BoxRenderable
@@ -68,5 +69,7 @@ public sealed class DragDemo : IDemo
             };
             PointerUp += (_, _) => dragging = false;
         }
+
+        protected override void OnPointerCaptureLost() => dragging = false;
     }
 }

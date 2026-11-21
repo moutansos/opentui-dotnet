@@ -19,6 +19,8 @@ if (args.Contains("--legacy-text-padding"))
     (nameof(tests.ZIndexChangesPaintButNeverLayoutOrder), tests.ZIndexChangesPaintButNeverLayoutOrder),
     (nameof(tests.VisibilityRemovesSubtreeFromLayoutAndMutationsInvalidate), tests.VisibilityRemovesSubtreeFromLayoutAndMutationsInvalidate),
     (nameof(tests.NestedClippingOpacityAndSignedCoordinatesRestoreDrawingState), tests.NestedClippingOpacityAndSignedCoordinatesRestoreDrawingState),
+    (nameof(tests.HookExceptionsRestoreClipAndOpacityAndLeaveDirty), tests.HookExceptionsRestoreClipAndOpacityAndLeaveDirty),
+    (nameof(tests.RecordingExpiresAtPhaseReturnAndHookInvalidationSurvives), tests.RecordingExpiresAtPhaseReturnAndHookInvalidationSurvives),
     (nameof(tests.PlainTextMeasuresWrapsUpdatesAndPreservesNativeGraphemes), tests.PlainTextMeasuresWrapsUpdatesAndPreservesNativeGraphemes),
     (nameof(tests.NativeTextUsesBorderBoxViewportAndBoxPaddingProvidesContentInset), tests.NativeTextUsesBorderBoxViewportAndBoxPaddingProvidesContentInset),
     ("ZeroWidthText/explicit", () => tests.ZeroWidthTextUsesNativeIntrinsicHeight(true)),

@@ -11,12 +11,13 @@ namespace Bbt.OpenTui.Sandbox;
 /// </summary>
 public sealed class DemoHost : IDisposable
 {
-    private readonly Renderer? renderer;
+    private readonly RenderContext? headless;
+    private readonly DemoPaintSurface paintSurface;
     private readonly CliRenderer? runtime;
     private readonly BlockingCollection<InputEventArgs> input = new();
     private readonly Task? run;
     private readonly Task? inputCompletion;
-    private Action<OptimizedBuffer>? drawFrame;
+    private CellFrame? lastHeadlessFrame;
     private TaskCompletionSource? presented;
     private TreeSession? tree;
     private bool disposed;
@@ -24,17 +25,17 @@ public sealed class DemoHost : IDisposable
     private int frameIndex;
     private int framesRemaining;
 
-    private DemoHost(Renderer? renderer, bool interactive, int width, int height, int headlessFrames)
+    private DemoHost(bool interactive, int width, int height, int headlessFrames)
     {
-        this.renderer = renderer;
         framesRemaining = headlessFrames;
         IsInteractive = interactive;
         Width = width;
         Height = height;
-        renderer?.SetBackground(Palette.Background);
         if (interactive)
         {
             runtime = CliRenderer.CreateTerminal();
+            paintSurface = new(runtime.Context, Palette.Background);
+            runtime.Root.Add(paintSurface);
             runtime.KeyDown += (_, key) =>
             {
                 if (key.Key == "c" && key.Modifiers.HasFlag(KeyModifiers.Control))
@@ -62,14 +63,6 @@ public sealed class DemoHost : IDisposable
                 if (tree is not null) paste.StopPropagation();
             };
             runtime.Resized += (_, size) => { Width = size.Width; Height = size.Height; };
-            // Legacy buffer demos await host commits; the host owns input, dispatch and terminal lifetime.
-            // New persistent screens use the same host's public tree/events (see KeyboardScreenCheck).
-            runtime.Root.BeforeRender += (_, buffer) =>
-            {
-                if (drawFrame is null) return; // A tree demo paints the renderables and requests its own frames.
-                buffer.Clear(Palette.Background);
-                drawFrame(buffer);
-            };
             runtime.FrameRendered += (_, frame) =>
             {
                 // A persistent-tree screen keeps demand-driven frames; buffer demos present one frame per Render.
@@ -82,22 +75,28 @@ public sealed class DemoHost : IDisposable
             try { Dispatch(() => { }); }
             catch { Dispose(); throw; }
         }
+        else
+        {
+            headless = new(width, height);
+            paintSurface = new(headless, Palette.Background);
+            headless.Root.Add(paintSurface);
+        }
     }
 
     /// <summary>Renders to the real terminal using native output and alternate-screen setup.</summary>
     public static DemoHost CreateTerminal()
     {
         (int width, int height) = TerminalSize();
-        return new(null, true, width, height, 0);
+        return new(true, width, height, 0);
     }
 
     /// <summary>Renders to native memory output: no terminal setup, probing, or console writes.</summary>
     public static DemoHost CreateHeadless(int width, int height, int frames) =>
-        new(new Renderer(width, height), false, width, height, Math.Max(frames, 1));
+        new(false, width, height, Math.Max(frames, 1));
 
     /// <summary>The interactive host. Null for a headless session, which has no tree or pointer routing.</summary>
     public CliRenderer? Runtime => runtime;
-    internal ResourceContext TextResourceOwner => runtime?.Context.ResourceContext ?? renderer!.ResourceContext;
+    internal ResourceContext TextResourceOwner => runtime?.Context.ResourceContext ?? headless!.ResourceContext;
 
     public bool IsInteractive { get; }
     public bool SessionEnded => Volatile.Read(ref ended) != 0 || run?.IsCompleted == true;
@@ -107,18 +106,18 @@ public sealed class DemoHost : IDisposable
     /// <summary>Key that ended the last <see cref="NextFrame"/> loop, when one did.</summary>
     public KeyEventArgs? LastKey { get; private set; }
 
-    /// <summary>Clears the next buffer, runs <paramref name="draw"/>, and commits one native frame.</summary>
+    /// <summary>Draws into the demo's owned surface and waits for native presentation.</summary>
     public FrameStatus Render(Action<OptimizedBuffer> draw)
     {
         ArgumentNullException.ThrowIfNull(draw);
 
-        // Memory output remains explicit; interactive output uses the host's tree paint hook.
+        // Both paths use the native scene and an owned child surface.
         if (runtime is not null)
         {
             TaskCompletionSource frame = new(TaskCreationOptions.RunContinuationsAsynchronously);
             if (!Dispatch(() =>
             {
-                drawFrame = draw;
+                paintSurface.SetDrawing(draw);
                 presented = frame;
                 runtime.RequestRender();
                 runtime.Resume();
@@ -128,27 +127,26 @@ public sealed class DemoHost : IDisposable
             frameIndex++;
             return FrameStatus.Rendered;
         }
-        using (OptimizedBuffer next = renderer!.NextBuffer)
-        {
-            next.Clear(Palette.Background);
-            draw(next);
-        }
-        frameIndex++;
-
-        return renderer.RenderOnce();
+        paintSurface.SetDrawing(draw);
+        return PresentHeadless(headless!);
     }
 
-    /// <summary>Hosts a caller-owned persistent tree. Dispose its context when the demo ends.</summary>
+    /// <summary>Presents a caller-owned headless tree. For an interactive tree use RunTree.</summary>
     public FrameStatus Render(RenderContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (runtime is not null) return Render(context.Paint);
+        if (runtime is not null) throw new InvalidOperationException("Interactive trees must use the host's Session via RunTree.");
+        context.Session.ResizeRenderer(Width, Height);
+        return PresentHeadless(context);
+    }
 
-        FrameStatus status = context.Render(renderer!, Palette.Background);
+    private FrameStatus PresentHeadless(RenderContext context)
+    {
+        FrameSubmission attempt = context.Render(Palette.Background);
+        if (attempt.Presentation.GetAwaiter().GetResult() is { } frame) lastHeadlessFrame = frame;
         frameIndex++;
-
-        return status;
+        return attempt.Status;
     }
 
     /// <summary>
@@ -163,7 +161,7 @@ public sealed class DemoHost : IDisposable
         ArgumentNullException.ThrowIfNull(build);
         if (runtime is null)
         {
-            using RenderContext context = new();
+            using RenderContext context = new(Width, Height);
             TreeSession headless = new(context, interactive: false);
             context.Root.Add(headless.Screen);
             build(headless);
@@ -179,7 +177,7 @@ public sealed class DemoHost : IDisposable
                 // Input queued for buffer demos is stale once a screen takes over; never hand it to a later demo.
                 while (input.TryTake(out _)) { }
                 session = new(runtime.Context, interactive: true);
-                drawFrame = null;
+                paintSurface.SetDrawing(null);
                 tree = session;
                 runtime.Root.Add(session.Screen);
                 build(session);
@@ -226,7 +224,7 @@ public sealed class DemoHost : IDisposable
     /// <summary>Immutable copy of the last committed frame.</summary>
     public CellFrame Capture()
     {
-        if (runtime is null) return renderer!.CaptureFrame();
+        if (runtime is null) return lastHeadlessFrame ?? throw new InvalidOperationException("No frame was presented.");
         CellFrame? frame = null;
         if (!Dispatch(() => frame = runtime.CaptureFrame())) throw new DemoSessionEndedException();
         return frame!;
@@ -236,7 +234,7 @@ public sealed class DemoHost : IDisposable
     {
         get
         {
-            if (runtime is null) return renderer!.Capabilities;
+            if (runtime is null) return headless!.Session.Capabilities;
             TerminalCapabilities? capabilities = null;
             if (!Dispatch(() => capabilities = runtime.Capabilities)) throw new DemoSessionEndedException();
             return capabilities!;
@@ -331,7 +329,7 @@ public sealed class DemoHost : IDisposable
                 run!.GetAwaiter().GetResult();
             }
         }
-        finally { renderer?.Dispose(); input.Dispose(); }
+        finally { headless?.Dispose(); input.Dispose(); }
     }
 }
 
