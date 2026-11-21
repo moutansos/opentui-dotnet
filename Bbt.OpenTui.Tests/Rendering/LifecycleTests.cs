@@ -420,6 +420,47 @@ public sealed class LifecycleTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public void GeometryDelegatesStopAfterPlacementChanges(bool resizeRequest, bool reparent)
+    {
+        using RenderContext scene = new(20, 8);
+        Renderable node = new(scene) { Layout = new() { Width = 4, Height = 1 } };
+        Renderable destination = new(scene) { Layout = new() { Position = PositionType.Absolute, Inset = new() { Left = 10, Top = 0 }, Width = 8, Height = 4 } };
+        scene.Root.Add(node);
+        scene.Root.Add(destination);
+        List<CellRect> received = [];
+        bool moved = false;
+        node.GeometryChanged += (_, change) =>
+        {
+            if (moved) return;
+            Assert.AreEqual(new CellRect(0, 0, 4, 1), change.Bounds);
+            moved = true;
+            if (reparent) destination.Add(node);
+            else Assert.IsTrue(scene.Root.Remove(node));
+        };
+        node.GeometryChanged += (_, change) => received.Add(change.Bounds);
+        // Subscribing enables both native requests. Leave only the phase under test
+        // so layout delivery cannot mask stale notifications from RESIZE, or vice versa.
+        scene.ResourceContext.Invoke(() =>
+        {
+            if (resizeRequest) scene.Root.SetHook(NativeConstants.OT_SCENE_HOOK_LAYOUT_CHANGED, false);
+            else node.SetHook(NativeConstants.OT_SCENE_HOOK_RESIZE, false);
+        });
+
+        Paint(scene);
+
+        CellRect expected = reparent ? new(10, 0, 4, 1) : default;
+        Assert.IsTrue(moved);
+        CollectionAssert.AreEqual(new[] { expected }, received);
+        Assert.AreEqual(expected, node.Bounds);
+        Assert.AreEqual(1UL, scene.Session.RendererState.PresentedFrames);
+        Assert.IsFalse(scene.IsDirty, "The edit belonged to native preparation; it should not require another frame.");
+    }
+
+    [TestMethod]
     public void CaptureReleasedAtDoneDirtiesPaintForHitRepair()
     {
         using RenderContext scene = new(20, 8);

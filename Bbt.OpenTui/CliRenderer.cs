@@ -457,18 +457,20 @@ public sealed class CliRenderer : IAsyncDisposable
     /// <summary>Marks the tree dirty on the UI thread, coalescing mutations into a paced frame.</summary>
     public void RequestRender() { VerifyAccess(); Context.RequestRender(); }
 
-    /// <summary>Requests a resize. While presentation is pending, only the latest size is applied, before the next frame.</summary>
+    /// <summary>Requests a resize. During preparation or pending presentation, only the latest size
+    /// is applied, after the active work and before the next frame.</summary>
     public void Resize(int width, int height)
     {
         VerifyAccess();
         OptimizedBuffer.Dimensions(width, height);
         pendingResize = new(width, height);
-        if (initialStarted) ApplyPendingResize();
+        ApplyPendingResize();
     }
 
     private void ApplyPendingResize()
     {
         if (pendingResize is not { } size || !initialStarted || stopping.IsCancellationRequested ||
+            Context.Session.PreparingScene || scheduler!.HasUnpublishedFrame ||
             Context.Session.RendererState.FramePending) return;
         pendingResize = null;
         renderer.Resize(size.Width, size.Height);

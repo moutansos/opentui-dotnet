@@ -815,6 +815,141 @@ public sealed class FrameSchedulingTests
     }
 
     [TestMethod]
+    public async Task ResizeWaitsForHostedPresentationPublication()
+    {
+        bool writable = false;
+        await using HostedRuntimeDriver driver = new(output: SessionOutput.ToWriter(bytes => writable ? bytes.Length : 0));
+        var scene = driver.Host.Context;
+        var session = scene.Session;
+        Renderable node = new(scene) { Layout = new() { Width = 4, Height = 1 } };
+        scene.Root.Add(node);
+        List<string> events = [];
+        TaskCompletionSource resized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.Host.Resized += (_, size) =>
+        {
+            events.Add($"resize:{size.Width}");
+            if (size.Width != 20) resized.TrySetResult();
+        };
+        driver.Host.FrameRendered += (_, _) =>
+        {
+            RecordPresentation("first");
+            driver.Host.Resize(25, 4);
+        };
+        driver.Host.FrameRendered += (_, _) => RecordPresentation("second");
+        try
+        {
+            await driver.StartAsync();
+            Assert.IsTrue(session.RendererState.FramePending);
+            await driver.ResizeAsync(21, 4);
+            await driver.DispatchAsync(() =>
+            {
+                writable = true;
+                session.NotifyWritable();
+                // The tiny frame drains in one turn. This resize is queued after the drain
+                // but before the output pulse it posts, which has not published the frame yet.
+                driver.Host.Post(() =>
+                {
+                    Assert.IsFalse(session.RendererState.FramePending);
+                    Assert.AreEqual(0, driver.Frames.Count);
+                    driver.Host.Resize(23, 4);
+                });
+            });
+            await resized.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            CollectionAssert.AreEqual(new[] { "resize:20", "first:20:20:True", "second:20:20:True", "resize:25" }, events);
+            Assert.AreEqual(25, session.RendererState.Width);
+        }
+        finally { await scene.ResourceContext.InvokeAsync(() => { writable = true; session.NotifyWritable(); }); }
+
+        void RecordPresentation(string subscriber) => events.Add(
+            $"{subscriber}:{driver.Host.CaptureFrame().Width}:{session.RendererState.Width}:{ReferenceEquals(node, scene.HitTest(new(0, 0)))}");
+    }
+
+    [TestMethod]
+    public async Task ResizeBehindAnExternalFrameAppliesBeforeTheFirstHostedAttempt()
+    {
+        bool writable = false;
+        await using HostedRuntimeDriver driver = new(output: SessionOutput.ToWriter(bytes => writable ? bytes.Length : 0));
+        var scene = driver.Host.Context;
+        var session = scene.Session;
+        scene.Root.Add(new TextRenderable(scene) { Content = "one" });
+        FrameSubmission external = scene.Render();
+        Assert.AreEqual(FrameStatus.Pending, external.Status);
+        List<string> events = [];
+        TaskCompletionSource rendered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.Host.Resized += (_, size) => events.Add($"resize:{size.Width}");
+        driver.Host.FrameRendered += (_, _) =>
+        {
+            events.Add($"frame:{driver.Host.CaptureFrame().Width}");
+            rendered.TrySetResult();
+        };
+        try
+        {
+            await driver.StartAsync();
+            Assert.AreEqual(0, driver.Attempts.Count);
+            await driver.ResizeAsync(21, 4);
+            await driver.ResizeAsync(23, 4);
+            await driver.DispatchAsync(() => { writable = true; session.NotifyWritable(); });
+            Assert.AreEqual(20, (await external.Presentation.WaitAsync(TimeSpan.FromSeconds(10)))!.Width);
+            await rendered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            CollectionAssert.AreEqual(new[] { "resize:20", "resize:23", "frame:23" }, events);
+            Assert.AreEqual(2UL, session.RendererState.PresentedFrames);
+        }
+        finally { await scene.ResourceContext.InvokeAsync(() => { writable = true; session.NotifyWritable(); }); }
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    public async Task ResizeDuringNativeUpdateWaitsForPreparation(bool pause, bool stop)
+    {
+        await using HostedRuntimeDriver driver = new();
+        var scene = driver.Host.Context;
+        var session = scene.Session;
+        bool updated = false;
+        scene.Root.Add(new UpdateProbe(scene, () =>
+        {
+            if (updated) return;
+            updated = true;
+            driver.Host.Resize(21, 4);
+            driver.Host.Resize(23, 5);
+            Assert.AreEqual(20, session.RendererState.Width);
+            if (pause) driver.Host.Pause();
+            if (stop) driver.Host.Stop();
+        }));
+        List<string> events = [];
+        driver.Host.Resized += (_, size) => events.Add($"resize:{size.Width}");
+        driver.Host.FrameRendered += (_, _) => events.Add($"frame:{driver.Host.CaptureFrame().Width}");
+        await driver.StartAsync();
+        Assert.IsTrue(updated);
+        if (stop)
+        {
+            await driver.JoinAsync();
+            Assert.AreEqual(0, driver.Attempts.Count);
+            CollectionAssert.AreEqual(new[] { "resize:20" }, events);
+            Assert.AreEqual(20, session.RendererState.Width);
+            Assert.AreEqual(0, driver.Clock.PendingTimers);
+            return;
+        }
+
+        Assert.AreEqual(23, session.RendererState.Width);
+        Assert.AreEqual(5, session.RendererState.Height);
+        if (pause)
+        {
+            Assert.AreEqual(0, driver.Attempts.Count);
+            Assert.AreEqual(0, driver.Clock.PendingTimers);
+            CollectionAssert.AreEqual(new[] { "resize:20", "resize:23" }, events);
+            await driver.DispatchAsync(driver.Host.Resume);
+        }
+        else CollectionAssert.AreEqual(new[] { "resize:20", "frame:20", "resize:23" }, events);
+
+        await driver.AdvanceAsync();
+        CollectionAssert.AreEqual(pause ? new[] { "resize:20", "resize:23", "frame:23" }
+            : new[] { "resize:20", "frame:20", "resize:23", "frame:23" }, events);
+        Assert.AreEqual(0, driver.Clock.PendingTimers);
+    }
+
+    [TestMethod]
     public async Task RetainedDraftRejectsStartupAndCannotCommitThroughHostReservation()
     {
         using RenderContext scene = new(10, 2);

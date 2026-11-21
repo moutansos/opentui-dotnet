@@ -73,8 +73,9 @@ native global frame lock.
   outside dispatch, then dispatch its result. Call `Stop` inside callbacks.
 - `Resized` runs on the UI thread with dimensions in cells, initially and after
   backend resize, before painting. `Resize` and `CaptureFrame` require UI access.
-  Sizes reported while a presentation is pending are coalesced. Only the latest is
-  applied before the next attempt (also while paused); stop discards unapplied sizes.
+  Sizes reported during preparation or pending presentation are coalesced. The latest
+  is applied after that work, including `FrameRendered` callbacks, before the next
+  attempt (also while paused). Stop discards unapplied sizes.
 - An unblocked memory host makes its initial attempt before queued dispatch;
   delivery, terminal readiness and an already-pending external frame can take
   additional owner turns. Later mutations coalesce into a scheduled frame.
@@ -388,7 +389,7 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 | `DispatchAsync` / `ReadAsync` | Runs a callback on the UI thread after previously queued work. A callback failure is reported to the caller and the host keeps running. Read tree state, geometry and `Frames` this way. |
 | `InputAsync(bytes or string)` | Raw terminal bytes (UTF-8 for a string) through the host's input source, as the terminal reader delivers them. |
 | `InputAsync(InputEventArgs)` | Routes a copy of a normalized payload like decoded input. |
-| `ResizeAsync` | Reports dimensions through the input source; when blocked by presentation, the latest size applies at output progress. |
+| `ResizeAsync` | Reports dimensions through the input source; if deferred, the latest size applies after preparation or presentation completes. |
 | `EndInputAsync` | Terminal EOF: queued bytes decode, pending Escape/UTF-8/paste resolve, the host stops and the run is joined. |
 | `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
 | `StateAsync` | Snapshot of commit ID, dirty/live/paused/scheduled/output-wait state, queued owner work, pending timers and the next due time. |

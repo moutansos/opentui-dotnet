@@ -42,6 +42,7 @@ internal sealed class FrameScheduler : IDisposable
     }
 
     private bool Live => started || context.HasLiveUpdatesFor(host);
+    internal bool HasUnpublishedFrame => awaiting is not null;
     internal SchedulerState State => new(frameId, context.IsDirty, Live, paused, scheduled,
         awaiting is not null || skippedAt is not null || (ready && context.Session.RendererState.FramePending));
 
@@ -59,9 +60,10 @@ internal sealed class FrameScheduler : IDisposable
         Exception? callbackError = null;
         if (awaiting is { } pending && pending.Submission.Presentation.IsCompleted)
         {
-            awaiting = null;
             // An earlier pump turn may have completed this fence before a later turn failed.
             // Preserve that ordering even when both progress notifications coalesce.
+            // Keep the resize barrier up through the callbacks so every listener sees the
+            // delivered viewport and its hit grid, even if one of them requests a resize.
             if (pending.Submission.Presentation.IsCompletedSuccessfully && pending.Submission.Presentation.Result is not null)
             {
                 try { presented(new(pending.Attempt.FrameId, pending.Attempt.Elapsed, FrameStatus.Rendered)); }
@@ -69,6 +71,7 @@ internal sealed class FrameScheduler : IDisposable
             }
             else if (pending.Submission.Presentation.IsFaulted)
                 callbackError = pending.Submission.Presentation.Exception!.InnerException;
+            awaiting = null;
         }
         if (context.Session.OutputFailure is { } failure && !ReferenceEquals(failure, callbackError))
             callbackError = callbackError is null ? failure : new AggregateException(callbackError, failure);
@@ -163,7 +166,14 @@ internal sealed class FrameScheduler : IDisposable
             long repaint = repaintVersion;
             FrameSubmission? submission = context.RenderAttempt(null, repaint != committedRepaint, useMouse: true, Interrupted,
                 options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted));
-            if (submission is null) return;
+            if (submission is null)
+            {
+                // Pause can abandon a native request without any transport notification.
+                // The ticket has now been cancelled; apply the queued size even if paused.
+                // The host discards it if this interruption was a stop instead.
+                applyPendingResize();
+                return;
+            }
             FrameRenderedEventArgs frame = new(++frameId, elapsed, submission.Status);
             switch (submission.Status)
             {

@@ -487,8 +487,9 @@ public sealed class RenderContext : IDisposable
                     ObserveGeometry(geometrySubscribers, interrupted);
                     break;
                 case OT_SCENE_FRAME_RESIZE:
+                    Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
                     PublishGeometry(node, (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
-                        ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds(), interrupted);
+                        ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds(), stopDelivery);
                     break;
                 default: throw new InvalidDataException($"Unexpected native scene request {ticket.kind}.");
             }
@@ -502,20 +503,27 @@ public sealed class RenderContext : IDisposable
         // transition can supersede even a sibling's geometry, including when a callback
         // restores the original tree before returning. Let the next native request/DONE
         // (or, from DONE callbacks, the next frame) refresh the undispatched observations.
-        long placement = placementRevision;
+        Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
         var observed = targets.Select(node => (Node: node, Bounds: node.ObserveBounds())).ToArray();
         foreach (var entry in observed)
         {
-            if (interrupted() || placement != placementRevision) break;
-            if (!entry.Node.IsDisposed) PublishGeometry(entry.Node, entry.Bounds, interrupted);
+            if (stopDelivery()) break;
+            if (!entry.Node.IsDisposed) PublishGeometry(entry.Node, entry.Bounds, stopDelivery);
         }
     }
 
-    private static void PublishGeometry(Renderable node, CellRect bounds, Func<bool> interrupted)
+    private Func<bool> GeometryDeliveryGuard(Func<bool> interrupted)
+    {
+        long placement = placementRevision;
+        // Superseding a snapshot stops only its notification, not native frame preparation.
+        return () => interrupted() || placement != placementRevision;
+    }
+
+    private static void PublishGeometry(Renderable node, CellRect bounds, Func<bool> stopDelivery)
     {
         CellRect previous = node.BoundsCore;
         node.AcceptBounds(bounds);
-        node.NotifyGeometry(previous, bounds, interrupted);
+        node.NotifyGeometry(previous, bounds, stopDelivery);
     }
 
     private void SettlePaint()

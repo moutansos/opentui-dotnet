@@ -163,7 +163,8 @@ public class Renderable : BaseRenderable
     }
 
     /// <summary>Receives changed native paint bounds on the owner during preparation, or at DONE
-    /// for changes without a native geometry request. DONE handlers affect later frames only.</summary>
+    /// for changes without a native geometry request. DONE handlers affect later frames only.
+    /// Topology or visibility changes stop delivery of the superseded observation.</summary>
     public event EventHandler<GeometryChangedEventArgs> GeometryChanged
     {
         add => Mutate(() => ChangeGeometryHandlers(geometryChanged + value));
@@ -176,13 +177,13 @@ public class Renderable : BaseRenderable
         geometryChanged = handlers;
     }
 
-    internal void NotifyGeometry(CellRect previous, CellRect current, Func<bool> interrupted)
+    internal void NotifyGeometry(CellRect previous, CellRect current, Func<bool> stopDelivery)
     {
         if (geometryChanged is not { } handlers || previous == current) return;
         GeometryChangedEventArgs args = new(this, previous, current);
         foreach (EventHandler<GeometryChangedEventArgs> handler in handlers.GetInvocationList())
         {
-            if (interrupted() || IsDisposed || bounds != current) return;
+            if (stopDelivery() || IsDisposed || bounds != current) return;
             if (geometryChanged?.GetInvocationList().Contains(handler) == true) handler(this, args);
         }
     }

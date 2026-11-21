@@ -39,9 +39,9 @@ inline on owner while accepting; its task acknowledges the callback, not output.
   bounds, including changes without a native geometry request (e.g., a transform
   with no solve or leaving the layout). Mutations at this last point affect a
   later frame. If a callback changes topology or visibility, stop dispatching
-  the rest of that geometry batch; later checked observations can refresh it.
-  This avoids publishing a detached or reparented peer's old rectangle. No
-  cross-node update/resize/geometry ordering is promised.
+  that observation, including later handlers on the same node and the remaining
+  nodes in a batch. The native attempt continues, and later checked observations
+  can deliver fresh bounds. No cross-node update/resize/geometry ordering is promised.
   `MeasureLayout` still only synchronizes cached observations, without events.
 - Use `ot_scene_paint` with no hooks; otherwise use checked
   `ot_scene_frame_step_with_geometry`. Each step preflushes **all open scenes on
@@ -83,10 +83,12 @@ preparation-time requests remain pending for a later attempt. Low-level
 `FrameSubmission.Presentation` is independent of the host. Pause does not stop
 pumping or suppress delivery of already accepted frames; Stop ends that host's
 observations but does not cancel accepted transport work or claim delivery.
-Host resize requests during native presentation coalesce to the latest size. Apply
-it after the pending endpoint and before another attempt, even when paused;
-`Resized` reports applied dimensions, not each input report. Stop drops an unapplied
-size without changing the Session's accepted transport work.
+Host resize requests during native preparation or presentation coalesce to the latest
+size. Apply it once the native ticket is no longer retained and the presentation has
+settled, including completion of the hosted `FrameRendered` callbacks. A pause that
+cancels preparation applies the size without waiting for output progress. Apply before
+another attempt; `Resized` reports applied dimensions, not each input report. Stop
+drops an unapplied size without changing the Session's accepted transport work.
 
 The existing Session pump still owns all transport and deadline decisions (AGAIN
 posts a fair turn; OUTPUT_PENDING waits for progress; WAIT_UNTIL uses its native
@@ -160,7 +162,7 @@ replace legacy full `--ci`, `verify-host.py`, sandbox or #104 cutover checks.
 
 ### Local verification (Linux x64/glibc, .NET SDK 10.0.114)
 
-- `FrameVerifier`: **48 cases each** in JIT, trimmed JIT and NativeAOT, with
+- `FrameVerifier`: **57 cases each** in JIT, trimmed JIT and NativeAOT, with
   real-TTY isolation in all three modes. Includes the unchanged bordered tree
   (`Hello` → `Ready`, then zero bytes), both native limits and recovery, real
   queue pressure, endpoint vs. later blocked bytes, off-owner Stream flush,
@@ -170,11 +172,15 @@ replace legacy full `--ci`, `verify-host.py`, sandbox or #104 cutover checks.
   RECORD cancellation, preflush prefix recovery, a one-byte drain budget with
   failures before and after the endpoint, coalesced/discarded resize, retained
   draft admission, borrowed host registration isolation, exact close deadlines,
-  and writer/Stream restoration timeouts. `/tmp/opencode/issue90-fixed-frames-final2.log`.
+  and writer/Stream restoration timeouts. Follow-up regressions isolate native
+  LAYOUT_CHANGED and RESIZE delegate delivery after detach/reparent, and exercise
+  resize during UPDATE, pause/stop, startup behind external output, and during and
+  immediately before hosted presentation notification.
+  `/tmp/opencode/issue90-geometry-resize-frames.log`.
 - `SceneVerifier`: **46 cases each** in the same three modes, plus real-TTY
   isolation. `SessionVerifier`: **177 assertions each**, with real-TTY isolation,
   untouched stdin sentinel, and real stdout PTY delivery/restoration/failure.
-  Logs: `/tmp/opencode/issue90-fixed-scene-final.log`, `/tmp/opencode/issue90-fixed-session.log`.
+  Logs: `/tmp/opencode/issue90-geometry-resize-scene.log`, `/tmp/opencode/issue90-geometry-resize-session.log`.
 - `dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline`:
   **155 acquisition assertions**, zero fixture HTTP calls, locked native asset,
   export, source and ABI 2 checks passed. `/tmp/opencode/issue90-native-ci.log`.
