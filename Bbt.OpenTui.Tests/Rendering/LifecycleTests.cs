@@ -382,4 +382,120 @@ public sealed class LifecycleTests
         public void Clear() => Log.Clear();
         protected override void OnLifecyclePass() => Lifecycle?.Invoke();
     }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void GeometryBatchDoesNotPublishSupersededPlacement(bool reparent)
+    {
+        using RenderContext scene = new(20, 8);
+        Renderable first = new(scene) { Layout = new() { Width = 4, Height = 1 } };
+        Renderable sibling = new(scene) { Layout = new() { Width = 5, Height = 1 } };
+        Renderable destination = new(scene) { Layout = new() { Position = PositionType.Absolute, Inset = new() { Left = 10, Top = 0 }, Width = 8, Height = 4 } };
+        scene.Root.Add(first);
+        scene.Root.Add(sibling);
+        scene.Root.Add(destination);
+        Renderable? moved = null;
+        List<CellRect> afterChange = [];
+        first.GeometryChanged += (_, change) => OnGeometry(first, sibling, change.Bounds);
+        sibling.GeometryChanged += (_, change) => OnGeometry(sibling, first, change.Bounds);
+        Paint(scene);
+        Assert.IsNotNull(moved);
+        CellRect expected = new(10, 0, ReferenceEquals(moved, first) ? 4 : 5, 1);
+        CollectionAssert.AreEqual(reparent ? new[] { expected } : [], afterChange);
+        Assert.AreEqual(reparent ? expected : default, moved!.Bounds);
+
+        void OnGeometry(Renderable observed, Renderable peer, CellRect bounds)
+        {
+            if (moved is not null)
+            {
+                if (ReferenceEquals(moved, observed)) afterChange.Add(bounds);
+                return;
+            }
+            // Whichever peer is notified first moves the other one mid-batch.
+            moved = peer;
+            if (reparent) destination.Add(peer);
+            else scene.Root.Remove(peer);
+        }
+    }
+
+    [TestMethod]
+    public void CaptureReleasedAtDoneDirtiesPaintForHitRepair()
+    {
+        using RenderContext scene = new(20, 8);
+        Renderable capture = new(scene) { Layout = new() { Width = 4, Height = 1 } };
+        Renderable translated = new(scene) { Layout = new() { Width = 5, Height = 1 } };
+        scene.Root.Add(capture);
+        scene.Root.Add(translated);
+        bool release = false;
+        translated.GeometryChanged += (_, _) => { if (release) scene.SetCaptured(null); };
+        Paint(scene);
+        scene.ResourceContext.Invoke(() => scene.SetCaptured(capture));
+        Paint(scene);
+        Assert.AreNotSame(capture, scene.HitTest(new(0, 0)));
+        release = true;
+        translated.TranslateX = 5; // No Yoga solve or size change; first observation is at DONE.
+        Paint(scene);
+        Assert.IsNull(scene.Captured);
+        Assert.IsTrue(scene.IsDirty);
+        Assert.AreNotSame(capture, scene.HitTest(new(0, 0)));
+        Paint(scene);
+        Assert.AreSame(capture, scene.HitTest(new(0, 0)));
+        Assert.IsFalse(scene.IsDirty);
+    }
+
+    [TestMethod]
+    public void WholeFrameRecordIsExplicitlyRejectedAndCancelled()
+    {
+        using RenderContext scene = new(20, 8);
+        Probe node = new(scene);
+        scene.Root.Add(node);
+        // Exercise a real native RECORD request without introducing a public recording API.
+        scene.ResourceContext.Invoke(() => node.SetHook(NativeConstants.OT_SCENE_HOOK_RENDER_BEFORE, true));
+        var error = Assert.ThrowsExactly<NotSupportedException>(() => scene.Render());
+        StringAssert.Contains(error.Message, "record paint hooks");
+        Assert.AreEqual(0UL, scene.Session.RendererState.PresentedFrames);
+        Assert.IsTrue(scene.IsDirty);
+        scene.ResourceContext.Invoke(() => node.SetHook(NativeConstants.OT_SCENE_HOOK_RENDER_BEFORE, false));
+        Paint(scene);
+        Assert.AreEqual(1UL, scene.Session.RendererState.PresentedFrames);
+    }
+
+    [TestMethod]
+    public unsafe void FeedbackPreflushFailureKeepsAcceptedPrefixAndCancelsOutstandingTicket()
+    {
+        using ResourceContext owner = new();
+        using RenderContext scene = new(owner, 20, 8), sibling = new(owner, 20, 8);
+        Probe node = new(scene);
+        BoxRenderable box = new(sibling) { Layout = new() { Width = 4, Height = 1 } };
+        scene.Root.Add(node);
+        sibling.Root.Add(box);
+        Paint(scene);
+        Paint(sibling);
+        void RejectInReply()
+        {
+            node.Lifecycle -= RejectInReply;
+            box.TranslateX = 2;
+            box.BackgroundColor = new(0xffff, 0xffff, 0xffff, 0xffff);
+            box.BackgroundColor = Color.White;
+            box.TranslateX = 5;
+        }
+        node.Lifecycle += RejectInReply;
+        var error = Assert.ThrowsExactly<ScenePropertyException>(() => scene.Render());
+        Assert.AreEqual(1, error.AcceptedCount);
+        Assert.IsTrue(error.Discarded);
+        Assert.AreEqual(2d, NativePaintX());
+        Assert.AreEqual(1UL, scene.Session.RendererState.PresentedFrames);
+        Paint(scene);
+        Assert.AreEqual(5d, NativePaintX());
+        Assert.AreEqual(2UL, scene.Session.RendererState.PresentedFrames);
+
+        double NativePaintX() => sibling.Session.WithScene((state, _, _) =>
+        {
+            ot_handle handle = box.NodeHandle(state);
+            ot_scene_layout value = ot_scene_layout.Init();
+            state.Check(Native.ot_scene_get_layout(state.Pointer, &handle, NativeConstants.OT_LAYOUT_PAINT, &value), "observe accepted prefix", handle);
+            return value.screen_x;
+        });
+    }
 }

@@ -7,11 +7,13 @@ namespace Bbt.OpenTui.Runtime;
 internal sealed class FrameScheduler : IDisposable
 {
     private readonly RenderContext context;
+    private readonly CliRenderer host;
     private readonly TimeProvider clock;
     private readonly TimeSpan interval;
     private readonly Action<Action> deliver;
     private readonly Action<FrameRenderedEventArgs> attempted, presented;
     private readonly Func<bool> stopping;
+    private readonly Action applyPendingResize;
     private ITimer? timer;
     private long? lastAttempt, lastCallback;
     private long frameId;
@@ -23,10 +25,11 @@ internal sealed class FrameScheduler : IDisposable
     private (FrameRenderedEventArgs Attempt, FrameSubmission Submission)? awaiting;
     private readonly CliRendererOptions options;
 
-    internal FrameScheduler(RenderContext context, CliRendererOptions options, Action<Action> deliver,
-        Action<FrameRenderedEventArgs> attempted, Action<FrameRenderedEventArgs> presented, Func<bool> stopping)
+    internal FrameScheduler(RenderContext context, CliRenderer host, CliRendererOptions options, Action<Action> deliver,
+        Action<FrameRenderedEventArgs> attempted, Action<FrameRenderedEventArgs> presented, Func<bool> stopping, Action applyPendingResize)
     {
         this.context = context;
+        this.host = host;
         clock = options.TimeProvider;
         interval = TimeSpan.FromSeconds(1d / options.TargetFps);
         this.deliver = deliver;
@@ -34,10 +37,11 @@ internal sealed class FrameScheduler : IDisposable
         this.attempted = attempted;
         this.presented = presented;
         this.stopping = stopping;
+        this.applyPendingResize = applyPendingResize;
         context.Invalidated += UpdateSchedule;
     }
 
-    private bool Live => started || context.HasLiveUpdates;
+    private bool Live => started || context.HasLiveUpdatesFor(host);
     internal SchedulerState State => new(frameId, context.IsDirty, Live, paused, scheduled,
         awaiting is not null || skippedAt is not null || (ready && context.Session.RendererState.FramePending));
 
@@ -52,16 +56,27 @@ internal sealed class FrameScheduler : IDisposable
     internal void OutputProgress()
     {
         if (disposed || stopping()) return;
-        if (context.Session.OutputFailure is { } failure)
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        ObjectDisposedException.ThrowIf(context.Session.IsDestroyed || context.Session.State != SessionState.Open, context.Session);
+        Exception? callbackError = null;
         if (awaiting is { } pending && pending.Submission.Presentation.IsCompleted)
         {
             awaiting = null;
-            if (pending.Submission.Presentation.GetAwaiter().GetResult() is not null)
-                presented(new(pending.Attempt.FrameId, pending.Attempt.Elapsed, FrameStatus.Rendered));
+            // An earlier pump turn may have completed this fence before a later turn failed.
+            // Preserve that ordering even when both progress notifications coalesce.
+            if (pending.Submission.Presentation.IsCompletedSuccessfully && pending.Submission.Presentation.Result is not null)
+            {
+                try { presented(new(pending.Attempt.FrameId, pending.Attempt.Elapsed, FrameStatus.Rendered)); }
+                catch (Exception error) { callbackError = error; }
+            }
+            else if (pending.Submission.Presentation.IsFaulted)
+                callbackError = pending.Submission.Presentation.Exception!.InnerException;
         }
+        if (context.Session.OutputFailure is { } failure && !ReferenceEquals(failure, callbackError))
+            callbackError = callbackError is null ? failure : new AggregateException(callbackError, failure);
+        if (callbackError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackError).Throw();
+        if (stopping()) return;
+        ObjectDisposedException.ThrowIf(context.Session.IsDestroyed || context.Session.State != SessionState.Open, context.Session);
         if (skippedAt is { } version && version != context.Session.DeliveryVersion) skippedAt = null;
+        applyPendingResize();
         UpdateSchedule();
     }
 
@@ -135,16 +150,19 @@ internal sealed class FrameScheduler : IDisposable
     private void RenderFrame()
     {
         rendering = true;
-        long now = clock.GetTimestamp();
-        TimeSpan elapsed = lastCallback is { } previous ? clock.GetElapsedTime(previous, now) : TimeSpan.Zero;
-        lastAttempt = lastCallback = now;
         int active = interruption;
         bool Interrupted() => interruption != active || paused || stopping();
         try
         {
+            // A queued tick can see a foreign presentation settle before its output pulse runs.
+            applyPendingResize();
+            if (Interrupted()) return;
+            long now = clock.GetTimestamp();
+            TimeSpan elapsed = lastCallback is { } previous ? clock.GetElapsedTime(previous, now) : TimeSpan.Zero;
+            lastAttempt = lastCallback = now;
             long repaint = repaintVersion;
             FrameSubmission? submission = context.RenderAttempt(null, repaint != committedRepaint, useMouse: true, Interrupted,
-                options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(elapsed, Interrupted));
+                options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted));
             if (submission is null) return;
             FrameRenderedEventArgs frame = new(++frameId, elapsed, submission.Status);
             switch (submission.Status)

@@ -8,6 +8,11 @@ and the [host guide](../Bbt.OpenTui/Runtime/README.md).
 ## Native authority and host callbacks
 
 `CliRenderer` reserves exclusive frame execution synchronously at `RunAsync`.
+Owner-side startup rejects a still-retained low-level draft before attaching
+callbacks, input or terminal setup. A low-level commit admitted on owner before
+reservation can finish; later public commits reject without consuming the draft.
+Disposal can still cancel it. An already-accepted presentation is not a draft:
+startup can wait for that endpoint without claiming it as the host's frame.
 Setup/dispatch, frame callbacks, native preparation, geometry and frame events
 execute on the **existing** `ResourceContext` owner. No UI thread, blocking host
 loop, extra Session or parallel layout/paint/hit authority is created. A borrowed
@@ -24,21 +29,28 @@ inline on owner while accepting; its task acknowledges the callback, not output.
   publishes a real `UPDATE` hook. `OnLifecyclePass` is selected by native at most
   once per node per attempt; Yoga may have already solved. Native may skip hidden
   or non-visible members. Neither registration nor subscribing to frame events
-  requests continuous frames; live leases and `Start` do.
+  requests continuous frames; live leases and `Start` do. A host's live leases
+  and callbacks belong only to its own run, even when another host is constructed
+  over the same borrowed scene. Scene/node leases retain their scene lifetimes.
 - `RESIZE` uses the native request's separate PAINT observation (or a checked
   native layout read). `LAYOUT_CHANGED` is a root hook and follows a native Yoga
   solve; registered geometry listeners receive changed native paint rectangles.
   Update the cached observation before notifying. `DONE` synchronizes the remaining
   bounds, including changes without a native geometry request (e.g., a transform
   with no solve or leaving the layout). Mutations at this last point affect a
-  later frame. No cross-node update/resize/geometry ordering is promised.
+  later frame. If a callback changes topology or visibility, stop dispatching
+  the rest of that geometry batch; later checked observations can refresh it.
+  This avoids publishing a detached or reparented peer's old rectangle. No
+  cross-node update/resize/geometry ordering is promised.
   `MeasureLayout` still only synchronizes cached observations, without events.
 - Use `ot_scene_paint` with no hooks; otherwise use checked
   `ot_scene_frame_step_with_geometry`. Each step preflushes **all open scenes on
   the owner** before entering native; no flush or mutation inside a measurement
   callback. Host callbacks run between native calls, not inside Yoga. Keep the
   full returned request unaltered until acknowledgement; geometry never becomes
-  part of the ticket. Registration uses strictly increasing native generations,
+  part of the ticket. Each call refreshes the excluded hit token after preflush.
+  Capture changes after paint leave work dirty to repair the next hit grid.
+  Registration uses strictly increasing native generations,
   and removal/disposal retires hook delivery. Prepared work may require more than
   one follow-up. Default bounds are 8 layout rounds / 65,536 host requests
   (smaller positive internal test limits); `OT_LAYOUT_LIMIT` and
@@ -64,12 +76,17 @@ observe a rejection/execution failure in `InvokeAsync` through that task.
 
 The endpoint belongs to the frame, not the whole Session queue. The retained
 snapshot/hits become visible after delivery of the frame's bytes (including an
-unchanged frame's zero-byte endpoint), even if later output is blocked. A
+unchanged frame's zero-byte endpoint), even if later output is blocked or fails
+before the host's queued notification runs. A
 `PENDING` commit does not clean the scene early; subsequent mutations and explicit
 preparation-time requests remain pending for a later attempt. Low-level
 `FrameSubmission.Presentation` is independent of the host. Pause does not stop
 pumping or suppress delivery of already accepted frames; Stop ends that host's
 observations but does not cancel accepted transport work or claim delivery.
+Host resize requests during native presentation coalesce to the latest size. Apply
+it after the pending endpoint and before another attempt, even when paused;
+`Resized` reports applied dimensions, not each input report. Stop drops an unapplied
+size without changing the Session's accepted transport work.
 
 The existing Session pump still owns all transport and deadline decisions (AGAIN
 posts a fair turn; OUTPUT_PENDING waits for progress; WAIT_UNTIL uses its native
@@ -101,7 +118,8 @@ ADR004 deliberately requires a **stricter managed rule**: no application
 tree/style/property/disposal mutation while recording, only `RequestRender` for
 later work. Use frame/preparation callbacks for same-frame mutations. #90 does
 not expose recording, invent an empty recording or reintroduce legacy paint hooks;
-an unexpected `RECORD` fails and cancels the attempt. #91 owns the actual API and
+an unexpected whole-frame `RECORD` is recognized before any per-node registration
+lookup, fails explicitly and cancels the attempt. #91 owns the actual API and
 its mutation guard. The native behavior above is not a new managed promise.
 
 ## Tests and limits
@@ -125,25 +143,38 @@ attempt with no commit ID. Shared driver `Frames` are now presentations;
 
 The owned legacy terminal adapter still uses the existing decoder/source, requests
 checked Session setup on run, waits for readiness, and closes/restores that owned
-Session before releasing the input lease. This is **disposal-only**, not #93's
+Session before releasing the input lease. If the graceful close times out or fails,
+the host reports the error and requests native transport cancellation on the owner.
+Cancellation abandons remaining restoration (it is not successful restoration).
+Keep the input lease until the old Session is retired, including waiting for any
+copied Stream write and flush that already started. If the fence cannot be
+established, do not release input. The shared manual-clock driver can advance
+armed native close deadlines even after host dispatch stops; it does not advance
+an arbitrary timeout to turn a blocked writer into a normal close.
+This is **disposal-only**, not #93's
 reusable terminal suspension/host contract. No claim is made for the old terminal
 protocol/input test matrix (#94), remaining legacy harness consumers (#95), or
 widgets/graphics/recording. The full test project and sandbox remain blocked on
 retired standalone Yoga types and legacy widget overrides; do not weaken or
 replace legacy full `--ci`, `verify-host.py`, sandbox or #104 cutover checks.
 
-### Observed results (Linux x64/glibc, .NET SDK 10.0.114)
+### Local verification (Linux x64/glibc, .NET SDK 10.0.114)
 
-- `FrameVerifier`: **32 cases each** in JIT, trimmed JIT and NativeAOT, with
+- `FrameVerifier`: **48 cases each** in JIT, trimmed JIT and NativeAOT, with
   real-TTY isolation in all three modes. Includes the unchanged bordered tree
   (`Hello` → `Ready`, then zero bytes), both native limits and recovery, real
   queue pressure, endpoint vs. later blocked bytes, off-owner Stream flush,
   cancellation during preparation, queued invocation cancellation, and sibling
-  preflush on repeated native measurement. `/tmp/opencode/issue90-frames-complete.log`.
+  preflush on repeated native measurement. Review regressions include capture
+  release during UPDATE and DONE, detached/reparented geometry peers, whole-frame
+  RECORD cancellation, preflush prefix recovery, a one-byte drain budget with
+  failures before and after the endpoint, coalesced/discarded resize, retained
+  draft admission, borrowed host registration isolation, exact close deadlines,
+  and writer/Stream restoration timeouts. `/tmp/opencode/issue90-fixed-frames-final2.log`.
 - `SceneVerifier`: **46 cases each** in the same three modes, plus real-TTY
   isolation. `SessionVerifier`: **177 assertions each**, with real-TTY isolation,
   untouched stdin sentinel, and real stdout PTY delivery/restoration/failure.
-  Logs: `/tmp/opencode/issue90-{scene,session}-final2.log`.
+  Logs: `/tmp/opencode/issue90-fixed-scene-final.log`, `/tmp/opencode/issue90-fixed-session.log`.
 - `dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline`:
   **155 acquisition assertions**, zero fixture HTTP calls, locked native asset,
   export, source and ABI 2 checks passed. `/tmp/opencode/issue90-native-ci.log`.
@@ -151,4 +182,4 @@ replace legacy full `--ci`, `verify-host.py`, sandbox or #104 cutover checks.
   unmigrated library (`LayoutTree.cs` `YogaDimension`; legacy render, geometry,
   selection and bounds overrides). No full test assembly, sandbox executable,
   interactive host PTY check or full `--ci` pass is claimed.
-  Logs: `/tmp/opencode/issue90-full-tests-final.log`, `/tmp/opencode/issue90-sandbox-final.log`.
+  Logs: `/tmp/opencode/issue90-fixed-tests.log`, `/tmp/opencode/issue90-fixed-sandbox.log`.

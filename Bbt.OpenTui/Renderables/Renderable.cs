@@ -488,6 +488,7 @@ public class Renderable : BaseRenderable
             Context.Session.SceneProperties.Add(record);
             visible = value;
             visibilityRevision++;
+            Context.MarkPlacementChanged();
             // Local show/hide is meaningful only under this exact ancestry/visibility path.
             // Capture it before cleanup or notifications can make a reentrant change.
             var path = attached ? CaptureVisibilityPath() : null;
@@ -652,6 +653,7 @@ public class Renderable : BaseRenderable
         child.MoveNative(this, inserted);
         previousParent?.children.RemoveAt(previousIndex);
         children.Insert(inserted, child);
+        Context.MarkPlacementChanged();
         if (sameParent)
         {
             // A Yoga reorder changes child order, not attachment, ancestor path or eligibility.
@@ -713,6 +715,7 @@ public class Renderable : BaseRenderable
         if (previous is not null) previous.children.RemoveAt(previous.ChildIndex(this));
         parent = null;
         SetAttached(false);
+        Context.MarkPlacementChanged();
         long revision = ++attachmentRevision;
         List<Exception> failures = [];
         Context.ReconcileFocusedAncestors();

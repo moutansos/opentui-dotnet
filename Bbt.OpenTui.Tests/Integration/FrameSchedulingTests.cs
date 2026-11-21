@@ -1,6 +1,7 @@
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Interop;
+using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Tests.Harness;
 
 namespace Bbt.OpenTui.Tests.Integration;
@@ -345,7 +346,7 @@ public sealed class FrameSchedulingTests
         IDisposable registration = host.AddFrameCallback(_ => throw new IOException("animation failed"));
         await Assert.ThrowsExactlyAsync<IOException>(() => host.RunAsync().WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.AreEqual(0, clock.PendingTimers);
-        Assert.IsFalse(context.HasLiveUpdates);
+        Assert.IsFalse(context.Read(() => context.HasLiveUpdatesFor(host)));
         registration.Dispose();
         context.Render(backend); // Synchronous headless rendering remains available after shutdown.
     }
@@ -659,6 +660,7 @@ public sealed class FrameSchedulingTests
     private sealed class GatedStream : MemoryStream
     {
         internal Action? OnIo;
+        internal volatile bool HoldFlush = true;
         internal readonly TaskCompletionSource FlushEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource AllowFlush = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -671,6 +673,7 @@ public sealed class FrameSchedulingTests
         public override Task FlushAsync(CancellationToken cancellationToken)
         {
             OnIo?.Invoke();
+            if (!HoldFlush) return Task.CompletedTask;
             FlushEntered.TrySetResult();
             return AllowFlush.Task;
         }
@@ -682,5 +685,301 @@ public sealed class FrameSchedulingTests
         internal UpdateProbe(RenderContext context, Action update) : base(context)
         { this.update = update; RegisterLifecycle(); }
         protected override void OnLifecyclePass() => update();
+    }
+
+    [TestMethod]
+    public async Task CaptureReleasedInUpdateUsesLatestExclusionWithoutExtraFrame()
+    {
+        await using HostedRuntimeDriver driver = new();
+        RenderContext scene = driver.Host.Context;
+        bool release = false;
+        UpdateProbe? capture = null;
+        capture = new(scene, () =>
+        {
+            if (!release) return;
+            release = false;
+            capture!.Visible = false;
+            capture.Visible = true;
+        }) { Layout = new() { Width = 4, Height = 1 } };
+        scene.Root.Add(capture);
+        await driver.StartAsync();
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Drag, 0, 0, MouseButton.Left));
+        Assert.AreSame(capture, scene.Captured);
+        await driver.DispatchAsync(() => { release = true; capture.RequestRender(); });
+        Assert.AreEqual(1, await driver.RunUntilIdleAsync());
+        Assert.IsNull(scene.Captured);
+        Assert.AreSame(capture, scene.HitTest(new(0, 0)));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task FailureOnlySuppressesUndeliveredFrames(bool failAfterEndpoint)
+    {
+        const byte fail = 0xFE;
+        int rejected = 0;
+        using RenderContext scene = new(new NativeSession(10, 2, SessionOutput.ToWriter(bytes =>
+        {
+            if (bytes[0] == fail) { rejected++; return -1; }
+            return bytes.Length;
+        }), new() { DrainMaxBytes = 1 }));
+        using Renderer renderer = new(scene.Session);
+        await using CliRenderer host = new(renderer, scene);
+        scene.Root.Add(new TextRenderable(scene) { Content = "one" });
+        List<long> events = [];
+        host.Resized += (_, _) => scene.Session.Write([failAfterEndpoint ? (byte)0xCE : fail]);
+        if (failAfterEndpoint) host.FrameAttempted += (_, _) => scene.Session.Write([fail]);
+        host.FrameRendered += (_, frame) =>
+        {
+            Assert.AreEqual("one", host.CaptureFrame().GetText(0, 0, 3));
+            events.Add(frame.FrameId);
+        };
+        try
+        {
+            var error = await Assert.ThrowsExactlyAsync<NativeException>(() => host.RunAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.AreEqual(NativeConstants.OT_OUTPUT_FAILED, error.Error.Status);
+            Assert.AreEqual(1, rejected);
+            Assert.AreEqual(failAfterEndpoint ? 1UL : 0UL, scene.Session.RendererState.PresentedFrames);
+            CollectionAssert.AreEqual(failAfterEndpoint ? new long[] { 1 } : [], events);
+        }
+        finally { scene.Session.CancelTransport(); }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PendingResizeCoalescesAndAppliesWhilePausedOrIsDiscardedOnStop(bool stop)
+    {
+        bool writable = false;
+        await using HostedRuntimeDriver driver = new(output: SessionOutput.ToWriter(bytes => writable ? bytes.Length : 0));
+        var scene = driver.Host.Context;
+        List<string> events = [];
+        TaskCompletionSource resized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource presented = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.Host.Resized += (_, size) =>
+        {
+            events.Add($"resize:{size.Width}");
+            if (size.Width != 20) resized.TrySetResult();
+        };
+        driver.Host.FrameRendered += (_, _) =>
+        {
+            int width = driver.Host.CaptureFrame().Width;
+            events.Add($"frame:{width}");
+            if (width != 20) presented.TrySetResult();
+        };
+        scene.Root.Add(new TextRenderable(scene) { Content = "one" });
+        try
+        {
+            await driver.StartAsync();
+            await driver.ResizeAsync(21, 4);
+            await driver.ResizeAsync(23, 5);
+            await driver.DispatchAsync(driver.Host.Pause);
+            Assert.AreEqual(20, scene.Session.RendererState.Width);
+            CollectionAssert.AreEqual(new[] { "resize:20" }, events);
+            Assert.AreEqual(0, driver.Clock.PendingTimers);
+            if (stop) await driver.StopAsync();
+            if (stop)
+            {
+                TaskCompletionSource delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Action observe = () => { if (!scene.Session.RendererState.FramePending) delivered.TrySetResult(); };
+                await scene.ResourceContext.InvokeAsync(() =>
+                {
+                    scene.Session.ObserveOutput(observe);
+                    writable = true;
+                    scene.Session.NotifyWritable();
+                });
+                await delivered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await scene.ResourceContext.InvokeAsync(() => scene.Session.ObserveOutput(null));
+                GC.KeepAlive(observe);
+                Assert.AreEqual(20, scene.Session.CaptureFrame().Width);
+                Assert.AreEqual(20, scene.Session.RendererState.Width);
+                CollectionAssert.AreEqual(new[] { "resize:20" }, events);
+            }
+            else
+            {
+                await scene.ResourceContext.InvokeAsync(() => { writable = true; scene.Session.NotifyWritable(); });
+                await resized.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await driver.DispatchAsync(() => Assert.AreEqual(23, scene.Session.RendererState.Width));
+                CollectionAssert.AreEqual(new[] { "resize:20", "frame:20", "resize:23" }, events);
+                Assert.AreEqual(0, driver.Clock.PendingTimers);
+                await driver.DispatchAsync(driver.Host.Resume);
+                await driver.AdvanceAsync();
+                await presented.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                CollectionAssert.AreEqual(new[] { "resize:20", "frame:20", "resize:23", "frame:23" }, events);
+            }
+        }
+        finally
+        {
+            await scene.ResourceContext.InvokeAsync(() => { writable = true; scene.Session.NotifyWritable(); });
+        }
+    }
+
+    [TestMethod]
+    public async Task RetainedDraftRejectsStartupAndCannotCommitThroughHostReservation()
+    {
+        using RenderContext scene = new(10, 2);
+        using Renderer renderer = new(scene.Session);
+        using FrameDraft draft = renderer.BeginFrame();
+        draft.Surface.DrawText("retained", 0, 0, Color.White);
+        await using CliRenderer first = new(renderer, scene);
+        await using CliRenderer second = new(renderer, scene);
+        using ManualResetEventSlim held = new(), release = new();
+        Task owner = scene.ResourceContext.InvokeAsync(() =>
+        {
+            held.Set();
+            Assert.IsTrue(release.Wait(TimeSpan.FromSeconds(10)));
+            Assert.ThrowsExactly<InvalidOperationException>(() => draft.Commit());
+        });
+        Task run;
+        try
+        {
+            Assert.IsTrue(held.Wait(TimeSpan.FromSeconds(10)));
+            first.Resized += (_, _) => first.Pause();
+            run = first.RunAsync();
+        }
+        finally { release.Set(); }
+        await owner;
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.AreEqual("retained", (await draft.Commit().Presentation)!.GetText(0, 0, 8));
+        var next = second.RunAsync();
+        await second.InvokeAsync(() => { });
+        second.Stop();
+        await next.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [TestMethod]
+    public async Task HostScopedDemandAndCallbacksBelongOnlyToTheirRun()
+    {
+        ManualTimeProvider clock = new();
+        using RenderContext scene = new(10, 2);
+        using Renderer renderer = new(scene.Session);
+        var options = new CliRendererOptions { TimeProvider = clock };
+        await using CliRenderer a = new(renderer, scene, options), b = new(renderer, scene, options);
+        int aCalls = 0, bCalls = 0, nodeCalls = 0;
+        using var aCallback = a.AddFrameCallback(_ => aCalls++);
+        using var bCallback = b.AddFrameCallback(_ => bCalls++);
+        using var bLive = b.RequestLive();
+        using var nodeCallback = scene.Root.AddFrameCallback(_ => nodeCalls++);
+        Task first = a.RunAsync();
+        await a.InvokeAsync(() =>
+        {
+            Assert.AreEqual(1, aCalls);
+            Assert.AreEqual(0, bCalls);
+            Assert.AreEqual(1, nodeCalls);
+            aCallback.Dispose();
+            nodeCallback.Dispose();
+            Assert.AreEqual(0, clock.PendingTimers);
+        });
+        a.Stop();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        Task second = b.RunAsync();
+        await b.InvokeAsync(() =>
+        {
+            Assert.AreEqual(1, bCalls);
+            Assert.AreEqual(1, aCalls);
+            Assert.AreEqual(1, clock.PendingTimers);
+        });
+        b.Stop();
+        await second.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TerminalShutdownDrivesExactNativeDeadlines(bool eof)
+    {
+        List<byte> delivered = [];
+        await using HostedRuntimeDriver driver = new(terminal: true,
+            output: SessionOutput.ToWriter(bytes => { delivered.AddRange(bytes.ToArray()); return bytes.Length; }));
+        var session = driver.Host.Context.Session;
+        await driver.StartAsync();
+        Assert.AreEqual(TerminalState.Active, session.TerminalState);
+        await driver.DispatchAsync(delivered.Clear);
+        long start = driver.Clock.GetTimestamp();
+        if (eof) await driver.EndInputAsync();
+        else await driver.DisposeAsync();
+        Assert.IsTrue(session.IsDestroyed);
+        StringAssert.Contains(System.Text.Encoding.UTF8.GetString(delivered.ToArray()), "\x1b[?1049l");
+        Assert.IsTrue(driver.InputDisposed);
+        // The pinned native close has exactly two 10-ms cursor-settle deadlines.
+        Assert.AreEqual(TimeSpan.FromMilliseconds(20), driver.Clock.GetElapsedTime(start));
+        // WaitAsync can resume its waiter before it disposes its timeout timer. Observe
+        // disposal rather than advance an arbitrary timer or assume continuation ordering.
+        using CancellationTokenSource bound = new(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            Task changed = driver.Clock.TimerChanged;
+            if (driver.Clock.PendingTimers == 0) break;
+            await changed.WaitAsync(bound.Token);
+        }
+        Assert.AreEqual(0, await driver.RunUntilIdleAsync());
+    }
+
+    [TestMethod]
+    public async Task TerminalWriterTimeoutCancelsBeforeReleasingInputAndNeverReplaysRestoration()
+    {
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool writable = true;
+        List<byte> delivered = [];
+        int attempts = 0;
+        await using HostedRuntimeDriver driver = new(terminal: true, output: SessionOutput.ToWriter(bytes =>
+        {
+            attempts++;
+            if (!writable) { blocked.TrySetResult(); return 0; }
+            delivered.AddRange(bytes.ToArray());
+            return bytes.Length;
+        }));
+        var scene = driver.Host.Context;
+        var session = scene.Session;
+        await driver.StartAsync();
+        await driver.DispatchAsync(() => writable = false);
+        Task stop = driver.StopAsync();
+        await blocked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.IsFalse(driver.InputDisposed);
+        await scene.ResourceContext.InvokeAsync(() => driver.Clock.Advance(TimeSpan.FromSeconds(6)));
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => stop);
+        Assert.IsTrue(driver.InputDisposed);
+        Assert.IsTrue(session.IsDestroyed);
+        Assert.AreEqual(TerminalState.Cancelled, session.TerminalState);
+        int previous = attempts;
+        Assert.Throws<ObjectDisposedException>(session.NotifyWritable);
+        Assert.AreEqual(previous, attempts);
+        Assert.IsFalse(System.Text.Encoding.UTF8.GetString(delivered.ToArray()).Contains("\x1b[?1049l", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task TerminalStreamTimeoutKeepsInputUntilAcceptedWriteSettles()
+    {
+        using GatedStream stream = new() { HoldFlush = false };
+        await using HostedRuntimeDriver driver = new(terminal: true, output: SessionOutput.ToStream(stream));
+        var scene = driver.Host.Context;
+        var session = scene.Session;
+        var presented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action observer = () => { if (session.State == SessionState.Cancelled) cancelled.TrySetResult(); };
+        driver.Host.FrameRendered += (_, _) => presented.TrySetResult();
+        Task stop;
+        try
+        {
+            await driver.StartAsync();
+            await presented.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await driver.DispatchAsync(() => stream.HoldFlush = true);
+            stop = driver.StopAsync();
+            await stream.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await scene.ResourceContext.InvokeAsync(() =>
+            {
+                session.ObserveOutput(observer);
+                driver.Clock.Advance(TimeSpan.FromSeconds(6));
+            });
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.IsFalse(driver.InputDisposed);
+            Assert.IsFalse(session.IsDestroyed);
+            Assert.IsFalse(stop.IsCompleted);
+        }
+        finally { stream.AllowFlush.TrySetResult(); GC.KeepAlive(observer); }
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => stop);
+        Assert.IsTrue(driver.InputDisposed);
+        Assert.IsTrue(session.IsDestroyed);
+        Assert.AreEqual(TerminalState.Cancelled, session.TerminalState);
     }
 }

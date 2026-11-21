@@ -5,6 +5,22 @@ var frames = new FrameSchedulingTests();
 var lifecycle = new LifecycleTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    (nameof(frames.CaptureReleasedInUpdateUsesLatestExclusionWithoutExtraFrame), frames.CaptureReleasedInUpdateUsesLatestExclusionWithoutExtraFrame),
+    ("FailureAfterEndpoint", () => frames.FailureOnlySuppressesUndeliveredFrames(true)),
+    ("FailureBeforeEndpoint", () => frames.FailureOnlySuppressesUndeliveredFrames(false)),
+    ("CoalesceResizeWhilePaused", () => frames.PendingResizeCoalescesAndAppliesWhilePausedOrIsDiscardedOnStop(false)),
+    ("DiscardResizeOnStop", () => frames.PendingResizeCoalescesAndAppliesWhilePausedOrIsDiscardedOnStop(true)),
+    (nameof(frames.RetainedDraftRejectsStartupAndCannotCommitThroughHostReservation), frames.RetainedDraftRejectsStartupAndCannotCommitThroughHostReservation),
+    (nameof(frames.HostScopedDemandAndCallbacksBelongOnlyToTheirRun), frames.HostScopedDemandAndCallbacksBelongOnlyToTheirRun),
+    ("DisposeTerminalDeadlines", () => frames.TerminalShutdownDrivesExactNativeDeadlines(false)),
+    ("EofTerminalDeadlines", () => frames.TerminalShutdownDrivesExactNativeDeadlines(true)),
+    (nameof(frames.TerminalWriterTimeoutCancelsBeforeReleasingInputAndNeverReplaysRestoration), frames.TerminalWriterTimeoutCancelsBeforeReleasingInputAndNeverReplaysRestoration),
+    (nameof(frames.TerminalStreamTimeoutKeepsInputUntilAcceptedWriteSettles), frames.TerminalStreamTimeoutKeepsInputUntilAcceptedWriteSettles),
+    Test("GeometryDetachedSibling", () => lifecycle.GeometryBatchDoesNotPublishSupersededPlacement(false)),
+    Test("GeometryReparentedSibling", () => lifecycle.GeometryBatchDoesNotPublishSupersededPlacement(true)),
+    Test(nameof(lifecycle.CaptureReleasedAtDoneDirtiesPaintForHitRepair), lifecycle.CaptureReleasedAtDoneDirtiesPaintForHitRepair),
+    Test(nameof(lifecycle.WholeFrameRecordIsExplicitlyRejectedAndCancelled), lifecycle.WholeFrameRecordIsExplicitlyRejectedAndCancelled),
+    Test(nameof(lifecycle.FeedbackPreflushFailureKeepsAcceptedPrefixAndCancelsOutstandingTicket), lifecycle.FeedbackPreflushFailureKeepsAcceptedPrefixAndCancelsOutstandingTicket),
     (nameof(frames.MutationsCoalesceAtTargetRateAndStaticSceneHasNoTimer), frames.MutationsCoalesceAtTargetRateAndStaticSceneHasNoTimer),
     (nameof(frames.CallbacksMutateBeforeLayoutAndRemovalReturnsToIdle), frames.CallbacksMutateBeforeLayoutAndRemovalReturnsToIdle),
     (nameof(frames.PauseRetainsDirtyStateAndResumeExcludesPausedTime), frames.PauseRetainsDirtyStateAndResumeExcludesPausedTime),

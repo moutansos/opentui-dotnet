@@ -18,6 +18,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal ScenePropertyStream Properties { get; }
     private ot_handle root;
     private ITimer? timer;
+    private ulong? closingPumpDeadline;
     private int scheduled;
     private int abandoned;
     private volatile bool destroyed;
@@ -49,6 +50,9 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal long PumpTurns { get; private set; }
     internal WidthMethod WidthMethod { get; private set; }
     internal bool IsDestroyed => destroyed;
+    internal bool HasRetainedFrame => activeFrame != 0;
+    // Owner-only observation for the manual-clock harness, not another pump or timer.
+    internal TimeSpan? ClosingPumpDelay => closingPumpDeadline is { } deadline ? UntilPumpDeadline(deadline) : null;
     internal Task TerminalReady => terminalReady.Task;
     public bool HasOutstandingTransport => inFlight;
     private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -224,14 +228,13 @@ internal sealed class NativeSessionState : INativeSessionDriver
         return bytes;
     }
 
-    internal unsafe (ot_scene_frame_request Request, uint Epoch)? Begin(Color background, bool useMouse, uint excludedHitNumber,
+    internal unsafe (ot_scene_frame_request Request, uint Epoch)? Begin(Color background, bool useMouse, Func<uint>? getExcludedHitNumber,
         Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest, uint layoutRounds, uint hostRequests)
     {
         Verify(); ot_handle value = handle;
         ot_scene_frame_options frameOptions = ot_scene_frame_options.Init();
         OptimizedBuffer.Pack(frameOptions.background, background);
         frameOptions.use_mouse = useMouse ? 1u : 0;
-        frameOptions.excluded_hit_num = excludedHitNumber;
         frameOptions.max_layout_rounds = layoutRounds; frameOptions.max_host_requests = hostRequests;
         ot_scene_frame_request request = ot_scene_frame_request.Init();
         bool retained = false;
@@ -242,8 +245,11 @@ internal sealed class NativeSessionState : INativeSessionDriver
                 ot_scene_frame_request next = ot_scene_frame_request.Init();
                 ot_scene_frame_geometry geometry = ot_scene_frame_geometry.Init();
                 owner.FlushSceneProperties();
+                // Preparation can change capture while a request is outstanding. Only the
+                // attempt limits, not these paint options, must stay fixed on acknowledgement.
+                frameOptions.excluded_hit_num = useMouse ? getExcludedHitNumber?.Invoke() ?? 0 : 0;
                 int status = handleRequest is null
-                    ? Native.ot_scene_paint(owner.Pointer, &value, frameOptions.background, frameOptions.use_mouse, excludedHitNumber, &next)
+                    ? Native.ot_scene_paint(owner.Pointer, &value, frameOptions.background, frameOptions.use_mouse, frameOptions.excluded_hit_num, &next)
                     : Native.ot_scene_frame_step_with_geometry(owner.Pointer, &value, retained ? &request : null,
                         &frameOptions, null, 0, &next, &geometry);
                 if (status == OT_OK)
@@ -358,6 +364,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         closing = true; activeFrame = 0; failure = null;
         candidate = null; presentation?.TrySetResult(null); presentation = null;
         shutdown.TerminalNeedsRestoration = false;
+        OutputChanged();
         Schedule(); owner.WakeClose();
     }
     internal unsafe SessionPumpStatus PumpExit()
@@ -403,6 +410,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
 
     private unsafe SessionPumpResult DriveCore()
     {
+        closingPumpDeadline = null;
         if (Volatile.Read(ref abandoned) != 0) { closing = true; activeFrame = 0; }
         if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         SessionState state = State();
@@ -432,17 +440,22 @@ internal sealed class NativeSessionState : INativeSessionDriver
         if (written != 0 || pump.status == OT_PUMP_AGAIN) Schedule();
         else if (pump.status == OT_PUMP_WAIT_UNTIL)
         {
-            ulong now = owner.NowNanoseconds;
-            ulong delta = pump.deadline_ns > now ? pump.deadline_ns - now : 0;
-            TimeSpan due = TimeSpan.FromTicks(checked((long)(delta / 100 + (delta % 100 == 0 ? 0UL : 1UL))));
+            if (closing) closingPumpDeadline = pump.deadline_ns;
             timer ??= owner.Clock.CreateTimer(static value => ((NativeSessionState)value!).Schedule(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            timer.Change(due, Timeout.InfiniteTimeSpan);
+            timer.Change(UntilPumpDeadline(pump.deadline_ns), Timeout.InfiniteTimeSpan);
         }
         // IDLE has no polling; OUTPUT_PENDING waits for actual write completion / NotifyWritable.
         if (written != 0) owner.WakeClose();
         if (written != 0) DeliveryVersion++;
         OutputChanged();
         return LastPump;
+    }
+
+    private TimeSpan UntilPumpDeadline(ulong deadline)
+    {
+        ulong now = owner.NowNanoseconds;
+        ulong delta = deadline > now ? deadline - now : 0;
+        return TimeSpan.FromTicks(checked((long)(delta / 100 + (delta % 100 == 0 ? 0UL : 1UL))));
     }
 
     private unsafe uint Drain()
@@ -589,6 +602,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         terminalReady.TrySetException(error);
         closeCompletion?.TrySetException(error);
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        closingPumpDeadline = null;
         owner.ReportSessionFailure(error);
         OutputChanged();
     }
@@ -609,6 +623,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         if (!terminalReady.Task.IsCompleted) terminalReady.TrySetCanceled();
         presentation?.TrySetResult(null); presentation = null;
         timer?.Dispose(); timer = null;
+        closingPumpDeadline = null;
         closeCompletion?.TrySetResult();
         closeCompletion = null; failure = null;
         OutputChanged();

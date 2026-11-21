@@ -18,6 +18,7 @@ public sealed class RenderContext : IDisposable
     private long revision = 1;
     private long paintedRevision;
     private long requestedRevision, paintedRequest;
+    private long placementRevision;
     private (Task<CellFrame?> Endpoint, long Revision, long Request)? pendingPaint;
     private readonly List<LiveRegistration> live = [];
     private readonly Queue<FocusRequest> focusQueue = [];
@@ -28,26 +29,26 @@ public sealed class RenderContext : IDisposable
 
     internal event Action? Invalidated;
     internal event EventHandler<FocusChangedEventArgs>? WidgetFocusChanged;
-    internal bool HasLiveUpdates => live.Any(registration => registration.IsActive);
+    internal bool HasLiveUpdatesFor(object host) => live.Any(registration => registration.IsActiveFor(host));
 
     /// <summary>Registers demand for continuous hosted frames. The hook-free one-frame API does not drive pacing.</summary>
     public IDisposable RequestLive() => Mutate(() => RegisterLive(null, null));
 
-    internal IDisposable RegisterLive(Renderable? owner, Action<TimeSpan>? callback, object? lifetime = null)
+    internal IDisposable RegisterLive(Renderable? owner, Action<TimeSpan>? callback, object? lifetime = null, object? host = null)
     {
         CheckMutable();
-        LiveRegistration registration = new(this, owner, callback, lifetime ?? owner);
+        LiveRegistration registration = new(this, owner, callback, lifetime ?? host ?? owner, host);
         live.Add(registration);
         Invalidated?.Invoke();
         return registration;
     }
 
-    internal void InvokeFrameCallbacks(TimeSpan elapsed, Func<bool> interrupted)
+    internal void InvokeFrameCallbacks(object host, TimeSpan elapsed, Func<bool> interrupted)
     {
         foreach (LiveRegistration registration in live.ToArray())
         {
             if (interrupted()) break;
-            if (registration.IsActive) registration.Callback?.Invoke(elapsed);
+            if (registration.IsActiveFor(host)) registration.Callback?.Invoke(elapsed);
         }
     }
 
@@ -98,13 +99,15 @@ public sealed class RenderContext : IDisposable
         }
     }
 
-    private sealed class LiveRegistration(RenderContext context, Renderable? owner, Action<TimeSpan>? callback, object? lifetime) : IDisposable
+    private sealed class LiveRegistration(RenderContext context, Renderable? owner, Action<TimeSpan>? callback,
+        object? lifetime, object? host) : IDisposable
     {
         private volatile bool released;
         internal Action<TimeSpan>? Callback { get; } = callback;
         internal Renderable? Owner { get; } = owner;
         internal object? Lifetime { get; } = lifetime;
-        internal bool IsActive => !released && (Owner is null || Owner.IsLiveEligible);
+        internal bool IsActiveFor(object activeHost) => !released && (host is null || ReferenceEquals(host, activeHost)) &&
+            (Owner is null || Owner.IsLiveEligible);
 
         public void Dispose()
         {
@@ -406,6 +409,10 @@ public sealed class RenderContext : IDisposable
         Invalidated?.Invoke();
     }
 
+    // Structural membership and visibility can change without a new native layout observation.
+    // Mark the change before running any synchronous lifecycle/cleanup callbacks.
+    internal void MarkPlacementChanged() => placementRevision++;
+
     /// <summary>Solve the existing Session root without painting or presenting. No hook phases are driven.</summary>
     public void MeasureLayout() => Mutate(() =>
     {
@@ -437,7 +444,7 @@ public sealed class RenderContext : IDisposable
             if (interrupted()) return null;
             long requestAtStart = requestedRevision;
             long revisionAtDone = revision;
-            FrameDraft? frame = Session.BeginSceneFrame(background, useMouse, captured?.NativeNumber ?? 0,
+            FrameDraft? frame = Session.BeginSceneFrame(background, useMouse, () => captured?.NativeNumber ?? 0,
                 lifecycle.Count == 0 && geometrySubscribers.Count == 0 ? null : HandleRequest, layoutRounds, hostRequests,
                 painted: () =>
                 {
@@ -448,7 +455,7 @@ public sealed class RenderContext : IDisposable
             FrameSubmission? result = null;
             OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
             {
-                if (!interrupted()) result = frame.Commit(force);
+                if (!interrupted()) result = frame.CommitScene(force);
             });
             if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
             {
@@ -463,6 +470,9 @@ public sealed class RenderContext : IDisposable
         bool HandleRequest(ot_scene_frame_request ticket, ot_scene_frame_geometry geometry)
         {
             if (interrupted()) return false;
+            // RECORD names the frame/root, not a per-node hook generation or public number.
+            if (ticket.kind == OT_SCENE_FRAME_RECORD)
+                throw new NotSupportedException("This frame driver does not register or record paint hooks.");
             NativeOwnerState owner = ResourceContext.Native.State;
             if (!nodes.TryGetValue(ticket.num, out Renderable? node) || node.IsDisposed ||
                 !node.NodeHandle(owner).Equals(ticket.node) || node.HookGeneration != ticket.hook_generation)
@@ -480,8 +490,6 @@ public sealed class RenderContext : IDisposable
                     PublishGeometry(node, (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
                         ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds(), interrupted);
                     break;
-                case OT_SCENE_FRAME_RECORD:
-                    throw new NotSupportedException("This frame driver does not register or record paint hooks.");
                 default: throw new InvalidDataException($"Unexpected native scene request {ticket.kind}.");
             }
             return !interrupted();
@@ -490,11 +498,15 @@ public sealed class RenderContext : IDisposable
 
     private void ObserveGeometry(IEnumerable<Renderable> targets, Func<bool> interrupted)
     {
-        // Snapshot native observations before callbacks can stage changes or remove another target.
+        // Collect one native observation epoch. An accepted move/reorder or visibility
+        // transition can supersede even a sibling's geometry, including when a callback
+        // restores the original tree before returning. Let the next native request/DONE
+        // (or, from DONE callbacks, the next frame) refresh the undispatched observations.
+        long placement = placementRevision;
         var observed = targets.Select(node => (Node: node, Bounds: node.ObserveBounds())).ToArray();
         foreach (var entry in observed)
         {
-            if (interrupted()) break;
+            if (interrupted() || placement != placementRevision) break;
             if (!entry.Node.IsDisposed) PublishGeometry(entry.Node, entry.Bounds, interrupted);
         }
     }
@@ -540,11 +552,17 @@ public sealed class RenderContext : IDisposable
 
     internal void SetCaptured(Renderable? renderable, MouseButton button = MouseButton.Left)
     {
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Mutation);
         if (ReferenceEquals(captured, renderable)) return;
         Renderable? previous = captured;
         captured = renderable;
         CapturedButton = renderable is null ? MouseButton.None : button;
-        previous?.NotifyPointerCaptureLost();
+        // A capture change during preparation is included by the next step. After DONE,
+        // the already-painted hit list cannot change; keep a later frame dirty for repair.
+        List<Exception> failures = [];
+        TryCleanup(Invalidate, failures);
+        if (previous is not null) TryCleanup(previous.NotifyPointerCaptureLost, failures);
+        ThrowCleanup(failures);
     }
 
     internal void ReleaseHover(Renderable node) => HoverReleased?.Invoke(node);

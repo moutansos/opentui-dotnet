@@ -73,6 +73,8 @@ native global frame lock.
   outside dispatch, then dispatch its result. Call `Stop` inside callbacks.
 - `Resized` runs on the UI thread with dimensions in cells, initially and after
   backend resize, before painting. `Resize` and `CaptureFrame` require UI access.
+  Sizes reported while a presentation is pending are coalesced. Only the latest is
+  applied before the next attempt (also while paused); stop discards unapplied sizes.
 - An unblocked memory host makes its initial attempt before queued dispatch;
   delivery, terminal readiness and an already-pending external frame can take
   additional owner turns. Later mutations coalesce into a scheduled frame.
@@ -126,7 +128,8 @@ further callback delivery and prevents that attempt's paint.
 Node leases are active only when attached to `Context.Root` and visible through all
 ancestors. Hiding/detaching suspends them; showing/reattaching restores them. Node
 disposal releases them permanently, including descendants. Opacity and clipping do
-not change live eligibility. Host leases end with the host run; context/node leases
+not change live eligibility. Host leases are active only in that host's run and
+end with it; context/node leases
 belong to the context and survive a stopped borrowed host for use by a later host.
 
 `FrameAttempted` reports every native commit outcome; `FrameRendered` reports
@@ -134,13 +137,17 @@ only delivered frames, with the same `FrameId` and `Elapsed`. Neither keeps the
 host live. Capture from `FrameRendered` to observe delivered cells. A skipped
 commit keeps dirty work and retries a fresh draft at the paced rate only after
 real output progress. Failed commits fault the run rather than retrying. Pending
-frames wait for their own endpoint, not for an empty output queue. Requests during
+frames wait for their own endpoint, not for an empty output queue. A later output
+failure can fault the run but does not erase an endpoint that already delivered.
+Requests during
 native preparation or event delivery can schedule later frames; native layout
 feedback is bounded, not limited to a single follow-up. Recording is #91.
 
 Explicit `RenderContext.Render` and `Renderer.RenderOnce` work outside an active
 host; await the returned `Presentation` for delivery. They do not run hosted frame
-callbacks or raise host events. There is no arbitrary-destination `Context.Paint`.
+callbacks or raise host events. Commit or dispose a retained low-level `FrameDraft`
+before `RunAsync`; the host reservation rejects new low-level commits, and startup
+fails if a draft is still retained. There is no arbitrary-destination `Context.Paint`.
 
 ## Terminal lifecycle and test seams
 
@@ -149,10 +156,11 @@ stdin termios, enters raw mode, and polls raw bytes with bounded cancellable del
 It also samples terminal dimensions. It has a single-reader lease and injected
 `TimeProvider`; it never leaves a blocked stdin read behind. The native renderer
 owns ANSI setup/alternate screen and restoration through its existing disposal
-path. Shutdown cancels and joins input, disposes the native renderer, then
-restores termios and releases the input source's terminal lease. This keeps a new
-host from acquiring the terminal before native restoration finishes. Native setup
-failure and managed callback failure use the same cleanup.
+path. Shutdown cancels and joins input, closes the owned Session, then restores
+termios and releases the input source's terminal lease. If graceful close fails,
+the run faults, remaining restoration is abandoned by explicit native cancellation,
+and the lease stays held until the old Session and any accepted managed output settle.
+Native setup failure and managed callback failure use the same cleanup.
 
 Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
 replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Keyboard and paste
@@ -380,7 +388,7 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 | `DispatchAsync` / `ReadAsync` | Runs a callback on the UI thread after previously queued work. A callback failure is reported to the caller and the host keeps running. Read tree state, geometry and `Frames` this way. |
 | `InputAsync(bytes or string)` | Raw terminal bytes (UTF-8 for a string) through the host's input source, as the terminal reader delivers them. |
 | `InputAsync(InputEventArgs)` | Routes a copy of a normalized payload like decoded input. |
-| `ResizeAsync` | Reports dimensions through the same input source: backend resize, `Resized`, then a repaint. |
+| `ResizeAsync` | Reports dimensions through the input source; when blocked by presentation, the latest size applies at output progress. |
 | `EndInputAsync` | Terminal EOF: queued bytes decode, pending Escape/UTF-8/paste resolve, the host stops and the run is joined. |
 | `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
 | `StateAsync` | Snapshot of commit ID, dirty/live/paused/scheduled/output-wait state, queued owner work, pending timers and the next due time. |
@@ -388,12 +396,13 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 | `CaptureAsync` | `FrameSnapshot` of the last presented frame. It never paints pending changes. |
 | `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node; repeated disposal does nothing. |
 
-Every operation returns once the dispatcher is quiescent. Everything it caused at the
-current clock time has run, including follow-up work such as a frame that was already
-due. Only `AdvanceAsync` and `RunUntilIdleAsync` move time. So a mutation inside the
-pacing interval waits for the clock, while one made after an idle interval commits
-before the operation returns. Work that keeps requeueing itself throws `TimeoutException`
-after a bounded number of passes.
+Dispatcher operations drain ready owner work, including a frame that was already
+due. This is not a presentation fence. Outside shutdown, only `AdvanceAsync` and
+`RunUntilIdleAsync` move time. A mutation inside the pacing interval waits for the
+clock, while one made after an idle interval can commit without an advance. Work
+that keeps requeueing itself throws `TimeoutException` after a bounded number of
+passes. Terminal shutdown also advances exactly to armed native close deadlines
+after dispatch stops; blocked output still requires actual transport progress.
 
 Idle means no queued owner work, no scheduled or requested frame, no blocked frame
 delivery/retry and no pending timer. A paused host requests no frames, so it may
