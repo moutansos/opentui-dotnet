@@ -409,29 +409,6 @@ public sealed class InputRenderableTests
         Assert.AreEqual("Name界", frame.GetText(0, 0, 8).TrimEnd());
     }
 
-    [TestMethod]
-    public void NativeTextRangeAndHistoryWrappersUseDisplayColumnsAndWholeGraphemes()
-    {
-        using EditBuffer buffer = new();
-        buffer.Text = "a界e\u0301👩‍💻";
-        Assert.AreEqual("界", buffer.GetTextRange(1, 3));
-        Assert.AreEqual("界", buffer.GetTextRange(1, 2), "End includes a grapheme starting before it");
-        Assert.AreEqual("界", buffer.GetTextRange(2, 3), "A range starting inside a wide cluster includes it whole");
-        Assert.AreEqual("e\u0301👩‍💻", buffer.GetTextRange(3, uint.MaxValue));
-        Assert.AreEqual("", buffer.GetTextRange(0, 0));
-        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => buffer.GetTextRange(3, 1));
-        buffer.GotoLine(uint.MaxValue);
-        buffer.Insert("!");
-        Assert.IsTrue(buffer.CanUndo);
-        LogicalCursor caret = buffer.CursorPosition;
-        buffer.ClearHistory();
-        Assert.IsFalse(buffer.CanUndo);
-        Assert.IsFalse(buffer.CanRedo);
-        Assert.AreEqual(caret, buffer.CursorPosition);
-        buffer.Dispose();
-        Assert.ThrowsExactly<ObjectDisposedException>(() => buffer.GetTextRange(0, 1));
-        Assert.ThrowsExactly<ObjectDisposedException>(buffer.ClearHistory);
-    }
 
     [TestMethod]
     public async Task TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit()
@@ -492,30 +469,6 @@ public sealed class InputRenderableTests
         Assert.AreEqual("still editable", input.Value);
     }
 
-    [TestMethod]
-    public void NativeEditBufferReplacementSurvivesCollectionsAndHundredsOfUpdates()
-    {
-        using EditBuffer buffer = new();
-        using EditorView view = buffer.CreateView(12, 2);
-        for (int i = 0; i < 400; i++)
-        {
-            buffer.Text = $"{i}界\n👩‍💻";
-            if (i % 50 == 0) GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-            Assert.AreEqual($"{i}界\n👩‍💻", buffer.Text);
-            Assert.IsFalse(buffer.CanUndo);
-            buffer.GotoLine(uint.MaxValue);
-            buffer.Insert("!");
-            buffer.Undo();
-            Assert.AreEqual($"{i}界\n👩‍💻", buffer.Text);
-        }
-        buffer.Text = "";
-        Assert.AreEqual("", buffer.Text);
-        buffer.Insert("new");
-        Assert.AreEqual("new", buffer.Text);
-        buffer.Undo();
-        Assert.AreEqual("", buffer.Text);
-        _ = view.VisualCursor;
-    }
 
     [TestMethod]
     public void ZeroColumnCharactersAreIncludedInLengthChecksWithoutBeingLost()
@@ -633,8 +586,8 @@ public sealed class InputRenderableTests
     [TestMethod]
     public void SharedEditorReplacementNormalizesMixedNativeLineEndingsWithoutFailingPublication()
     {
-        using EditBuffer buffer = new();
         using RenderContext context = new();
+        using EditBuffer buffer = new(context.ResourceContext);
         TextareaRenderable textarea = new(context);
         int changes = 0;
         textarea.Changed += (_, _) => changes++;

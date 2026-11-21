@@ -2,7 +2,7 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Interop;
 
-// Read is NOT callback permission. Only reviewed header-allowlisted scene queries
+// Read is NOT callback permission. Only reviewed header-allowlisted queries
 // may use MeasurementRead; generic resource/lease getters must use Read instead.
 internal enum NativeOperation { Mutation, Read, Measurement, MeasurementRead, Diagnostic, Release, Control }
 internal enum NativeCallbackPhase { None, Measure, EditObserver, Writer }
@@ -26,16 +26,17 @@ internal sealed class NativeContext
     internal Task<T> ControlAsync<T>(Func<NativeOwnerState, T> action) => State.InvokeAsync(NativeOperation.Control, action, control: true);
     internal T Control<T>(Func<NativeOwnerState, T> action) => State.Invoke(NativeOperation.Control, action, control: true);
 
-    internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish, ot_handle? owningSession = null) =>
+    internal unsafe T CreateResource<T>(NativeResourceKind kind, NativeCreate create, Func<NativeRegistration, T> publish,
+        ot_handle? owningSession = null, ot_handle? owningDocument = null) =>
         Invoke(NativeOperation.Mutation, state =>
         {
-            NativeOwnerState.ValidateRegistration(kind, owningSession);
+            state.ValidateRegistration(kind, owningSession, owningDocument);
             ot_handle handle = default;
             state.Check(create(state.Pointer, &handle), "create " + kind);
             NativeReleaseRecord? record = null;
             try
             {
-                record = state.Register(handle, kind, owningSession);
+                record = state.Register(handle, kind, owningSession, owningDocument);
                 T published = publish(new NativeRegistration(state, record));
                 if (published is null) throw new InvalidOperationException("Native resource publication returned null.");
                 return published;
@@ -71,9 +72,11 @@ internal sealed class NativeContext
 internal sealed class NativeRegistration(NativeOwnerState state, NativeReleaseRecord record) : IDisposable
 {
     internal bool BelongsTo(NativeOwnerState owner) => ReferenceEquals(owner, state);
+    internal bool IsLive => Volatile.Read(ref record.Requested) == 0 && !record.Retired && !state.IsNativeDestroyed &&
+        (record.Document is not { } document || Volatile.Read(ref document.Requested) == 0);
     internal ot_handle GetHandle(NativeOwnerState caller)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref record.Requested) != 0 || record.Retired || state.IsNativeDestroyed, this);
+        ObjectDisposedException.ThrowIf(!IsLive, this);
         if (!ReferenceEquals(caller, state)) throw caller.Error(OT_WRONG_CONTEXT, "managed registration Context check", record.Handle, query: false);
         return record.Handle;
     }
@@ -92,6 +95,8 @@ internal sealed class NativeReleaseRecord(ot_handle handle, NativeResourceKind k
     internal readonly NativeResourceKind Kind = kind;
     // Only scene nodes have this native ownership edge. Never a managed Session/wrapper reference.
     internal readonly NativeResourceIdentity? OwningSession = owningSession;
+    // Owner-thread-only links between ledger records, never managed resource wrappers.
+    internal NativeReleaseRecord? Document, FirstView, PreviousView, NextView;
     internal int Requested;
     internal volatile bool Retired;
     internal bool Queued;

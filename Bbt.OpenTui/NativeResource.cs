@@ -18,7 +18,13 @@ public abstract class NativeResource : IDisposable
     }
 
     internal T Use<T>(NativeOperation operation, Func<NativeOwnerState, ot_handle, T> action) =>
-        ResourceContext.Native.Invoke(operation, state => action(state, registration.GetHandle(state)));
+        ResourceContext.Native.Invoke(operation, state =>
+        {
+            try { return action(state, registration.GetHandle(state)); }
+            finally { GC.KeepAlive(this); }
+        });
+
+    internal bool IsLive => registration.IsLive;
 
     internal void RequireSameContext(NativeResource other)
     {

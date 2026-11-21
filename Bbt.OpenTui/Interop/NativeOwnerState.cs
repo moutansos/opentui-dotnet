@@ -1,4 +1,6 @@
 using System.Runtime.ExceptionServices;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Interop;
@@ -32,6 +34,15 @@ internal sealed class NativeOwnerState
     private bool ordinaryAdmitted;
     private NativeCallbackPhase callbackPhase;
     private List<ExceptionDispatchInfo>? callbackErrors;
+    private bool editObserverInstalled;
+    private EditCapture? editCapture;
+
+    private sealed class EditCapture(ot_handle handle)
+    {
+        internal readonly NativeResourceIdentity Identity = new(handle.context_id, handle.slot, handle.generation);
+        internal List<uint>? Events;
+        internal Exception? Failure;
+    }
 
     internal int OwnerManagedThreadId { get; private set; }
     internal bool CheckAccess => ReferenceEquals(Current, this);
@@ -294,22 +305,83 @@ internal sealed class NativeOwnerState
         if (status != OT_OK) throw Error(status, operation, handle);
     }
 
-    internal static void ValidateRegistration(NativeResourceKind kind, ot_handle? owningSession)
+    internal unsafe void EnsureEditObserver()
+    {
+        VerifyOperation(NativeOperation.Mutation);
+        if (editObserverInstalled) return;
+        Check(Native.ot_context_set_edit_event_callback(Pointer, &ObserveEdit), "ot_context_set_edit_event_callback");
+        editObserverInstalled = true;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void ObserveEdit(ulong context, uint slot, uint generation, uint kind)
+    {
+        NativeOwnerState? owner = Current;
+        if (owner?.editCapture is not { } capture || capture.Failure is not null) return;
+        try
+        {
+            using var phase = owner.EnterCallback(NativeCallbackPhase.EditObserver);
+            if (capture.Identity != new NativeResourceIdentity(context, slot, generation))
+                throw new InvalidDataException("Native edit event did not name the active edit buffer.");
+            (capture.Events ??= []).Add(kind);
+        }
+        catch (Exception error) { capture.Failure = error; }
+    }
+
+    // Clear the capture before any application delivery, including on rejection or reentry.
+    internal T RunEditMutation<T>(ot_handle document, Func<T> mutate, Action<List<uint>?, bool> publish)
+    {
+        VerifyOperation(NativeOperation.Mutation);
+        if (editCapture is not null) throw new InvalidOperationException("Nested native edit mutation.");
+        EditCapture capture = new(document);
+        T result = default!;
+        Exception? primary = null;
+        editCapture = capture;
+        try { result = mutate(); }
+        catch (Exception error) { primary = error; }
+        finally { editCapture = null; }
+
+        Exception? secondary = capture.Failure;
+        try { publish(secondary is null ? capture.Events : null, primary is null && secondary is null); }
+        catch (Exception error) { secondary = secondary is null ? error : new AggregateException(secondary, error); }
+        if (primary is not null && secondary is not null) throw new AggregateException(primary, secondary);
+        if ((primary ?? secondary) is { } failure) ExceptionDispatchInfo.Capture(failure).Throw();
+        return result;
+    }
+
+    internal void ValidateRegistration(NativeResourceKind kind, ot_handle? owningSession, ot_handle? owningDocument)
     {
         if ((kind == NativeResourceKind.SceneNode) != owningSession.HasValue || owningSession is { context_id: 0 })
             throw new ArgumentException("Scene-node registrations require their exact owning Session; other resource kinds must not declare this ownership edge.", nameof(owningSession));
+        if ((kind is NativeResourceKind.TextView or NativeResourceKind.EditorView) != owningDocument.HasValue)
+            throw new ArgumentException("View registrations require their exact owning document.", nameof(owningDocument));
+        if (owningDocument is { } document &&
+            (!ledger.TryGetValue(IdentityOf(document), out NativeReleaseRecord? parent) ||
+             parent.Kind != (kind == NativeResourceKind.TextView ? NativeResourceKind.TextBuffer : NativeResourceKind.EditBuffer)))
+            throw new ArgumentException("The view must name a registered document of the corresponding kind.", nameof(owningDocument));
     }
 
-    internal NativeReleaseRecord Register(ot_handle handle, NativeResourceKind kind, ot_handle? owningSession = null)
+    private static NativeResourceIdentity IdentityOf(ot_handle handle) => new(handle.context_id, handle.slot, handle.generation);
+
+    internal NativeReleaseRecord Register(ot_handle handle, NativeResourceKind kind, ot_handle? owningSession = null, ot_handle? owningDocument = null)
     {
         VerifyOperation(NativeOperation.Mutation);
-        ValidateRegistration(kind, owningSession);
+        ValidateRegistration(kind, owningSession, owningDocument);
         if (handle.context_id == 0) throw new InvalidDataException("Native returned an invalid resource identity.");
         if (owningSession is { } parent && parent.context_id != handle.context_id)
             throw Error(OT_WRONG_CONTEXT, "managed scene ownership registration", parent, query: false);
-        NativeResourceIdentity? session = owningSession is { } value ? new(value.context_id, value.slot, value.generation) : null;
-        NativeReleaseRecord record = new(handle, kind, session);
+        if (owningDocument is { } document && document.context_id != handle.context_id)
+            throw Error(OT_WRONG_CONTEXT, "managed view ownership registration", document, query: false);
+        NativeReleaseRecord record = new(handle, kind, owningSession is { } session ? IdentityOf(session) : null);
+        NativeReleaseRecord? owner = owningDocument is { } text ? ledger[IdentityOf(text)] : null;
         ledger.Add(record.Identity, record);
+        if (owner is not null)
+        {
+            record.Document = owner;
+            record.NextView = owner.FirstView;
+            if (record.NextView is { } next) next.PreviousView = record;
+            owner.FirstView = record;
+        }
         return record;
     }
 
@@ -393,6 +465,16 @@ internal sealed class NativeOwnerState
     private void Retire(NativeReleaseRecord record)
     {
         if (record.Kind == NativeResourceKind.Session) RetireSessionNodes(record.Identity);
+        // Native has already destroyed exactly these dependent views. No allocation or
+        // native release after successful document destruction, including mailbox races.
+        while (record.FirstView is { } child) Retire(child);
+        if (record.Document is { } document)
+        {
+            if (record.PreviousView is { } previous) previous.NextView = record.NextView;
+            else document.FirstView = record.NextView;
+            if (record.NextView is { } next) next.PreviousView = record.PreviousView;
+            record.Document = record.PreviousView = record.NextView = null;
+        }
         record.Retired = true; record.Failure = null;
         ledger.Remove(record.Identity);
         if (record.Kind == NativeResourceKind.Session)

@@ -45,6 +45,10 @@ this contract. `RetireSession` is only for **proven successful native Session
 destruction**, never a BUSY rejection. No unrelated Session/node, lease, document,
 view or buffer is retired. #88/#89 must preserve this explicit creation association;
 later document/view wrappers need their own documented invalidation contracts.
+The [text slice](CONTEXT-TEXT.md) requires an analogous exact owning document for
+`TextView` and `EditorView` registrations. The owner links ledger records, not wrappers;
+successful native document destruction retires every child registration without calling
+native a second time, and destroying an individual view unlinks only that registration.
 Unexpected stale-handle errors are not suppressed. Native kind/context/generation
 validation remains authoritative; no universal borrower-retention rule is assumed.
 

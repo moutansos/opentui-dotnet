@@ -97,6 +97,7 @@ public sealed class DemoHost : IDisposable
 
     /// <summary>The interactive host. Null for a headless session, which has no tree or pointer routing.</summary>
     public CliRenderer? Runtime => runtime;
+    internal ResourceContext TextResourceOwner => runtime?.Context.ResourceContext ?? renderer!.ResourceContext;
 
     public bool IsInteractive { get; }
     public bool SessionEnded => Volatile.Read(ref ended) != 0 || run?.IsCompleted == true;

@@ -2,7 +2,11 @@ using System.Collections.ObjectModel;
 
 namespace Bbt.OpenTui.Rendering;
 
-public readonly record struct Cell(string Text, Color Foreground, Color Background, TextAttributes Attributes, bool IsContinuation);
+public readonly record struct Cell(string Text, Color Foreground, Color Background, TextAttributes Attributes, bool IsContinuation)
+{
+    /// <summary>Context-local link ID, or zero. A copied cell does not retain the URL's native lifetime.</summary>
+    public uint LinkId => (uint)Attributes >> 8;
+}
 
 /// <summary>Immutable managed copy, independent of native lifetime.</summary>
 public sealed class CellFrame

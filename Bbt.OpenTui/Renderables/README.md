@@ -201,32 +201,26 @@ flow.StyledContent = new StyledText(
 | Native highlight offset | Display columns **excluding LF**. `DisplayLength` excludes LF; subtract the preceding logical-line count from a range offset when constructing a global highlight. |
 | Visual position | Cell row/column after native wrapping; copied line information maps back to source logical lines and document offsets. It is not a string index. |
 
-Each `TextBuffer` exclusively owns a native style registry, destroyed **after** the buffer, also
-through SafeHandle finalization. `RegisterStyle` returns a buffer-local `TextHighlightStyle` token;
-`AddHighlight` rejects tokens from other buffers. Priority and reference IDs are native; defaults
-use priority 2 above styled chunks' priority 1. `RemoveHighlights(reference)` and `ClearHighlights`
-operate on native highlights. Content replacement clears highlights, but registered tokens survive.
-Low-level highlight offsets are fixed columns: after changing low-level `TextBuffer.TabWidth`,
-reapply styled text/highlights if tab widths changed; `TextRenderable` does this automatically.
+On the 0.8.4 integration branch, low-level documents take an explicit `ResourceContext`.
+Views retain their document; destroying the document destroys its dependent views. Native scenes
+bind each view to at most one node. Drawing into an owned `OptimizedBuffer` requires the same Context.
+`Append`, `Text` replacement and `SetStyledText` copy inputs. Empty styled replacements clear the
+document. There is no managed pin, reserved append slot or 255-operation ceiling.
 
-`SetStyledText` copies temporary UTF-8/color/link arrays synchronously into native-owned storage;
-empty chunk lists explicitly clear text (the pinned export alone does not). Already-empty
-replacements skip native rope clearing (which otherwise allocates), but still clear highlights. Plain `Append` retains
-pinned bytes until replacement/disposal. Replacement clears the rope and removes borrowed references
-**before** unpinning, reusing its own registered slots. `Text` replacement uses the native copied-text
-path with one default-style chunk: unlike clear-and-append, it reclaims the old rope arena. It never
-resets a registry that has held views: views retain an ellipsis entry there. A no-view empty replacement
-can reset the registry safely to restore append capacity. The registry has 255 shared lifetime slots
-(append high-water mark, one per view even after disposal, and one for plain/styled copied replacement);
-exhaustion throws rather than dropping content. If all slots were consumed before the first copied
-replacement with a live view, create a new buffer. Keep one view per flow rather than repeatedly creating
-views. Plain/styled replacement preserves live views.
+Attach a `SyntaxStyle` to one or more same-Context documents and use its `Register`/`Resolve`
+tokens with `AddHighlight` (global) or `AddLineHighlight` (line-local). Priority defaults to 2,
+above styled runs' native priority 1. `GetLineHighlights` copies line-local spans including styled
+runs. `RemoveHighlights(reference)`, `ClearLineHighlights` and `ClearHighlights` act on native
+records. Content replacement clears highlights, but named style tokens survive. Low-level
+highlight offsets are fixed columns: reapply highlights if tab-width changes affect them.
+See the [Context text guide](../../native/CONTEXT-TEXT.md) for viewport-local selection, links,
+editor notifications, history and exact pin differences.
 
 The `styled-text` and `text-nodes` sandbox demos port representative lyrics/status/dashboard/link
 and nested composition/dynamic mutation examples from upstream #52's `4954312d` reference. They use
 typed C# chunks instead of tagged template literals; manual updates replace upstream's timed dashboard.
-Selectable-text pointer interaction, per-inline events, font modes and general syntax-style sharing
-are not part of this surface.
+Selectable-text pointer interaction, per-inline events and font modes are not part of the inline
+node surface.
 
 ## Select and key bindings
 
@@ -532,6 +526,9 @@ and `HostedRuntimeDriver` to cover direction, clipping/padding, reflow/mutation,
 keyboard/native-view integration, both scroll axes, bounded timing, idle shutdown and removal.
 
 ## Edit buffer
+
+> The widget behavior below describes the legacy renderable pending #98. For the migrated
+> low-level `EditBuffer` / `EditorView` APIs, see the [Context text guide](../../native/CONTEXT-TEXT.md).
 
 `EditBufferRenderable` (#45) is the shared editing foundation. It owns one native `EditBuffer` and one
 `EditorView`, participates in Yoga layout and focus, and scrolls its own viewport. Single-line and multiline
