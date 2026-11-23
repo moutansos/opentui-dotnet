@@ -463,6 +463,67 @@ public sealed class PointerRoutingTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task HoverInterruptionDuringDuePublication(bool throwFromHandler)
+    {
+        bool writable = true;
+        await using HostedRuntimeDriver driver = new(20, 6, output: SessionOutput.ToWriter(bytes => writable ? bytes.Length : 0));
+        var host = driver.Host;
+        RenderContext scene = host.Context;
+        NativeSession session = scene.Session;
+        Panel old = PanelAt(driver, 0, 0, 6, 4);
+        Panel next = PanelAt(driver, 10, 0, 6, 4, z: 2);
+        TextRenderable label = new(scene) { Content = "old" };
+        next.Add(label);
+        List<string> order = [];
+        var marker = new IOException("hover handler");
+        old.PointerOut += (_, _) =>
+        {
+            order.Add("out");
+            Assert.AreEqual(2UL, session.RendererState.PresentedFrames);
+            if (throwFromHandler) throw marker;
+            session.CancelTransport();
+        };
+        old.PointerOut += (_, _) => order.Add("second-out");
+        next.PointerOver += (_, pointer) =>
+        {
+            order.Add("over");
+            _ = scene.HitTest(pointer.Position);
+        };
+        next.PointerDown += (_, _) => order.Add("down");
+        host.Mouse += (_, mouse) => { if (mouse.Kind == MouseEventKind.Down) order.Add("mouse"); };
+        host.KeyDown += (_, _) => order.Add("key");
+        host.FrameRendered += (_, frame) => { if (frame.FrameId == 2) order.Add("frame"); };
+        try
+        {
+            await driver.StartAsync();
+            await driver.InputAsync("\x1b[<35;3;3M");
+            await driver.DispatchAsync(() => { writable = false; next.TranslateX = -10; label.Content = "new"; });
+            await driver.AdvanceAsync();
+            await host.InvokeAsync(() =>
+            {
+                writable = true;
+                session.NotifyWritable();
+                host.Post(() =>
+                {
+                    Assert.AreEqual(1, driver.Frames.Count);
+                    Assert.AreEqual(2UL, session.RendererState.PresentedFrames);
+                    host.InjectInput("\x1b[<0;3;3Ma"u8.ToArray());
+                });
+            });
+            if (throwFromHandler) Assert.AreSame(marker, await Assert.ThrowsExactlyAsync<IOException>(driver.JoinAsync));
+            else await Assert.ThrowsExactlyAsync<ObjectDisposedException>(driver.JoinAsync);
+            CollectionAssert.AreEqual(throwFromHandler ? new[] { "out" } : new[] { "out", "frame" }, order);
+            Assert.AreEqual(throwFromHandler ? 1 : 2, driver.Frames.Count);
+        }
+        finally
+        {
+            if (throwFromHandler) await scene.ResourceContext.InvokeAsync(() => { writable = true; session.NotifyWritable(); });
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task PostEncodeRejectionAdvancesLinksButNotDeliveredHitsOrCapture(bool oversize)
     {
         using RenderContext scene = new(new NativeSession(100, 2, SessionOutput.MemoryOutput(), new()

@@ -57,9 +57,12 @@ for future transport progress. Keep the resize barrier through `FrameRendered`;
 if a resize applies there, the report then uses the resized viewport's hit state.
 Once later output failure is recorded or the Session closes ordinary scene
 admission, skip hover recheck but still raise `FrameRendered` for a frame whose
-endpoint already delivered. Before routing queued input, publish that delivery
-and surface the output/closure error; neither the input report nor the remaining
-reports in that batch are routed after the error is known.
+endpoint already delivered. If a hover listener closes admission while recheck
+is running, stop the remaining hover callbacks and still publish the delivered
+frame. This is an admission check, not suppression of user exceptions. Before
+routing queued input, publish that delivery and surface the output/closure error;
+neither the input report nor the remaining reports in that batch are routed
+after the error is known.
 Incoming targets are revalidated when handlers hide, detach or retire them.
 Drag capture remains on first unprevented left drag, not on press; a subsequent
 paint gives the native frame the excluded number. Release, capture-loss cleanup,
@@ -78,11 +81,15 @@ native focus in a reentrant paint. At a cleanup checkpoint the loss precedes
 queued refocus requests, with the first loss reason retained. Otherwise an
 explicit queued blur remains FIFO. Recorded transport failure suppresses
 remaining gain notifications and deferred gains without blocking blur and
-teardown. Native destruction itself clears a matching
-handle, including before #91 recorded playback; don't call through a retired
-registration. Managed loss/cleanup still runs during scene disposal when the
-borrowed Context is alive, even if its Session already retired. A stopped borrowed
-host does not dispose or clear the reusable scene's focus.
+teardown. Native destruction itself clears a matching handle, including before
+#91 recorded playback; don't call through a retired registration. When a node
+with an already-latched loss is destroyed, release its focus identity but keep
+the accepted loss in the queue with its original reason. Snapshot node and
+scene listeners before clearing handlers, then notify them once after the active
+cleanup/transition; retirement does not convert that loss to `Disposed` or run a
+value commit on the retired node. Managed loss/cleanup still runs during scene
+disposal when the borrowed Context is alive, even if its Session already retired.
+A stopped borrowed host does not dispose or clear the reusable scene's focus.
 
 At the pin, `Scene.maintainCursor` places the cursor and sets mouse pointer style
 for a focused editor that participates in paint. It releases the editor-owned
@@ -153,3 +160,18 @@ headless TTY isolation and DragDemo real PTY in JIT, trimmed JIT and NativeAOT.
 The Scene and Session gates were rerun in all three modes. Review logs:
 `/tmp/opencode/issue92-review-{frame,scene,session}.log`. No text RSS gate or
 threshold was changed; the full-build blockers above remain out of scope.
+
+### PR #148 second review regressions
+
+Six added cases verify cancellation inside a due `PointerOut` callback, the
+unchanged handling of a thrown hover callback, and ordinary/recorded destruction
+while a real editor's `Hidden` loss is latched (with and without cleanup and
+listener exceptions). Five fail with the tests linked against unmodified
+`d26887b`; a genuine throwing hover handler is the passing control.
+Baseline: `/tmp/opencode/issue92-rereview-base.aUWPY6/results.log`.
+
+- `python3 native/FrameVerifier/verify.py`: **126 cases per mode** in JIT,
+  trimmed JIT, NativeAOT. Real headless TTY isolation and DragDemo PTY passed in
+  all modes. `/tmp/opencode/issue92-rereview-frame.log`.
+- `python3 native/SceneVerifier/verify.py`: **48 cases per mode** and real
+  headless TTY isolation. `/tmp/opencode/issue92-rereview-scene.log`.

@@ -540,6 +540,89 @@ public sealed class FocusDispatchTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public void DisposalDuringAncestorCleanupPreservesLatchedLoss(bool recorded, bool throwFromCleanup)
+    {
+        using RenderContext scene = new(20, 6);
+        using EditBuffer document = new(scene.ResourceContext) { Text = "text" };
+        using EditorView view = document.CreateView(8, 1);
+        using NativeEditor editor = new(scene, view, left: 2, top: 1);
+        Probe parent = new(scene);
+        Field peer = new(scene) { Layout = new() { Position = PositionType.Absolute, Inset = new() { Left = 14 }, Width = 4, Height = 1 } };
+        scene.Root.Add(parent);
+        scene.Root.Add(peer);
+        parent.Add(editor);
+        editor.Focus();
+        Present(scene);
+        Assert.AreEqual(1u, Cursor(scene).visible);
+        if (throwFromCleanup) editor.Blur();
+
+        var cleanupError = new IOException("ancestor cleanup");
+        var lossError = new IOException("retired node listener");
+        List<string> order = [];
+        FrameSubmission? submission = null;
+        bool retire = false;
+        if (recorded)
+            peer.AfterRender += (_, surface) => { if (retire && !editor.IsDisposed) surface.RequestRetirement(editor); };
+        using var registration = parent.Track(() =>
+        {
+            order.Add("cleanup");
+            peer.Focus();
+            if (recorded)
+            {
+                retire = true;
+                submission = scene.Render();
+            }
+            else editor.Dispose();
+            Assert.IsTrue(editor.IsDisposed);
+            Assert.IsNull(scene.Focused, "accepted destruction cleared focus without dispatching early");
+            order.Add("retired");
+            if (throwFromCleanup) throw cleanupError;
+        });
+        FocusChangedEventArgs? loss = null;
+        editor.LostFocus += (sender, change) =>
+        {
+            Assert.AreSame(editor, sender);
+            Assert.IsTrue(editor.IsDisposed);
+            Assert.IsNull(scene.Focused);
+            Assert.AreEqual(FocusChangeReason.Hidden, change.Reason);
+            loss = change;
+            order.Add("node");
+            if (throwFromCleanup) throw lossError;
+        };
+        editor.LostFocus += (_, change) => { Assert.AreSame(loss, change); order.Add("second-node"); };
+        scene.WidgetFocusChanged += (sender, change) =>
+        {
+            if (!ReferenceEquals(change.Previous, editor)) return;
+            Assert.AreSame(scene, sender);
+            Assert.AreSame(loss, change);
+            Assert.IsNull(change.Current);
+            order.Add("scene");
+        };
+        peer.GotFocus += (_, _) => order.Add("peer");
+        if (throwFromCleanup)
+        {
+            // Disposal while a gain subscriber is active must not drain the pending
+            // loss or publish any later gain. Preserve both independent exceptions.
+            editor.GotFocus += (_, _) => parent.Visible = false;
+            editor.GotFocus += (_, _) => order.Add("stale-gain");
+            var errors = Assert.ThrowsExactly<AggregateException>(editor.Focus).Flatten().InnerExceptions;
+            CollectionAssert.AreEqual(new[] { cleanupError, lossError }, errors.ToArray());
+        }
+        else parent.Visible = false;
+
+        if (recorded) Assert.IsNotNull(submission!.Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+        Assert.AreSame(peer, scene.Focused);
+        Present(scene);
+        Assert.AreEqual(0u, Cursor(scene).visible);
+        Assert.IsNull(scene.HitTest(new(2, 1)));
+        CollectionAssert.AreEqual(new[] { "cleanup", "retired", "node", "second-node", "scene", "peer" }, order);
+    }
+
+    [TestMethod]
     public void TransportFailureDuringLossSuppressesRemainingAndQueuedGainsButAllowsBlur()
     {
         using RenderContext scene = new(new NativeSession(20, 3, SessionOutput.ToWriter(_ => -1)));

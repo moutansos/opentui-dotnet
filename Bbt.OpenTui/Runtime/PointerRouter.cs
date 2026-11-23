@@ -14,8 +14,11 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
 
     internal Renderable? Captured => context.CapturedCore;
 
+    private bool Interrupted() => interrupted() || !context.Session.AcceptsSceneOperations || context.Session.OutputFailure is not null;
+
     internal void Dispatch(object publisher, MouseEventArgs mouse, EventHandler<MouseEventArgs>? hostHandlers)
     {
+        if (Interrupted()) return;
         CellPoint position = new(mouse.X, mouse.Y);
         pointer = position;
         hasPointer = true;
@@ -37,6 +40,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         Renderable? crossing = Captured is { IsPointerEligible: true } held ? held
             : mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left ? hit : null;
         if (moved && !ReferenceEquals(hovered, hit)) Transition(hovered, hit, position, mouse, crossing);
+        if (Interrupted()) return;
 
         if (Captured is { IsPointerEligible: true } owner)
         {
@@ -62,7 +66,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         // must not omit the node from the next hit list. Later motion stays on the owner,
         // including outside its bounds, until the button comes up or the node leaves the tree.
         if (mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left
-            && !delivered.DefaultPrevented && !interrupted())
+            && !delivered.DefaultPrevented && !Interrupted())
             context.SetCaptured(hit);
         else if (mouse.Kind == MouseEventKind.Up) context.SetCaptured(null);
         NotifyHost(publisher, hostHandlers, mouse);
@@ -81,7 +85,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     /// pointer produces the same enter/leave a move would. Capture suppresses this; the drag owns the pointer.</summary>
     internal void Recheck()
     {
-        if (!hasPointer || context.CapturedCore is not null) return;
+        if (Interrupted() || !hasPointer || context.CapturedCore is not null) return;
         Renderable? hit = Hit(pointer);
         if (ReferenceEquals(hovered, hit)) return;
         MouseEventArgs synthetic = new(MouseEventKind.Move, pointer.X, pointer.Y, modifiers: modifiers);
@@ -101,7 +105,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         // omitted hit region is published again. The next committed frame rechecks the real hit.
         if (ReferenceEquals(context.CapturedCore, owner))
         {
-            hovered = owner.IsPointerEligible ? owner : null;
+            hovered = !Interrupted() && owner.IsPointerEligible ? owner : null;
             context.SetCaptured(null); // Also invalidates the excluded hit list.
         }
     }
@@ -112,8 +116,9 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
             Bubble(Pointer(PointerEventKind.Out, position, mouse, previous, source));
         // Out handlers can hide/detach/retire the previously resolved candidate. Do not
         // substitute another hit within this report or resurrect an obsolete hover.
-        hovered = next is { IsPointerEligible: true } ? next : null;
+        hovered = !Interrupted() && next is { IsPointerEligible: true } ? next : null;
         if (hovered is not null) Bubble(Pointer(PointerEventKind.Over, position, mouse, hovered, source));
+        if (Interrupted()) hovered = null;
     }
 
     private void Bubble(PointerEventArgs pointer)
@@ -125,11 +130,11 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         {
             foreach (Renderable node in target.AncestorChain().ToArray())
             {
-                if (pointer.PropagationStopped || interrupted() || !target.IsPointerEligible || !node.IsPointerEligible) return;
+                if (pointer.PropagationStopped || Interrupted() || !target.IsPointerEligible || !node.IsPointerEligible) return;
                 if (!target.AncestorChain().Contains(node)) return;
                 Delegate[]? handlers = node.CaptureInputHandlers(pointer);
                 pointer.CurrentTarget = node;
-                node.DeliverInput(pointer, handlers, interrupted);
+                node.DeliverInput(pointer, handlers, Interrupted);
             }
         }
         finally { pointer.CurrentTarget = null; }
@@ -143,13 +148,13 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         return focused is { IsDisposed: false, IsFocusEligible: true } ? focused : null;
     }
 
-    private static void NotifyHost(object publisher, EventHandler<MouseEventArgs>? handlers, MouseEventArgs mouse)
+    private void NotifyHost(object publisher, EventHandler<MouseEventArgs>? handlers, MouseEventArgs mouse)
     {
-        if (handlers is null || mouse.PropagationStopped) return;
+        if (handlers is null) return;
         foreach (EventHandler<MouseEventArgs> handler in handlers.GetInvocationList())
         {
+            if (mouse.PropagationStopped || Interrupted()) return;
             handler(publisher, mouse);
-            if (mouse.PropagationStopped) return;
         }
     }
 

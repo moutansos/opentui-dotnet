@@ -22,7 +22,7 @@ public sealed partial class RenderContext : IDisposable
     private long placementRevision;
     private (Task<CellFrame?> Endpoint, long Revision, long Request)? pendingPaint;
     private readonly List<LiveRegistration> live = [];
-    private readonly Queue<FocusRequest> focusQueue = [];
+    private readonly LinkedList<FocusRequest> focusQueue = [];
     private readonly HashSet<Renderable> focusAncestors = new(ReferenceEqualityComparer.Instance);
     private Renderable? focused;
     private Renderable? captured;
@@ -278,7 +278,7 @@ public sealed partial class RenderContext : IDisposable
     internal void RequestFocus(Renderable target)
     {
         CheckMutable();
-        if (focusDepth > 0) focusQueue.Enqueue(FocusRequest.Gain(target));
+        if (focusDepth > 0) focusQueue.AddLast(FocusRequest.Gain(target));
         else RunTransition(FocusRequest.Gain(target));
     }
 
@@ -291,8 +291,7 @@ public sealed partial class RenderContext : IDisposable
             // The tree can notice the same loss twice (dispose, then the transition's own revalidation).
             // Preserve the first reason. Ancestor flags follow current accepted topology even
             // when the queued loss is delivered after another remove/reparent.
-            if (!focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target)))
-                focusQueue.Enqueue(FocusRequest.Loss(target, reason));
+            if (FindFocusLoss(target) is null) focusQueue.AddLast(FocusRequest.Loss(target, reason));
             // Only the notification is deferred for accepted ineligibility. A callback
             // may reattach/reveal and render before the queue drains. Do not paint the
             // old native focus in that interval. A queued explicit blur remains FIFO.
@@ -312,16 +311,12 @@ public sealed partial class RenderContext : IDisposable
         // Eligibility was lost at the accepted tree/visibility mutation, not at the
         // end of the cleanup walk. Move that loss ahead of speculative refocus requests
         // while preserving the first reason and the order of all other requests.
-        FocusRequest loss = FocusRequest.Loss(target, target.DetachReason());
-        int count = focusQueue.Count;
-        foreach (FocusRequest request in focusQueue)
-            if (request.Blur && ReferenceEquals(request.Target, target)) { loss = request; break; }
-        focusQueue.Enqueue(loss);
-        for (int i = 0; i < count; i++)
+        if (FindFocusLoss(target) is { } loss)
         {
-            FocusRequest request = focusQueue.Dequeue();
-            if (!request.Blur || !ReferenceEquals(request.Target, target)) focusQueue.Enqueue(request);
+            focusQueue.Remove(loss);
+            focusQueue.AddFirst(loss);
         }
+        else focusQueue.AddFirst(FocusRequest.Loss(target, target.DetachReason()));
 
         // No notification before registration/capture/hover cleanup at the target.
         // If reentry makes the walk skip that target, still deliver the accepted loss.
@@ -341,19 +336,57 @@ public sealed partial class RenderContext : IDisposable
         }
     }
 
+    private LinkedListNode<FocusRequest>? FindFocusLoss(Renderable target)
+    {
+        for (var entry = focusQueue.First; entry is not null; entry = entry.Next)
+            if (entry.Value.Blur && ReferenceEquals(entry.Value.Target, target)) return entry;
+        return null;
+    }
+
+    internal void PreserveFocusLossOnDisposal(Renderable node)
+    {
+        if (!ReferenceEquals(focused, node) || FindFocusLoss(node) is not { } loss) return;
+        // Native destruction was accepted. Clear the retired target now, but keep the
+        // existing queue position and first reason even after the node drops its handlers.
+        loss.Value = loss.Value with { RetiredNotice = SnapshotRetiredFocusLoss(loss.Value) };
+        focused = null;
+        node.SetFocused(false);
+        ReconcileFocusedAncestors();
+    }
+
+    private Action<List<Exception>> SnapshotRetiredFocusLoss(FocusRequest loss)
+    {
+        var nodeHandlers = loss.Target.SnapshotLostFocus();
+        var sceneHandlers = WidgetFocusChanged;
+        FocusChangedEventArgs change = new(loss.Target, null, loss.Reason);
+        return failures =>
+        {
+            Deliver(nodeHandlers, loss.Target);
+            Deliver(sceneHandlers, this);
+
+            void Deliver(EventHandler<FocusChangedEventArgs>? handlers, object sender)
+            {
+                if (handlers is null) return;
+                foreach (EventHandler<FocusChangedEventArgs> handler in handlers.GetInvocationList())
+                    TryCleanup(() => handler(sender, change), failures);
+            }
+        };
+    }
+
     private void RunTransition(FocusRequest request, bool drain = true)
     {
+        List<Exception> failures = [];
         focusDepth++;
         try
         {
-            if (request.Blur) Blur(request.Target, request.Reason);
+            if (request.RetiredNotice is { } notify) notify(failures);
+            else if (request.Blur) Blur(request.Target, request.Reason);
             else Focus(request.Target, request.Reason);
         }
-        finally
-        {
-            focusDepth--;
-            if (drain && focusDepth == 0) DrainFocus();
-        }
+        catch (Exception error) { failures.Add(error); }
+        finally { focusDepth--; }
+        if (drain && focusDepth == 0) DrainFocus(failures);
+        ThrowCleanup(failures);
     }
 
     private void Blur(Renderable target, FocusChangeReason reason)
@@ -413,17 +446,18 @@ public sealed partial class RenderContext : IDisposable
 
     private bool CanPublishGain(Renderable target) => ReferenceEquals(focused, target) && target.IsFocusEligible
         && !target.IsDisposed && CanContinueFocusGains
-        && !focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target));
+        && FindFocusLoss(target) is null;
 
     private bool CanContinueFocusGains => Session.AcceptsSceneOperations && Session.OutputFailure is null;
 
-    private void DrainFocus(List<Exception>? failures = null)
+    private void DrainFocus(List<Exception> failures)
     {
-        while (focusQueue.TryDequeue(out FocusRequest request))
+        while (focusQueue.First is { } entry)
         {
+            FocusRequest request = entry.Value;
+            focusQueue.RemoveFirst();
             if (!request.Blur && (request.Target.IsDisposed || !CanContinueFocusGains)) continue;
-            if (failures is null) RunTransition(request);
-            else TryCleanup(() => RunTransition(request, drain: false), failures);
+            TryCleanup(() => RunTransition(request, drain: false), failures);
         }
     }
 
@@ -443,7 +477,8 @@ public sealed partial class RenderContext : IDisposable
         }
     }
 
-    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur)
+    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur,
+        Action<List<Exception>>? RetiredNotice = null)
     {
         internal static FocusRequest Gain(Renderable target) => new(target, FocusChangeReason.Explicit, false);
         internal static FocusRequest Loss(Renderable target, FocusChangeReason reason) => new(target, reason, true);

@@ -494,7 +494,7 @@ public sealed class CliRenderer : IAsyncDisposable
         Context.HoverReleased += pointers.HoverEnded;
         scheduler = new(Context, this, options, Deliver, frame => FrameAttempted?.Invoke(this, frame), frame =>
         {
-            if (Context.Session.AcceptsSceneOperations && Context.Session.OutputFailure is null) pointers.Recheck();
+            pointers.Recheck(); // Revalidates admission before the hit query and between callbacks.
             FrameRendered?.Invoke(this, frame);
         }, () => stopping.IsCancellationRequested, ApplyPendingResize);
         Context.Session.ObserveOutput(outputObserver);

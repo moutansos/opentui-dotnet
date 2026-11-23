@@ -390,6 +390,8 @@ public partial class Renderable : BaseRenderable
         Context.NotifyFocusSubscribers(this, gained ? gotFocus : lostFocus, change, gain: gained ? this : null);
     }
 
+    internal EventHandler<FocusChangedEventArgs>? SnapshotLostFocus() => lostFocus;
+
     internal void CommitFocusValue(FocusChangeReason reason)
     {
         if (!disposed && !disposing) CommitFocusedValue(reason);
@@ -920,6 +922,7 @@ public partial class Renderable : BaseRenderable
             catch (Exception error) { failures.Add(error); RenderContext.ThrowCleanup(failures); throw; }
             Context.Session.SceneProperties.Discard(handle);
             RenderContext.TryCleanup(() => Unlink(AttachmentReason.Disposed), failures);
+            Context.PreserveFocusLossOnDisposal(this);
             RenderContext.TryCleanup(() => Context.ReleaseRegistrations(this, permanent: true), failures);
             RenderContext.TryCleanup(DisposeResources, failures);
             if (this is BufferedRenderable buffered) RenderContext.TryCleanup(buffered.ReleaseSurface, failures);
