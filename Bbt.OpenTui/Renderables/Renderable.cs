@@ -363,6 +363,17 @@ public partial class Renderable : BaseRenderable
 
     internal bool IsFocusEligible => focusable && IsEffectivelyVisibleCore && !disposing;
 
+    internal unsafe void MirrorFocus(bool value)
+    {
+        NativeOwnerState owner = Context.ResourceContext.Native.State;
+        owner.VerifyOperation(NativeOperation.Mutation);
+        // Ordinary and recorded destruction clear the exact native focus handle. Scene
+        // teardown can also arrive after the Session has already retired all its nodes.
+        if (!value && (Context.Session.IsDestroyed || registration?.Record.Retired == true)) return;
+        ot_handle node = NodeHandle(owner);
+        owner.Check(Native.ot_scene_set_focus(owner.Pointer, &node, value ? 1u : 0u), "ot_scene_set_focus", node);
+    }
+
     internal void SetFocused(bool value) => focused = value;
 
     internal void SetFocusedDescendant(bool value)
@@ -461,7 +472,7 @@ public partial class Renderable : BaseRenderable
 
     private bool IsCurrentTarget(InputEventArgs input) =>
         input is PointerEventArgs
-            ? !disposed && !disposing && ReferenceEquals(input.CurrentTarget, this)
+            ? IsPointerEligible && input.Target is { IsPointerEligible: true } && ReferenceEquals(input.CurrentTarget, this)
             : !disposed && !disposing && focused && IsFocusEligible
                 && ReferenceEquals(Context.Focused, this) && ReferenceEquals(input.Target, this);
 
@@ -469,6 +480,7 @@ public partial class Renderable : BaseRenderable
     public bool IsEffectivelyVisible => !IsDisposed && Context.Read(() => IsEffectivelyVisibleCore);
 
     internal bool IsEffectivelyVisibleCore => !disposed && attached && visible && (ReferenceEquals(this, Context.Root) || parent?.IsEffectivelyVisibleCore == true);
+    internal bool IsPointerEligible => !disposing && !IsDisposed && IsEffectivelyVisibleCore;
 
     /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
     public IDisposable RequestLive() => Mutate(() => Context.RegisterLive(this, null));

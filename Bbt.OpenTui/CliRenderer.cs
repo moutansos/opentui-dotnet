@@ -83,7 +83,8 @@ public sealed class CliRenderer : IAsyncDisposable
         useMouse = this.options.Input.UseMouse;
         this.ownsContext = ownsContext;
         Context = context;
-        focusChanged = (_, change) => { if (!stopping.IsCancellationRequested) FocusChanged?.Invoke(this, change); };
+        focusChanged = (_, change) =>
+            Context.NotifyFocusSubscribers(this, FocusChanged, change, change.Current, () => stopping.IsCancellationRequested);
         outputObserver = QueueOutputPulse;
     }
 
@@ -261,8 +262,8 @@ public sealed class CliRenderer : IAsyncDisposable
     private void RoutePointer(MouseEventArgs mouse)
     {
         if (pointers is null) return;
-        // Hits come from the grid committed with the previous frame, so a mutation in this handler
-        // is visible to the next report rather than to the report that caused it.
+        scheduler!.PublishDuePresentation();
+        if (stopping.IsCancellationRequested || !useMouse || !Context.Session.AcceptsSceneOperations) return;
         pointers.Dispatch(this, mouse, Mouse);
     }
 
@@ -565,6 +566,7 @@ public sealed class CliRenderer : IAsyncDisposable
             RenderContext.TryCleanup(() => Context.Session.ObserveOutput(null), errors);
             Context.WidgetFocusChanged -= focusChanged;
             if (pointers is not null) Context.HoverReleased -= pointers.HoverEnded;
+            pointers = null;
             RenderContext.TryCleanup(() => Context.SetCaptured(null), errors);
             if (mouseEnabled && setupAlternateScreen is null)
                 RenderContext.TryCleanup(renderer.DisableMouse, errors);

@@ -75,7 +75,7 @@ public sealed class RendererTests
     }
 
     [TestMethod]
-    public unsafe void HitGridIsCommittedWithFrame()
+    public unsafe void NativeHitsArePresentedWithFrame()
     {
         using RendererHarness h = new(8, 2);
         // Real native node fixture: arbitrary managed AddHitRegion/clip grids were retired.

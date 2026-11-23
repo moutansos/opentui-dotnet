@@ -3,8 +3,8 @@ using Bbt.OpenTui.Renderables;
 
 namespace Bbt.OpenTui.Runtime;
 
-/// <summary>Routes one host's mouse reports through the hit grid committed with the last frame.
-/// Hover, capture and the last pointer live here; the renderable tree stays the only scene.</summary>
+/// <summary>Routes one host's mouse reports against presented native hits. This is input policy,
+/// not a hit list or a second scene.</summary>
 internal sealed class PointerRouter(RenderContext context, Func<bool> interrupted)
 {
     private Renderable? hovered;
@@ -24,8 +24,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
 
         if (mouse.Kind == MouseEventKind.Scroll)
         {
-            // The root covers the frame, so a wheel on it is a miss and goes to the focused node.
-            // A wheel on any other region hits that region, focused or not.
+            // A miss (including the managed root if reported) falls back to eligible focus.
             Renderable? target = hit is null || ReferenceEquals(hit, context.Root) ? Focused() ?? hit : hit;
             if (target is not null) Bubble(Pointer(PointerEventKind.Scroll, position, mouse, target));
             NotifyHost(publisher, hostHandlers, mouse);
@@ -35,11 +34,11 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         bool moved = mouse.Kind is MouseEventKind.Move or MouseEventKind.Drag;
         // Source is the drag owner when the crossing happens during a drag, and null for a plain move.
         // The first drag both crosses and captures, so the owner is the node it lands on.
-        Renderable? crossing = Captured is { IsDisposed: false } held ? held
+        Renderable? crossing = Captured is { IsPointerEligible: true } held ? held
             : mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left ? hit : null;
         if (moved && !ReferenceEquals(hovered, hit)) Transition(hovered, hit, position, mouse, crossing);
 
-        if (Captured is { } owner && !owner.IsDisposed)
+        if (Captured is { IsPointerEligible: true } owner)
         {
             // Chorded buttons still get their ordinary Up, but only the initiating button ends capture.
             // X10 cannot identify the released button, so its None release ends the current gesture.
@@ -50,7 +49,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
             return;
         }
 
-        if (hit is null)
+        if (hit is not { IsPointerEligible: true })
         {
             hovered = null;
             NotifyHost(publisher, hostHandlers, mouse);
@@ -60,10 +59,10 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         PointerEventArgs delivered = Pointer(Kind(mouse), position, mouse, hit);
         Bubble(delivered);
         // Capture starts on the first left drag, not the press: a click that never moves
-        // must not omit the node from the next hit grid. Later motion stays on the owner,
+        // must not omit the node from the next hit list. Later motion stays on the owner,
         // including outside its bounds, until the button comes up or the node leaves the tree.
-        if (mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left && !hit.IsDisposed
-            && !delivered.DefaultPrevented)
+        if (mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left
+            && !delivered.DefaultPrevented && !interrupted())
             context.SetCaptured(hit);
         else if (mouse.Kind == MouseEventKind.Up) context.SetCaptured(null);
         NotifyHost(publisher, hostHandlers, mouse);
@@ -78,7 +77,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         if (ReferenceEquals(hovered, node)) hovered = null;
     }
 
-    /// <summary>Re-reads the committed hit grid after a frame that changed it, so a mutation under a still
+    /// <summary>Re-reads the native hit list after a presentation, so a mutation under a still
     /// pointer produces the same enter/leave a move would. Capture suppresses this; the drag owns the pointer.</summary>
     internal void Recheck()
     {
@@ -94,48 +93,54 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         // Each phase is its own event. A stop during drag-end must not swallow the release or the drop,
         // and the release bubbles from the owner the way the drag did.
         Bubble(Event(PointerEventKind.DragEnd, position, mouse, owner));
-        if (ReferenceEquals(context.CapturedCore, owner) && !owner.IsDisposed)
+        if (ReferenceEquals(context.CapturedCore, owner) && owner.IsPointerEligible)
             Bubble(Event(PointerEventKind.Up, position, mouse, owner));
         if (hit is not null && ReferenceEquals(context.CapturedCore, owner))
             Bubble(Event(PointerEventKind.Drop, position, mouse, hit, owner));
         // Upstream leaves hover on the owner that was released, then asks for another frame so the
         // omitted hit region is published again. The next committed frame rechecks the real hit.
-        hovered = owner.IsDisposed ? null : owner;
-        context.SetCaptured(null);
-        context.RequestRender();
+        if (ReferenceEquals(context.CapturedCore, owner))
+        {
+            hovered = owner.IsPointerEligible ? owner : null;
+            context.SetCaptured(null); // Also invalidates the excluded hit list.
+        }
     }
 
     private void Transition(Renderable? previous, Renderable? next, CellPoint position, MouseEventArgs mouse, Renderable? source)
     {
-        if (previous is not null && !previous.IsDisposed && !ReferenceEquals(previous, context.CapturedCore))
+        if (previous is { IsPointerEligible: true } && !ReferenceEquals(previous, context.CapturedCore))
             Bubble(Pointer(PointerEventKind.Out, position, mouse, previous, source));
-        hovered = next;
-        if (next is not null) Bubble(Pointer(PointerEventKind.Over, position, mouse, next, source));
+        // Out handlers can hide/detach/retire the previously resolved candidate. Do not
+        // substitute another hit within this report or resurrect an obsolete hover.
+        hovered = next is { IsPointerEligible: true } ? next : null;
+        if (hovered is not null) Bubble(Pointer(PointerEventKind.Over, position, mouse, hovered, source));
     }
 
     private void Bubble(PointerEventArgs pointer)
     {
-        if (pointer.Target is not { } target || target.IsDisposed) return;
+        if (pointer.Target is not { IsPointerEligible: true } target) return;
         // The chain is snapshotted. A handler that removes a later ancestor drops that ancestor;
         // a node inserted during delivery does not join this event.
-        foreach (Renderable node in target.AncestorChain().ToArray())
+        try
         {
-            if (pointer.PropagationStopped || interrupted() || node.IsDisposed) return;
-            if (!target.AncestorChain().Contains(node)) return;
-            Delegate[]? handlers = node.CaptureInputHandlers(pointer);
-            pointer.CurrentTarget = node;
-            node.DeliverInput(pointer, handlers, interrupted);
+            foreach (Renderable node in target.AncestorChain().ToArray())
+            {
+                if (pointer.PropagationStopped || interrupted() || !target.IsPointerEligible || !node.IsPointerEligible) return;
+                if (!target.AncestorChain().Contains(node)) return;
+                Delegate[]? handlers = node.CaptureInputHandlers(pointer);
+                pointer.CurrentTarget = node;
+                node.DeliverInput(pointer, handlers, interrupted);
+            }
         }
-        pointer.CurrentTarget = null;
+        finally { pointer.CurrentTarget = null; }
     }
 
-    private Renderable? Hit(CellPoint position) =>
-        position.X < 0 || position.Y < 0 ? null : context.HitTest(position);
+    private Renderable? Hit(CellPoint position) => context.HitTest(position);
 
     private Renderable? Focused()
     {
         Renderable? focused = context.Focused;
-        return focused is not null && !focused.IsDisposed ? focused : null;
+        return focused is { IsDisposed: false, IsFocusEligible: true } ? focused : null;
     }
 
     private static void NotifyHost(object publisher, EventHandler<MouseEventArgs>? handlers, MouseEventArgs mouse)

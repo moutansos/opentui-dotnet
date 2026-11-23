@@ -18,7 +18,7 @@ internal sealed class FrameScheduler : IDisposable
     private long? lastAttempt, lastCallback;
     private long frameId;
     private int generation, interruption;
-    private bool scheduled, rendering, paused, started, disposed;
+    private bool scheduled, rendering, publishing, paused, started, disposed;
     private long repaintVersion, committedRepaint;
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
@@ -54,6 +54,16 @@ internal sealed class FrameScheduler : IDisposable
         else UpdateSchedule();
     }
 
+    // Native ACK and the host's queued progress notification are separate owner turns.
+    // If input sits between them, deliver the due hover/frame notification before routing
+    // against the new hits. Never wait for a pending frame or recursively publish it.
+    internal void PublishDuePresentation()
+    {
+        if (!publishing && awaiting is { } pending && pending.Submission.Presentation.IsCompletedSuccessfully &&
+            pending.Submission.Presentation.Result is not null)
+            OutputProgress();
+    }
+
     internal void OutputProgress()
     {
         if (disposed || stopping()) return;
@@ -64,11 +74,13 @@ internal sealed class FrameScheduler : IDisposable
             // An earlier pump turn may have completed this fence before a later turn failed.
             // Preserve that ordering even when both progress notifications coalesce.
             // Keep the resize barrier up through the callbacks so every listener sees the
-            // delivered viewport and its hit grid, even if one of them requests a resize.
+            // delivered viewport and its hits, even if one of them requests a resize.
             if (pending.Submission.Presentation.IsCompletedSuccessfully && pending.Submission.Presentation.Result is not null)
             {
+                publishing = true;
                 try { presented(new(pending.Attempt.FrameId, pending.Attempt.Elapsed, FrameStatus.Rendered)); }
                 catch (Exception error) { callbackError = error; }
+                finally { publishing = false; }
             }
             else if (pending.Submission.Presentation.IsFaulted)
                 callbackError = pending.Submission.Presentation.Exception!.InnerException;

@@ -4,9 +4,10 @@
 owner. Its `Renderer` uses that scene's exact Session. `Root` is exactly
 `Context.Root`; construct renderables with `host.Context`.
 
-This is the [#90 integration slice](../../native/CONTEXT-FRAMES.md), not the full
-package/build cutover. The terminal protocol and widget sections below describe
-the legacy adapter/future cutover surface; the focused frame gate does not validate them.
+This is the [#90 frame driver](../../native/CONTEXT-FRAMES.md) and
+[#92 interaction](../../native/CONTEXT-INTERACTION.md) integration, not the full
+package/build cutover. The terminal protocol and legacy widget sections below do
+not describe fully migrated or verified widgets.
 
 ```csharp
 using Bbt.OpenTui;
@@ -166,7 +167,7 @@ Native setup failure and managed callback failure use the same cleanup.
 Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
 replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Keyboard and paste
 then follow the [focused target](#focus-and-keyboardpaste-dispatch). Mouse reports follow the
-[hit grid](#pointer-routing). There is no automatic Ctrl+C or Tab policy: subscribe to
+[presented native hits](#pointer-routing). There is no automatic Ctrl+C or Tab policy: subscribe to
 `KeyDown`, use external cancellation, or call `Stop` for lifetime.
 The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
@@ -255,10 +256,12 @@ target itself, and follows a reparent that stays effectively visible. `GotFocus`
 `LostFocus` use the same `FocusChangedEventArgs` as host `FocusChanged`: previous,
 current and a reason (`Explicit`, `Hidden`, `Detached`, `Disposed`, `Unfocusable`).
 This is widget focus. `TerminalFocusChanged` remains the terminal window signal.
+The owner mirrors accepted eligible focus to the native scene before notifying
+listeners, so native focus-dependent painting follows the managed transition.
 
 | Transition | Observable result |
 | --- | --- |
-| `Focus` / `Blur` before `RunAsync` | Runs on the setup thread. Ineligible `Focus` and `Blur` of an unfocused node do nothing. |
+| `Focus` / `Blur` before `RunAsync` | Dispatches to the existing Context owner. Ineligible `Focus` and `Blur` of an unfocused node do nothing. |
 | A → B | Flags update first. Then A's `CommitFocusedValue` (focus is already false), A's `LostFocus`, B's `GotFocus`, and host `FocusChanged`. All observe the new target. |
 | Request during a notification | Queued until the current transition finishes, then revalidated. A node hidden or disposed in the meantime is skipped and never receives `GotFocus`. |
 | Hide, detach, dispose, or `Focusable = false` | Clears focus. Hide and detach commit; disposal and becoming unfocusable do not. Reattachment or showing does not restore focus. Reparenting within the visible tree keeps it. |
@@ -339,11 +342,25 @@ panel.PointerDrag += (_, pointer) =>
     };
 ```
 
-Paint builds hit regions in paint order, front-most last, and clips them to ancestor overflow. The grid
-replaces the one input reads only when that frame is presented; a skipped commit keeps the previous grid.
-A mouse report then resolves against the presented grid. `Position` is the absolute frame cell and
-`LocalPosition` is relative to the node whose handlers are running. Terminal coordinates were translated to
-zero-based cells once, at decode time.
+Native paint records hits in paint order and clips them to ancestor overflow. A mouse report resolves
+against the **presented** hits. Pending, skipped and cancelled frames don't publish draft hits. A real
+size change clears the native hits until another frame presents. If a mouse report runs after the
+delivery endpoint but before the queued host progress callback, the host publishes the due hover/frame
+notifications first, then applies any deferred resize before routing the report.
+`Position` is the absolute, zero-based cell; `LocalPosition` is relative to the recipient's last
+completed native paint bounds. Those bounds can advance during preparation even while hit identity
+still comes from the previous presentation.
+
+```csharp
+CellPoint cell = new(2, 1);
+Renderable? node = host.Context.HitTest(cell);  // presented hit, only if still eligible
+string? url = host.Context.GetLinkAt(cell);    // owned copy from native CURRENT cells
+```
+
+`GetLinkIdAt` and `GetLinkAt` read the encoder's **CURRENT** cells, not the hit list or last
+delivered snapshot. A pending commit can advance those cells before its output is delivered.
+`GetLinkIdAt` returns zero for no link; IDs are Context-local and do not retain a pool entry. Use
+`GetLinkAt` for an ID-to-URL copy in one owner turn. None of these methods paints or waits for output.
 
 | Report | Delivery |
 | --- | --- |
@@ -358,8 +375,9 @@ Hiding, detaching or disposing the capture owner clears the capture, and showing
 Every shared capture loss invokes the owner's protected `OnPointerCaptureLost` cleanup hook, after capture
 changes, even if release defaults were prevented. Sliders and scrollbars clear gesture state there, so a
 later automatic capture cannot resume a cancelled gesture. The hook is not a successful completion event.
-The same eligibility walk releases hover. Host `Mouse` still fires for the terminal report, after the pointer route;
-`StopPropagation` there suppresses the host listeners only.
+The same eligibility walk releases hover. Host `Mouse` runs after the pointer route if propagation
+of the terminal report hasn't already stopped. `StopPropagation` in a host mouse listener only stops
+subsequent host listeners.
 
 ## Deterministic headless driver
 

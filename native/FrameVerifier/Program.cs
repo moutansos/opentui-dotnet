@@ -13,8 +13,45 @@ if (args.Contains("--drag-pty"))
 var frames = new FrameSchedulingTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
+var pointer = new PointerRoutingTests();
+var focus = new FocusDispatchTests();
+var renderer = new RendererTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    (nameof(pointer.OverlayWinsAndClippedChildrenMiss), pointer.OverlayWinsAndClippedChildrenMiss),
+    (nameof(pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds), pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds),
+    (nameof(pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo), pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo),
+    (nameof(pointer.RemovingTheCaptureOwnerEndsTheDrag), pointer.RemovingTheCaptureOwnerEndsTheDrag),
+    (nameof(pointer.HidingTheCaptureOwnerReleasesHover), pointer.HidingTheCaptureOwnerReleasesHover),
+    (nameof(pointer.ScrollHitsTheNodeOrFallsBackToFocus), pointer.ScrollHitsTheNodeOrFallsBackToFocus),
+    (nameof(pointer.ResizeRepublishesHitsAndASkippedCommitKeepsThePreviousHits), pointer.ResizeRepublishesHitsAndASkippedCommitKeepsThePreviousHits),
+    (nameof(pointer.HostMouseSenderIsTheRenderer), pointer.HostMouseSenderIsTheRenderer),
+    (nameof(pointer.AncestorStopAndDefaultAreIndependent), pointer.AncestorStopAndDefaultAreIndependent),
+    ("DeliveredHoverAndFocusPrecedeQueuedMouse", () => pointer.DeliveredHoverAndFocusPrecedeQueuedMouseAndResize(false)),
+    ("DeliveredHoverAndFocusPrecedeQueuedMouseAndResize", () => pointer.DeliveredHoverAndFocusPrecedeQueuedMouseAndResize(true)),
+    (nameof(pointer.PreventedDragAndSelfHidingDoNotCaptureAndDetachReleasesOnce), pointer.PreventedDragAndSelfHidingDoNotCaptureAndDetachReleasesOnce),
+    (nameof(pointer.EncoderLinksCanLeadPresentedHitsAndCopiesOutliveTheLink), pointer.EncoderLinksCanLeadPresentedHitsAndCopiesOutliveTheLink),
+    Test(nameof(pointer.HitFiltersDetachedHiddenAndUnmappedTargetsWithoutFallingThrough), pointer.HitFiltersDetachedHiddenAndUnmappedTargetsWithoutFallingThrough),
+    (nameof(focus.OnlyTheFocusedControlReceivesKeyAndPasteDefaults), focus.OnlyTheFocusedControlReceivesKeyAndPasteDefaults),
+    (nameof(focus.GlobalAndWidgetHandlersCancelDefaultAndPropagationIndependently), focus.GlobalAndWidgetHandlersCancelDefaultAndPropagationIndependently),
+    (nameof(focus.FocusChangeDuringDispatchDoesNotDeliverTheSameKeyTwice), focus.FocusChangeDuringDispatchDoesNotDeliverTheSameKeyTwice),
+    (nameof(focus.HidingDetachingOrDisposingTheFocusedSubtreeLeavesNoFocus), focus.HidingDetachingOrDisposingTheFocusedSubtreeLeavesNoFocus),
+    (nameof(focus.FocusRequestsDuringNotificationsAreQueuedAndRevalidated), focus.FocusRequestsDuringNotificationsAreQueuedAndRevalidated),
+    (nameof(focus.ReparentingKeepsFocusAndAncestorFlags), focus.ReparentingKeepsFocusAndAncestorFlags),
+    (nameof(focus.HostFocusSubscribersDoNotSeeASupersededGain), focus.HostFocusSubscribersDoNotSeeASupersededGain),
+    Test(nameof(focus.RemovingOrDisposingClearsAncestorFocusFlags), focus.RemovingOrDisposingClearsAncestorFocusFlags),
+    Test(nameof(focus.DisposingTheNewTargetDuringLostFocusDoesNotStickFocus), focus.DisposingTheNewTargetDuringLostFocusDoesNotStickFocus),
+    Test(nameof(focus.BlurInvalidatesEvenWithoutAnAncestorFlagChange), focus.BlurInvalidatesEvenWithoutAnAncestorFlagChange),
+    Test(nameof(focus.IneligibleFocusIsANoOpBeforeTheHostStarts), focus.IneligibleFocusIsANoOpBeforeTheHostStarts),
+    Test(nameof(focus.AncestorHidingSuspendsDescendantCleanup), focus.AncestorHidingSuspendsDescendantCleanup),
+    Test(nameof(focus.NativeEditorPlacesCursorAndPointerAndReleasesFocusOnTreeChanges), focus.NativeEditorPlacesCursorAndPointerAndReleasesFocusOnTreeChanges),
+    Test(nameof(focus.QueuedHiddenLossClearsNativeFocusBeforeReentrantPaint), focus.QueuedHiddenLossClearsNativeFocusBeforeReentrantPaint),
+    Test(nameof(focus.RecordedEditorRetirementClearsCursorBeforeQueuedRefocus), focus.RecordedEditorRetirementClearsCursorBeforeQueuedRefocus),
+    Test(nameof(focus.BorrowedContextSurvivesQueuedFocusAndSessionRetirement), focus.BorrowedContextSurvivesQueuedFocusAndSessionRetirement),
+    Test(nameof(renderer.CurrentFrameCommitResetAndResize), renderer.CurrentFrameCommitResetAndResize),
+    Test(nameof(renderer.DoubleDisposeOwnerInvalidatesLiveAndStaleBorrowers), renderer.DoubleDisposeOwnerInvalidatesLiveAndStaleBorrowers),
+    Test(nameof(renderer.CommitReportsFrameStatus), renderer.CommitReportsFrameStatus),
+    Test(nameof(renderer.NativeHitsArePresentedWithFrame), renderer.NativeHitsArePresentedWithFrame),
     (nameof(recorded.SlotsUseNativeOrderAndResetStacksPerPhase), recorded.SlotsUseNativeOrderAndResetStacksPerPhase),
     Test(nameof(recorded.OptedInSelfReplacesNativeBodyAndDisablingRestoresIt), recorded.OptedInSelfReplacesNativeBodyAndDisablingRestoresIt),
     (nameof(recorded.RenderRequestsSurviveRecordedPhaseAndFrameReadsAreUnavailable), recorded.RenderRequestsSurviveRecordedPhaseAndFrameReadsAreUnavailable),

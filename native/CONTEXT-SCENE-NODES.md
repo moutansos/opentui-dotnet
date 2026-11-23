@@ -46,9 +46,9 @@ composition if needed. There is no legacy `Paint(OptimizedBuffer)` traversal.
   render context while the Context owner is still alive for its cleanup and events.
 - Setup calls dispatch synchronously to the existing OS thread. Attachment,
   focus, and eligibility cleanup run on that owner with the accepted logical
-  state visible. Focus and input handler state remain C# policy; hosted input,
-  native focus-dependent widget presentation and selection integration are not
-  wired in this slice. `HitTest` uses the **presented** native token, then rejects
+  state visible. Focus and input handler state remain C# policy; see
+  [#92](CONTEXT-INTERACTION.md) for hosted routing, native focus mirroring and link
+  queries. Selection integration is still deferred. `HitTest` uses the **presented** native token, then rejects
   detached/disposed/ineligible identities; it does not speculate about another
   target behind a stale native hit.
 - `Layout` is an immutable **requested** complete replacement. Absent values

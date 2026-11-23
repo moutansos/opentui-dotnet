@@ -50,6 +50,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal long PumpTurns { get; private set; }
     internal WidthMethod WidthMethod { get; private set; }
     internal bool IsDestroyed => destroyed;
+    internal bool AcceptsSceneOperations => !closing && !destroyed;
     internal bool HasRetainedFrame => activeFrame != 0;
     // Owner-only observation for the manual-clock harness, not another pump or timer.
     internal TimeSpan? ClosingPumpDelay => closingPumpDeadline is { } deadline ? UntilPumpDeadline(deadline) : null;
@@ -102,7 +103,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action, NativeOperation operation)
     {
         owner.VerifyOperation(operation);
-        ObjectDisposedException.ThrowIf(destroyed || closing, typeof(NativeSession));
+        ObjectDisposedException.ThrowIf(!AcceptsSceneOperations, typeof(NativeSession));
         return action(owner, handle, root);
     }
 
