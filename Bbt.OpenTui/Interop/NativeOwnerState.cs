@@ -236,10 +236,16 @@ internal sealed class NativeOwnerState
         if (callbackPhase == NativeCallbackPhase.None) return;
         // MeasurementRead is an explicit allowlist designation, not arbitrary native getters.
         if (callbackPhase == NativeCallbackPhase.Measure && operation == NativeOperation.MeasurementRead) return;
+        if (callbackPhase == NativeCallbackPhase.Record && operation is NativeOperation.MeasurementRead or NativeOperation.RequestRender) return;
         throw new InvalidOperationException($"{operation} is forbidden in a {callbackPhase} callback. No flush, release, drain or mutation is allowed.");
     }
 
     internal bool InMeasurementCallback => callbackPhase == NativeCallbackPhase.Measure;
+    internal bool InRecording => callbackPhase == NativeCallbackPhase.Record;
+
+    internal T? FindRetirement<T>(ot_handle handle) where T : NativeRetirementState =>
+        ledger.TryGetValue(IdentityOf(handle), out NativeReleaseRecord? record) &&
+        record.Retirement is { } weak && weak.TryGetTarget(out NativeRetirementState? state) ? state as T : null;
 
     internal void FlushSceneProperties()
     {
@@ -434,6 +440,21 @@ internal sealed class NativeOwnerState
         VerifyOperation(NativeOperation.Release);
         if (record.Retired) return; // ONLY proven retired identities may suppress late release.
         Interlocked.Exchange(ref record.Requested, 1);
+        ReleaseUnregistered(record.Handle, record.Kind);
+        Retire(record);
+    }
+
+    // A recording intent owns no release obligation unless native accepts this exact identity.
+    // Do not claim Requested on failure, or erase a concurrent independently posted release.
+    internal void ReleaseRecordingTarget(NativeReleaseRecord record, bool coalesceBufferRelease = false)
+    {
+        VerifyOperation(NativeOperation.Release);
+        if (record.Kind is not (NativeResourceKind.SceneNode or NativeResourceKind.Buffer))
+            throw new InvalidOperationException("Not a recording retirement target.");
+        if (coalesceBufferRelease && record.Kind != NativeResourceKind.Buffer)
+            throw new InvalidOperationException("Only an owned buffer release can coalesce with the mailbox.");
+        if (coalesceBufferRelease && record.Retired) return; // Proven native acceptance, not just Requested.
+        ObjectDisposedException.ThrowIf(record.Retired || (!coalesceBufferRelease && Volatile.Read(ref record.Requested) != 0), typeof(NativeRegistration));
         ReleaseUnregistered(record.Handle, record.Kind);
         Retire(record);
     }

@@ -1,10 +1,40 @@
 using Bbt.OpenTui.Tests.Integration;
 using Bbt.OpenTui.Tests.Rendering;
+using Bbt.OpenTui.Sandbox;
+using Bbt.OpenTui.Sandbox.Demos;
+
+if (args.Contains("--drag-pty"))
+{
+    using (DemoHost host = DemoHost.CreateTerminal()) new DragDemo().Run(host);
+    Console.WriteLine("DRAG-DEMO-RESTORED");
+    return;
+}
 
 var frames = new FrameSchedulingTests();
 var lifecycle = new LifecycleTests();
+var recorded = new RecordedPaintTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    (nameof(recorded.SlotsUseNativeOrderAndResetStacksPerPhase), recorded.SlotsUseNativeOrderAndResetStacksPerPhase),
+    Test(nameof(recorded.OptedInSelfReplacesNativeBodyAndDisablingRestoresIt), recorded.OptedInSelfReplacesNativeBodyAndDisablingRestoresIt),
+    (nameof(recorded.RenderRequestsSurviveRecordedPhaseAndFrameReadsAreUnavailable), recorded.RenderRequestsSurviveRecordedPhaseAndFrameReadsAreUnavailable),
+    Test(nameof(recorded.DrawRecordsPlaybackAndNativeValidationRecover), recorded.DrawRecordsPlaybackAndNativeValidationRecover),
+    Test(nameof(recorded.RecordSizesAndRealBoundedOverflow), recorded.RecordSizesAndRealBoundedOverflow),
+    Test(nameof(recorded.ManagedDisposalCancelsIfUncaughtAndRootedResourcesDraw), recorded.ManagedDisposalCancelsIfUncaughtAndRootedResourcesDraw),
+    Test(nameof(recorded.QueuedRetirementSkipsSubtreeAndEarlierCompositionButPresentsSurvivor), recorded.QueuedRetirementSkipsSubtreeAndEarlierCompositionButPresentsSurvivor),
+    Test(nameof(recorded.RetirementAbortDropsIntentsButPlaybackAndNotificationFailuresKeepAcceptedState), recorded.RetirementAbortDropsIntentsButPlaybackAndNotificationFailuresKeepAcceptedState),
+    Test(nameof(recorded.BorrowedRendererDisposalRejectsDuringRecordingAndMeasure), recorded.BorrowedRendererDisposalRejectsDuringRecordingAndMeasure),
+    Test(nameof(recorded.PostCommitCleanupFailureDoesNotUndoSubmissionOrRetirement), recorded.PostCommitCleanupFailureDoesNotUndoSubmissionOrRetirement),
+    (nameof(recorded.RetirementResizePreservesHostedAttemptAndDeliveredSurvivor), recorded.RetirementResizePreservesHostedAttemptAndDeliveredSurvivor),
+    (nameof(recorded.HostedRetirementFailureReportsAfterAcceptedPresentation), recorded.HostedRetirementFailureReportsAfterAcceptedPresentation),
+    Test(nameof(recorded.RetirementAllowsLowLevelResizeOnceTheDraftIsConsumed), recorded.RetirementAllowsLowLevelResizeOnceTheDraftIsConsumed),
+    Test("RetirementFocusLossPrecedesAttachmentRefocus", () => recorded.RetirementFocusLossPrecedesRefocus(false)),
+    Test("RetirementFocusLossPrecedesLostFocusRefocus", () => recorded.RetirementFocusLossPrecedesRefocus(true)),
+    Test(nameof(recorded.QueuedSurfaceReleaseDoesNotLetEarlierCompositionDraw), recorded.QueuedSurfaceReleaseDoesNotLetEarlierCompositionDraw),
+    Test(nameof(recorded.PinnedPlaybackSkipsRawDestroyedMemberAndSource), recorded.PinnedPlaybackSkipsRawDestroyedMemberAndSource),
+    (nameof(recorded.BufferedSandboxSurfaceReadsItsOwnCellsAndResizesNatively), recorded.BufferedSandboxSurfaceReadsItsOwnCellsAndResizesNatively),
+    Test(nameof(recorded.CustomMeasurementPreflushesSiblingAndRecoversAfterNativeReturns), recorded.CustomMeasurementPreflushesSiblingAndRecoversAfterNativeReturns),
+    Test(nameof(MigratedSandboxHeadlessDemos), MigratedSandboxHeadlessDemos),
     (nameof(frames.CaptureReleasedInUpdateUsesLatestExclusionWithoutExtraFrame), frames.CaptureReleasedInUpdateUsesLatestExclusionWithoutExtraFrame),
     ("FailureAfterEndpoint", () => frames.FailureOnlySuppressesUndeliveredFrames(true)),
     ("FailureBeforeEndpoint", () => frames.FailureOnlySuppressesUndeliveredFrames(false)),
@@ -28,7 +58,7 @@ var lifecycle = new LifecycleTests();
     Test("GeometryDelegatesResizeDetach", () => lifecycle.GeometryDelegatesStopAfterPlacementChanges(true, false)),
     Test("GeometryDelegatesResizeReparent", () => lifecycle.GeometryDelegatesStopAfterPlacementChanges(true, true)),
     Test(nameof(lifecycle.CaptureReleasedAtDoneDirtiesPaintForHitRepair), lifecycle.CaptureReleasedAtDoneDirtiesPaintForHitRepair),
-    Test(nameof(lifecycle.WholeFrameRecordIsExplicitlyRejectedAndCancelled), lifecycle.WholeFrameRecordIsExplicitlyRejectedAndCancelled),
+    Test(nameof(lifecycle.WholeFrameRecordInstalledInPreparationPlaysAndIsBounded), lifecycle.WholeFrameRecordInstalledInPreparationPlaysAndIsBounded),
     Test(nameof(lifecycle.FeedbackPreflushFailureKeepsAcceptedPrefixAndCancelsOutstandingTicket), lifecycle.FeedbackPreflushFailureKeepsAcceptedPrefixAndCancelsOutstandingTicket),
     (nameof(frames.MutationsCoalesceAtTargetRateAndStaticSceneHasNoTimer), frames.MutationsCoalesceAtTargetRateAndStaticSceneHasNoTimer),
     (nameof(frames.CallbacksMutateBeforeLayoutAndRemovalReturnsToIdle), frames.CallbacksMutateBeforeLayoutAndRemovalReturnsToIdle),
@@ -84,3 +114,15 @@ if (report) Console.WriteLine($"{passed} real native frame cases passed.");
 Console.WriteLine("OK");
 
 static (string, Func<Task>) Test(string name, Action action) => (name, () => { action(); return Task.CompletedTask; });
+
+static void MigratedSandboxHeadlessDemos()
+{
+    using DemoHost host = DemoHost.CreateHeadless(60, 16, 2);
+    new DragDemo().Run(host);
+    StringAssert.Contains(host.Capture().GetText(0, 0, 60), "Pointer drag");
+    StringAssert.Contains(host.Capture().GetText(4, 3, 16), "drag");
+    new RenderablesDemo().Run(host);
+    StringAssert.Contains(host.Capture().ToPlainText(), "Property update #2");
+    Assert.AreEqual(60, host.Capture().Width);
+    Assert.AreEqual(16, host.Capture().Height);
+}

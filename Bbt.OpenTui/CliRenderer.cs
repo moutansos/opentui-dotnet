@@ -455,7 +455,11 @@ public sealed class CliRenderer : IAsyncDisposable
     }
 
     /// <summary>Marks the tree dirty on the UI thread, coalescing mutations into a paced frame.</summary>
-    public void RequestRender() { VerifyAccess(); Context.RequestRender(); }
+    public void RequestRender()
+    {
+        if (!CheckAccess() || !acquired) throw new InvalidOperationException("This operation requires the owner during an active host run.");
+        Context.RequestRender();
+    }
 
     /// <summary>Requests a resize. During preparation or pending presentation, only the latest size
     /// is applied, after the active work and before the next frame.</summary>

@@ -19,7 +19,7 @@ public readonly record struct CellRect(int X, int Y, int Width, int Height)
 public readonly record struct CellPoint(int X, int Y);
 
 /// <summary>A Session-owned scene node. Dispose recursively; Remove only detaches.</summary>
-public class Renderable : BaseRenderable
+public partial class Renderable : BaseRenderable
 {
     private readonly List<Renderable> children = [];
     private Renderable? parent;
@@ -52,7 +52,11 @@ public class Renderable : BaseRenderable
 
     public Renderable(RenderContext context, string? id = null) : this(context, id, OT_SCENE_BOX) { }
 
-    internal unsafe Renderable(RenderContext context, string? id, uint kind) : base(id)
+    /// <summary>Create a custom node whose body is supplied by <see cref="RenderSelf"/> when opted in.</summary>
+    protected Renderable(RenderContext context, bool recordSelf, string? id = null)
+        : this(context, id, OT_SCENE_CUSTOM, recordSelf ? OT_SCENE_HOOK_RENDER_SELF : 0) { }
+
+    internal unsafe Renderable(RenderContext context, string? id, uint kind, uint initialHooks = 0) : base(id)
     {
         ArgumentNullException.ThrowIfNull(context);
         Context = context;
@@ -64,7 +68,11 @@ public class Renderable : BaseRenderable
             void Publish(ot_handle node)
             {
                 context.Session.SceneProperties.AddRange(SceneStyle.Encode(node, NativeNumber, layout));
-                try { context.Register(this); }
+                try
+                {
+                    if (initialHooks != 0) PublishHooks(owner, node, initialHooks);
+                    context.Register(this);
+                }
                 catch { context.Session.SceneProperties.Discard(node); throw; }
             }
             if (isRoot)
@@ -80,7 +88,7 @@ public class Renderable : BaseRenderable
                     {
                         ot_handle ownSession = session;
                         return Native.ot_scene_create_node(pointer, &ownSession, kind, NativeNumber, output);
-                    }, native => { Publish(native.GetHandle(owner)); return native; }, owningSession: session);
+                    }, native => { Publish(native.GetHandle(owner)); return native; }, owningSession: session, retirement: measurement);
             }
             return 0;
         });
@@ -115,7 +123,7 @@ public class Renderable : BaseRenderable
     {
         NativeOwnerState owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner);
-        if (flush && !owner.InMeasurementCallback) Context.Session.SceneProperties.Flush();
+        if (flush && !owner.InMeasurementCallback && !owner.InRecording) Context.Session.SceneProperties.Flush();
         ot_scene_layout value = ot_scene_layout.Init();
         owner.Check(Native.ot_scene_get_layout(owner.Pointer, &node, (uint)observation, &value), "ot_scene_get_layout", node);
         return value;
@@ -125,7 +133,7 @@ public class Renderable : BaseRenderable
     {
         NativeOwnerState owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner);
-        if (!owner.InMeasurementCallback) Context.Session.SceneProperties.Flush();
+        if (!owner.InMeasurementCallback && !owner.InRecording) Context.Session.SceneProperties.Flush();
         ot_scene_style_value result = ot_scene_style_value.Init();
         owner.Check(Native.ot_scene_get_style(owner.Pointer, &node, group, kind, edge, &result), "ot_scene_get_style", node);
         return result;
@@ -151,7 +159,13 @@ public class Renderable : BaseRenderable
         uint flags = enabled ? hookFlags | flag : hookFlags & ~flag;
         if (flags == hookFlags) return;
         NativeOwnerState owner = Context.ResourceContext.Native.State;
-        ot_handle node = NodeHandle(owner);
+        uint previous = PaintHookFlags;
+        PublishHooks(owner, NodeHandle(owner), flags);
+        Context.ChangePaintHookCount(previous, PaintHookFlags);
+    }
+
+    private unsafe void PublishHooks(NativeOwnerState owner, ot_handle node, uint flags)
+    {
         ot_scene_hooks hooks = ot_scene_hooks.Init();
         hooks.flags = flags;
         hooks.generation = checked(hookGeneration + 1);
@@ -624,7 +638,13 @@ public class Renderable : BaseRenderable
         Context.Invalidate();
     }
 
-    public override void RequestRender() => Mutate(Context.RequestRender);
+    public override void RequestRender() => Context.RequestRender(this);
+
+    internal void CheckRenderRequest(bool recording)
+    {
+        if (recording) Check(); // Disposal/staging cannot begin in a RECORD callback.
+        else CheckMutable();
+    }
 
     protected virtual bool CanHaveChildren => true;
 
@@ -632,6 +652,7 @@ public class Renderable : BaseRenderable
     {
         ArgumentNullException.ThrowIfNull(child);
         if (!CanHaveChildren) throw new InvalidOperationException("This renderable is a leaf.");
+        if (measurement.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
         child.CheckMutable();
         if (ReferenceEquals(child, Context.Root)) throw new InvalidOperationException("The context root cannot be reparented.");
@@ -886,18 +907,25 @@ public class Renderable : BaseRenderable
             RenderContext.TryCleanup(() => Unlink(AttachmentReason.Disposed), failures);
             RenderContext.TryCleanup(() => Context.ReleaseRegistrations(this, permanent: true), failures);
             RenderContext.TryCleanup(DisposeResources, failures);
+            if (this is BufferedRenderable buffered) RenderContext.TryCleanup(buffered.ReleaseSurface, failures);
             disposed = true;
             bounds = default;
             RenderContext.TryCleanup(() => Context.Unregister(this), failures);
         }
         finally { disposing = false; }
+        ClearHandlers();
+        RenderContext.ThrowCleanup(failures);
+    }
+
+    private void ClearHandlers()
+    {
         attachmentChanged = null;
         geometryChanged = null;
+        beforeRender = afterRender = null;
         keyDown = keyUp = null;
         paste = null;
         pointerDown = pointerUp = pointerMove = pointerDrag = pointerDragEnd = pointerDrop = null;
         pointerOver = pointerOut = pointerScroll = null;
         gotFocus = lostFocus = null;
-        RenderContext.ThrowCleanup(failures);
     }
 }

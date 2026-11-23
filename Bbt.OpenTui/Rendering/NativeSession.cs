@@ -134,10 +134,12 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     });
     internal FrameDraft? BeginSceneFrame(Color? background, bool useMouse, Func<uint>? getExcludedHitNumber = null,
         Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest = null,
-        uint layoutRounds = DefaultLayoutRounds, uint hostRequests = DefaultHostRequests, Action? painted = null) => Invoke(core =>
+        uint layoutRounds = DefaultLayoutRounds, uint hostRequests = DefaultHostRequests, Action? painted = null,
+        Func<SceneRecording, ot_scene_paint_slot[], bool>? recordPaint = null,
+        Func<bool>? beforePlayback = null) => Invoke(core =>
     {
-        if (core.Begin(background ?? Color.Black, useMouse, getExcludedHitNumber, handleRequest, layoutRounds, hostRequests) is not { } draft)
-            return null;
+        if (core.Begin(background ?? Color.Black, useMouse, getExcludedHitNumber, handleRequest, layoutRounds,
+                hostRequests, recordPaint, beforePlayback) is not { } draft) return null;
         try
         {
             if (painted is null) SceneLayoutCompleted?.Invoke();

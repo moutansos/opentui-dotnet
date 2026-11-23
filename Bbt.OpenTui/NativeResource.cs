@@ -26,6 +26,13 @@ public abstract class NativeResource : IDisposable
 
     internal bool IsLive => registration.IsLive;
 
+    // Used on the owner when encoding a borrowed argument, without entering native or dispatching.
+    internal ot_handle BorrowHandle(NativeOwnerState state)
+    {
+        state.VerifyOwner();
+        return registration.GetHandle(state);
+    }
+
     internal void RequireSameContext(NativeResource other)
     {
         ArgumentNullException.ThrowIfNull(other);
@@ -34,4 +41,6 @@ public abstract class NativeResource : IDisposable
     }
 
     public void Dispose() => registration.Dispose();
+
+    internal void RetireFromRecording(bool coalesceBufferRelease = false) => registration.RetireFromRecording(coalesceBufferRelease);
 }
