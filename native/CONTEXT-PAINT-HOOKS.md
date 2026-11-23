@@ -98,7 +98,10 @@ facades. `RecordingSurface.RequestRetirement` is the explicit #91 exception:
   nodes' captured cleanup, focus/capture and attachment notifications on the owner.
   Those attempts' DONE geometry notifications also wait until this checkpoint.
   Callbacks see retired nodes as disposed. Refocus requests from retirement callbacks
-  run through the normal focus queue after delivery of the disposed loss. Attempt
+  run through the normal focus queue after delivery of the loss. If an active
+  transition already latched a loss for the retired target, retain that earlier
+  reason and listener delivery in the focus queue instead of a second `Disposed`
+  loss; see [interaction](CONTEXT-INTERACTION.md#routing-and-focus-policy). Attempt
   independent notifications and virtual cleanup even if another handler throws. A
   playback failure plus a notification failure reports both. For standalone `Render`, a
   callback error may throw even after the frame was accepted; it does not retract the

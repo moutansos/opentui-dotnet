@@ -1,7 +1,11 @@
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Interop;
+using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
+using Bbt.OpenTui.Text;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Tests.Integration;
 
@@ -261,6 +265,30 @@ public sealed class FocusDispatchTests
     }
 
     [TestMethod]
+    public async Task HostFocusSubscribersDoNotSeeASupersededGain()
+    {
+        await using HostedRuntimeDriver driver = new();
+        Field field = new(driver.Host.Context, "field");
+        driver.Host.Root.Add(field);
+        List<string> order = [];
+        driver.Host.FocusChanged += (sender, change) =>
+        {
+            Assert.AreSame(driver.Host, sender);
+            order.Add($"first:{change.Reason}");
+            if (change.Current is not null)
+            {
+                field.Visible = false;
+                field.Visible = true;
+            }
+        };
+        driver.Host.FocusChanged += (_, change) => order.Add($"second:{change.Reason}");
+        await driver.StartAsync();
+        await driver.DispatchAsync(field.Focus);
+        CollectionAssert.AreEqual(new[] { "first:Explicit", "first:Hidden", "second:Hidden" }, order);
+        Assert.IsNull(driver.Host.Focused);
+    }
+
+    [TestMethod]
     public void RemovingOrDisposingClearsAncestorFocusFlags()
     {
         using RenderContext context = new();
@@ -319,12 +347,11 @@ public sealed class FocusDispatchTests
     [TestMethod]
     public void BlurInvalidatesEvenWithoutAnAncestorFlagChange()
     {
-        using RenderContext context = new();
-        using OptimizedBuffer buffer = new(4, 2);
+        using RenderContext context = new(4, 2);
         // The root has no ancestors, so only the blur itself can request the repaint of focus-dependent styling.
         context.Root.Focusable = true;
         context.Root.Focus();
-        context.Paint(buffer);
+        Assert.IsNotNull(context.Render().Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
         Assert.IsFalse(context.IsDirty);
 
         context.Root.Blur();
@@ -370,6 +397,382 @@ public sealed class FocusDispatchTests
         Assert.AreEqual(1, cleanups);
         child.Visible = false;
         Assert.AreEqual(2, cleanups);
+    }
+
+    [TestMethod]
+    public void NativeEditorPlacesCursorAndPointerAndReleasesFocusOnTreeChanges()
+    {
+        using ResourceContext owner = new();
+        using RenderContext scene = new(owner, 20, 6);
+        using EditBuffer document = new(owner) { Text = "abcd" };
+        using EditorView view = document.CreateView(8, 1);
+        using NativeEditor editor = new(scene, view, left: 3, top: 1);
+        view.SetCursorByOffset(2);
+        Renderable parent = new(scene);
+        Renderable nextParent = new(scene);
+        scene.Root.Add(parent);
+        scene.Root.Add(nextParent);
+        parent.Add(editor);
+        editor.GotFocus += (_, _) => Assert.IsTrue(owner.CheckAccess());
+        editor.Focus();
+        Present(scene);
+        CheckCursor();
+        StringAssert.Contains(System.Text.Encoding.UTF8.GetString(scene.Session.GetMemoryOutput()), "\x1b]22;text\x1b\\");
+
+        nextParent.Add(editor);
+        Assert.IsFalse(parent.HasFocusedDescendant);
+        Assert.IsTrue(nextParent.HasFocusedDescendant);
+        Present(scene);
+        CheckCursor();
+
+        Assert.IsTrue(nextParent.Remove(editor));
+        nextParent.Add(editor); // Native focus must not revive on the first paint after reattachment.
+        Present(scene);
+        Assert.IsNull(scene.Focused);
+        Assert.AreEqual(0u, Cursor(scene).visible);
+
+        editor.Focus();
+        nextParent.Visible = false;
+        nextParent.Visible = true;
+        Present(scene);
+        Assert.IsNull(scene.Focused);
+        Assert.AreEqual(0u, Cursor(scene).visible);
+
+        editor.Focus();
+        Present(scene);
+        CheckCursor();
+        editor.Blur();
+        Present(scene);
+        Assert.AreEqual(0u, Cursor(scene).visible);
+
+        using RenderContext peer = new(owner, 4, 2);
+        // Cross-owner checks are covered below; this is a second Session on the SAME owner.
+        Present(peer);
+        Assert.AreEqual(0u, Cursor(peer).visible);
+
+        void CheckCursor()
+        {
+            ot_scene_cursor_state cursor = Cursor(scene);
+            Assert.AreEqual(1u, cursor.visible);
+            Assert.AreEqual(6u, cursor.x); // absolute left + native visual column + 1
+            Assert.AreEqual(2u, cursor.y);
+            Assert.AreEqual(1u, cursor.style);
+            Assert.AreEqual(1u, cursor.blinking);
+        }
+    }
+
+    [TestMethod]
+    public void QueuedHiddenLossClearsNativeFocusBeforeReentrantPaint()
+    {
+        using RenderContext scene = new(20, 6);
+        using EditBuffer document = new(scene.ResourceContext) { Text = "text" };
+        using EditorView view = document.CreateView(8, 1);
+        using NativeEditor editor = new(scene, view, left: 2, top: 1);
+        Field first = new(scene);
+        scene.Root.Add(first);
+        scene.Root.Add(editor);
+        List<string> changes = [];
+        first.Focus();
+        FrameSubmission? reentrant = null;
+        first.LostFocus += (_, _) =>
+        {
+            Assert.IsTrue(editor.Focused, "managed notification still sees the incoming focus");
+            editor.Visible = false;
+            editor.Visible = true;
+            reentrant = scene.Render();
+            Assert.AreEqual(0u, Cursor(scene).visible, "obsolete native focus must not paint in this interval");
+        };
+        editor.GotFocus += (_, _) => Assert.Fail("superseded gain");
+        editor.LostFocus += (_, change) => changes.Add(change.Reason.ToString());
+        editor.Focus();
+        Assert.IsNotNull(reentrant!.Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+        Assert.IsNull(scene.Focused);
+        CollectionAssert.AreEqual(new[] { "Hidden" }, changes);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AncestorCleanupCannotRestoreSupersededEditorFocus(bool throwFromCleanup)
+    {
+        using RenderContext scene = new(20, 6);
+        using EditBuffer document = new(scene.ResourceContext) { Text = "text" };
+        using EditorView view = document.CreateView(8, 1);
+        using NativeEditor editor = new(scene, view, left: 2, top: 1);
+        Probe parent = new(scene);
+        Field peer = new(scene);
+        scene.Root.Add(parent);
+        scene.Root.Add(peer);
+        parent.Add(editor);
+        List<string> order = [];
+        FrameSubmission? reentrant = null;
+        uint? cursor = null;
+        var marker = new IOException("first cleanup failed");
+        IDisposable? first = null, second = null;
+        // Use one-shot registrations in this test: teardown need not re-run the fixture.
+        first = parent.Track(() => { first!.Dispose(); order.Add("first"); if (throwFromCleanup) throw marker; });
+        second = parent.Track(() =>
+        {
+            second!.Dispose();
+            order.Add("show");
+            parent.Visible = true;
+            reentrant = scene.Render();
+            cursor = Cursor(scene).visible;
+        });
+        editor.GotFocus += (_, _) =>
+        {
+            order.Add("gain");
+            peer.Focus(); // The earlier queued gain must not erase the accepted Hidden loss.
+            parent.Visible = false;
+        };
+        editor.GotFocus += (_, _) => order.Add("stale-gain");
+        editor.LostFocus += (_, change) => order.Add($"loss:{change.Reason}");
+        peer.GotFocus += (_, _) => order.Add("peer");
+
+        if (throwFromCleanup) Assert.AreSame(marker, Assert.ThrowsExactly<IOException>(editor.Focus));
+        else editor.Focus();
+        Assert.IsNotNull(reentrant!.Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+        Assert.AreEqual(0u, cursor);
+        Assert.IsTrue(parent.Visible);
+        Assert.IsFalse(editor.Focused);
+        Assert.AreSame(peer, scene.Focused);
+        CollectionAssert.AreEqual(new[] { "gain", "first", "show", "loss:Hidden", "peer" }, order);
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public void DisposalDuringAncestorCleanupPreservesLatchedLoss(bool recorded, bool throwFromCleanup)
+    {
+        using RenderContext scene = new(20, 6);
+        using EditBuffer document = new(scene.ResourceContext) { Text = "text" };
+        using EditorView view = document.CreateView(8, 1);
+        using NativeEditor editor = new(scene, view, left: 2, top: 1);
+        Probe parent = new(scene);
+        Field peer = new(scene) { Layout = new() { Position = PositionType.Absolute, Inset = new() { Left = 14 }, Width = 4, Height = 1 } };
+        scene.Root.Add(parent);
+        scene.Root.Add(peer);
+        parent.Add(editor);
+        editor.Focus();
+        Present(scene);
+        Assert.AreEqual(1u, Cursor(scene).visible);
+        if (throwFromCleanup) editor.Blur();
+
+        var cleanupError = new IOException("ancestor cleanup");
+        var lossError = new IOException("retired node listener");
+        List<string> order = [];
+        FrameSubmission? submission = null;
+        bool retire = false;
+        if (recorded)
+            peer.AfterRender += (_, surface) => { if (retire && !editor.IsDisposed) surface.RequestRetirement(editor); };
+        using var registration = parent.Track(() =>
+        {
+            order.Add("cleanup");
+            peer.Focus();
+            if (recorded)
+            {
+                retire = true;
+                submission = scene.Render();
+            }
+            else editor.Dispose();
+            Assert.IsTrue(editor.IsDisposed);
+            Assert.IsNull(scene.Focused, "accepted destruction cleared focus without dispatching early");
+            order.Add("retired");
+            if (throwFromCleanup) throw cleanupError;
+        });
+        FocusChangedEventArgs? loss = null;
+        editor.LostFocus += (sender, change) =>
+        {
+            Assert.AreSame(editor, sender);
+            Assert.IsTrue(editor.IsDisposed);
+            Assert.IsNull(scene.Focused);
+            Assert.AreEqual(FocusChangeReason.Hidden, change.Reason);
+            loss = change;
+            order.Add("node");
+            if (throwFromCleanup) throw lossError;
+        };
+        editor.LostFocus += (_, change) => { Assert.AreSame(loss, change); order.Add("second-node"); };
+        scene.WidgetFocusChanged += (sender, change) =>
+        {
+            if (!ReferenceEquals(change.Previous, editor)) return;
+            Assert.AreSame(scene, sender);
+            Assert.AreSame(loss, change);
+            Assert.IsNull(change.Current);
+            order.Add("scene");
+        };
+        peer.GotFocus += (_, _) => order.Add("peer");
+        if (throwFromCleanup)
+        {
+            // Disposal while a gain subscriber is active must not drain the pending
+            // loss or publish any later gain. Preserve both independent exceptions.
+            editor.GotFocus += (_, _) => parent.Visible = false;
+            editor.GotFocus += (_, _) => order.Add("stale-gain");
+            var errors = Assert.ThrowsExactly<AggregateException>(editor.Focus).Flatten().InnerExceptions;
+            CollectionAssert.AreEqual(new[] { cleanupError, lossError }, errors.ToArray());
+        }
+        else parent.Visible = false;
+
+        if (recorded) Assert.IsNotNull(submission!.Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+        Assert.AreSame(peer, scene.Focused);
+        Present(scene);
+        Assert.AreEqual(0u, Cursor(scene).visible);
+        Assert.IsNull(scene.HitTest(new(2, 1)));
+        CollectionAssert.AreEqual(new[] { "cleanup", "retired", "node", "second-node", "scene", "peer" }, order);
+    }
+
+    [TestMethod]
+    public void TransportFailureDuringLossSuppressesRemainingAndQueuedGainsButAllowsBlur()
+    {
+        using RenderContext scene = new(new NativeSession(20, 3, SessionOutput.ToWriter(_ => -1)));
+        NativeSession session = scene.Session;
+        Field first = new(scene), candidate = new(scene), queued = new(scene);
+        scene.Root.Add(first);
+        scene.Root.Add(candidate);
+        scene.Root.Add(queued);
+        first.Focus();
+        List<string> order = [];
+        candidate.GotFocus += (_, _) => order.Add("candidate");
+        queued.GotFocus += (_, _) => order.Add("queued");
+        candidate.LostFocus += (_, change) => order.Add($"loss:{change.Reason}");
+        scene.WidgetFocusChanged += (_, change) => { if (change.Current is not null) order.Add("host"); };
+        first.LostFocus += (_, _) =>
+        {
+            queued.Focus();
+            session.Write([0xfe]);
+            Assert.AreEqual(OT_OUTPUT_FAILED, Assert.ThrowsExactly<NativeException>(() => session.Pump()).Error.Status);
+        };
+        try
+        {
+            candidate.Focus();
+            Assert.AreSame(candidate, scene.Focused, "native and managed accepted the candidate before the failure");
+            Assert.IsEmpty(order, "no continued or deferred gain after transport loss");
+            Assert.AreEqual(OT_OUTPUT_FAILED, Assert.ThrowsExactly<NativeException>(queued.Focus).Error.Status, "direct checked gain still reports failure");
+            candidate.Blur();
+            Assert.IsNull(scene.Focused);
+            CollectionAssert.AreEqual(new[] { "loss:Explicit" }, order);
+        }
+        finally { session.CancelTransport(); }
+    }
+
+    [TestMethod]
+    public void RecordedEditorRetirementClearsCursorBeforeQueuedRefocus()
+    {
+        using RenderContext scene = new(20, 6);
+        using EditBuffer document = new(scene.ResourceContext) { Text = "text" };
+        using EditorView view = document.CreateView(8, 1);
+        using EditorView otherView = document.CreateView(8, 1);
+        using NativeEditor victim = new(scene, view, left: 2, top: 1);
+        using NativeEditor survivor = new(scene, otherView, left: 4, top: 3);
+        scene.Root.Add(victim);
+        scene.Root.Add(survivor);
+        victim.Focus();
+        Present(scene);
+        Assert.AreEqual(1u, Cursor(scene).visible);
+        List<string> order = [];
+        victim.LostFocus += (_, change) =>
+        {
+            Assert.AreEqual(FocusChangeReason.Disposed, change.Reason);
+            Assert.IsTrue(victim.IsDisposed);
+            Assert.IsNull(scene.Focused);
+            Assert.IsNull(scene.HitTest(new(2, 1)));
+            Assert.AreEqual(0u, Cursor(scene).visible);
+            survivor.Focus();
+            Assert.IsFalse(survivor.Focused);
+            order.Add("lost");
+        };
+        survivor.GotFocus += (_, _) => order.Add("gained");
+        survivor.AfterRender += (_, surface) => { if (!victim.IsDisposed) surface.RequestRetirement(victim); };
+        Present(scene);
+        CollectionAssert.AreEqual(new[] { "lost", "gained" }, order);
+        Assert.AreSame(survivor, scene.Focused);
+        Present(scene);
+        Assert.AreEqual(1u, Cursor(scene).visible);
+        Assert.AreEqual(5u, Cursor(scene).x);
+        Assert.AreEqual(4u, Cursor(scene).y);
+    }
+
+    [TestMethod]
+    public void BorrowedContextSurvivesQueuedFocusAndSessionRetirement()
+    {
+        using ResourceContext owner = new();
+        using RenderContext scene = new(owner, 10, 2);
+        using RenderContext peer = new(owner, 10, 2);
+        using RenderContext foreign = new(10, 2);
+        Field previous = new(scene), retiring = new(scene), queued = new(scene), sibling = new(peer);
+        scene.Root.Add(previous);
+        scene.Root.Add(retiring);
+        scene.Root.Add(queued);
+        peer.Root.Add(sibling);
+        sibling.Focus();
+        previous.Focus();
+        int gains = 0, losses = 0;
+        previous.LostFocus += (_, _) =>
+        {
+            queued.Focus();
+            scene.Session.CancelTransport();
+        };
+        retiring.GotFocus += (_, _) => gains++;
+        queued.GotFocus += (_, _) => gains++;
+        retiring.LostFocus += (_, change) =>
+        {
+            Assert.IsTrue(owner.CheckAccess());
+            Assert.AreEqual(FocusChangeReason.Disposed, change.Reason);
+            losses++;
+        };
+        retiring.Focus();
+        // Join the actual retirement, not just the cancellation request, before managed disposal.
+        scene.Session.Dispose();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => scene.HitTest(new(0, 0)));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => scene.GetLinkIdAt(new(0, 0)));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => scene.GetLinkAt(new(0, 0)));
+        scene.Dispose();
+        Assert.AreEqual(0, gains);
+        Assert.AreEqual(1, losses);
+        Assert.AreSame(sibling, peer.Focused);
+        Present(peer);
+        foreign.Mutate(() =>
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => peer.HitTest(new(0, 0)));
+            Assert.ThrowsExactly<InvalidOperationException>(() => peer.GetLinkIdAt(new(0, 0)));
+            Assert.ThrowsExactly<InvalidOperationException>(() => peer.GetLinkAt(new(0, 0)));
+            Assert.ThrowsExactly<InvalidOperationException>(sibling.Blur);
+        });
+        Assert.AreSame(sibling, peer.Focused);
+    }
+
+    private static void Present(RenderContext scene) =>
+        Assert.IsNotNull(scene.Render().Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+
+    private static unsafe ot_scene_cursor_state Cursor(RenderContext scene) => scene.Session.WithHandle((owner, session) =>
+    {
+        ot_scene_cursor_state cursor = ot_scene_cursor_state.Init();
+        owner.Check(Native.ot_scene_get_cursor_state(owner.Pointer, &session, &cursor), "fixture cursor observation", session);
+        return cursor;
+    });
+
+    // Fixture only: the managed editor widget has not been migrated. Bind a real production
+    // EditorView to the native node and exercise ordinary Renderable focus (no test focus setter).
+    private sealed class NativeEditor : Renderable
+    {
+        internal unsafe NativeEditor(RenderContext scene, EditorView view, int left, int top) : base(scene, null, OT_SCENE_EDITOR)
+        {
+            Layout = new() { Position = PositionType.Absolute, Inset = new() { Left = left, Top = top }, Width = 8, Height = 1 };
+            Focusable = true;
+            EditorView.Bind(scene.ResourceContext, NodeHandle, view);
+            scene.Mutate(() =>
+            {
+                NativeOwnerState owner = scene.ResourceContext.Native.State;
+                ot_handle node = NodeHandle(owner);
+                ot_scene_editor_options options = ot_scene_editor_options.Init();
+                options.show_cursor = options.blinking = 1;
+                options.style = 1;
+                options.mouse_pointer = OT_MOUSE_POINTER_TEXT;
+                OptimizedBuffer.Pack(options.color, Color.White);
+                owner.Check(Native.ot_scene_set_editor_options(owner.Pointer, &node, &options), "fixture editor options", node);
+            });
+        }
     }
 
     private class Field : Renderable

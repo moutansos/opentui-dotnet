@@ -17,6 +17,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     internal Action? SceneLayoutCompleted { private get; set; }
     public ResourceContext ResourceContext { get; }
     internal bool IsDestroyed => state.IsDestroyed || ResourceContext.Native.State.IsNativeDestroyed;
+    internal bool AcceptsSceneOperations => state.AcceptsSceneOperations; // owner only
 
     /// <summary>Own one complete resource group; never an ambient owner or one owner per buffer.</summary>
     public NativeSession(int width, int height, SessionOutput? output = null, SessionOptions? options = null,

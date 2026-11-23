@@ -83,7 +83,8 @@ public sealed class CliRenderer : IAsyncDisposable
         useMouse = this.options.Input.UseMouse;
         this.ownsContext = ownsContext;
         Context = context;
-        focusChanged = (_, change) => { if (!stopping.IsCancellationRequested) FocusChanged?.Invoke(this, change); };
+        focusChanged = (_, change) =>
+            Context.NotifyFocusSubscribers(this, FocusChanged, change, change.Current, () => stopping.IsCancellationRequested);
         outputObserver = QueueOutputPulse;
     }
 
@@ -132,6 +133,7 @@ public sealed class CliRenderer : IAsyncDisposable
     internal void InjectInput(ReadOnlyMemory<byte> bytes)
     {
         VerifyAccess();
+        if (!scheduler!.CanDispatchInput()) return;
         InputReceived?.Invoke(bytes);
         decoder!.Feed(bytes.Span);
     }
@@ -156,12 +158,12 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void DispatchInput(InputEventArgs input)
     {
-        if (stopping.IsCancellationRequested) return;
+        if (!scheduler!.CanDispatchInput(publishDuePresentation: useMouse && input is MouseEventArgs)) return;
         switch (input)
         {
             case KeyEventArgs key: NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key); break;
             case PasteEventArgs paste: NotifyInput(Paste, paste); break;
-            case MouseEventArgs mouse: if (useMouse) RoutePointer(mouse); break;
+            case MouseEventArgs mouse: if (useMouse) pointers?.Dispatch(this, mouse, Mouse); break;
             case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
             case TerminalReplyEventArgs reply: ProcessReply(reply); break;
         }
@@ -257,14 +259,6 @@ public sealed class CliRenderer : IAsyncDisposable
 
     /// <summary>Last reported terminal focus, or null before any focus report. Only available on the UI thread while running.</summary>
     public bool? TerminalFocused { get { VerifyAccess(); return terminalFocused; } }
-
-    private void RoutePointer(MouseEventArgs mouse)
-    {
-        if (pointers is null) return;
-        // Hits come from the grid committed with the previous frame, so a mutation in this handler
-        // is visible to the next report rather than to the report that caused it.
-        pointers.Dispatch(this, mouse, Mouse);
-    }
 
     private void NotifyInput<T>(EventHandler<T>? handlers, T input) where T : InputEventArgs
     {
@@ -500,7 +494,7 @@ public sealed class CliRenderer : IAsyncDisposable
         Context.HoverReleased += pointers.HoverEnded;
         scheduler = new(Context, this, options, Deliver, frame => FrameAttempted?.Invoke(this, frame), frame =>
         {
-            if (!Context.Session.IsDestroyed && Context.Session.OutputFailure is null) pointers.Recheck();
+            pointers.Recheck(); // Revalidates admission before the hit query and between callbacks.
             FrameRendered?.Invoke(this, frame);
         }, () => stopping.IsCancellationRequested, ApplyPendingResize);
         Context.Session.ObserveOutput(outputObserver);
@@ -565,6 +559,7 @@ public sealed class CliRenderer : IAsyncDisposable
             RenderContext.TryCleanup(() => Context.Session.ObserveOutput(null), errors);
             Context.WidgetFocusChanged -= focusChanged;
             if (pointers is not null) Context.HoverReleased -= pointers.HoverEnded;
+            pointers = null;
             RenderContext.TryCleanup(() => Context.SetCaptured(null), errors);
             if (mouseEnabled && setupAlternateScreen is null)
                 RenderContext.TryCleanup(renderer.DisableMouse, errors);

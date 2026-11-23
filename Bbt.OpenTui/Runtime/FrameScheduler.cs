@@ -18,7 +18,7 @@ internal sealed class FrameScheduler : IDisposable
     private long? lastAttempt, lastCallback;
     private long frameId;
     private int generation, interruption;
-    private bool scheduled, rendering, paused, started, disposed;
+    private bool scheduled, rendering, publishing, paused, started, disposed;
     private long repaintVersion, committedRepaint;
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
@@ -54,6 +54,21 @@ internal sealed class FrameScheduler : IDisposable
         else UpdateSchedule();
     }
 
+    // Output progress and its host notification are separate owner turns. Before using new
+    // hits, publish a due frame. Before routing ANY input after known transport loss, run the
+    // same progress path: preserve a delivered frame, then throw to abort the input batch.
+    // Never wait for output or recursively publish a frame from one of its callbacks.
+    internal bool CanDispatchInput(bool publishDuePresentation = false)
+    {
+        if (disposed || publishing || stopping()) return false;
+        if (publishDuePresentation && awaiting is { } pending && pending.Submission.Presentation.IsCompletedSuccessfully &&
+            pending.Submission.Presentation.Result is not null)
+            OutputProgress();
+        if (context.Session.OutputFailure is not null || !context.Session.AcceptsSceneOperations)
+            OutputProgress();
+        return !stopping();
+    }
+
     internal void OutputProgress()
     {
         if (disposed || stopping()) return;
@@ -64,11 +79,13 @@ internal sealed class FrameScheduler : IDisposable
             // An earlier pump turn may have completed this fence before a later turn failed.
             // Preserve that ordering even when both progress notifications coalesce.
             // Keep the resize barrier up through the callbacks so every listener sees the
-            // delivered viewport and its hit grid, even if one of them requests a resize.
+            // delivered viewport and its hits, even if one of them requests a resize.
             if (pending.Submission.Presentation.IsCompletedSuccessfully && pending.Submission.Presentation.Result is not null)
             {
+                publishing = true;
                 try { presented(new(pending.Attempt.FrameId, pending.Attempt.Elapsed, FrameStatus.Rendered)); }
                 catch (Exception error) { callbackError = error; }
+                finally { publishing = false; }
             }
             else if (pending.Submission.Presentation.IsFaulted)
                 callbackError = pending.Submission.Presentation.Exception!.InnerException;
@@ -80,7 +97,7 @@ internal sealed class FrameScheduler : IDisposable
         if (retirementError is not null) callbackError = Combine(callbackError, retirementError);
         if (callbackError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackError).Throw();
         if (stopping()) return;
-        ObjectDisposedException.ThrowIf(context.Session.IsDestroyed || context.Session.State != SessionState.Open, context.Session);
+        ObjectDisposedException.ThrowIf(!context.Session.AcceptsSceneOperations || context.Session.State != SessionState.Open, context.Session);
         if (skippedAt is { } version && version != context.Session.DeliveryVersion) skippedAt = null;
         applyPendingResize();
         UpdateSchedule();

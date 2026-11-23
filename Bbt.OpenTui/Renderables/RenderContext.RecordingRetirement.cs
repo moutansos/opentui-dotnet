@@ -92,7 +92,7 @@ public sealed partial class RenderContext
             context.requestedRevision++;
             List<Exception> failures = [];
             // The actual focus was cleared on native acceptance. Keep refocus requests
-            // FIFO and prevent any gain from overtaking the captured disposed loss.
+            // FIFO and prevent any gain from overtaking a captured focus loss.
             context.focusDepth++;
             try
             {
@@ -111,12 +111,17 @@ public sealed partial class RenderContext
     private (Action Accept, Action Notify) SnapshotRecordedRetirement(Renderable node)
     {
         bool hadCapture = ReferenceEquals(captured, node), hadFocus = ReferenceEquals(focused, node);
-        Action detach = node.SnapshotRetirementNotice(hadCapture, hadFocus);
+        var pendingLoss = hadFocus ? FindFocusLoss(node) : null;
+        var pendingNotice = pendingLoss is not null ? SnapshotRetiredFocusLoss(pendingLoss.Value) : null;
+        // A loss already owed by the active focus/eligibility turn keeps its position,
+        // listeners and first reason. Only a fresh loss uses the Disposed notice here.
+        bool newFocusLoss = hadFocus && pendingLoss is null;
+        Action detach = node.SnapshotRetirementNotice(hadCapture, newFocusLoss);
         bool wasEligible = node.RecordingEligibilityArmed;
         var cleanup = registrations.Where(item => ReferenceEquals(item.Owner, node)).ToArray();
         var ownedLive = live.Where(item => ReferenceEquals(item.Lifetime, node)).ToArray();
         Action?[] releases = new Action?[cleanup.Length];
-        var hostFocus = hadFocus ? WidgetFocusChanged : null;
+        var hostFocus = newFocusLoss ? WidgetFocusChanged : null;
         Action notify = () =>
         {
             List<Exception> failures = [];
@@ -134,6 +139,7 @@ public sealed partial class RenderContext
         };
         return (() =>
         {
+            if (pendingLoss is not null) pendingLoss.Value = pendingLoss.Value with { RetiredNotice = pendingNotice };
             for (int i = 0; i < cleanup.Length; i++) releases[i] = cleanup[i].RetireDeferred();
             foreach (LiveRegistration entry in ownedLive) entry.Retire(notify: false);
         }, notify);

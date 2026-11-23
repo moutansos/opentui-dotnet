@@ -2,8 +2,8 @@
 
 Integration slice against OpenTUI **0.8.4**, `d4a2af24ba50636da5f222367f91746a1bf89644`,
 checked Context ABI 2. Read with [ADR004](../plans/004-native-scene-architecture.md),
-[#88 Sessions](CONTEXT-SESSIONS.md), [#89 scene nodes](CONTEXT-SCENE-NODES.md)
-and the [host guide](../Bbt.OpenTui/Runtime/README.md).
+[#88 Sessions](CONTEXT-SESSIONS.md), [#89 scene nodes](CONTEXT-SCENE-NODES.md),
+the [#92 interaction contract](CONTEXT-INTERACTION.md), and the [host guide](../Bbt.OpenTui/Runtime/README.md).
 
 ## Native authority and host callbacks
 
@@ -49,7 +49,7 @@ inline on owner while accepting; its task acknowledges the callback, not output.
   callback. Host callbacks run between native calls, not inside Yoga. Keep the
   full returned request unaltered until acknowledgement; geometry never becomes
   part of the ticket. Each call refreshes the excluded hit token after preflush.
-  Capture changes after paint leave work dirty to repair the next hit grid.
+  Capture changes after paint leave work dirty to repair the next native hit list.
   Registration uses strictly increasing native generations,
   and removal/disposal retires hook delivery. Prepared work may require more than
   one follow-up. Default bounds are 8 layout rounds / 65,536 host requests

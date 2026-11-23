@@ -363,6 +363,17 @@ public partial class Renderable : BaseRenderable
 
     internal bool IsFocusEligible => focusable && IsEffectivelyVisibleCore && !disposing;
 
+    internal unsafe void MirrorFocus(bool value)
+    {
+        NativeOwnerState owner = Context.ResourceContext.Native.State;
+        owner.VerifyOperation(NativeOperation.Mutation);
+        // Ordinary and recorded destruction clear the exact native focus handle. Scene
+        // teardown can also arrive after the Session has already retired all its nodes.
+        if (!value && (Context.Session.IsDestroyed || registration?.Record.Retired == true)) return;
+        ot_handle node = NodeHandle(owner);
+        owner.Check(Native.ot_scene_set_focus(owner.Pointer, &node, value ? 1u : 0u), "ot_scene_set_focus", node);
+    }
+
     internal void SetFocused(bool value) => focused = value;
 
     internal void SetFocusedDescendant(bool value)
@@ -378,6 +389,8 @@ public partial class Renderable : BaseRenderable
         if (disposed) return;
         Context.NotifyFocusSubscribers(this, gained ? gotFocus : lostFocus, change, gain: gained ? this : null);
     }
+
+    internal EventHandler<FocusChangedEventArgs>? SnapshotLostFocus() => lostFocus;
 
     internal void CommitFocusValue(FocusChangeReason reason)
     {
@@ -461,7 +474,7 @@ public partial class Renderable : BaseRenderable
 
     private bool IsCurrentTarget(InputEventArgs input) =>
         input is PointerEventArgs
-            ? !disposed && !disposing && ReferenceEquals(input.CurrentTarget, this)
+            ? IsPointerEligible && input.Target is { IsPointerEligible: true } && ReferenceEquals(input.CurrentTarget, this)
             : !disposed && !disposing && focused && IsFocusEligible
                 && ReferenceEquals(Context.Focused, this) && ReferenceEquals(input.Target, this);
 
@@ -469,6 +482,7 @@ public partial class Renderable : BaseRenderable
     public bool IsEffectivelyVisible => !IsDisposed && Context.Read(() => IsEffectivelyVisibleCore);
 
     internal bool IsEffectivelyVisibleCore => !disposed && attached && visible && (ReferenceEquals(this, Context.Root) || parent?.IsEffectivelyVisibleCore == true);
+    internal bool IsPointerEligible => !disposing && !IsDisposed && IsEffectivelyVisibleCore;
 
     /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
     public IDisposable RequestLive() => Mutate(() => Context.RegisterLive(this, null));
@@ -756,7 +770,9 @@ public partial class Renderable : BaseRenderable
         foreach (Renderable child in children) child.SetAttached(value);
     }
 
-    private void ApplyEligibility()
+    private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, ApplyEligibilityCore);
+
+    private void ApplyEligibilityCore(Action<Renderable>? settleFocus)
     {
         // Handlers above may have shown or reparented this node. Reconcile cleanup with
         // the tree as it is now, relative to the last reconciliation.
@@ -772,11 +788,12 @@ public partial class Renderable : BaseRenderable
             if (armed) RenderContext.TryCleanup(() => Context.ReleaseRegistrations(this, permanent: false, StillIneligible), failures);
             if (StillIneligible() && ReferenceEquals(Context.CapturedCore, this)) RenderContext.TryCleanup(() => Context.SetCaptured(null), failures);
             if (armed && StillIneligible()) RenderContext.TryCleanup(() => Context.ReleaseHover(this), failures);
-            if (StillIneligible() && focused) RenderContext.TryCleanup(() => Context.ReleaseFocus(this, DetachReason()), failures);
+            settleFocus?.Invoke(this);
             foreach (Renderable child in children.ToArray())
             {
                 if (!StillIneligible()) break;
-                if (!child.disposed && ReferenceEquals(child.parent, this)) RenderContext.TryCleanup(child.ApplyEligibility, failures);
+                if (!child.disposed && ReferenceEquals(child.parent, this))
+                    RenderContext.TryCleanup(() => child.ApplyEligibilityCore(settleFocus), failures);
             }
             RenderContext.ThrowCleanup(failures);
         }
@@ -905,6 +922,7 @@ public partial class Renderable : BaseRenderable
             catch (Exception error) { failures.Add(error); RenderContext.ThrowCleanup(failures); throw; }
             Context.Session.SceneProperties.Discard(handle);
             RenderContext.TryCleanup(() => Unlink(AttachmentReason.Disposed), failures);
+            Context.PreserveFocusLossOnDisposal(this);
             RenderContext.TryCleanup(() => Context.ReleaseRegistrations(this, permanent: true), failures);
             RenderContext.TryCleanup(DisposeResources, failures);
             if (this is BufferedRenderable buffered) RenderContext.TryCleanup(buffered.ReleaseSurface, failures);

@@ -22,7 +22,7 @@ public sealed partial class RenderContext : IDisposable
     private long placementRevision;
     private (Task<CellFrame?> Endpoint, long Revision, long Request)? pendingPaint;
     private readonly List<LiveRegistration> live = [];
-    private readonly Queue<FocusRequest> focusQueue = [];
+    private readonly LinkedList<FocusRequest> focusQueue = [];
     private readonly HashSet<Renderable> focusAncestors = new(ReferenceEqualityComparer.Instance);
     private Renderable? focused;
     private Renderable? captured;
@@ -278,7 +278,7 @@ public sealed partial class RenderContext : IDisposable
     internal void RequestFocus(Renderable target)
     {
         CheckMutable();
-        if (focusDepth > 0) focusQueue.Enqueue(FocusRequest.Gain(target));
+        if (focusDepth > 0) focusQueue.AddLast(FocusRequest.Gain(target));
         else RunTransition(FocusRequest.Gain(target));
     }
 
@@ -291,43 +291,129 @@ public sealed partial class RenderContext : IDisposable
             // The tree can notice the same loss twice (dispose, then the transition's own revalidation).
             // Preserve the first reason. Ancestor flags follow current accepted topology even
             // when the queued loss is delivered after another remove/reparent.
-            if (focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target))) return;
-            focusQueue.Enqueue(FocusRequest.Loss(target, reason));
+            if (FindFocusLoss(target) is null) focusQueue.AddLast(FocusRequest.Loss(target, reason));
+            // Only the notification is deferred for accepted ineligibility. A callback
+            // may reattach/reveal and render before the queue drains. Do not paint the
+            // old native focus in that interval. A queued explicit blur remains FIFO.
+            if (reason != FocusChangeReason.Explicit) target.MirrorFocus(false);
         }
         else RunTransition(FocusRequest.Loss(target, reason));
     }
 
+    internal void ReconcileIneligibleFocus(Renderable subtree, Action<Action<Renderable>?> cleanup)
+    {
+        if (focused is not { } target || target.IsFocusEligible || !target.AncestorChain().Contains(subtree))
+        {
+            cleanup(null);
+            return;
+        }
+
+        // Eligibility was lost at the accepted tree/visibility mutation, not at the
+        // end of the cleanup walk. Move that loss ahead of speculative refocus requests
+        // while preserving the first reason and the order of all other requests.
+        if (FindFocusLoss(target) is { } loss)
+        {
+            focusQueue.Remove(loss);
+            focusQueue.AddFirst(loss);
+        }
+        else focusQueue.AddFirst(FocusRequest.Loss(target, target.DetachReason()));
+
+        // No notification before registration/capture/hover cleanup at the target.
+        // If reentry makes the walk skip that target, still deliver the accepted loss.
+        List<Exception> failures = [];
+        bool waiting = true;
+        focusDepth++;
+        TryCleanup(() => target.MirrorFocus(false), failures);
+        TryCleanup(() => cleanup(node => { if (ReferenceEquals(node, target)) Finish(); }), failures);
+        Finish();
+        ThrowCleanup(failures);
+
+        void Finish()
+        {
+            if (!waiting) return;
+            waiting = false;
+            if (--focusDepth == 0) DrainFocus(failures);
+        }
+    }
+
+    private LinkedListNode<FocusRequest>? FindFocusLoss(Renderable target)
+    {
+        for (var entry = focusQueue.First; entry is not null; entry = entry.Next)
+            if (entry.Value.Blur && ReferenceEquals(entry.Value.Target, target)) return entry;
+        return null;
+    }
+
+    internal void PreserveFocusLossOnDisposal(Renderable node)
+    {
+        if (!ReferenceEquals(focused, node) || FindFocusLoss(node) is not { } loss) return;
+        // Native destruction was accepted. Clear the retired target now, but keep the
+        // existing queue position and first reason even after the node drops its handlers.
+        loss.Value = loss.Value with { RetiredNotice = SnapshotRetiredFocusLoss(loss.Value) };
+        focused = null;
+        node.SetFocused(false);
+        ReconcileFocusedAncestors();
+    }
+
+    private Action<List<Exception>> SnapshotRetiredFocusLoss(FocusRequest loss)
+    {
+        var nodeHandlers = loss.Target.SnapshotLostFocus();
+        var sceneHandlers = WidgetFocusChanged;
+        FocusChangedEventArgs change = new(loss.Target, null, loss.Reason);
+        return failures =>
+        {
+            Deliver(nodeHandlers, loss.Target);
+            Deliver(sceneHandlers, this);
+
+            void Deliver(EventHandler<FocusChangedEventArgs>? handlers, object sender)
+            {
+                if (handlers is null) return;
+                foreach (EventHandler<FocusChangedEventArgs> handler in handlers.GetInvocationList())
+                    TryCleanup(() => handler(sender, change), failures);
+            }
+        };
+    }
+
     private void RunTransition(FocusRequest request, bool drain = true)
     {
+        List<Exception> failures = [];
         focusDepth++;
         try
         {
-            if (request.Blur) Blur(request.Target, request.Reason);
+            if (request.RetiredNotice is { } notify) notify(failures);
+            else if (request.Blur) Blur(request.Target, request.Reason);
             else Focus(request.Target, request.Reason);
         }
-        finally
-        {
-            focusDepth--;
-            if (drain && focusDepth == 0) DrainFocus();
-        }
+        catch (Exception error) { failures.Add(error); }
+        finally { focusDepth--; }
+        if (drain && focusDepth == 0) DrainFocus(failures);
+        ThrowCleanup(failures);
     }
 
     private void Blur(Renderable target, FocusChangeReason reason)
     {
         if (!ReferenceEquals(focused, target)) return;
+        List<Exception> failures = [];
+        TryCleanup(() => target.MirrorFocus(false), failures);
         focused = null;
         target.SetFocused(false);
         ReconcileFocusedAncestors();
-        Invalidate(); // Focus-dependent styling repaints even when no ancestor flag changed.
-        if (CommitsValue(reason)) target.CommitFocusValue(reason);
-        FocusChangedEventArgs change = new(target, null, reason);
-        target.NotifyFocus(change, gained: false);
-        NotifyFocusSubscribers(this, WidgetFocusChanged, change);
+        TryCleanup(() =>
+        {
+            Invalidate(); // Focus-dependent styling repaints even when no ancestor flag changed.
+            if (CommitsValue(reason)) target.CommitFocusValue(reason);
+            FocusChangedEventArgs change = new(target, null, reason);
+            target.NotifyFocus(change, gained: false);
+            NotifyFocusSubscribers(this, WidgetFocusChanged, change);
+        }, failures);
+        ThrowCleanup(failures);
     }
 
     private void Focus(Renderable target, FocusChangeReason reason)
     {
-        if (ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed) return;
+        if (ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed || !Session.AcceptsSceneOperations) return;
+        // Native stores one target. Accept it before publishing managed flags and callbacks;
+        // there is no need to blur the old handle in a separate native call.
+        target.MirrorFocus(true);
         Renderable? previous = focused;
         if (previous is not null) previous.SetFocused(false);
         target.SetFocused(true);
@@ -345,7 +431,7 @@ public sealed partial class RenderContext : IDisposable
     }
 
     internal void NotifyFocusSubscribers(object sender, EventHandler<FocusChangedEventArgs>? handlers,
-        FocusChangedEventArgs change, Renderable? gain = null)
+        FocusChangedEventArgs change, Renderable? gain = null, Func<bool>? interrupted = null)
     {
         if (handlers is null) return;
         foreach (EventHandler<FocusChangedEventArgs> handler in handlers.GetInvocationList())
@@ -353,21 +439,25 @@ public sealed partial class RenderContext : IDisposable
             // A queued loss for this target supersedes the rest of its gain, even if a handler
             // has already reattached or shown it. Queued gains are separate FIFO transitions:
             // requesting another target does not by itself invalidate a still-current gain.
-            if ((IsDisposed && !IsOwnerTeardown) || (gain is not null && !CanPublishGain(gain))) break;
+            if (interrupted?.Invoke() == true || (IsDisposed && !IsOwnerTeardown) || (gain is not null && !CanPublishGain(gain))) break;
             handler(sender, change);
         }
     }
 
     private bool CanPublishGain(Renderable target) => ReferenceEquals(focused, target) && target.IsFocusEligible
-        && !target.IsDisposed && !focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target));
+        && !target.IsDisposed && CanContinueFocusGains
+        && FindFocusLoss(target) is null;
 
-    private void DrainFocus(List<Exception>? failures = null)
+    private bool CanContinueFocusGains => Session.AcceptsSceneOperations && Session.OutputFailure is null;
+
+    private void DrainFocus(List<Exception> failures)
     {
-        while (focusQueue.TryDequeue(out FocusRequest request))
+        while (focusQueue.First is { } entry)
         {
-            if (request.Target.IsDisposed && !request.Blur) continue;
-            if (failures is null) RunTransition(request);
-            else TryCleanup(() => RunTransition(request, drain: false), failures);
+            FocusRequest request = entry.Value;
+            focusQueue.RemoveFirst();
+            if (!request.Blur && (request.Target.IsDisposed || !CanContinueFocusGains)) continue;
+            TryCleanup(() => RunTransition(request, drain: false), failures);
         }
     }
 
@@ -387,7 +477,8 @@ public sealed partial class RenderContext : IDisposable
         }
     }
 
-    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur)
+    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur,
+        Action<List<Exception>>? RetiredNotice = null)
     {
         internal static FocusRequest Gain(Renderable target) => new(target, FocusChangeReason.Explicit, false);
         internal static FocusRequest Loss(Renderable target, FocusChangeReason reason) => new(target, reason, true);
@@ -653,17 +744,40 @@ public sealed partial class RenderContext : IDisposable
         return Render(background, force);
     }
 
-    /// <summary>Map a presented native hit to a live managed identity. No managed hit rectangles are built.</summary>
+    /// <summary>Return the top presented native hit, or null outside the viewport or if its managed
+    /// target is no longer eligible. Does not solve, paint, or search behind a stale hit.</summary>
     public unsafe Renderable? HitTest(CellPoint point) => Session.WithScene((owner, session, _) =>
     {
         uint number = 0;
         owner.Check(Native.ot_scene_hit_test(owner.Pointer, &session, point.X, point.Y, &number), "ot_scene_hit_test", session);
-        return nodes.TryGetValue(number, out Renderable? target) && target.IsEffectivelyVisibleCore ? target : null;
+        return nodes.TryGetValue(number, out Renderable? target) && target.IsPointerEligible ? target : null;
     }, NativeOperation.Read);
+
+    /// <summary>Read a Context-local hyperlink ID from the native encoder's current cells, or zero
+    /// for a miss. An accepted frame can replace these cells before it is presented. The ID does
+    /// not retain its URL; use <see cref="GetLinkAt"/> to take an owned copy.</summary>
+    public uint GetLinkIdAt(CellPoint point) => Session.WithScene((owner, session, _) => ReadLinkId(owner, session, point), NativeOperation.Read);
+
+    /// <summary>Copy the hyperlink URL in the native encoder's current cell, or return null when
+    /// it has no live link. Like <see cref="GetLinkIdAt"/>, this is not a presentation fence.</summary>
+    public string? GetLinkAt(CellPoint point) => Session.WithScene((owner, session, _) =>
+    {
+        uint id = ReadLinkId(owner, session, point);
+        // Resolve it in the same owner turn so no frame can retire/reuse the ID between calls.
+        return id != 0 && ResourceContext.CopyLinkUrl(owner, id, allowRetired: true) is { Length: > 0 } url ? url : null;
+    }, NativeOperation.Read);
+
+    private static unsafe uint ReadLinkId(NativeOwnerState owner, ot_handle session, CellPoint point)
+    {
+        uint id = 0;
+        owner.Check(Native.ot_session_get_link_id(owner.Pointer, &session, point.X, point.Y, &id), "ot_session_get_link_id", session);
+        return id;
+    }
 
     internal void SetCaptured(Renderable? renderable, MouseButton button = MouseButton.Left)
     {
         ResourceContext.Native.State.VerifyOperation(NativeOperation.Mutation);
+        if (renderable is not null && !renderable.IsPointerEligible) return;
         if (ReferenceEquals(captured, renderable)) return;
         Renderable? previous = captured;
         captured = renderable;
