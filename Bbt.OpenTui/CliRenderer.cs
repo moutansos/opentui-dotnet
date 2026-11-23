@@ -133,6 +133,7 @@ public sealed class CliRenderer : IAsyncDisposable
     internal void InjectInput(ReadOnlyMemory<byte> bytes)
     {
         VerifyAccess();
+        if (!scheduler!.CanDispatchInput()) return;
         InputReceived?.Invoke(bytes);
         decoder!.Feed(bytes.Span);
     }
@@ -157,12 +158,12 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void DispatchInput(InputEventArgs input)
     {
-        if (stopping.IsCancellationRequested) return;
+        if (!scheduler!.CanDispatchInput(publishDuePresentation: useMouse && input is MouseEventArgs)) return;
         switch (input)
         {
             case KeyEventArgs key: NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key); break;
             case PasteEventArgs paste: NotifyInput(Paste, paste); break;
-            case MouseEventArgs mouse: if (useMouse) RoutePointer(mouse); break;
+            case MouseEventArgs mouse: if (useMouse) pointers?.Dispatch(this, mouse, Mouse); break;
             case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
             case TerminalReplyEventArgs reply: ProcessReply(reply); break;
         }
@@ -258,14 +259,6 @@ public sealed class CliRenderer : IAsyncDisposable
 
     /// <summary>Last reported terminal focus, or null before any focus report. Only available on the UI thread while running.</summary>
     public bool? TerminalFocused { get { VerifyAccess(); return terminalFocused; } }
-
-    private void RoutePointer(MouseEventArgs mouse)
-    {
-        if (pointers is null) return;
-        scheduler!.PublishDuePresentation();
-        if (stopping.IsCancellationRequested || !useMouse || !Context.Session.AcceptsSceneOperations) return;
-        pointers.Dispatch(this, mouse, Mouse);
-    }
 
     private void NotifyInput<T>(EventHandler<T>? handlers, T input) where T : InputEventArgs
     {
@@ -501,7 +494,7 @@ public sealed class CliRenderer : IAsyncDisposable
         Context.HoverReleased += pointers.HoverEnded;
         scheduler = new(Context, this, options, Deliver, frame => FrameAttempted?.Invoke(this, frame), frame =>
         {
-            if (!Context.Session.IsDestroyed && Context.Session.OutputFailure is null) pointers.Recheck();
+            if (Context.Session.AcceptsSceneOperations && Context.Session.OutputFailure is null) pointers.Recheck();
             FrameRendered?.Invoke(this, frame);
         }, () => stopping.IsCancellationRequested, ApplyPendingResize);
         Context.Session.ObserveOutput(outputObserver);

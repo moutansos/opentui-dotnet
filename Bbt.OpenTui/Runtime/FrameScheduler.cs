@@ -54,14 +54,19 @@ internal sealed class FrameScheduler : IDisposable
         else UpdateSchedule();
     }
 
-    // Native ACK and the host's queued progress notification are separate owner turns.
-    // If input sits between them, deliver the due hover/frame notification before routing
-    // against the new hits. Never wait for a pending frame or recursively publish it.
-    internal void PublishDuePresentation()
+    // Output progress and its host notification are separate owner turns. Before using new
+    // hits, publish a due frame. Before routing ANY input after known transport loss, run the
+    // same progress path: preserve a delivered frame, then throw to abort the input batch.
+    // Never wait for output or recursively publish a frame from one of its callbacks.
+    internal bool CanDispatchInput(bool publishDuePresentation = false)
     {
-        if (!publishing && awaiting is { } pending && pending.Submission.Presentation.IsCompletedSuccessfully &&
+        if (disposed || publishing || stopping()) return false;
+        if (publishDuePresentation && awaiting is { } pending && pending.Submission.Presentation.IsCompletedSuccessfully &&
             pending.Submission.Presentation.Result is not null)
             OutputProgress();
+        if (context.Session.OutputFailure is not null || !context.Session.AcceptsSceneOperations)
+            OutputProgress();
+        return !stopping();
     }
 
     internal void OutputProgress()
@@ -92,7 +97,7 @@ internal sealed class FrameScheduler : IDisposable
         if (retirementError is not null) callbackError = Combine(callbackError, retirementError);
         if (callbackError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackError).Throw();
         if (stopping()) return;
-        ObjectDisposedException.ThrowIf(context.Session.IsDestroyed || context.Session.State != SessionState.Open, context.Session);
+        ObjectDisposedException.ThrowIf(!context.Session.AcceptsSceneOperations || context.Session.State != SessionState.Open, context.Session);
         if (skippedAt is { } version && version != context.Session.DeliveryVersion) skippedAt = null;
         applyPendingResize();
         UpdateSchedule();

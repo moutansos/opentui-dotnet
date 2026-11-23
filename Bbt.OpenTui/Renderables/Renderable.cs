@@ -768,7 +768,9 @@ public partial class Renderable : BaseRenderable
         foreach (Renderable child in children) child.SetAttached(value);
     }
 
-    private void ApplyEligibility()
+    private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, ApplyEligibilityCore);
+
+    private void ApplyEligibilityCore(Action<Renderable>? settleFocus)
     {
         // Handlers above may have shown or reparented this node. Reconcile cleanup with
         // the tree as it is now, relative to the last reconciliation.
@@ -784,11 +786,12 @@ public partial class Renderable : BaseRenderable
             if (armed) RenderContext.TryCleanup(() => Context.ReleaseRegistrations(this, permanent: false, StillIneligible), failures);
             if (StillIneligible() && ReferenceEquals(Context.CapturedCore, this)) RenderContext.TryCleanup(() => Context.SetCaptured(null), failures);
             if (armed && StillIneligible()) RenderContext.TryCleanup(() => Context.ReleaseHover(this), failures);
-            if (StillIneligible() && focused) RenderContext.TryCleanup(() => Context.ReleaseFocus(this, DetachReason()), failures);
+            settleFocus?.Invoke(this);
             foreach (Renderable child in children.ToArray())
             {
                 if (!StillIneligible()) break;
-                if (!child.disposed && ReferenceEquals(child.parent, this)) RenderContext.TryCleanup(child.ApplyEligibility, failures);
+                if (!child.disposed && ReferenceEquals(child.parent, this))
+                    RenderContext.TryCleanup(() => child.ApplyEligibilityCore(settleFocus), failures);
             }
             RenderContext.ThrowCleanup(failures);
         }

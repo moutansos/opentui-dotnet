@@ -343,6 +343,164 @@ public sealed class PointerRoutingTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task OwnerFifoOutputInterruptionPrecedesInput(bool afterDelivery, bool cancel)
+    {
+        const byte fail = 0xfe;
+        bool writable = true, rejectFrame = false;
+        await using HostedRuntimeDriver driver = new(20, 6, output: SessionOutput.ToWriter(bytes =>
+            !writable ? 0 : rejectFrame || bytes[0] == fail ? -1 : bytes.Length));
+        var host = driver.Host;
+        RenderContext scene = host.Context;
+        NativeSession session = scene.Session;
+        Panel old = PanelAt(driver, 0, 0, 6, 4);
+        Panel next = PanelAt(driver, 10, 0, 6, 4, z: 2);
+        TextRenderable label = new(scene) { StyledContent = new(new StyledChunk("old", new(Link: "https://example.test/delivered"))) };
+        next.Add(label);
+        List<string> order = [];
+        Exception? nativeFailure = null;
+        old.PointerOut += (_, _) => order.Add("out");
+        next.PointerOver += (_, _) => order.Add("over");
+        old.PointerDown += (_, _) => order.Add("old-down");
+        next.PointerDown += (_, _) => order.Add("new-down");
+        host.Mouse += (_, mouse) => { if (mouse.Kind == MouseEventKind.Down) order.Add("mouse"); };
+        host.KeyDown += (_, _) => order.Add("key");
+        host.FrameRendered += (_, frame) => { if (frame.FrameId == 2) order.Add("frame"); };
+        try
+        {
+            await driver.StartAsync();
+            await driver.InputAsync("\x1b[<35;3;3M"); // Establish hover on the old target.
+            await driver.DispatchAsync(() =>
+            {
+                writable = false;
+                next.TranslateX = -10;
+                label.StyledContent = new(new StyledChunk("new", new(Link: "https://example.test/next")));
+            });
+            await driver.AdvanceAsync();
+            await driver.DispatchAsync(() => Assert.AreEqual(FrameStatus.Pending, driver.Attempts[^1].Status));
+            await host.InvokeAsync(() =>
+            {
+                writable = true;
+                rejectFrame = !afterDelivery;
+                session.NotifyWritable(); // Queue the native drain first, then input ahead of the host pulse.
+                host.Post(() =>
+                {
+                    Assert.AreEqual(1, driver.Frames.Count, "host progress has not published frame 2");
+                    Assert.AreEqual(afterDelivery ? 2UL : 1UL, session.RendererState.PresentedFrames);
+                    Assert.AreSame(afterDelivery ? next : old, scene.HitTest(new(2, 2)));
+                    if (cancel)
+                    {
+                        session.CancelTransport();
+                        Assert.AreEqual(SessionState.Cancelled, session.State);
+                    }
+                    else
+                    {
+                        if (afterDelivery)
+                        {
+                            // A distinct, later packet fails after the native frame endpoint but
+                            // before the pending host notification is allowed to run.
+                            session.Write([fail]);
+                            Assert.ThrowsExactly<NativeException>(() => session.Pump());
+                        }
+                        Assert.AreEqual(SessionState.Failed, session.State);
+                        Assert.AreSame(afterDelivery ? next : old, scene.HitTest(new(2, 2)));
+                        Assert.AreEqual(afterDelivery ? "new" : "old", host.CaptureFrame().GetText(afterDelivery ? 0 : 10, 0, 3));
+                        Assert.AreEqual(OT_OUTPUT_FAILED, Assert.ThrowsExactly<NativeException>(() => scene.GetLinkAt(new(1, 0))).Error.Status);
+                        Assert.AreEqual(OT_OUTPUT_FAILED, Assert.ThrowsExactly<NativeException>(() => scene.GetLinkIdAt(new(-1, 0))).Error.Status);
+                        nativeFailure = session.OutputFailure;
+                    }
+                    order.Add("input");
+                    try
+                    {
+                        host.InjectInput("\x1b[<0;3;3Ma"u8.ToArray());
+                        order.Add("returned");
+                    }
+                    finally { order.Add("batch-exit"); }
+                });
+            });
+            if (cancel) await Assert.ThrowsExactlyAsync<ObjectDisposedException>(driver.JoinAsync);
+            else
+            {
+                NativeException error = await Assert.ThrowsExactlyAsync<NativeException>(driver.JoinAsync);
+                Assert.AreSame(nativeFailure, error);
+                Assert.AreEqual(OT_OUTPUT_FAILED, error.Error.Status);
+            }
+            CollectionAssert.AreEqual(afterDelivery ? new[] { "input", "frame", "batch-exit" } : new[] { "input", "batch-exit" }, order);
+            CollectionAssert.AreEqual(afterDelivery ? new long[] { 1, 2 } : new long[] { 1 }, driver.Frames.Select(frame => frame.FrameId).ToArray());
+        }
+        finally { if (!session.IsDestroyed && !cancel) session.CancelTransport(); }
+    }
+
+    [TestMethod]
+    public async Task TransportLossDuringInputAbortsRemainingReports()
+    {
+        const byte fail = 0xfe;
+        await using HostedRuntimeDriver driver = new(output: SessionOutput.ToWriter(bytes => bytes[0] == fail ? -1 : bytes.Length));
+        var host = driver.Host;
+        NativeSession session = host.Context.Session;
+        List<string> order = [];
+        host.Mouse += (_, _) => order.Add("mouse");
+        host.KeyDown += (_, key) =>
+        {
+            order.Add(key.Key);
+            if (key.Key != "a") return;
+            session.Write([fail]);
+            Assert.ThrowsExactly<NativeException>(() => session.Pump());
+        };
+        try
+        {
+            await driver.StartAsync();
+            host.Post(() => host.InjectInput("a\x1b[<0;3;3Mb"u8.ToArray()));
+            NativeException error = await Assert.ThrowsExactlyAsync<NativeException>(driver.JoinAsync);
+            Assert.AreEqual(OT_OUTPUT_FAILED, error.Error.Status);
+            CollectionAssert.AreEqual(new[] { "a" }, order);
+        }
+        finally { session.CancelTransport(); }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PostEncodeRejectionAdvancesLinksButNotDeliveredHitsOrCapture(bool oversize)
+    {
+        using RenderContext scene = new(new NativeSession(100, 2, SessionOutput.MemoryOutput(), new()
+        { ChunkSize = 128, MaxBytes = 512, SpanCapacity = 8, ControlCapacity = 0 }));
+        TextRenderable text = new(scene) { Layout = new() { Width = 85, Height = 1 } };
+        const string oldUrl = "https://example.test/previous";
+        const string newUrl = "https://example.test/unpresented";
+        text.Add("a", new(Link: oldUrl));
+        scene.Root.Add(text);
+        Assert.IsNotNull(await scene.Render().Presentation.WaitAsync(TimeSpan.FromSeconds(10)));
+        uint oldId = scene.GetLinkIdAt(new(0, 0));
+        Assert.AreEqual(oldUrl, scene.GetLinkAt(new(0, 0)));
+
+        // 384 bytes occupy part of the native queue: prepare succeeds, encode
+        // synchronizes CURRENT, then this short encode will not fit. The larger
+        // encode specifically exceeds the entire queue even with no prior bytes.
+        FrameSubmission? rejected = null;
+        await scene.ResourceContext.InvokeAsync(() =>
+        {
+            if (!oversize) scene.Session.Write(new byte[384]);
+            text.TranslateX = 15;
+            text.StyledContent = new(Enumerable.Range(0, oversize ? 85 : 10).Select(i => new StyledChunk("X", new(
+                Foreground: i % 2 == 0 ? Color.Rgb(255, 0, 0) : Color.White, Link: newUrl))).ToArray());
+            rejected = scene.Render();
+        });
+        Assert.AreEqual(oversize ? FrameStatus.Failed : FrameStatus.Skipped, rejected!.Status);
+        Assert.IsNull(await rejected.Presentation.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.AreEqual(1UL, scene.Session.RendererState.PresentedFrames);
+        Assert.AreSame(text, scene.HitTest(new(0, 0)));
+        Assert.IsNull(scene.HitTest(new(95, 0)));
+        Assert.AreEqual("a", scene.Session.CaptureFrame().GetText(0, 0, 1));
+        Assert.AreEqual(0u, scene.GetLinkIdAt(new(0, 0)));
+        Assert.AreEqual(newUrl, scene.GetLinkAt(new(15, 0)));
+        Assert.AreEqual(OT_INVALID_ARGUMENT, QueryUrlStatus(scene.Session, oldId));
+        Assert.AreEqual(SessionState.Open, scene.Session.State);
+    }
+
+    [TestMethod]
     public async Task PreventedDragAndSelfHidingDoNotCaptureAndDetachReleasesOnce()
     {
         await using HostedRuntimeDriver driver = new();

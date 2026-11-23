@@ -347,6 +347,8 @@ against the **presented** hits. Pending, skipped and cancelled frames don't publ
 size change clears the native hits until another frame presents. If a mouse report runs after the
 delivery endpoint but before the queued host progress callback, the host publishes the due hover/frame
 notifications first, then applies any deferred resize before routing the report.
+If output has since failed or the Session closes scene admission, skip the hover query but still raise
+`FrameRendered` for an already delivered frame. The host surfaces the failure before routing more input.
 `Position` is the absolute, zero-based cell; `LocalPosition` is relative to the recipient's last
 completed native paint bounds. Those bounds can advance during preparation even while hit identity
 still comes from the previous presentation.
@@ -359,6 +361,9 @@ string? url = host.Context.GetLinkAt(cell);    // owned copy from native CURRENT
 
 `GetLinkIdAt` and `GetLinkAt` read the encoder's **CURRENT** cells, not the hit list or last
 delivered snapshot. A pending commit can advance those cells before its output is delivered.
+So can a `Skipped` or `Failed` commit that reached encoding; a skip before encoding leaves CURRENT
+alone. After transport failure, both link queries report `OT_OUTPUT_FAILED` even though the presented
+hits and delivered capture remain readable before Session teardown.
 `GetLinkIdAt` returns zero for no link; IDs are Context-local and do not retain a pool entry. Use
 `GetLinkAt` for an ID-to-URL copy in one owner turn. None of these methods paints or waits for output.
 

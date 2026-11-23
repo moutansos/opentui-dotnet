@@ -301,6 +301,46 @@ public sealed partial class RenderContext : IDisposable
         else RunTransition(FocusRequest.Loss(target, reason));
     }
 
+    internal void ReconcileIneligibleFocus(Renderable subtree, Action<Action<Renderable>?> cleanup)
+    {
+        if (focused is not { } target || target.IsFocusEligible || !target.AncestorChain().Contains(subtree))
+        {
+            cleanup(null);
+            return;
+        }
+
+        // Eligibility was lost at the accepted tree/visibility mutation, not at the
+        // end of the cleanup walk. Move that loss ahead of speculative refocus requests
+        // while preserving the first reason and the order of all other requests.
+        FocusRequest loss = FocusRequest.Loss(target, target.DetachReason());
+        int count = focusQueue.Count;
+        foreach (FocusRequest request in focusQueue)
+            if (request.Blur && ReferenceEquals(request.Target, target)) { loss = request; break; }
+        focusQueue.Enqueue(loss);
+        for (int i = 0; i < count; i++)
+        {
+            FocusRequest request = focusQueue.Dequeue();
+            if (!request.Blur || !ReferenceEquals(request.Target, target)) focusQueue.Enqueue(request);
+        }
+
+        // No notification before registration/capture/hover cleanup at the target.
+        // If reentry makes the walk skip that target, still deliver the accepted loss.
+        List<Exception> failures = [];
+        bool waiting = true;
+        focusDepth++;
+        TryCleanup(() => target.MirrorFocus(false), failures);
+        TryCleanup(() => cleanup(node => { if (ReferenceEquals(node, target)) Finish(); }), failures);
+        Finish();
+        ThrowCleanup(failures);
+
+        void Finish()
+        {
+            if (!waiting) return;
+            waiting = false;
+            if (--focusDepth == 0) DrainFocus(failures);
+        }
+    }
+
     private void RunTransition(FocusRequest request, bool drain = true)
     {
         focusDepth++;
@@ -372,14 +412,16 @@ public sealed partial class RenderContext : IDisposable
     }
 
     private bool CanPublishGain(Renderable target) => ReferenceEquals(focused, target) && target.IsFocusEligible
-        && !target.IsDisposed && Session.AcceptsSceneOperations
+        && !target.IsDisposed && CanContinueFocusGains
         && !focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target));
+
+    private bool CanContinueFocusGains => Session.AcceptsSceneOperations && Session.OutputFailure is null;
 
     private void DrainFocus(List<Exception>? failures = null)
     {
         while (focusQueue.TryDequeue(out FocusRequest request))
         {
-            if (request.Target.IsDisposed && !request.Blur) continue;
+            if (!request.Blur && (request.Target.IsDisposed || !CanContinueFocusGains)) continue;
             if (failures is null) RunTransition(request);
             else TryCleanup(() => RunTransition(request, drain: false), failures);
         }

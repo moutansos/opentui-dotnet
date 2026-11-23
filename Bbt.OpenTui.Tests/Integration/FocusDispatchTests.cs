@@ -491,6 +491,89 @@ public sealed class FocusDispatchTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AncestorCleanupCannotRestoreSupersededEditorFocus(bool throwFromCleanup)
+    {
+        using RenderContext scene = new(20, 6);
+        using EditBuffer document = new(scene.ResourceContext) { Text = "text" };
+        using EditorView view = document.CreateView(8, 1);
+        using NativeEditor editor = new(scene, view, left: 2, top: 1);
+        Probe parent = new(scene);
+        Field peer = new(scene);
+        scene.Root.Add(parent);
+        scene.Root.Add(peer);
+        parent.Add(editor);
+        List<string> order = [];
+        FrameSubmission? reentrant = null;
+        uint? cursor = null;
+        var marker = new IOException("first cleanup failed");
+        IDisposable? first = null, second = null;
+        // Use one-shot registrations in this test: teardown need not re-run the fixture.
+        first = parent.Track(() => { first!.Dispose(); order.Add("first"); if (throwFromCleanup) throw marker; });
+        second = parent.Track(() =>
+        {
+            second!.Dispose();
+            order.Add("show");
+            parent.Visible = true;
+            reentrant = scene.Render();
+            cursor = Cursor(scene).visible;
+        });
+        editor.GotFocus += (_, _) =>
+        {
+            order.Add("gain");
+            peer.Focus(); // The earlier queued gain must not erase the accepted Hidden loss.
+            parent.Visible = false;
+        };
+        editor.GotFocus += (_, _) => order.Add("stale-gain");
+        editor.LostFocus += (_, change) => order.Add($"loss:{change.Reason}");
+        peer.GotFocus += (_, _) => order.Add("peer");
+
+        if (throwFromCleanup) Assert.AreSame(marker, Assert.ThrowsExactly<IOException>(editor.Focus));
+        else editor.Focus();
+        Assert.IsNotNull(reentrant!.Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+        Assert.AreEqual(0u, cursor);
+        Assert.IsTrue(parent.Visible);
+        Assert.IsFalse(editor.Focused);
+        Assert.AreSame(peer, scene.Focused);
+        CollectionAssert.AreEqual(new[] { "gain", "first", "show", "loss:Hidden", "peer" }, order);
+    }
+
+    [TestMethod]
+    public void TransportFailureDuringLossSuppressesRemainingAndQueuedGainsButAllowsBlur()
+    {
+        using RenderContext scene = new(new NativeSession(20, 3, SessionOutput.ToWriter(_ => -1)));
+        NativeSession session = scene.Session;
+        Field first = new(scene), candidate = new(scene), queued = new(scene);
+        scene.Root.Add(first);
+        scene.Root.Add(candidate);
+        scene.Root.Add(queued);
+        first.Focus();
+        List<string> order = [];
+        candidate.GotFocus += (_, _) => order.Add("candidate");
+        queued.GotFocus += (_, _) => order.Add("queued");
+        candidate.LostFocus += (_, change) => order.Add($"loss:{change.Reason}");
+        scene.WidgetFocusChanged += (_, change) => { if (change.Current is not null) order.Add("host"); };
+        first.LostFocus += (_, _) =>
+        {
+            queued.Focus();
+            session.Write([0xfe]);
+            Assert.AreEqual(OT_OUTPUT_FAILED, Assert.ThrowsExactly<NativeException>(() => session.Pump()).Error.Status);
+        };
+        try
+        {
+            candidate.Focus();
+            Assert.AreSame(candidate, scene.Focused, "native and managed accepted the candidate before the failure");
+            Assert.IsEmpty(order, "no continued or deferred gain after transport loss");
+            Assert.AreEqual(OT_OUTPUT_FAILED, Assert.ThrowsExactly<NativeException>(queued.Focus).Error.Status, "direct checked gain still reports failure");
+            candidate.Blur();
+            Assert.IsNull(scene.Focused);
+            CollectionAssert.AreEqual(new[] { "loss:Explicit" }, order);
+        }
+        finally { session.CancelTransport(); }
+    }
+
+    [TestMethod]
     public void RecordedEditorRetirementClearsCursorBeforeQueuedRefocus()
     {
         using RenderContext scene = new(20, 6);

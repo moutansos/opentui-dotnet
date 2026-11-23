@@ -24,10 +24,15 @@ string? url = scene.GetLinkAt(position);
   is a separate native preparation observation, not a presentation fence.
 - `GetLinkIdAt` deliberately follows Core `renderer.ts:getLinkIdAt` and the checked
   header: `ot_session_get_link_id` reads the native encoder's **CURRENT** cell.
-  An accepted pending frame can change links before it changes hits or the
-  delivered `CaptureFrame()`. A skipped commit in the real raw-queue pressure
-  case doesn't advance CURRENT. A miss/out-of-bounds returns zero, and links in
-  CURRENT can outlive a node that has been removed from the scene. There is no
+  Encoding can change links before hits or the delivered `CaptureFrame()` change.
+  `renderer.zig:renderFrame` can skip before encoding (a full ordinary queue,
+  leaving CURRENT alone), or reject output **after** synchronizing CURRENT (a
+  partially full queue gives `Skipped`, an oversized encode gives `Failed`). These
+  post-encode rejections can expose new links without new hits or capture. On an
+  open, rendering Session, a miss/out-of-bounds returns zero; links in CURRENT can
+  outlive a removed node. After terminal transport failure, link calls instead
+  throw `OT_OUTPUT_FAILED`, even out of bounds, while previous hits and the last
+  delivered capture remain readable before Session teardown. There is no
   presented-URL ABI in this pin; we don't add a link cache, a second hit grid, or
   infer URLs from `CellFrame` IDs. A copied frame does not keep interned URLs live.
 - `GetLinkAt` reads the ID and copies its UTF-8 URL with `ot_context_get_link_url`
@@ -50,6 +55,11 @@ suppressed under active drag capture. A mouse report queued between native ACK
 and the host notification publishes the due frame/hover first, without waiting
 for future transport progress. Keep the resize barrier through `FrameRendered`;
 if a resize applies there, the report then uses the resized viewport's hit state.
+Once later output failure is recorded or the Session closes ordinary scene
+admission, skip hover recheck but still raise `FrameRendered` for a frame whose
+endpoint already delivered. Before routing queued input, publish that delivery
+and surface the output/closure error; neither the input report nor the remaining
+reports in that batch are routed after the error is known.
 Incoming targets are revalidated when handlers hide, detach or retire them.
 Drag capture remains on first unprevented left drag, not on press; a subsequent
 paint gives the native frame the excluded number. Release, capture-loss cleanup,
@@ -61,10 +71,14 @@ Core's `NativeScene.setFocus` calls the same checked native setter. In .NET an
 eligible gain sets the one native target before publishing managed flags/events;
 native paints the focus path on the next paint. Application focus requests from
 notifications still run FIFO and are revalidated; a superseded gain doesn't reach
-later subscribers on either the node or the host. If ineligibility queues a loss,
-clear native focus immediately so hide/show or detach/reattach followed by a
-reentrant paint cannot revive it; defer the managed loss notification as before.
-An explicit queued blur remains FIFO. Native destruction itself clears a matching
+later subscribers on either the node or the host. Latch a structural focus loss
+and clear the native target before any eligibility cleanup runs; an ancestor's
+cleanup can restore visibility or attachment but cannot erase the loss or revive
+native focus in a reentrant paint. At a cleanup checkpoint the loss precedes
+queued refocus requests, with the first loss reason retained. Otherwise an
+explicit queued blur remains FIFO. Recorded transport failure suppresses
+remaining gain notifications and deferred gains without blocking blur and
+teardown. Native destruction itself clears a matching
 handle, including before #91 recorded playback; don't call through a retired
 registration. Managed loss/cleanup still runs during scene disposal when the
 borrowed Context is alive, even if its Session already retired. A stopped borrowed
@@ -122,3 +136,20 @@ and library:
 | Full test/sandbox builds | Both reached generated ABI verification and stopped with 29 library compilation errors. Neither executable was available for full tests or sandbox checks. |
 
 Logs: `/tmp/opencode/issue92-{frame,scene,session,owner,buffer,text,abi,native-ci,full-tests,full-sandbox}.log`.
+
+### PR #148 review regressions
+
+The nine added cases cover failure before a queued raw report, late output
+failure or cancellation after actual ACK but before the host notification,
+failure during a decoded batch, post-encode skip/oversize link observations,
+and focus reentry through ancestor cleanup (including a throwing cleanup) and
+transport failure. A tests-only build against `e2d72b4` reproduced six failures;
+the late-failure ordering and both encoder observations were passing controls.
+Baseline log: `/tmp/opencode/issue92-review-baseline.XxW5GZ/results.log`.
+
+`python3 native/FrameVerifier/verify.py` passed **120 cases per mode** (20
+pointer, 19 focus, 4 renderer, 77 existing frame/recording/demo cases), plus
+headless TTY isolation and DragDemo real PTY in JIT, trimmed JIT and NativeAOT.
+The Scene and Session gates were rerun in all three modes. Review logs:
+`/tmp/opencode/issue92-review-{frame,scene,session}.log`. No text RSS gate or
+threshold was changed; the full-build blockers above remain out of scope.
