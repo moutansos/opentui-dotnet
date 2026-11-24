@@ -188,8 +188,8 @@ it preserves any held copied prefix and remaining restoration work, never ACKs
 the prefix or releases leases. `CancelTransport` is an **explicit loss/abandon-
 restoration policy**, never restoration success. `PumpProcessExit` is only the
 native process-exit fallback, not normal stop/disposal. There is no permanent
-ProcessExit event handler retaining public facades. #93's Stop/suspend/reuse host
-contract is not implemented by this disposal-only slice.
+ProcessExit event handler retaining public facades. The [terminal lifecycle guide](../Bbt.OpenTui/Runtime/README.md#terminal-lifecycle-and-test-seams)
+describes how #93 drives this pump for hosted setup, suspend/resume and run shutdown.
 
 Non-BUSY asynchronous failures fault existing close generations; later explicit
 cancel/recovery and a fresh close cannot convert old waiters into success. Failed

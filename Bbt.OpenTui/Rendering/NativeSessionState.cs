@@ -18,11 +18,11 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal ScenePropertyStream Properties { get; }
     private ot_handle root;
     private ITimer? timer;
-    private ulong? closingPumpDeadline;
+    private ulong? lifecyclePumpDeadline;
     private int scheduled;
     private int abandoned;
     private volatile bool destroyed;
-    private bool closing, inFlight;
+    private bool closing, inFlight, hostTerminal;
     private uint storageEpoch;
     private ulong activeFrame;
     private CellFrame? presented, candidate;
@@ -50,10 +50,11 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal long PumpTurns { get; private set; }
     internal WidthMethod WidthMethod { get; private set; }
     internal bool IsDestroyed => destroyed;
+    internal TerminalState RetiredTerminalState => lastTerminal; // Read only after acquiring IsDestroyed.
     internal bool AcceptsSceneOperations => !closing && !destroyed;
     internal bool HasRetainedFrame => activeFrame != 0;
     // Owner-only observation for the manual-clock harness, not another pump or timer.
-    internal TimeSpan? ClosingPumpDelay => closingPumpDeadline is { } deadline ? UntilPumpDeadline(deadline) : null;
+    internal TimeSpan? LifecyclePumpDelay => lifecyclePumpDeadline is { } deadline ? UntilPumpDeadline(deadline) : null;
     internal Task TerminalReady => terminalReady.Task;
     public bool HasOutstandingTransport => inFlight;
     private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -196,11 +197,35 @@ internal sealed class NativeSessionState : INativeSessionDriver
         owner.Check(Native.ot_session_resize_renderer(owner.Pointer, &value, (uint)width, (uint)height), "ot_session_resize_renderer", value);
         if (before.Width != width || before.Height != height) storageEpoch++;
     }
-    internal unsafe void Setup(TerminalOptions flags, uint kittyFlags)
+    internal void ClaimHostTerminal()
     {
-        Verify(); ot_handle value = handle; ot_session_terminal_options setup = ot_session_terminal_options.Init();
+        Verify();
+        hostTerminal = true;
+    }
+    internal unsafe void SetScreen(bool alternate, int width, int height)
+    {
+        Verify(); ot_handle value = handle;
+        RendererState before = RendererState();
+        owner.Check(Native.ot_session_set_screen(owner.Pointer, &value, alternate ? 1u : 0, (uint)width, (uint)height, null, 0),
+            "ot_session_set_screen", value);
+        if (before.Width != width || before.Height != height) storageEpoch++;
+        Schedule();
+    }
+    internal unsafe void Setup(TerminalOptions flags, uint kittyFlags, bool fromHost = false)
+    {
+        Verify();
+        if (hostTerminal && !fromHost) throw new InvalidOperationException("CliRenderer owns terminal setup for this Session.");
+        ot_handle value = handle; ot_session_terminal_options setup = ot_session_terminal_options.Init();
         setup.flags = (uint)flags; setup.kitty_keyboard_flags = kittyFlags;
         owner.Check(Native.ot_session_setup_terminal(owner.Pointer, &value, &setup), "ot_session_setup_terminal", value);
+        shutdown.TerminalNeedsRestoration = true;
+        Schedule();
+    }
+    internal unsafe void ChangeTerminal(bool resume)
+    {
+        Verify(); ot_handle value = handle;
+        owner.Check(resume ? Native.ot_session_resume(owner.Pointer, &value) : Native.ot_session_suspend(owner.Pointer, &value),
+            resume ? "ot_session_resume" : "ot_session_suspend", value);
         shutdown.TerminalNeedsRestoration = true;
         Schedule();
     }
@@ -216,9 +241,15 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal unsafe void Write(byte[] bytes)
     {
         Verify(); ot_handle value = handle;
+        RequireHostTerminalActive();
         fixed (byte* payload = bytes)
             owner.Check(Native.ot_session_write(owner.Pointer, &value, payload, (uint)bytes.Length), "ot_session_write", value);
         Schedule();
+    }
+    private void RequireHostTerminalActive()
+    {
+        if (hostTerminal && Terminal() != TerminalState.Active)
+            throw new InvalidOperationException("Hosted terminal output requires an active terminal lease.");
     }
     internal byte[] MemoryBytes(bool clear = false)
     {
@@ -234,6 +265,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         Func<SceneRecording, ot_scene_paint_slot[], bool>? recordPaint, Func<bool>? beforePlayback)
     {
         Verify(); ot_handle value = handle;
+        RequireHostTerminalActive();
         ot_scene_frame_options frameOptions = ot_scene_frame_options.Init();
         OptimizedBuffer.Pack(frameOptions.background, background);
         frameOptions.use_mouse = useMouse ? 1u : 0;
@@ -443,7 +475,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
 
     private unsafe SessionPumpResult DriveCore()
     {
-        closingPumpDeadline = null;
+        lifecyclePumpDeadline = null;
         if (Volatile.Read(ref abandoned) != 0) { closing = true; activeFrame = 0; }
         if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         SessionState state = State();
@@ -468,12 +500,16 @@ internal sealed class NativeSessionState : INativeSessionDriver
         }
         uint written = inFlight ? 0 : Drain();
         ObservePresentation();
-        if (Terminal() == TerminalState.Active) terminalReady.TrySetResult();
+        switch (Terminal())
+        {
+            case TerminalState.Active: terminalReady.TrySetResult(); break;
+            case TerminalState.Suspended: shutdown.TerminalNeedsRestoration = false; break;
+        }
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         if (written != 0 || pump.status == OT_PUMP_AGAIN) Schedule();
         else if (pump.status == OT_PUMP_WAIT_UNTIL)
         {
-            if (closing) closingPumpDeadline = pump.deadline_ns;
+            lifecyclePumpDeadline = pump.deadline_ns;
             timer ??= owner.Clock.CreateTimer(static value => ((NativeSessionState)value!).Schedule(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             timer.Change(UntilPumpDeadline(pump.deadline_ns), Timeout.InfiniteTimeSpan);
         }
@@ -635,7 +671,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         terminalReady.TrySetException(error);
         closeCompletion?.TrySetException(error);
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        closingPumpDeadline = null;
+        lifecyclePumpDeadline = null;
         owner.ReportSessionFailure(error);
         OutputChanged();
     }
@@ -656,7 +692,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         if (!terminalReady.Task.IsCompleted) terminalReady.TrySetCanceled();
         presentation?.TrySetResult(null); presentation = null;
         timer?.Dispose(); timer = null;
-        closingPumpDeadline = null;
+        lifecyclePumpDeadline = null;
         closeCompletion?.TrySetResult();
         closeCompletion = null; failure = null;
         OutputChanged();

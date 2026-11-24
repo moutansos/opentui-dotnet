@@ -153,22 +153,43 @@ fails if a draft is still retained. There is no arbitrary-destination `Context.P
 
 ## Terminal lifecycle and test seams
 
-Terminal construction is inert until `RunAsync`. The Linux x64 input source saves
-stdin termios, enters raw mode, and polls raw bytes with bounded cancellable delays.
-It also samples terminal dimensions. It has a single-reader lease and injected
-`TimeProvider`; it never leaves a blocked stdin read behind. The native renderer
-owns ANSI setup/alternate screen and restoration through its existing disposal
-path. Shutdown cancels and joins input, closes the owned Session, then restores
-termios and releases the input source's terminal lease. If graceful close fails,
-the run faults, remaining restoration is abandoned by explicit native cancellation,
-and the lease stays held until the old Session and any accepted managed output settle.
-Native setup failure and managed callback failure use the same cleanup.
+Terminal construction allocates the native scene but does no terminal I/O until
+`RunAsync`. Linux x64 stdin is an exclusive managed input lease. It saves termios,
+enters raw mode before native setup output, polls for readiness with a bounded
+timeout off the owner and observes size through stdin. `CreateTerminal(alternateScreen: false)`
+selects the main screen; there is no split footer. The checked Session and its existing
+pump own ANSI setup, output delivery and restoration. Do not write through the
+host's Session outside the active terminal lease.
+
+`SuspendAsync` interrupts frames and stops the reader. It completes after the
+native suspend packets, including cursor-settle waits, are delivered and managed
+termios is restored. The input reservation stays exclusive while suspended; the
+run remains open for dispatch and tree mutations. `ResumeAsync` reacquires raw
+mode before native resume output, then enables input and repaints the same tree
+without probing again. This is independent of frame-only `Pause`/`Resume`.
+Callers can enqueue transitions from managed callbacks, but must not block the
+owner waiting for them. Same-direction calls share completion; once already in
+the target state they do nothing. The opposite transition during an in-flight
+operation rejects; cancellation after admission only cancels the caller's wait.
+
+`RunAsync` completes after shutdown. The terminal host joins its reader, closes
+its owned Session and delivers ANSI restoration before restoring termios and
+releasing stdin. A terminal run is final for that Session; use suspend/resume
+within the run to keep the tree (memory and borrowed hosts retain their scene).
+Definite transport loss ends a process terminal run normally: no undeliverable
+restoration is attempted or reported as delivered. If a live sink stalls past
+the graceful budget, shutdown faults and explicitly cancels remaining output;
+even then the lease stays held until any accepted stream write **and flush**
+settle. Disposal is not a guarantee that an unreachable terminal was restored.
 
 Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
 replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Keyboard and paste
 then follow the [focused target](#focus-and-keyboardpaste-dispatch). Mouse reports follow the
-[presented native hits](#pointer-routing). There is no automatic Ctrl+C or Tab policy: subscribe to
-`KeyDown`, use external cancellation, or call `Stop` for lifetime.
+[presented native hits](#pointer-routing). Ctrl+C is an ordinary key by default;
+`ExitOnCtrlC` consumes a Control+C press with no additional modifiers and stops
+normally. `ExitOnSignals` on a process terminal intercepts SIGINT and SIGTERM for
+the duration of its lease; it does not install a process-exit hook or change OS
+signal policy for a memory or borrowed host. There is no automatic Tab policy.
 The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
 
@@ -304,21 +325,30 @@ host.CapabilitiesChanged += (_, capabilities) => status.Content = capabilities.N
 Requests are configured with `CliRendererOptions.Input` (`TerminalInputOptions`):
 `UseMouse` and `MouseMovement` (both default true), `KittyKeyboard` flags (default
 `Disambiguate | AlternateKeys`; add `EventTypes` for repeat/release) and
-`CapabilityTimeout` (5 s). Kitty flags apply to host-created renderers; a borrowed
-renderer keeps its own `Renderer.KittyKeyboardFlags`. The native renderer owns every
+`CapabilityTimeout` (5 s). Kitty flags apply to host-created terminals; an active
+host can change them through `SetKittyKeyboardFlags` on its owner thread. A borrowed
+renderer keeps its own Session's intent. The checked Session owns every ANSI
 mode change; the managed host never writes escape sequences itself.
+
+`SynchronizedOutput` is `Auto` (default), `Always`, or `Never`. Auto follows the
+pinned native policy, including DECRQM/DA1 settling on a remote endpoint and
+separate detection of a host-side multiplexer. `Remote` is nullable: true/false
+forces remote/local; null infers from environment hints. `Environment` replaces
+the selected local detection hints with a copied map (an empty map forwards
+nothing). With `Remote = true` and no map, nothing is inherited. These are
+detection hints, not changes to the process environment or an SSH transport.
 
 | Phase | Behavior |
 | --- | --- |
-| Start | `CreateTerminal` sets the kitty flags before native `setupTerminal`, which sends capability queries (XTVERSION, DECRQM, kitty `CSI ? u`, DA1, cursor/explicit-width probes) and enables xterm modifyOtherKeys. The host then enables mouse reporting when `UseMouse` is set. |
-| Replies | Complete DECRPM (`CSI ? … $ y`), kitty flags (`CSI ? n u`), DA1 (`CSI ? … c`), DCS (XTVERSION/XTGETTCAP), APC (kitty graphics) and OSC 99/1337 feature replies are passed whole to native `processCapabilityResponse`. Native then enables newly detected modes (bracketed paste, focus tracking, kitty keyboard) and may send follow-up queries. When the snapshot changes, the next frame is a forced full repaint and `CapabilitiesChanged` is raised. During the startup window an unfinished control string or private CSI (`CSI ?`/`>`/`=`) waits up to 500 ms rather than the Escape timeout, so replies split by a slow link are not typed. After the window, a reply split by more than the Escape timeout resolves like any interrupted sequence. |
-| Pending cursor reports | Native setup of a host-created renderer asks for three cursor positions (one cursor query plus two explicit-width probes; the pin has no environment map, so the override that skips probes cannot apply). Until three `CSI row;col R` replies arrive or `CapabilityTimeout` expires, they are capability replies; afterwards `CSI 1;n R` is Shift/Ctrl+F3 again. A Shift+F3 pressed during that window before the terminal answers is consumed. Memory hosts and borrowed renderers send no new queries and expect no replies. |
+| Start | Checked `ot_session_set_screen` selects the screen and size. Checked `ot_session_setup_terminal` requests startup queries, kitty/mouse intent and synchronized-output policy. The pump drains setup packets before the initial frame. |
+| Replies | Complete classified DECRPM, kitty flags, DA1, DCS, APC and OSC feature replies go to `OT_CONTROL_CAPABILITY_RESPONSE`, including after the startup window. The pin rejects unsupported/malformed replies and can reject an emitting reply under output pressure; rejected input does not become typing or drop subsequent bytes. Native enables detected modes. A changed snapshot forces repaint and raises `CapabilitiesChanged`; an identical one does neither. During startup an unfinished reply can wait up to 500 ms; afterwards the ordinary Escape timeout applies. |
+| Pending cursor reports | Setup asks for one cursor report plus two explicit-width probes unless `OPENTUI_FORCE_EXPLICIT_WIDTH=0`/`false` skips the probes. Until those `CSI row;col R` replies arrive or `CapabilityTimeout` expires, they are capability replies; afterwards `CSI 1;n R` is Shift/Ctrl+F3 again. A Shift+F3 pressed during that window before the terminal answers is consumed. Memory hosts without setup and borrowed renderers send no new queries and expect no cursor replies. |
 | Kitty keyboard | `NegotiatedKittyKeyboard` is the renderer's requested flags once native reports support (native pushes exactly those), otherwise `None`. Only then are `CSI … u` and `CSI …;mods:event` sequences decoded as kitty keys, with `Repeat` (to `KeyDown`) and `Release` (to `KeyUp`), the Meta modifier, associated text and kitty key names (`kp0`, `leftshift`, `mediaplay`, …). Caps/Num Lock are reported in `KeyEventArgs.Locks`, not `Modifiers`, so shortcut matching is the same as on legacy terminals; Caps Lock uppercases synthesized text. |
 | Traditional terminals | Legacy keys keep working. xterm modifyOtherKeys (`CSI 27;m;c ~`, `CSI c;m u`) are decoded as presses with `Protocol == ModifyOtherKeys`. Event-type subparameters without negotiation produce `unknown`. |
 | Mouse | SGR (1006) and X10 reports become `MouseEventArgs`: zero-based cells, `Down`/`Up`/`Move`/`Drag`/`Scroll`, Left/Middle/Right, Shift/Alt/Control. Drag is motion while the decoder tracks an unreleased button. Coordinates are as reported (not clamped after resize). Setting `UseMouse` on the UI thread enables/disables reporting; disabled hosts drop mouse reports, including normalized injections, and clear button state. Delivery to renderables is the [pointer route](#pointer-routing). |
 | Terminal focus | `CSI I`/`CSI O` become deduplicated `TerminalFocusChanged` events (`TerminalFocused` holds the last state). Focus regained after a blur re-sends all active modes through native `restoreTerminalModes`, because some terminals drop them while unfocused. |
 | Resize / pause | No renegotiation or mode change. Pending cursor-report expectations and button state are retained. |
-| Stop / teardown | The parser's partial sequences and button state are discarded; the capability timer is disposed. Disposing the owned native renderer pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
+| Suspend / stop | Parser partial sequences and button state are discarded; the capability timer is disposed. The checked suspend/close pump pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
 
 Unsupported or consumed without delivery: extended mouse buttons 8–11, wheel releases,
 SGR reports with zero coordinates, pixel mouse (1016) and urxvt (1015) encodings (the

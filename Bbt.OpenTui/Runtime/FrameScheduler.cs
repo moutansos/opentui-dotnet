@@ -18,7 +18,7 @@ internal sealed class FrameScheduler : IDisposable
     private long? lastAttempt, lastCallback;
     private long frameId;
     private int generation, interruption;
-    private bool scheduled, rendering, publishing, paused, started, disposed;
+    private bool scheduled, rendering, publishing, paused, terminalPaused, started, disposed;
     private long repaintVersion, committedRepaint;
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
@@ -42,14 +42,15 @@ internal sealed class FrameScheduler : IDisposable
     }
 
     private bool Live => started || context.HasLiveUpdatesFor(host);
+    private bool Paused => paused || terminalPaused;
     internal bool HasUnpublishedFrame => awaiting is not null;
-    internal SchedulerState State => new(frameId, context.IsDirty, Live, paused, scheduled,
+    internal SchedulerState State => new(frameId, context.IsDirty, Live, Paused, scheduled,
         awaiting is not null || skippedAt is not null || (ready && context.Session.RendererState.FramePending));
 
     internal void RenderInitial()
     {
         ready = true;
-        if (!paused && !stopping() && !context.Session.RendererState.FramePending)
+        if (!Paused && !stopping() && !context.Session.RendererState.FramePending)
             RenderFrame();
         else UpdateSchedule();
     }
@@ -131,12 +132,20 @@ internal sealed class FrameScheduler : IDisposable
         UpdateSchedule();
     }
 
+    internal void SetTerminalPaused(bool value)
+    {
+        interruption++;
+        terminalPaused = value;
+        lastCallback = null;
+        UpdateSchedule();
+    }
+
     internal void UpdateSchedule()
     {
         if (disposed || rendering || !ready || stopping()) return;
         bool live = Live;
-        if (!live || paused) lastCallback = null;
-        if (paused || awaiting is not null || skippedAt is not null || context.Session.RendererState.FramePending ||
+        if (!live || Paused) lastCallback = null;
+        if (Paused || awaiting is not null || skippedAt is not null || context.Session.RendererState.FramePending ||
             (!initial && !retrySkipped && !context.IsDirty && !live))
         {
             CancelScheduled();
@@ -165,7 +174,7 @@ internal sealed class FrameScheduler : IDisposable
             UpdateSchedule();
             return;
         }
-        if (!paused && !stopping() && awaiting is null && skippedAt is null && !context.Session.RendererState.FramePending &&
+        if (!Paused && !stopping() && awaiting is null && skippedAt is null && !context.Session.RendererState.FramePending &&
             (initial || retrySkipped || context.IsDirty || Live)) RenderFrame();
         else UpdateSchedule();
     }
@@ -174,7 +183,7 @@ internal sealed class FrameScheduler : IDisposable
     {
         rendering = true;
         int active = interruption;
-        bool Interrupted() => interruption != active || paused || stopping();
+        bool Interrupted() => interruption != active || Paused || stopping();
         try
         {
             // A queued tick can see a foreign presentation settle before its output pulse runs.

@@ -3,6 +3,10 @@ using Bbt.OpenTui.Tests.Rendering;
 using Bbt.OpenTui.Sandbox;
 using Bbt.OpenTui.Sandbox.Demos;
 
+if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.RunAsync(mode); return; }
+if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
+if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
+if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
 if (args.Contains("--drag-pty"))
 {
     using (DemoHost host = DemoHost.CreateTerminal()) new DragDemo().Run(host);
@@ -16,8 +20,30 @@ var recorded = new RecordedPaintTests();
 var pointer = new PointerRoutingTests();
 var focus = new FocusDispatchTests();
 var renderer = new RendererTests();
+var protocol = new HostedProtocolTests();
+var input = new HostedInputTests();
+var terminal = new HostedTerminalLifecycleTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    (nameof(protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection), protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection),
+    (nameof(protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut), protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut),
+    (nameof(protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled), protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled),
+    (nameof(protocol.MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning), protocol.MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning),
+    (nameof(protocol.StartupRepliesSplitBySlowDeliveryAreNotTyping), protocol.StartupRepliesSplitBySlowDeliveryAreNotTyping),
+    (nameof(protocol.LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput), protocol.LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput),
+    (nameof(protocol.SynchronizedOutputUsesNativePolicyAndForwardedEnvironment), protocol.SynchronizedOutputUsesNativePolicyAndForwardedEnvironment),
+    (nameof(protocol.BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers), protocol.BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers),
+    Test(nameof(protocol.MouseEventPayloadValidatesScrollDirectionAndCoordinates), protocol.MouseEventPayloadValidatesScrollDirectionAndCoordinates),
+    (nameof(input.RawAndNormalizedInjectionDriveTheSameProductionTree), input.RawAndNormalizedInjectionDriveTheSameProductionTree),
+    (nameof(input.EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts), input.EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts),
+    (nameof(input.ListenerSnapshotsAndIndependentFlagsApplyToKeysReleasesAndPaste), input.ListenerSnapshotsAndIndependentFlagsApplyToKeysReleasesAndPaste),
+    (nameof(input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup), input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup),
+    (nameof(input.CancellationDiscardsPartialPasteAndCancelsEscapeTimer), input.CancellationDiscardsPartialPasteAndCancelsEscapeTimer),
+    (nameof(input.RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup), input.RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup),
+    (nameof(input.StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow), input.StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow),
+    (nameof(terminal.SuspensionWaitsForDeliveryAndQuiescesInputAndFrames), terminal.SuspensionWaitsForDeliveryAndQuiescesInputAndFrames),
+    (nameof(terminal.StopRevokesUnsentSetupAndDoesNotReleaseAcceptedStreamFlush), terminal.StopRevokesUnsentSetupAndDoesNotReleaseAcceptedStreamFlush),
+    (nameof(terminal.OwnerCallbackCanQueueSuspendAndStopWinsWithoutReacquiringInput), terminal.OwnerCallbackCanQueueSuspendAndStopWinsWithoutReacquiringInput),
     (nameof(pointer.OverlayWinsAndClippedChildrenMiss), pointer.OverlayWinsAndClippedChildrenMiss),
     (nameof(pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds), pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds),
     (nameof(pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo), pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo),

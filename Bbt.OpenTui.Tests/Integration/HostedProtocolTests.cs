@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
 
@@ -143,11 +144,63 @@ public sealed class HostedProtocolTests
     }
 
     [TestMethod]
+    public async Task LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        List<TerminalCapabilities> changes = [];
+        List<string> keys = [];
+        driver.Host.CapabilitiesChanged += (_, caps) => changes.Add(caps);
+        driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+        await driver.AdvanceAsync(new TerminalInputOptions().CapabilityTimeout);
+        changes.Clear();
+        const string reply = "\x1bP>|kitty(0.40.1)\x1b\\";
+        await driver.InputAsync("\x1b[?9999;1$y\x1bPunknown\x1b\\" + reply + reply + "x");
+        CollectionAssert.AreEqual(new[] { "x" }, keys);
+        Assert.AreEqual("kitty", changes.Single().Name);
+        await driver.InputAsync("\x1b[?0u");
+        await driver.DispatchAsync(() => driver.Host.SetKittyKeyboardFlags(KittyKeyboardFlags.Disambiguate | KittyKeyboardFlags.EventTypes));
+        Assert.AreEqual(3u, changes[^1].KittyKeyboardFlags);
+        StringAssert.Contains(System.Text.Encoding.UTF8.GetString(driver.Host.Context.Session.GetMemoryOutput()), "\x1b[>3u");
+    }
+
+    [TestMethod]
+    public async Task SynchronizedOutputUsesNativePolicyAndForwardedEnvironment()
+    {
+        foreach (var policy in Enum.GetValues<SynchronizedOutputPolicy>())
+        {
+            var environment = new Dictionary<string, string> { ["COLORTERM"] = "truecolor", ["OPENTUI_FORCE_EXPLICIT_WIDTH"] = "0" };
+            await using HostedRuntimeDriver driver = new(terminal: true, options: new()
+            {
+                SynchronizedOutput = policy, Remote = true, Environment = environment,
+            });
+            environment.Clear(); // Attach must have copied the environment already.
+            var session = driver.Host.Context.Session;
+            var text = new TextRenderable(driver.Host.Context) { Content = "first" };
+            driver.Host.Root.Add(text);
+            await driver.StartAsync();
+            Assert.IsTrue((await driver.ReadAsync(() => driver.Host.Capabilities)).Remote);
+            Assert.IsTrue((await driver.ReadAsync(() => driver.Host.Capabilities)).Rgb);
+            string setup = System.Text.Encoding.UTF8.GetString(session.TakeMemoryOutput());
+            Assert.AreEqual(1, setup.Split("\x1b[6n").Length - 1, "Pinned width override skips both width probes");
+            Assert.AreEqual(policy != SynchronizedOutputPolicy.Never, setup.Contains("\x1b[?2026h", StringComparison.Ordinal));
+
+            await driver.InputAsync("\x1b[?2026;0$y\x1b[?1;2c"); // Remote endpoint reports no synchronization support.
+            await driver.DispatchAsync(() => text.Content = "next");
+            await driver.AdvanceAsync();
+            string frame = System.Text.Encoding.UTF8.GetString(session.TakeMemoryOutput());
+            StringAssert.Contains(frame, "next");
+            Assert.AreEqual(policy == SynchronizedOutputPolicy.Always, frame.Contains("\x1b[?2026h", StringComparison.Ordinal));
+        }
+    }
+
+    [TestMethod]
     public async Task BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers()
     {
         ManualTimeProvider clock = new();
-        using Renderer renderer = Renderer.CreateMemoryTerminal(20, 3, KittyKeyboardFlags.None);
-        renderer.KittyKeyboardFlags = KittyKeyboardFlags.Disambiguate;
+        using RenderContext scene = new(20, 3);
+        await scene.Session.SetupTerminalAsync(kittyKeyboardFlags: (uint)KittyKeyboardFlags.Disambiguate);
+        using Renderer renderer = new(scene.Session);
         await using (HostedRuntimeDriver owned = new(terminal: true))
         {
             await owned.StartAsync();
@@ -156,13 +209,13 @@ public sealed class HostedProtocolTests
             Assert.AreEqual(0, owned.Clock.PendingTimers);
         }
 
-        await using CliRenderer host = new(renderer, options: new() { TimeProvider = clock, Input = new() { KittyKeyboard = KittyKeyboardFlags.EventTypes } });
+        await using CliRenderer host = new(renderer, scene, new() { TimeProvider = clock, Input = new() { KittyKeyboard = KittyKeyboardFlags.EventTypes } });
         List<string> keys = [];
         host.KeyDown += (_, key) => keys.Add($"{key.Key}:{key.Modifiers}");
         Task run = host.RunAsync();
         await host.InvokeAsync(() => host.InjectInput("\x1b[1;2R"u8.ToArray()));
         CollectionAssert.AreEqual(new[] { "f3:Shift" }, keys);
-        Assert.AreEqual(KittyKeyboardFlags.Disambiguate, renderer.KittyKeyboardFlags);
+        Assert.AreEqual((uint)KittyKeyboardFlags.Disambiguate, renderer.Capabilities.KittyKeyboardFlags);
         host.Stop();
         await run;
         Assert.AreEqual(0, clock.PendingTimers);

@@ -86,7 +86,16 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     internal Exception? OutputFailure => state.OutputFailure;
     internal void ObserveOutput(Action? observer) => state.ObserveOutput(observer); // owner only
     public SessionState State => Control(core => core.State());
-    public TerminalState TerminalState => Control(core => core.Terminal());
+    /// <summary>The checked terminal phase, including the last observed phase after Session retirement.</summary>
+    public TerminalState TerminalState
+    {
+        get
+        {
+            if (state.IsDestroyed) return state.RetiredTerminalState;
+            try { return Control(core => core.Terminal()); }
+            catch (ObjectDisposedException) when (state.IsDestroyed) { return state.RetiredTerminalState; }
+        }
+    }
     public RendererState RendererState => Control(core => core.RendererState());
     public TerminalCapabilities Capabilities => Invoke(core => core.Capabilities());
     public WidthMethod WidthMethod => Invoke(core => core.WidthMethod);
@@ -94,6 +103,13 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     { OptimizedBuffer.Dimensions(width, height); Invoke(core => { core.Resize(width, height); return 0; }); }
     public void SetupTerminal(TerminalOptions options = TerminalOptions.AlternateScreen, uint kittyKeyboardFlags = 5) =>
         Invoke(core => { core.Setup(options, kittyKeyboardFlags); return 0; });
+    internal void ClaimHostTerminal() => Invoke(core => { core.ClaimHostTerminal(); return 0; });
+    internal void SetupHostTerminal(TerminalOptions options, uint kittyKeyboardFlags) =>
+        Invoke(core => { core.Setup(options, kittyKeyboardFlags, fromHost: true); return 0; });
+    internal void SuspendTerminal() => Invoke(core => { core.ChangeTerminal(resume: false); return 0; });
+    internal void ResumeTerminal() => Invoke(core => { core.ChangeTerminal(resume: true); return 0; });
+    internal void SetScreen(bool alternate, int width, int height) =>
+        Invoke(core => { core.SetScreen(alternate, width, height); return 0; });
     public Task TerminalReady => state.TerminalReady;
     public Task SetupTerminalAsync(TerminalOptions options = TerminalOptions.AlternateScreen, uint kittyKeyboardFlags = 5, CancellationToken cancellationToken = default)
     {

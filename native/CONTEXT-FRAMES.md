@@ -152,12 +152,20 @@ copied Stream write and flush that already started. If the fence cannot be
 established, do not release input. The shared manual-clock driver can advance
 armed native close deadlines even after host dispatch stops; it does not advance
 an arbitrary timeout to turn a blocked writer into a normal close.
-This is **disposal-only**, not #93's
-reusable terminal suspension/host contract. No claim is made for the old terminal
-protocol/input test matrix (#94), remaining legacy harness consumers (#95), or
-widgets/graphics/recording. The full test project and sandbox remain blocked on
+This describes #90's disposal-only host. See the [terminal lifecycle guide](../Bbt.OpenTui/Runtime/README.md#terminal-lifecycle-and-test-seams)
+for #93's in-run suspension/resumption and protocol gate. The full test project and sandbox remain blocked on
 retired standalone Yoga types and legacy widget overrides; do not weaken or
 replace legacy full `--ci`, `verify-host.py`, sandbox or #104 cutover checks.
+
+For #93, the same source-linked verifier runs the actual `HostedProtocolTests`,
+`HostedInputTests` and `HostedTerminalLifecycleTests` in JIT, trimmed JIT, and
+NativeAOT. It invokes `native/verify-host.py` against the actual sandbox
+host, keyboard and protocol diagnostic sources (`cancel`, `fail`, `input`,
+`input-delayed`, `input-invalid`, `protocol`, with the original assertions),
+plus separate PTY checks for main screen, suspend/resume, SIGTERM, hangup and
+broken stdout. No subset is used by the default full `verify-host.py` invocation.
+The five `menu*` cases, `editor`, and the repeated `unicode-early-stop` and
+`diagnostics-early-stop` cases remain part of the full sandbox cutover gate.
 
 ### Local verification (Linux x64/glibc, .NET SDK 10.0.114)
 

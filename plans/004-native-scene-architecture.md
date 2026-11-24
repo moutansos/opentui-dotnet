@@ -297,7 +297,7 @@ failure cleanup and AOT calling conventions with dedicated tests. Do not reuse
 0.5.11 declarations or treat the 270-function `opentui.h` audit as covering this
 separate surface. No standalone binding change is implemented by this ADR.
 
-### Stop does not destroy a reusable scene
+### Stop does not destroy a reusable memory or borrowed scene
 
 The scene belongs to its Session, so an owned backend can no longer be destroyed
 at run completion while retaining that scene. **Deliberate lifetime change from
@@ -313,10 +313,12 @@ the first accepted frame: a Session already used for memory rendering cannot be
 silently converted into a newly setup terminal Session. Cancellation is not a
 claim that terminal restoration succeeded.
 
-The #90 frame slice implements reusable memory/borrowed scene scheduling, not
-the preceding terminal suspend/rehost contract. Its existing terminal adapter
-can close the entire owned group on stop for ANSI restoration while still holding
-the legacy input lease. #93 owns resumable terminal stop/suspend and validation.
+The #90 frame slice implements reusable memory/borrowed scene scheduling. #93
+adds explicit terminal suspend/resume **within** a run. As a deliberate difference
+from the terminal rehosting target above, an owned `CreateTerminal` run is final:
+`RunAsync` awaits `ot_session_close` delivery/retirement before releasing the
+input lease. This follows #93's explicit close-before-run-completion contract;
+it does not claim that a closed native scene can be resumed by another host.
 
 ## 6. Delivery, release and experimental ABI policy
 
