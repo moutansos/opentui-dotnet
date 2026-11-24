@@ -23,7 +23,7 @@ Action[] tests =
     styled.StringByteAndGraphemeBoundariesNeverPretendToBeDisplayColumns,
     styled.ZeroWidthBoundariesCollapseWithoutRejectingDocumentEndsOrSplittingVisibleClusters,
     styled.RepeatedLargePlainReplacementReclaimsNativeRopeMemoryWithALiveView,
-    styled.RepeatedEmptyReplacementDoesNotAllocateNativeRopesAndStillClearsHighlights,
+    styled.EmptyReplacementsClearHighlightsAndKeepTheViewUsable,
     events.CallbacksArePostNativeOrderedAndReentrantAfterCompaction,
     events.DestroyingViewInAnEditHandlerDoesNotStrandSiblingViewsOrDeliverStaleSelectionEvents,
     events.DisposalDuringDeliverySuppressesQueuedEventsAndDoesNotRouteToReusedSlot,

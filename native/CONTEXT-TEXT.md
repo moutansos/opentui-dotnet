@@ -106,7 +106,60 @@ Scene cases use the shared `SceneHarness` and real native views/nodes. The verif
 trimmed self-contained JIT and NativeAOT, plus the shared real-TTY headless check, without
 claiming a public assembly or demo/consumer pass.
 
-### Observed evidence (2026-11-21)
+### Empty replacement retention (#147)
+
+The old 64 MiB process RSS assertion intermittently reported about 83 MB of growth
+on unchanged native/text code. Those samples could not distinguish retained ropes
+from managed heap, dispatch, and other process memory. The exact runner RSS source
+was not established.
+
+The managed test reseeds and verifies a real painted highlight before **each** empty
+replacement (`Text = ""`, `Clear()`, zero styled chunks, and one empty styled chunk).
+It checks the empty document, highlight queries, and paint, then appends and draws
+truncated text through the same live view. These checks run under JIT, trim, and AOT.
+
+`native/TextVerifier/verify.py` also builds a standalone C probe against the restored
+ABI header and a hash-checked copy of the locked 0.8.4 ABI 2 library. Each of the three
+ABI call shapes runs in a fresh process on one thread, with one Context, document and
+view alive throughout sampling. Both plain managed forms use the same native calls.
+The managed encoder drops empty styled chunks; the C probe additionally passes one
+empty chunk directly through the ABI. After 256 warm-up calls, the probe samples
+after each batch of 1,000 until it reaches 100,000 empty-on-empty replacements.
+The 8 KiB budget permits small fixed allocator bookkeeping changes, not sustained
+retention: a typical leaked empty rope arena block on every call exceeds it within the
+first batch. This bounds retained memory, not allocation churn, and does not use process
+RSS or the .NET runtime.
+
+Coverage is **Linux x64 with glibc 2.33+** (`mallinfo2`), specifically the locked npm
+release build. The probe needs a C compiler (`cc`, or set `CC`) and glibc headers.
+At this pin, `context-abi.zig` selects `std.heap.c_allocator` for the
+non-debug, non-test build with `gpa_safe_stats` off. `context.zig` passes it into
+`UnifiedTextBuffer`; the plain/styled replacement arenas in `text-buffer.zig` use it as
+their backing allocator. Thus `mallinfo2().uordblks` counts live glibc heap chunks and
+`hblkhd` covers glibc's malloc-managed mmap chunks. The probe sums only positive changes
+in these two counters; it disables glibc tcache and excludes inherited allocator/loader
+overrides. It does not cover direct mmap, other allocators, or the debug/test Context
+allocator. Upstream `getArenaAllocatedBytes` and `getAllocatorStats` don't measure
+these Context arenas.
+
+The negative control builds the same probe with a test-only glibc `free` interposer.
+It withholds frees only during the checked empty replacement calls, including retirement
+of the old rope arena's backing chunks. It also retains any temporary libc allocations
+freed within those calls, so the control is not a count of rope chunks. The gate requires
+the same retained-growth check to fail on every path; a setup failure, ABI error or crash
+does not count. The normal probe has no interposer. The text workflow still uses the
+existing native restore and header checks; the separate large plain-replacement test
+and #104's full build/consumer gates are unchanged.
+
+On host glibc 2.44 and Ubuntu 24.04's glibc 2.39, all three locked-library paths had
+0 bytes of sampled growth. With the control enabled, the same processes retained
+about 352 KB (plain), 672 KB (zero chunks), and 784 KB (one empty chunk) after the
+first 1,000 calls and failed the 8 KiB budget. Separately, a scratch ReleaseFast
+rebuild that omitted only the retired rope arena's deinit on empty replacement
+failed the normal, non-interposed probe on every path (+176,000 bytes after 1,000
+calls). The rebuilt library is not used by CI or by the managed tests.
+
+### Observed evidence from #87 (2026-11-21)
 
 Linux x64/glibc, SDK 10.0.114, locked 0.8.4: **30 text cases per mode**, no build/publish
 warnings, and real headless TTY isolation in all three modes. Over 600 plain appends, 300
