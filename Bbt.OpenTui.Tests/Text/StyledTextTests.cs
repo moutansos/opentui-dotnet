@@ -232,37 +232,45 @@ public sealed class StyledTextTests
     }
 
     [TestMethod]
-    public void RepeatedEmptyReplacementDoesNotAllocateNativeRopesAndStillClearsHighlights()
+    public void EmptyReplacementsClearHighlightsAndKeepTheViewUsable()
     {
         using ResourceContext owner = new();
         using SyntaxStyle styles = new(owner);
-        using TextBuffer text = new(owner) { Text = "seed" };
+        using TextBuffer text = new(owner);
         text.SetStyle(Color.White, Color.Black);
         using TextBufferView view = text.CreateView();
-        TextHighlightStyle accent = styles.Register("accent", new(Color.Rgb(255, 0, 0)));
-        text.SetSyntaxStyle(styles);
-        text.AddHighlight(0, 4, accent);
-        text.Text = "";
-        StyledText noChunks = new(), emptyChunk = new(new StyledChunk(""));
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
-        using System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess();
-        process.Refresh();
-        long before = process.WorkingSet64;
-        for (int i = 0; i < 100_000; i++)
-        {
-            text.Text = "";
-            text.SetStyledText(noChunks);
-            text.SetStyledText(emptyChunk);
-        }
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
-        process.Refresh();
-        Assert.IsLessThan(64L * 1024 * 1024, process.WorkingSet64 - before,
-            "Empty replacement must not accumulate native rope arenas");
-        text.Append("a");
         view.SetViewport(0, 0, 6, 1);
-        Assert.AreEqual(Color.White, Draw(view)[0, 0].Foreground, "Replacement clears old highlights even when the next flow is empty");
-        text.Text = "abcdefghij";
-        view.SetTruncate(true);
-        Assert.AreEqual("a...ij", Draw(view).GetText(0, 0, 6));
+        Color red = Color.Rgb(255, 0, 0);
+        TextHighlightStyle accent = styles.Register("accent", new(red));
+        text.SetSyntaxStyle(styles);
+
+        // The isolated native TextVerifier probe covers retention, not the managed runtime's RSS.
+        (string Name, Action Replace)[] replacements =
+        [
+            ("empty plain text", () => text.Text = ""),
+            ("Clear()", text.Clear),
+            ("zero styled chunks", () => text.SetStyledText(new())),
+            ("one empty styled chunk", () => text.SetStyledText(new(new StyledChunk("")))),
+        ];
+        foreach (var (name, replace) in replacements)
+        {
+            view.SetTruncate(false);
+            text.Text = "seed";
+            text.AddHighlight(0, 4, accent);
+            Assert.AreEqual(1u, text.HighlightCount, name);
+            Assert.AreEqual(red, Draw(view)[0, 0].Foreground, name);
+
+            replace();
+            Assert.AreEqual("", text.Text, name);
+            Assert.AreEqual(0u, text.HighlightCount, name);
+            Assert.IsEmpty(text.GetLineHighlights(0), name);
+            Assert.AreEqual("      ", Draw(view).GetText(0, 0, 6), name);
+
+            text.Append("abcdefghij");
+            view.SetTruncate(true);
+            CellFrame frame = Draw(view);
+            Assert.AreEqual("a...ij", frame.GetText(0, 0, 6), name);
+            Assert.AreEqual(Color.White, frame[0, 0].Foreground, name);
+        }
     }
 }
