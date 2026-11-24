@@ -165,12 +165,15 @@ public sealed class HostedProtocolTests
     }
 
     [TestMethod]
-    public async Task LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress()
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress(TerminalInputParserMode mode)
     {
         bool writable = true;
         int attempts = 0;
         List<byte> output = [];
-        await using HostedRuntimeDriver driver = new(terminal: true,
+        await using HostedRuntimeDriver driver = new(terminal: true, input: new() { ParserMode = mode },
             output: SessionOutput.ToWriter(bytes =>
             {
                 attempts++;

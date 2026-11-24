@@ -78,6 +78,13 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     { registration.GetHandle(owner); state.Verify(); return action(state); });
     internal T Control<T>(Func<NativeSessionState, T> action) => ResourceContext.Native.Control(_ => action(state));
     internal T WithHandle<T>(Func<NativeOwnerState, ot_handle, T> action) => Invoke(core => core.WithHandle(action));
+    internal ot_input_drain FeedInputOnOwner(ReadOnlySpan<byte> bytes, ulong now, ot_input_event[] records, byte[] payload)
+    {
+        NativeOwnerState owner = ResourceContext.Native.State;
+        owner.VerifyOperation(NativeOperation.Mutation);
+        registration.GetHandle(owner);
+        return state.FeedInput(bytes, now, records, payload);
+    }
     internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action, NativeOperation operation = NativeOperation.Mutation) =>
         ResourceContext.Native.Invoke(operation, owner =>
         { registration.GetHandle(owner); return state.WithScene(action, operation); });

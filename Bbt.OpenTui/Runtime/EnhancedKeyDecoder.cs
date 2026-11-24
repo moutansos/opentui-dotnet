@@ -7,6 +7,7 @@ namespace Bbt.OpenTui.Runtime;
 internal static class EnhancedKeyDecoder
 {
     private static readonly Dictionary<int, string> Functional = BuildFunctional();
+    private const int FirstFunctional = 57344;
     private static readonly Dictionary<string, string> KeypadText = new()
     {
         ["kp0"] = "0", ["kp1"] = "1", ["kp2"] = "2", ["kp3"] = "3", ["kp4"] = "4", ["kp5"] = "5", ["kp6"] = "6", ["kp7"] = "7",
@@ -37,6 +38,16 @@ internal static class EnhancedKeyDecoder
         return keys;
     }
 
+    internal static string? FunctionalName(int code) => Functional.GetValueOrDefault(code);
+
+    // Canonical identities for Kitty event-type forms without a numeric key in the first field.
+    private static int? FunctionalCode(string name)
+    {
+        foreach ((int code, string key) in Functional)
+            if (key == name && code is not (8 or >= FirstFunctional and < FirstFunctional + 4)) return code;
+        return null;
+    }
+
     /// <summary>Returns null when the sequence is not an enhanced key encoding (legacy decoding applies).</summary>
     internal static KeyEventArgs? Kitty(ReadOnlySpan<byte> raw)
     {
@@ -54,7 +65,8 @@ internal static class EnhancedKeyDecoder
                 return Unknown(raw);
             KeyEventArgs? legacy = LegacyKeyDecoder.Decode(Encoding.ASCII.GetBytes($"\x1b[{fields[0]};{(int)modifiers + 1}{final}"), maxModifier: 64);
             if (legacy is null || legacy.Key == "unknown") return Unknown(raw);
-            return new(legacy.Key, legacy.Modifiers, kind == KeyEventKind.Release ? null : legacy.Text, raw.ToArray(), kind, InputProtocol.KittyKeyboard, locks);
+            return new(legacy.Key, legacy.Modifiers, kind == KeyEventKind.Release ? null : legacy.Text, raw.ToArray(), kind,
+                InputProtocol.KittyKeyboard, locks, FunctionalCode(legacy.Key), null);
         }
 
         if (fields.Length > 3) return Unknown(raw);
@@ -62,6 +74,12 @@ internal static class EnhancedKeyDecoder
         if (codes.Length > 3 || !CodePoint(codes[0], allowZero: true, out int code)) return Unknown(raw);
         int shifted = 0;
         if (codes.Length > 1 && codes[1].Length > 0 && !CodePoint(codes[1], allowZero: false, out shifted)) return Unknown(raw);
+        int? baseLayout = null;
+        if (codes.Length > 2 && codes[2].Length > 0)
+        {
+            if (!CodePoint(codes[2], allowZero: true, out int alternate) || !Rune.IsValid(alternate)) return Unknown(raw);
+            if (alternate != 0) baseLayout = alternate;
+        }
         KeyModifiers mods = KeyModifiers.None;
         KeyLocks keyLocks = KeyLocks.None;
         KeyEventKind eventKind = KeyEventKind.Press;
@@ -83,7 +101,7 @@ internal static class EnhancedKeyDecoder
             }
             text = builder.ToString();
         }
-        return Build(code, shifted, mods, keyLocks, eventKind, text, raw.ToArray(), InputProtocol.KittyKeyboard);
+        return Build(code, shifted, mods, keyLocks, eventKind, text, raw.ToArray(), InputProtocol.KittyKeyboard, baseLayout);
     }
 
     /// <summary>CSI 27 ; modifiers ; code ~ and the formatOtherKeys=1 form CSI code ; modifiers u. Presses only.</summary>
@@ -100,7 +118,8 @@ internal static class EnhancedKeyDecoder
         return Build(code, 0, modifiers, KeyLocks.None, KeyEventKind.Press, null, raw.ToArray(), InputProtocol.ModifyOtherKeys);
     }
 
-    private static KeyEventArgs Build(int code, int shifted, KeyModifiers modifiers, KeyLocks locks, KeyEventKind kind, string? text, byte[] raw, InputProtocol protocol)
+    private static KeyEventArgs Build(int code, int shifted, KeyModifiers modifiers, KeyLocks locks, KeyEventKind kind,
+        string? text, byte[] raw, InputProtocol protocol, int? baseLayout = null)
     {
         string key;
         bool printable = false;
@@ -128,7 +147,8 @@ internal static class EnhancedKeyDecoder
             if (shift && shifted != 0 && Rune.IsValid(shifted)) text = char.ConvertFromUtf32(shifted);
             else if (shift != locks.HasFlag(KeyLocks.CapsLock)) text = text.ToUpperInvariant();
         }
-        return new(key, modifiers, kind == KeyEventKind.Release ? null : text, raw, kind, protocol, locks);
+        return new(key, modifiers, kind == KeyEventKind.Release ? null : text, raw, kind, protocol, locks,
+            protocol == InputProtocol.KittyKeyboard ? code : null, printable ? baseLayout : null);
     }
 
     private static KeyEventArgs Unknown(ReadOnlySpan<byte> raw) => new("unknown", rawBytes: raw.ToArray());

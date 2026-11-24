@@ -8,5 +8,7 @@ internal interface IHostInput : IDisposable
     void EnterRawMode() { }
     void LeaveRawMode() { }
     Task? WatchDisconnectAsync(CancellationToken cancellationToken) => null;
-    Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken);
+    // Await each handoff before the next read. Completion means the owner processed or discarded
+    // that chunk, not that application output has been delivered. Cancellation releases the wait.
+    Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken);
 }

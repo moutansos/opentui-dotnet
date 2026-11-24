@@ -14,17 +14,20 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     private readonly List<byte> scalar = [];
     private readonly List<byte> paste = [];
     private readonly List<byte> delimiter = [];
-    private readonly MouseDecoder mouse = new();
+    private readonly MouseDecoder mouse = new(options.SgrPixelCellSize);
+    private bool recoverReply, recoveredReply;
     private static ReadOnlySpan<byte> PasteEnd => "\x1b[201~"u8;
 
     /// <summary>Set by the host once the terminal has accepted the kitty keyboard protocol.</summary>
     internal bool KittyKeyboard { get; set; }
     /// <summary>Outstanding startup cursor-position queries. While positive, CSI row;col R is a reply, not Shift+F3.</summary>
     internal int ExpectedCursorReports { get; set; }
+    internal bool AwaitingStartupReply { get; set; }
 
     /// <summary>Pending bytes can only be a terminal reply (control string or private CSI), not a typed key sequence.</summary>
-    internal bool PendingReply => state == State.ControlString ||
-        (state == State.Csi && sequence.Count >= 3 && sequence[2] is (byte)'?' or (byte)'>' or (byte)'=');
+    internal bool PendingReply => state is State.ControlString or State.Csi &&
+        (sequence.Count == 2 && sequence[1] != '^' ||
+         sequence.Count >= 3 && TerminalReply.BeginsReply(sequence[1], sequence[2]));
     internal bool NeedsEscapeTimeout => state is State.Escape or State.Csi or State.Ss3 or State.ControlString or State.Mouse;
     internal int BufferedBytes => sequence.Count + scalar.Count + paste.Count + delimiter.Count;
     private bool Interrupted => interrupted?.Invoke() == true;
@@ -43,6 +46,26 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     {
         if (Interrupted) return;
         if (state == State.Paste) { PasteByte(value); return; }
+        if (recoverReply)
+        {
+            recoverReply = false;
+            if (AwaitingStartupReply && value is (byte)'[' or (byte)']' or (byte)'P' or (byte)'_')
+            {
+                sequence.Add(27);
+                sequence.Add(value);
+                state = value == '[' ? State.Csi : State.ControlString;
+                recoveredReply = true;
+                return;
+            }
+        }
+        if (recoveredReply && sequence.Count == 2 && !TerminalReply.BeginsReply(sequence[1], value))
+        {
+            byte introducer = sequence[1];
+            ResetSequence();
+            FeedByte(introducer);
+            FeedByte(value);
+            return;
+        }
         if (state is State.Text or State.AltText)
         {
             if (value == 27)
@@ -86,7 +109,16 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         // A new Escape resynchronizes a malformed CSI/SS3 without swallowing subsequent text.
         if (value == 27 && state is State.Csi or State.Ss3)
         {
-            ExpireEscape();
+            if (AwaitingStartupReply && PendingReply) DiscardReply();
+            else ExpireEscape();
+            FeedByte(value);
+            return;
+        }
+        if (state == State.ControlString && sequence.Count >= 3 && sequence[^1] == 27 && value != '\\')
+        {
+            sequence.RemoveAt(sequence.Count - 1);
+            DiscardReply();
+            FeedByte(27);
             FeedByte(value);
             return;
         }
@@ -95,7 +127,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         {
             if (value == 7 || (value == (byte)'\\' && sequence[^2] == 27))
             {
-                emit(new TerminalReplyEventArgs(ControlStringKind(), sequence.ToArray()));
+                emit(new TerminalReplyEventArgs(TerminalReply.Classify(CollectionsMarshal.AsSpan(sequence)), sequence.ToArray()));
                 ResetSequence();
             }
             return;
@@ -143,8 +175,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         if (prefix == (byte)'?')
         {
             // DECRPM mode reports, kitty keyboard flags and primary device attributes are capability replies.
-            bool capability = final == (byte)'u' || final == (byte)'c' || (final == (byte)'y' && raw[^2] == (byte)'$');
-            return new TerminalReplyEventArgs(capability ? TerminalReplyKind.Capability : TerminalReplyKind.Other, raw.ToArray());
+            return new TerminalReplyEventArgs(TerminalReply.Classify(raw), raw.ToArray());
         }
         if (prefix is (byte)'>' or (byte)'=') return new TerminalReplyEventArgs(TerminalReplyKind.Other, raw.ToArray());
         if (raw.Length == 3 && final is (byte)'I' or (byte)'O') return new TerminalFocusEventArgs(final == (byte)'I', raw.ToArray());
@@ -166,15 +197,6 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         foreach (byte value in raw[2..^1])
             if (value != (byte)';' && !char.IsAsciiDigit((char)value)) return false;
         return raw[(separator + 1)..^1].IndexOf((byte)';') < 0;
-    }
-
-    private TerminalReplyKind ControlStringKind()
-    {
-        // DCS (XTVERSION, XTGETTCAP) and APC (kitty graphics) replies, plus the OSC feature reports the native parser reads.
-        ReadOnlySpan<byte> raw = CollectionsMarshal.AsSpan(sequence);
-        if (raw[1] is (byte)'P' or (byte)'_') return TerminalReplyKind.Capability;
-        if (raw.StartsWith("\x1b]99;"u8) || raw.StartsWith("\x1b]1337;"u8)) return TerminalReplyKind.Capability;
-        return TerminalReplyKind.Other;
     }
 
     private void AddSequence(byte value)
@@ -244,6 +266,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         }
         byte[] tail = sequence.Skip(1).ToArray();
         EmitEscape();
+        if (tail.Length == 0 && AwaitingStartupReply && !Interrupted) recoverReply = true;
         Feed(tail); // Deterministic recovery: Escape followed by the unfinished literal suffix.
     }
 
@@ -253,7 +276,13 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         ResetSequence();
     }
 
-    private void ResetSequence() { sequence.Clear(); state = State.Text; }
+    private void DiscardReply()
+    {
+        emit(new TerminalReplyEventArgs(TerminalReplyKind.Other, CollectionsMarshal.AsSpan(sequence)[(recoveredReply ? 1 : 0)..].ToArray()));
+        ResetSequence();
+    }
+
+    private void ResetSequence() { sequence.Clear(); state = State.Text; recoveredReply = recoverReply = false; }
 
     internal void Complete()
     {
@@ -263,6 +292,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
             foreach (byte value in delimiter) AddPaste(value);
             emit(new PasteEventArgs(paste.ToArray(), isComplete: false));
         }
+        else if (AwaitingStartupReply && PendingReply) DiscardReply();
         else { ExpireEscape(); FlushScalar(); }
         Reset();
     }
