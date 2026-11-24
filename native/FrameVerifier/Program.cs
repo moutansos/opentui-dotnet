@@ -3,6 +3,10 @@ using Bbt.OpenTui.Tests.Rendering;
 using Bbt.OpenTui.Sandbox;
 using Bbt.OpenTui.Sandbox.Demos;
 
+if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.RunAsync(mode); return; }
+if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
+if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
+if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
 if (args.Contains("--drag-pty"))
 {
     using (DemoHost host = DemoHost.CreateTerminal()) new DragDemo().Run(host);
@@ -16,8 +20,41 @@ var recorded = new RecordedPaintTests();
 var pointer = new PointerRoutingTests();
 var focus = new FocusDispatchTests();
 var renderer = new RendererTests();
+var protocol = new HostedProtocolTests();
+var input = new HostedInputTests();
+var terminal = new HostedTerminalLifecycleTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    (nameof(protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection), protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection),
+    (nameof(protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut), protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut),
+    (nameof(protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled), protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled),
+    (nameof(protocol.MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning), protocol.MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning),
+    (nameof(protocol.StartupRepliesSplitBySlowDeliveryAreNotTyping), protocol.StartupRepliesSplitBySlowDeliveryAreNotTyping),
+    (nameof(protocol.LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput), protocol.LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput),
+    (nameof(protocol.LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress), protocol.LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress),
+    (nameof(protocol.ReentrantKittyChangeSuppressesSupersededCapabilityNotification), protocol.ReentrantKittyChangeSuppressesSupersededCapabilityNotification),
+    (nameof(protocol.ReentrantCapabilityListenerFailureStopsWithOriginalError), protocol.ReentrantCapabilityListenerFailureStopsWithOriginalError),
+    (nameof(protocol.SynchronizedOutputUsesNativePolicyAndForwardedEnvironment), protocol.SynchronizedOutputUsesNativePolicyAndForwardedEnvironment),
+    (nameof(protocol.BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers), protocol.BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers),
+    Test(nameof(protocol.MouseEventPayloadValidatesScrollDirectionAndCoordinates), protocol.MouseEventPayloadValidatesScrollDirectionAndCoordinates),
+    (nameof(input.RawAndNormalizedInjectionDriveTheSameProductionTree), input.RawAndNormalizedInjectionDriveTheSameProductionTree),
+    (nameof(input.EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts), input.EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts),
+    (nameof(input.ListenerSnapshotsAndIndependentFlagsApplyToKeysReleasesAndPaste), input.ListenerSnapshotsAndIndependentFlagsApplyToKeysReleasesAndPaste),
+    (nameof(input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup), input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup),
+    (nameof(input.CancellationDiscardsPartialPasteAndCancelsEscapeTimer), input.CancellationDiscardsPartialPasteAndCancelsEscapeTimer),
+    (nameof(input.RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup), input.RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup),
+    (nameof(input.StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow), input.StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow),
+    (nameof(terminal.SuspensionWaitsForDeliveryAndQuiescesInputAndFrames), terminal.SuspensionWaitsForDeliveryAndQuiescesInputAndFrames),
+    (nameof(terminal.StopRevokesUnsentSetupAndDoesNotReleaseAcceptedStreamFlush), terminal.StopRevokesUnsentSetupAndDoesNotReleaseAcceptedStreamFlush),
+    (nameof(terminal.OwnerCallbackCanQueueSuspendAndStopWinsWithoutReacquiringInput), terminal.OwnerCallbackCanQueueSuspendAndStopWinsWithoutReacquiringInput),
+    (nameof(terminal.ResumeFencesMouseCorrectionAndCancellationDoesNotReleaseTheFence), terminal.ResumeFencesMouseCorrectionAndCancellationDoesNotReleaseTheFence),
+    (nameof(terminal.SuspendEndsCaptureAndHoverUntilFreshPointerInput), terminal.SuspendEndsCaptureAndHoverUntilFreshPointerInput),
+    (nameof(terminal.RevocationFromFrameCallbackAbandonsAttemptWithoutFaultingRun), terminal.RevocationFromFrameCallbackAbandonsAttemptWithoutFaultingRun),
+    (nameof(terminal.RevocationDoesNotSwallowAnApplicationHandlerFailure), terminal.RevocationDoesNotSwallowAnApplicationHandlerFailure),
+    (nameof(terminal.CancelledBeforeSetupOwnedTerminalStillRejectsBorrowersWithOwnerParked), terminal.CancelledBeforeSetupOwnedTerminalStillRejectsBorrowersWithOwnerParked),
+    Test(nameof(terminal.SessionAdmissionOnlyReleasesTheMatchingRunAndNeverCallerClose), terminal.SessionAdmissionOnlyReleasesTheMatchingRunAndNeverCallerClose),
+    (nameof(terminal.ResumeFencesModeChangesMadeByTheResizeCallback), terminal.ResumeFencesModeChangesMadeByTheResizeCallback),
+    (nameof(KeyboardDiagnosticWaitsForSubmittedPresentation), KeyboardDiagnosticWaitsForSubmittedPresentation),
     (nameof(pointer.OverlayWinsAndClippedChildrenMiss), pointer.OverlayWinsAndClippedChildrenMiss),
     (nameof(pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds), pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds),
     (nameof(pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo), pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo),
@@ -166,6 +203,41 @@ if (report) Console.WriteLine($"{passed} real native frame cases passed.");
 Console.WriteLine("OK");
 
 static (string, Func<Task>) Test(string name, Action action) => (name, () => { action(); return Task.CompletedTask; });
+
+static async Task KeyboardDiagnosticWaitsForSubmittedPresentation()
+{
+    TimeSpan timeout = TimeSpan.FromSeconds(10);
+    var clock = new Bbt.OpenTui.Tests.Harness.ManualTimeProvider();
+    bool writable = false;
+    TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    using RenderContext scene = new(new NativeSession(40, 3, SessionOutput.ToWriter(bytes =>
+    {
+        if (!writable) { blocked.TrySetResult(); return 0; }
+        return bytes.Length;
+    }), timeProvider: clock));
+    using Renderer renderer = new(scene.Session);
+    await using CliRenderer host = new(renderer, scene, new() { TimeProvider = clock });
+    TaskCompletionSource stale = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    host.FrameRendered += (_, frame) =>
+    {
+        if (frame.FrameId != 1) return;
+        Assert.IsFalse(host.CaptureFrame().ToPlainText().Contains("paste", StringComparison.Ordinal));
+        stale.TrySetResult();
+    };
+    Task<int> diagnostic = KeyboardScreenCheck.RunAsync(host);
+    await blocked.Task.WaitAsync(timeout);
+    await host.InvokeAsync(() =>
+    {
+        host.InjectInput("A界\x1b[1;2B\x1b[200~paste😀\x1b[201~\r"u8.ToArray());
+        writable = true;
+        scene.Session.NotifyWritable();
+    }).WaitAsync(timeout);
+    await stale.Task.WaitAsync(timeout);
+    // The first delivery cannot verify the submission. Advancing the pacing clock
+    // releases the actual submitted frame; the real diagnostic must then succeed.
+    await host.InvokeAsync(() => clock.Advance(TimeSpan.FromMilliseconds(100))).WaitAsync(timeout);
+    Assert.AreEqual(0, await diagnostic.WaitAsync(timeout));
+}
 
 static void MigratedSandboxHeadlessDemos()
 {

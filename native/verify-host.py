@@ -1,21 +1,28 @@
 """Exercise production CliRenderer cancellation/failure and restoration using a real PTY."""
 import fcntl
+import argparse
 import os
 import pty
 import select
 import struct
 import subprocess
-import sys
 import termios
 import time
 
-executable = os.path.abspath(sys.argv[1])
-# The menu sorts demos by title; find the select demo's row instead of assuming it.
-demo_ids = [line.split()[0] for line in subprocess.run([executable, "--list"], capture_output=True, text=True, check=True).stdout.splitlines() if line.strip()]
-select_row = demo_ids.index("select-menu")
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
-for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
+modes += ("unicode-early-stop", "diagnostics-early-stop") * 5
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("executable")
+parser.add_argument("--case", action="append", choices=tuple(dict.fromkeys(modes)), help="Select cases for a source-linked subset; default runs every case.")
+args = parser.parse_args()
+executable = os.path.abspath(args.executable)
+selected = modes if args.case is None else tuple(mode for mode in modes if mode in args.case)
+if "menu-select" in selected:
+    # The menu sorts demos by title; find the select demo's row instead of assuming it.
+    demo_ids = [line.split()[0] for line in subprocess.run([executable, "--list"], capture_output=True, text=True, check=True).stdout.splitlines() if line.strip()]
+    select_row = demo_ids.index("select-menu")
+for mode in selected:
     master, slave = pty.openpty()
     process = None
     try:
@@ -133,7 +140,7 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
         if mode == "input-invalid":
             assert process.returncode == 1 and "Unexpected input:" in error, error
         else:
-            assert process.returncode == 0, error
+            assert process.returncode == 0, (mode, error, bytes(output[-3000:]))
         assert termios.tcgetattr(slave) == before, "Host failed to restore stdin termios"
         assert b"\x1b[?1049h" in output, "Native alternate screen setup missing"
         assert b"\x1b[?1049l" in output, "Native alternate screen restoration missing"

@@ -420,9 +420,12 @@ public sealed class FrameSchedulingTests
         Assert.AreEqual(0, clock.PendingTimers);
         hostLease.Dispose();
 
-        await using CliRenderer second = new(backend, context, new() { TimeProvider = clock });
+        await using CliRenderer second = new(backend, context, new() { TimeProvider = clock }), third = new(backend, context);
         Task secondRun = second.RunAsync();
+        Assert.ThrowsExactly<InvalidOperationException>(() => third.RunAsync());
         await first.DisposeAsync(); // Old host disposal must not touch a context now executing elsewhere.
+        Assert.ThrowsExactly<InvalidOperationException>(() => third.RunAsync());
+        Assert.ThrowsExactly<InvalidOperationException>(context.Dispose);
         await second.InvokeAsync(() =>
         {
             Assert.AreEqual(2, callbacks);
@@ -1038,15 +1041,7 @@ public sealed class FrameSchedulingTests
         Assert.IsTrue(driver.InputDisposed);
         // The pinned native close has exactly two 10-ms cursor-settle deadlines.
         Assert.AreEqual(TimeSpan.FromMilliseconds(20), driver.Clock.GetElapsedTime(start));
-        // WaitAsync can resume its waiter before it disposes its timeout timer. Observe
-        // disposal rather than advance an arbitrary timer or assume continuation ordering.
-        using CancellationTokenSource bound = new(TimeSpan.FromSeconds(10));
-        while (true)
-        {
-            Task changed = driver.Clock.TimerChanged;
-            if (driver.Clock.PendingTimers == 0) break;
-            await changed.WaitAsync(bound.Token);
-        }
+        await driver.WaitForTimerDisposalsAsync();
         Assert.AreEqual(0, await driver.RunUntilIdleAsync());
     }
 

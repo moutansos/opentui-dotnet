@@ -19,7 +19,13 @@ internal static class ProtocolScreenCheck
     {
         CliRendererOptions options = new()
         {
-            Input = new() { KittyKeyboard = KittyKeyboardFlags.Disambiguate | KittyKeyboardFlags.EventTypes | KittyKeyboardFlags.AlternateKeys },
+            Input = new()
+            {
+                KittyKeyboard = KittyKeyboardFlags.Disambiguate | KittyKeyboardFlags.EventTypes | KittyKeyboardFlags.AlternateKeys,
+                // The PTY verifier intentionally fragments bytes with sleeps. Keep scheduler jitter
+                // from turning a fragment into the diagnostic's Escape-to-exit shortcut.
+                EscapeTimeout = verify ? TimeSpan.FromMilliseconds(150) : new TerminalInputOptions().EscapeTimeout,
+            },
         };
         await using CliRenderer host = CliRenderer.CreateTerminal(options: options);
         TextRenderable text = new(host.Context) { Content = "Protocol check" };

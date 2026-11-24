@@ -89,7 +89,7 @@ public sealed class HostedInputTests
         foreach (byte[] bytes in new[] { "a\x1b"u8.ToArray(), "\x1b[200~界\x1b[20"u8.ToArray(), new byte[] { 0xe7, 0x95 } })
         {
             EofInput input = new(bytes);
-            await using CliRenderer host = new(() => new(20, 3), null, () => input, true);
+            await using CliRenderer host = CliRenderer.CreateTerminal(SessionOutput.MemoryOutput(), () => input, true, null, width: 20, height: 3);
             List<InputEventArgs> events = [];
             host.KeyDown += (_, key) => events.Add(key);
             host.Paste += (_, paste) => events.Add(paste);
@@ -125,15 +125,15 @@ public sealed class HostedInputTests
     public async Task RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup()
     {
         HoldingInput input = new();
-        Renderer? backend = null;
-        await using CliRenderer host = new(() => backend = new(20, 3), null, () => input, true);
+        await using CliRenderer host = CliRenderer.CreateTerminal(SessionOutput.MemoryOutput(), () => input, true, null, width: 20, height: 3);
+        Renderer backend = host.Backend;
         host.KeyDown += (_, _) => throw new IOException("input handler failure");
         Task run = host.RunAsync();
         await host.InvokeAsync(() => { }).WaitAsync(Timeout);
         input.Send!("x"u8.ToArray());
         await Assert.ThrowsExactlyAsync<IOException>(() => run.WaitAsync(Timeout));
         Assert.IsTrue(input.Finished && input.Disposed);
-        Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
+        Assert.ThrowsExactly<ObjectDisposedException>(() => backend.CaptureFrame());
     }
 
     [TestMethod]
@@ -144,8 +144,8 @@ public sealed class HostedInputTests
         {
             HoldingInput input = new();
             using CancellationTokenSource cancellation = new();
-            await using CliRenderer host = new(() => new(20, 3), null, () => input, true,
-                new() { Input = new() { MaxPasteBytes = 8 } });
+            await using CliRenderer host = CliRenderer.CreateTerminal(SessionOutput.MemoryOutput(), () => input, true,
+                new() { Input = new() { MaxPasteBytes = 8 } }, width: 20, height: 3);
             int events = 0;
             host.KeyDown += (_, key) =>
             {

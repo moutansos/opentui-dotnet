@@ -19,6 +19,11 @@ internal sealed class ManualTimeProvider : TimeProvider
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() { lock (gate) return timestamp; }
     internal int PendingTimers { get { lock (gate) return timers.Count(timer => timer.Due is not null); } }
+    internal string DescribePendingTimers()
+    {
+        lock (gate) return string.Join(", ", timers.Where(timer => timer.Due is not null)
+            .Select(timer => $"{TimeSpan.FromTicks(timer.Due!.Value - timestamp)} ({timer.StateType})"));
+    }
 
     /// <summary>Time until the earliest pending timer is due, or null when no timer is pending.</summary>
     internal TimeSpan? UntilNextTimer
@@ -60,6 +65,7 @@ internal sealed class ManualTimeProvider : TimeProvider
     {
         internal long? Due;
         internal TimeSpan Period;
+        internal string StateType => state?.GetType().FullName ?? "no state";
         private bool disposed;
 
         public bool Change(TimeSpan dueTime, TimeSpan period)

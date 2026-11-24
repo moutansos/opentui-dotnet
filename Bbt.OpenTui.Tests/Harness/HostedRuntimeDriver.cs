@@ -27,16 +27,19 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal List<FrameRenderedEventArgs> Frames { get; } = [];
     internal List<FrameRenderedEventArgs> Attempts { get; } = [];
     internal bool InputDisposed => source.Disposed;
+    internal bool InputRaw => source.Raw;
 
     /// <param name="terminal">Runs native terminal setup against memory output, so startup queries and
     /// protocol negotiation follow the terminal path without touching a real terminal.</param>
     internal HostedRuntimeDriver(int width = 20, int height = 3, bool terminal = false, TerminalInputOptions? input = null,
-        SessionOutput? output = null, SessionOptions? sessionOptions = null)
+        SessionOutput? output = null, SessionOptions? sessionOptions = null, CliRendererOptions? options = null, bool alternateScreen = true)
     {
-        input ??= new();
-        RenderContext scene = new(new NativeSession(width, height, output, sessionOptions, timeProvider: Clock));
-        Host = new(scene, null, true, new() { TimeProvider = Clock, TargetFps = 10, Input = input },
-            () => source, setupAlternateScreen: terminal ? true : null);
+        options = (options ?? new()) with { TimeProvider = Clock, TargetFps = 10, Input = input ?? options?.Input ?? new() };
+        Host = terminal
+            ? CliRenderer.CreateTerminal(output ?? SessionOutput.MemoryOutput(), () => source, alternateScreen, options,
+                width: width, height: height, sessionOptions: sessionOptions)
+            : new(new RenderContext(new NativeSession(width, height, output, sessionOptions, timeProvider: Clock)),
+                null, true, options, () => source);
         Host.FrameRendered += (_, frame) => Frames.Add(frame);
         Host.FrameAttempted += (_, frame) => Attempts.Add(frame);
     }
@@ -49,10 +52,12 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     }
 
     /// <summary>Starts the run without waiting for startup, for tests that block it. Prefer <see cref="StartAsync"/>.</summary>
-    internal Task RunAsync()
+    internal Task RunAsync() => RunWithCancellationAsync(default);
+
+    internal Task RunWithCancellationAsync(CancellationToken cancellationToken)
     {
         Backend = Host.Backend;
-        return run = Host.RunAsync();
+        return run = Host.RunAsync(cancellationToken);
     }
 
     /// <summary>Runs a callback on the UI thread after previously queued work, then drains the work it caused.
@@ -171,6 +176,28 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         { runObserved = true; throw; }
     }
 
+    internal Task SettleTerminalTransitionAsync(Task transition) => AwaitShutdownAsync(transition);
+
+    internal async Task WaitForTimerDisposalsAsync()
+    {
+        // Framework timeout promises can wake their awaiters before disposing their timer.
+        // Observe only disposal; never advance time to make a still-armed timer disappear.
+        using CancellationTokenSource bound = new(Timeout);
+        try
+        {
+            while (true)
+            {
+                Task changed = Clock.TimerChanged;
+                if (Clock.PendingTimers == 0) return;
+                await changed.WaitAsync(bound.Token);
+            }
+        }
+        catch (OperationCanceledException) when (bound.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Timers remained armed after shutdown: {Clock.DescribePendingTimers()}");
+        }
+    }
+
     private async Task AwaitShutdownAsync(Task completion)
     {
         using CancellationTokenSource bound = new(Timeout);
@@ -193,8 +220,8 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
                 advanced = await session.ResourceContext.Native.ControlAsync(_ => session.Control(state =>
                 {
                     if (cancellation.IsCancellationRequested) return false; // An admitted turn can run after the test stops waiting.
-                    if (state.ClosingPumpDelay is not { } delay) return false;
-                    if (++advances > DefaultMaxPasses) throw new TimeoutException("Native close is still scheduling deadlines.");
+                    if (state.LifecyclePumpDelay is not { } delay) return false;
+                    if (++advances > DefaultMaxPasses) throw new TimeoutException("Native terminal work is still scheduling deadlines.");
                     Clock.Advance(delay);
                     return true;
                 })).WaitAsync(cancellation);
@@ -268,6 +295,10 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         private Action<ReadOnlyMemory<byte>>? input;
         private Action<TerminalSize>? resize;
         internal bool Disposed { get; private set; }
+        internal bool Raw { get; private set; }
+
+        public void EnterRawMode() => Raw = true;
+        public void LeaveRawMode() => Raw = false;
 
         public Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
         {
@@ -279,7 +310,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         internal void Send(ReadOnlyMemory<byte> bytes) => input!(bytes);
         internal void Resize(TerminalSize size) => resize!(size);
         internal void End() => eof.TrySetResult();
-        public void Dispose() => Disposed = true;
+        public void Dispose() { LeaveRawMode(); Disposed = true; }
     }
 }
 

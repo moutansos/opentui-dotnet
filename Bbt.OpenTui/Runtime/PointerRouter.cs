@@ -81,6 +81,21 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         if (ReferenceEquals(hovered, node)) hovered = null;
     }
 
+    internal void Suspend()
+    {
+        Renderable? previous = hovered, held = Captured;
+        MouseButton button = context.CapturedButton;
+        hovered = null;
+        hasPointer = false;
+        context.SetCaptured(null);
+        // Interruption is not a successful release/drop. Clear state before notifying so
+        // callbacks cannot observe a live drag or get a duplicate end on another transition.
+        if (held is not null)
+            Bubble(new PointerEventArgs(PointerEventKind.DragEnd, pointer, button, modifiers, ScrollDirection.None, null, null) { Target = held });
+        if (previous is not null)
+            Bubble(new PointerEventArgs(PointerEventKind.Out, pointer, MouseButton.None, modifiers, ScrollDirection.None, held, null) { Target = previous });
+    }
+
     /// <summary>Re-reads the native hit list after a presentation, so a mutation under a still
     /// pointer produces the same enter/leave a move would. Capture suppresses this; the drag owns the pointer.</summary>
     internal void Recheck()
