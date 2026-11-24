@@ -51,6 +51,10 @@ var terminal = new HostedTerminalLifecycleTests();
     (nameof(terminal.SuspendEndsCaptureAndHoverUntilFreshPointerInput), terminal.SuspendEndsCaptureAndHoverUntilFreshPointerInput),
     (nameof(terminal.RevocationFromFrameCallbackAbandonsAttemptWithoutFaultingRun), terminal.RevocationFromFrameCallbackAbandonsAttemptWithoutFaultingRun),
     (nameof(terminal.RevocationDoesNotSwallowAnApplicationHandlerFailure), terminal.RevocationDoesNotSwallowAnApplicationHandlerFailure),
+    (nameof(terminal.CancelledBeforeSetupOwnedTerminalStillRejectsBorrowersWithOwnerParked), terminal.CancelledBeforeSetupOwnedTerminalStillRejectsBorrowersWithOwnerParked),
+    Test(nameof(terminal.SessionAdmissionOnlyReleasesTheMatchingRunAndNeverCallerClose), terminal.SessionAdmissionOnlyReleasesTheMatchingRunAndNeverCallerClose),
+    (nameof(terminal.ResumeFencesModeChangesMadeByTheResizeCallback), terminal.ResumeFencesModeChangesMadeByTheResizeCallback),
+    (nameof(KeyboardDiagnosticWaitsForSubmittedPresentation), KeyboardDiagnosticWaitsForSubmittedPresentation),
     (nameof(pointer.OverlayWinsAndClippedChildrenMiss), pointer.OverlayWinsAndClippedChildrenMiss),
     (nameof(pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds), pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds),
     (nameof(pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo), pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo),
@@ -199,6 +203,41 @@ if (report) Console.WriteLine($"{passed} real native frame cases passed.");
 Console.WriteLine("OK");
 
 static (string, Func<Task>) Test(string name, Action action) => (name, () => { action(); return Task.CompletedTask; });
+
+static async Task KeyboardDiagnosticWaitsForSubmittedPresentation()
+{
+    TimeSpan timeout = TimeSpan.FromSeconds(10);
+    var clock = new Bbt.OpenTui.Tests.Harness.ManualTimeProvider();
+    bool writable = false;
+    TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    using RenderContext scene = new(new NativeSession(40, 3, SessionOutput.ToWriter(bytes =>
+    {
+        if (!writable) { blocked.TrySetResult(); return 0; }
+        return bytes.Length;
+    }), timeProvider: clock));
+    using Renderer renderer = new(scene.Session);
+    await using CliRenderer host = new(renderer, scene, new() { TimeProvider = clock });
+    TaskCompletionSource stale = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    host.FrameRendered += (_, frame) =>
+    {
+        if (frame.FrameId != 1) return;
+        Assert.IsFalse(host.CaptureFrame().ToPlainText().Contains("paste", StringComparison.Ordinal));
+        stale.TrySetResult();
+    };
+    Task<int> diagnostic = KeyboardScreenCheck.RunAsync(host);
+    await blocked.Task.WaitAsync(timeout);
+    await host.InvokeAsync(() =>
+    {
+        host.InjectInput("A界\x1b[1;2B\x1b[200~paste😀\x1b[201~\r"u8.ToArray());
+        writable = true;
+        scene.Session.NotifyWritable();
+    }).WaitAsync(timeout);
+    await stale.Task.WaitAsync(timeout);
+    // The first delivery cannot verify the submission. Advancing the pacing clock
+    // releases the actual submitted frame; the real diagnostic must then succeed.
+    await host.InvokeAsync(() => clock.Advance(TimeSpan.FromMilliseconds(100))).WaitAsync(timeout);
+    Assert.AreEqual(0, await diagnostic.WaitAsync(timeout));
+}
 
 static void MigratedSandboxHeadlessDemos()
 {

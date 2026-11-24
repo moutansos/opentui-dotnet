@@ -214,6 +214,131 @@ public sealed class HostedTerminalLifecycleTests
         Assert.IsTrue(driver.InputDisposed);
     }
 
+    [TestMethod]
+    public async Task CancelledBeforeSetupOwnedTerminalStillRejectsBorrowersWithOwnerParked()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        RenderContext scene = driver.Host.Context;
+        using Renderer renderer = new(scene.Session);
+        await using CliRenderer other = new(renderer, scene), third = new(renderer, scene);
+        Assert.ThrowsExactly<InvalidOperationException>(() => other.RunAsync());
+        Assert.ThrowsExactly<InvalidOperationException>(() => scene.Session.ClaimHostTerminal(new object()));
+        using CancellationTokenSource cancel = new();
+        cancel.Cancel();
+        await driver.RunWithCancellationAsync(cancel.Token).WaitAsync(Timeout);
+        Assert.AreEqual(TerminalState.Uninitialized, scene.Session.TerminalState);
+        TaskCompletionSource parked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim unpark = new();
+        Task owner = scene.ResourceContext.InvokeAsync(() =>
+        {
+            parked.SetResult();
+            Assert.IsTrue(unpark.Wait(Timeout));
+        });
+        Task dispose;
+        try
+        {
+            await parked.Task.WaitAsync(Timeout);
+            Assert.ThrowsExactly<InvalidOperationException>(() => other.RunAsync());
+            dispose = driver.Host.DisposeAsync().AsTask();
+            Assert.AreSame(dispose, driver.Host.DisposeAsync().AsTask());
+            Assert.ThrowsExactly<InvalidOperationException>(() => third.RunAsync());
+        }
+        finally { unpark.Set(); }
+        await owner.WaitAsync(Timeout);
+        await dispose.WaitAsync(Timeout);
+        Assert.IsTrue(scene.Session.IsDestroyed);
+    }
+
+    [TestMethod]
+    public void SessionAdmissionOnlyReleasesTheMatchingRunAndNeverCallerClose()
+    {
+        using NativeSession session = new(8, 2);
+        object first = new(), successor = new(), third = new();
+        Assert.IsTrue(session.TryAcquireHost(first));
+        session.ReleaseHost(third);
+        Assert.IsFalse(session.TryAcquireHost(successor));
+        session.ReleaseHost(first);
+        Assert.IsTrue(session.TryAcquireHost(successor));
+        session.ReleaseHost(first);
+        session.ReleaseHost(first);
+        Assert.IsFalse(session.TryAcquireHost(third));
+        Assert.ThrowsExactly<InvalidOperationException>(session.AdmitCallerClose);
+        session.ReleaseHost(successor);
+        session.AdmitCallerClose();
+        session.ReleaseHost(successor);
+        Assert.IsFalse(session.TryAcquireHost(third));
+    }
+
+    [TestMethod]
+    public async Task ResumeFencesModeChangesMadeByTheResizeCallback()
+    {
+        bool blockResume = false, blockDisable = false, blockEnable = false;
+        bool disableDelivered = false;
+        TaskCompletionSource resumeBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource disableBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource enableBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource enableDelivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using HostedRuntimeDriver driver = new(terminal: true, output: SessionOutput.ToWriter(bytes =>
+        {
+            if (blockResume) { resumeBlocked.TrySetResult(); return 0; }
+            if (bytes.IndexOf("\x1b[?1000l"u8) >= 0)
+            {
+                if (blockDisable) { disableBlocked.TrySetResult(); return 0; }
+                if (disableBlocked.Task.IsCompleted) disableDelivered = true;
+            }
+            if (disableDelivered && bytes.IndexOf("\x1b[?1000h"u8) >= 0)
+            {
+                if (blockEnable) { enableBlocked.TrySetResult(); return 0; }
+                enableDelivered.TrySetResult();
+            }
+            return bytes.Length;
+        }));
+        NativeSession session = driver.Host.Context.Session;
+        await driver.StartAsync();
+        await driver.SettleTerminalTransitionAsync(driver.Host.SuspendAsync());
+        List<TerminalSize> resizes = [];
+        List<string> keys = [];
+        driver.Host.Resized += (_, size) =>
+        {
+            resizes.Add(size);
+            if (size == new TerminalSize(22, 4))
+            {
+                driver.Host.Resize(24, 5);
+                driver.Host.UseMouse = false;
+            }
+            else driver.Host.UseMouse = true;
+        };
+        driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
+        try
+        {
+            await driver.DispatchAsync(() => blockResume = blockDisable = blockEnable = true);
+            Task resume = driver.Host.ResumeAsync();
+            await resumeBlocked.Task.WaitAsync(Timeout);
+            await driver.ResizeAsync(22, 4);
+            Assert.IsEmpty(resizes);
+            await driver.DispatchAsync(() => { blockResume = false; session.NotifyWritable(); });
+            await disableBlocked.Task.WaitAsync(Timeout);
+            await driver.InputAsync("x");
+            Assert.IsFalse(resume.IsCompleted);
+            Assert.IsEmpty(keys);
+            CollectionAssert.AreEqual(new[] { new TerminalSize(22, 4) }, resizes);
+            await driver.DispatchAsync(() => { blockDisable = false; session.NotifyWritable(); });
+            await enableBlocked.Task.WaitAsync(Timeout);
+            await driver.InputAsync("x");
+            Assert.IsFalse(resume.IsCompleted);
+            Assert.IsEmpty(keys);
+            TerminalSize[] expected = [new(22, 4), new(24, 5)];
+            CollectionAssert.AreEqual(expected, resizes);
+            await driver.DispatchAsync(() => { blockEnable = false; session.NotifyWritable(); });
+            await resume.WaitAsync(Timeout);
+            Assert.IsTrue(enableDelivered.Task.IsCompletedSuccessfully);
+            await driver.InputAsync("y");
+            CollectionAssert.AreEqual(new[] { "y" }, keys);
+            CollectionAssert.AreEqual(expected, resizes);
+        }
+        finally { if (!session.IsDestroyed) { blockResume = blockDisable = blockEnable = false; session.NotifyWritable(); } }
+    }
+
     private static int Count(string value, string marker) => value.Split(marker).Length - 1;
 
     private sealed class PendingFlush : MemoryStream

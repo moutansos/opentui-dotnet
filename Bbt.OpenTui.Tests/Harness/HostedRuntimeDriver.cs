@@ -178,6 +178,26 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
 
     internal Task SettleTerminalTransitionAsync(Task transition) => AwaitShutdownAsync(transition);
 
+    internal async Task WaitForTimerDisposalsAsync()
+    {
+        // Framework timeout promises can wake their awaiters before disposing their timer.
+        // Observe only disposal; never advance time to make a still-armed timer disappear.
+        using CancellationTokenSource bound = new(Timeout);
+        try
+        {
+            while (true)
+            {
+                Task changed = Clock.TimerChanged;
+                if (Clock.PendingTimers == 0) return;
+                await changed.WaitAsync(bound.Token);
+            }
+        }
+        catch (OperationCanceledException) when (bound.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Timers remained armed after shutdown: {Clock.DescribePendingTimers()}");
+        }
+    }
+
     private async Task AwaitShutdownAsync(Task completion)
     {
         using CancellationTokenSource bound = new(Timeout);

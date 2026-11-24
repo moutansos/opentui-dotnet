@@ -104,9 +104,19 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     { OptimizedBuffer.Dimensions(width, height); Invoke(core => { core.Resize(width, height); return 0; }); }
     public void SetupTerminal(TerminalOptions options = TerminalOptions.AlternateScreen, uint kittyKeyboardFlags = 5) =>
         Invoke(core => { core.Setup(options, kittyKeyboardFlags); return 0; });
-    internal void ClaimHostTerminal() => Invoke(core => { core.ClaimHostTerminal(); return 0; });
-    internal void SetupHostTerminal(TerminalOptions options, uint kittyKeyboardFlags) =>
-        Invoke(core => { core.Setup(options, kittyKeyboardFlags, fromHost: true); return 0; });
+    internal void ClaimHostTerminal(object host) => Invoke(core =>
+    {
+        lock (admissionGate)
+        {
+            if (terminalHost is not null || admission is not null)
+                throw new InvalidOperationException("A Session already claimed by a host or closing cannot be made an owned terminal.");
+            core.ClaimHostTerminal();
+            terminalHost = host;
+        }
+        return 0;
+    });
+    internal void SetupHostTerminal(object host, TerminalOptions options, uint kittyKeyboardFlags) =>
+        Invoke(core => { VerifyTerminalHost(host); core.Setup(options, kittyKeyboardFlags, fromHost: true); return 0; });
     internal void SuspendTerminal() => Invoke(core => { core.ChangeTerminal(resume: false); return 0; });
     internal void ResumeTerminal() => Invoke(core => { core.ChangeTerminal(resume: true); return 0; });
     internal void SetScreen(bool alternate, int width, int height) =>
@@ -138,16 +148,44 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         return limit;
     });
 
-    // Reserve synchronously at RunAsync admission without waiting for (or creating) an owner turn.
-    private int admission;
-    private const int HostAdmitted = 1, CloseAdmitted = 2;
-    internal bool Hosted => Volatile.Read(ref admission) == HostAdmitted;
-    internal bool TryAcquireHost() => Interlocked.CompareExchange(ref admission, HostAdmitted, 0) == 0;
-    internal void ReleaseHost() => Interlocked.CompareExchange(ref admission, 0, HostAdmitted);
+    // Admission does not dispatch to the Context thread. Identity tokens have no reference to the host.
+    private static readonly object CallerClosing = new();
+    private readonly object admissionGate = new();
+    private object? admission, terminalHost;
+    internal bool Hosted
+    {
+        get { lock (admissionGate) return admission is not null && !ReferenceEquals(admission, CallerClosing); }
+    }
+    internal bool TryAcquireHost(object host)
+    {
+        lock (admissionGate)
+        {
+            if (terminalHost is not null && !ReferenceEquals(terminalHost, host))
+                throw new InvalidOperationException("An owned terminal Session cannot be rehosted or run by a borrower.");
+            if (admission is not null) return false;
+            admission = host;
+            return true;
+        }
+    }
+    internal void ReleaseHost(object host)
+    {
+        lock (admissionGate)
+            if (ReferenceEquals(admission, host)) admission = null;
+    }
     internal void AdmitCallerClose()
     {
-        if (Interlocked.CompareExchange(ref admission, CloseAdmitted, 0) == HostAdmitted)
-            throw new InvalidOperationException("Stop and join the active host before closing its Session.");
+        lock (admissionGate)
+        {
+            if (admission is not null && !ReferenceEquals(admission, CallerClosing))
+                throw new InvalidOperationException("Stop and join the active host before closing its Session.");
+            admission = CallerClosing;
+        }
+    }
+    internal void VerifyTerminalHost(object host)
+    {
+        lock (admissionGate)
+            if (!ReferenceEquals(admission, host) || !ReferenceEquals(terminalHost, host))
+                throw new InvalidOperationException("This run does not own the active terminal Session reservation.");
     }
     internal bool PreparingScene { get; set; } // Canonical owner only.
     internal void RequireNoRetainedDraft() => Invoke(core => core.HasRetainedFrame
@@ -192,14 +230,15 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     /// <summary>Process exit fallback ONLY. Still requires ordered delivery; normal disposal uses close/pump.</summary>
     public SessionPumpStatus PumpProcessExit() => Control(core => { AdmitCallerClose(); return core.PumpExit(); });
 
-    public ValueTask CloseAsync(TimeSpan timeout, CancellationToken cancellationToken = default) => CloseCoreAsync(timeout, cancellationToken, fromHost: false);
+    public ValueTask CloseAsync(TimeSpan timeout, CancellationToken cancellationToken = default) => CloseCoreAsync(timeout, cancellationToken, host: null);
 
-    private async ValueTask CloseCoreAsync(TimeSpan timeout, CancellationToken cancellationToken, bool fromHost)
+    private async ValueTask CloseCoreAsync(TimeSpan timeout, CancellationToken cancellationToken, object? host)
     {
         if (ResourceContext.CheckAccess() || NativeOwnerState.Current is not null)
             throw new InvalidOperationException("Session shutdown cannot join its owner or synchronously cross another owner.");
         if (timeout < TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1) throw new ArgumentOutOfRangeException(nameof(timeout));
-        if (!fromHost) AdmitCallerClose();
+        if (host is null) AdmitCallerClose();
+        else VerifyTerminalHost(host);
         if (state.IsDestroyed)
         {
             if (ownsContext) await ResourceContext.CloseAsync(timeout, cancellationToken).ConfigureAwait(false);
@@ -224,8 +263,9 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
 
     // After a terminal host's bounded graceful attempt fails, wait for explicit abandonment
     // and retirement before releasing its input lease. A copied Stream write may still be in flight.
-    internal async Task AbandonTransportAndWaitAsync()
+    internal async Task AbandonTransportAndWaitAsync(object host)
     {
+        VerifyTerminalHost(host);
         Task close = await RequestCloseTurn(cancelTransport: true).ConfigureAwait(false);
         await close.ConfigureAwait(false);
         GC.KeepAlive(output);
@@ -252,7 +292,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     }
     public void Dispose() => CloseAsync(TimeSpan.FromSeconds(5)).AsTask().GetAwaiter().GetResult();
     public ValueTask DisposeAsync() => CloseAsync(TimeSpan.FromSeconds(5));
-    internal void DisposeFromHost() => CloseCoreAsync(TimeSpan.FromSeconds(5), default, fromHost: true).AsTask().GetAwaiter().GetResult();
+    internal void DisposeFromHost(object host) => CloseCoreAsync(TimeSpan.FromSeconds(5), default, host).AsTask().GetAwaiter().GetResult();
 
     internal void PostCancel(ot_scene_frame_request ticket)
     {

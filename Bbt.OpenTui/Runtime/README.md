@@ -169,9 +169,9 @@ and clears hover without synthesizing a button release/drop. The Linux stdin
 hangup watcher polls without reading, so the shell can receive input during
 suspension. It cannot detect a separate stdout failure in the absence of output.
 `ResumeAsync` reacquires raw mode before native resume output and waits for a
-checked idle pump after pending mode corrections (such as a mouse change while
-suspended). Then it enables input and repaints the same tree without probing
-again. This is independent of frame-only `Pause`/`Resume`.
+checked idle pump after pending mode corrections, including changes made by the
+resume-time `Resized` callback. Then it enables input and repaints the same tree
+without probing again. This is independent of frame-only `Pause`/`Resume`.
 Callers can enqueue transitions from managed callbacks, but must not block the
 owner waiting for them. Same-direction calls share completion; once already in
 the target state they do nothing. The opposite transition during an in-flight
@@ -179,8 +179,10 @@ operation rejects; cancellation after admission only cancels the caller's wait.
 
 `RunAsync` completes after shutdown. The terminal host joins its reader, closes
 its owned Session and delivers ANSI restoration before restoring termios and
-releasing stdin. A terminal run is final for that Session; use suspend/resume
-within the run to keep the tree (memory and borrowed hosts retain their scene).
+releasing stdin. An owned terminal Session is reserved for its creating host even
+if that run stops before setup; another host cannot borrow it to run. Use
+suspend/resume within the run to keep the tree. The normal borrowing/rehosting
+contract still applies to memory and independently configured Sessions.
 Direct Session/scene close rejects while a host is admitted. Stop and join the
 host first, and do not close its ResourceContext directly during a run.
 Definite transport loss ends a process terminal run normally: no undeliverable

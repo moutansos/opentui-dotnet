@@ -12,6 +12,8 @@ namespace Bbt.OpenTui;
 public sealed class CliRenderer : IAsyncDisposable
 {
     private readonly object gate = new();
+    private readonly object admissionIdentity = new();
+    private object? activeAdmission;
     private readonly CancellationTokenSource stopping = new();
     private readonly Func<IHostInput>? createInput;
     private readonly bool ownsContext, ownsRenderer;
@@ -50,6 +52,7 @@ public sealed class CliRenderer : IAsyncDisposable
     private CancellationTokenSource? readerCancellation;
     private PosixSignalRegistration? interruptSignal, terminateSignal;
     private (bool Resume, TaskCompletionSource Completion)? transition;
+    private bool resumeSizeSampled;
     private CancellationTokenRegistration cancellationRegistration;
     private NativeOwnerState Owner => Context.ResourceContext.Native.State;
 
@@ -92,7 +95,7 @@ public sealed class CliRenderer : IAsyncDisposable
             throw new ArgumentException("Terminal setup requires the host to own the scene's Session.", nameof(ownsContext));
         if (renderer is not null && !ReferenceEquals(context.Session, renderer.Session))
             throw new InvalidOperationException("Renderer and scene must share the same Session.");
-        if (setupAlternateScreen is not null) context.Session.ClaimHostTerminal();
+        if (setupAlternateScreen is not null) context.Session.ClaimHostTerminal(admissionIdentity);
         this.renderer = renderer ?? new(context.Session);
         ownsRenderer = renderer is null;
         this.createInput = createInput;
@@ -444,7 +447,8 @@ public sealed class CliRenderer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             ObjectDisposedException.ThrowIf(Context.IsDisposed, Context);
             if (completion is not null) throw new InvalidOperationException("A host can only run once.");
-            if (!Context.Session.TryAcquireHost()) throw new InvalidOperationException("The Session already has an active host or is closing.");
+            if (!Context.Session.TryAcquireHost(admissionIdentity)) throw new InvalidOperationException("The Session already has an active host or is closing.");
+            activeAdmission = admissionIdentity;
             completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
             accepting = true;
             PostInternal(() => Initialize(cancellationToken));
@@ -532,7 +536,7 @@ public sealed class CliRenderer : IAsyncDisposable
             else
             {
                 // No owner remains. Do not run managed scene cleanup off-thread.
-                Context.Session.ReleaseHost();
+                ReleaseHostAdmission();
                 completion!.TrySetException(error);
             }
         }
@@ -572,7 +576,7 @@ public sealed class CliRenderer : IAsyncDisposable
     public Task SuspendAsync(CancellationToken cancellationToken = default) => ChangeTerminalAsync(false, cancellationToken);
 
     /// <summary>Re-enters raw mode and resumes a suspended terminal host without sending new startup queries.
-    /// Completes after delivery of the native resume output. Await outside callbacks.</summary>
+    /// Completes after native resume and mode changes from pending resize callbacks are delivered. Await outside callbacks.</summary>
     public Task ResumeAsync(CancellationToken cancellationToken = default) => ChangeTerminalAsync(true, cancellationToken);
 
     private async Task ChangeTerminalAsync(bool resume, CancellationToken cancellationToken)
@@ -624,6 +628,7 @@ public sealed class CliRenderer : IAsyncDisposable
                 throw;
             }
             transition = (resume, settled);
+            resumeSizeSampled = false;
             try { StartReader(); }
             catch (Exception error) { Finish(error); throw; }
         }
@@ -713,15 +718,18 @@ public sealed class CliRenderer : IAsyncDisposable
         ApplyPendingResize();
     }
 
-    private void ApplyPendingResize()
+    private void ApplyPendingResize() => ApplyPendingResizeCore(whileResuming: false);
+
+    private bool ApplyPendingResizeCore(bool whileResuming)
     {
-        if (pendingResize is not { } size || !initialStarted || inputPaused || stopping.IsCancellationRequested ||
+        if (pendingResize is not { } size || !initialStarted || (inputPaused && !whileResuming) || stopping.IsCancellationRequested ||
             Context.Session.PreparingScene || scheduler!.HasUnpublishedFrame ||
-            Context.Session.RendererState.FramePending) return;
+            Context.Session.RendererState.FramePending) return false;
         pendingResize = null;
         renderer.Resize(size.Width, size.Height);
         Context.RequestRender();
         Resized?.Invoke(this, size);
+        return true;
     }
 
     /// <summary>Returns the last delivered native frame. Call through InvokeAsync while running.</summary>
@@ -771,7 +779,7 @@ public sealed class CliRenderer : IAsyncDisposable
                 SynchronizedOutputPolicy.Never => TerminalOptions.SyncNever,
                 _ => TerminalOptions.None,
             };
-            Context.Session.SetupHostTerminal(flags, (uint)options.Input.KittyKeyboard);
+            Context.Session.SetupHostTerminal(admissionIdentity, flags, (uint)options.Input.KittyKeyboard);
             terminalSetupRequested = true;
             mouseEnabled = useMouse;
             ExpectStartupReplies();
@@ -837,9 +845,25 @@ public sealed class CliRenderer : IAsyncDisposable
                 // per-control endpoint, so wait for a checked IDLE pump after the correction.
                 if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation() ||
                     useMouse != mouseEnabled || !Context.Session.OutputIdle) return;
+                if (!resumeSizeSampled)
+                {
+                    resumeSizeSampled = true;
+                    if (terminalDimensions) pendingResize = TerminalInput.GetSize();
+                }
+                bool resized = ApplyPendingResizeCore(whileResuming: true);
+                // Resized may accept controls or stop/revoke the host. Keep input and frames
+                // paused until those controls settle as well. The applied resize is consumed;
+                // another pump does not repeat its callbacks or resample the terminal size.
+                if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation() ||
+                    useMouse != mouseEnabled || !Context.Session.OutputIdle) return;
+                if (pendingResize is not null)
+                {
+                    // A handler can request another size. Defer it rather than nesting callbacks;
+                    // if none was applied, the earlier presentation will supply the next pulse.
+                    if (resized) QueueOutputPulse();
+                    return;
+                }
                 inputPaused = false;
-                if (terminalDimensions) pendingResize = TerminalInput.GetSize();
-                ApplyPendingResize();
                 scheduler.RequestFullRepaint();
                 scheduler.SetTerminalPaused(false);
             }
@@ -894,7 +918,6 @@ public sealed class CliRenderer : IAsyncDisposable
         }
         RenderContext.TryCleanup(() => Context.ReleaseLive(this), errors);
         if (ownsRenderer) RenderContext.TryCleanup(renderer.Dispose, errors); // This facade only borrows the Session.
-        if (setupAlternateScreen is null) Context.Session.ReleaseHost();
         _ = FinishTransportAsync(errors);
     }
 
@@ -910,8 +933,8 @@ public sealed class CliRenderer : IAsyncDisposable
                 transportLost = true;
             try
             {
-                if (transportLost) await Context.Session.AbandonTransportAndWaitAsync().ConfigureAwait(false);
-                await Task.Run(Context.DisposeFromHost).ConfigureAwait(false);
+                if (transportLost) await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false);
+                await Task.Run(() => Context.DisposeFromHost(admissionIdentity)).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -921,7 +944,7 @@ public sealed class CliRenderer : IAsyncDisposable
                 {
                     // An expired graceful wait does not own the right to release the terminal.
                     // Cancel on the owner; wait for any accepted Stream I/O before giving up stdin.
-                    try { await Context.Session.AbandonTransportAndWaitAsync().ConfigureAwait(false); }
+                    try { await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false); }
                     catch (Exception cleanup) { errors.Add(cleanup); }
                 }
             }
@@ -945,8 +968,13 @@ public sealed class CliRenderer : IAsyncDisposable
         RenderContext.TryCleanup(() => Interlocked.Exchange(ref readerCancellation, null)?.Dispose(), errors);
         // The process-wide stdin reservation is the final release, after signal handlers and output settle.
         RenderContext.TryCleanup(() => lease?.Dispose(), errors);
-        if (setupAlternateScreen is not null) Context.Session.ReleaseHost();
+        ReleaseHostAdmission();
         RenderContext.ThrowCleanup(errors);
+    }
+
+    private void ReleaseHostAdmission()
+    {
+        if (Interlocked.Exchange(ref activeAdmission, null) is { } host) Context.Session.ReleaseHost(host);
     }
 
     private async Task ObserveInputAsync(Task reading, int generation, CancellationToken token, Func<bool> hasInput)
@@ -1001,7 +1029,11 @@ public sealed class CliRenderer : IAsyncDisposable
         else if (!Context.IsDisposed) Context.Mutate(() => Context.ReleaseLive(this));
         if (ownsContext)
         {
-            try { if (terminalSetupRequested) Context.DisposeFromHost(); else Context.Dispose(); }
+            try
+            {
+                if (terminalSetupRequested && Volatile.Read(ref activeAdmission) is { } host) Context.DisposeFromHost(host);
+                else Context.Dispose();
+            }
             finally { ReleaseInputWhenSafe(); }
         }
         stopping.Dispose();

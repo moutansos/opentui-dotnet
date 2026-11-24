@@ -794,14 +794,15 @@ public sealed partial class RenderContext : IDisposable
 
     internal event Action<Renderable>? HoverReleased;
 
-    public void Dispose() => DisposeCore(fromHost: false);
-    internal void DisposeFromHost() => DisposeCore(fromHost: true);
+    public void Dispose() => DisposeCore(host: null);
+    internal void DisposeFromHost(object host) => DisposeCore(host);
 
-    private void DisposeCore(bool fromHost)
+    private void DisposeCore(object? host)
     {
         if (disposed) return;
         if (NativeOwnerState.Current is not null) throw new InvalidOperationException("Scene shutdown cannot join a native owner thread.");
-        if (!fromHost) Session.AdmitCallerClose();
+        if (host is null) Session.AdmitCallerClose();
+        else Session.VerifyTerminalHost(host);
         List<Exception> failures = [];
         bool entered = false;
         try
@@ -830,7 +831,7 @@ public sealed partial class RenderContext : IDisposable
         catch (Exception error) { failures.Add(error); }
         // The Session also bulk-destroys any native nodes not explicitly retired above.
         bool sessionClosed = false;
-        TryCleanup(() => { if (fromHost) Session.DisposeFromHost(); else Session.Dispose(); sessionClosed = true; }, failures);
+        TryCleanup(() => { if (host is null) Session.Dispose(); else Session.DisposeFromHost(host); sessionClosed = true; }, failures);
         if (Session.IsDestroyed) Session.SceneLayoutCompleted = null;
         if (ResourceContext.Native.State.IsNativeDestroyed)
         {
