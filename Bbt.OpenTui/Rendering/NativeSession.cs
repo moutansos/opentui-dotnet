@@ -83,6 +83,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         { registration.GetHandle(owner); return state.WithScene(action, operation); });
     internal ScenePropertyStream SceneProperties => state.Properties;
     internal ulong DeliveryVersion => state.DeliveryVersion; // owner only
+    internal bool OutputIdle => state.OutputIdle; // owner only
     internal Exception? OutputFailure => state.OutputFailure;
     internal void ObserveOutput(Action? observer) => state.ObserveOutput(observer); // owner only
     public SessionState State => Control(core => core.State());
@@ -116,7 +117,8 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         SetupTerminal(options, kittyKeyboardFlags);
         return TerminalReady.WaitAsync(cancellationToken);
     }
-    public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => SendControl(OT_CONTROL_CAPABILITY_RESPONSE, 0, response.ToArray());
+    public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => ProcessOwnedCapabilityResponse(response.ToArray());
+    internal void ProcessOwnedCapabilityResponse(byte[] response) => SendControl(OT_CONTROL_CAPABILITY_RESPONSE, 0, response);
     public void SetTitle(string title) { ArgumentNullException.ThrowIfNull(title); SendControl(OT_CONTROL_TITLE, 0, Encoding.UTF8.GetBytes(title)); }
     public void EnableMouse(bool movement = true) => SendControl(OT_CONTROL_MOUSE, movement ? 2u : 1, []);
     public void DisableMouse() => SendControl(OT_CONTROL_MOUSE, 0, []);
@@ -137,10 +139,16 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     });
 
     // Reserve synchronously at RunAsync admission without waiting for (or creating) an owner turn.
-    private int hosted;
-    internal bool Hosted => Volatile.Read(ref hosted) != 0;
-    internal bool TryAcquireHost() => Interlocked.CompareExchange(ref hosted, 1, 0) == 0;
-    internal void ReleaseHost() => Volatile.Write(ref hosted, 0);
+    private int admission;
+    private const int HostAdmitted = 1, CloseAdmitted = 2;
+    internal bool Hosted => Volatile.Read(ref admission) == HostAdmitted;
+    internal bool TryAcquireHost() => Interlocked.CompareExchange(ref admission, HostAdmitted, 0) == 0;
+    internal void ReleaseHost() => Interlocked.CompareExchange(ref admission, 0, HostAdmitted);
+    internal void AdmitCallerClose()
+    {
+        if (Interlocked.CompareExchange(ref admission, CloseAdmitted, 0) == HostAdmitted)
+            throw new InvalidOperationException("Stop and join the active host before closing its Session.");
+    }
     internal bool PreparingScene { get; set; } // Canonical owner only.
     internal void RequireNoRetainedDraft() => Invoke(core => core.HasRetainedFrame
         ? throw new InvalidOperationException("Dispose or commit the existing frame draft before starting a host.") : 0);
@@ -178,17 +186,20 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     public void NotifyWritable() => Control(core => { core.Verify(false); core.Schedule(); return 0; });
     /// <summary>Explicit deadline policy. Preserves any outstanding copied prefix and restoration;
     /// it does NOT acknowledge that prefix or imply restoration completed.</summary>
-    public void DropOutput() => Control(core => { core.DropOutput(); return 0; });
+    public void DropOutput() => Control(core => { AdmitCallerClose(); core.DropOutput(); return 0; });
     /// <summary>Explicit transport-loss/abandon-restoration policy. Never reports restoration.</summary>
     public void CancelTransport() => Control(core => { core.Cancel(); return 0; });
     /// <summary>Process exit fallback ONLY. Still requires ordered delivery; normal disposal uses close/pump.</summary>
-    public SessionPumpStatus PumpProcessExit() => Control(core => core.PumpExit());
+    public SessionPumpStatus PumpProcessExit() => Control(core => { AdmitCallerClose(); return core.PumpExit(); });
 
-    public async ValueTask CloseAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    public ValueTask CloseAsync(TimeSpan timeout, CancellationToken cancellationToken = default) => CloseCoreAsync(timeout, cancellationToken, fromHost: false);
+
+    private async ValueTask CloseCoreAsync(TimeSpan timeout, CancellationToken cancellationToken, bool fromHost)
     {
         if (ResourceContext.CheckAccess() || NativeOwnerState.Current is not null)
             throw new InvalidOperationException("Session shutdown cannot join its owner or synchronously cross another owner.");
         if (timeout < TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1) throw new ArgumentOutOfRangeException(nameof(timeout));
+        if (!fromHost) AdmitCallerClose();
         if (state.IsDestroyed)
         {
             if (ownsContext) await ResourceContext.CloseAsync(timeout, cancellationToken).ConfigureAwait(false);
@@ -241,6 +252,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     }
     public void Dispose() => CloseAsync(TimeSpan.FromSeconds(5)).AsTask().GetAwaiter().GetResult();
     public ValueTask DisposeAsync() => CloseAsync(TimeSpan.FromSeconds(5));
+    internal void DisposeFromHost() => CloseCoreAsync(TimeSpan.FromSeconds(5), default, fromHost: true).AsTask().GetAwaiter().GetResult();
 
     internal void PostCancel(ot_scene_frame_request ticket)
     {

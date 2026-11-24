@@ -37,6 +37,19 @@ internal sealed partial class TerminalInput : IHostInput
         Task.Factory.StartNew(() => ReadLoop(input, resize, cancellationToken), CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
+    public Task WatchDisconnectAsync(CancellationToken cancellationToken) => Task.Factory.StartNew(() =>
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            // Poll always returns ERR/HUP/NVAL, even with no requested read events.
+            PollFd fd = new() { Descriptor = 0 };
+            int result = Poll(ref fd, 1, 50);
+            if (result < 0 && Marshal.GetLastPInvokeError() != 4) throw Error();
+            if (result > 0 && (fd.ReturnedEvents & (8 | 16 | 32)) != 0) return;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
     private static void ReadLoop(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
     {
         byte[] bytes = new byte[4096];

@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
 namespace Bbt.OpenTui.Rendering;
 
 /// <summary>A synchronous borrowed-byte writer. Return only the actually delivered prefix,
@@ -6,15 +9,16 @@ public delegate long SessionOutputWriter(ReadOnlySpan<byte> bytes);
 
 /// <summary>One immutable transport per Session. Streams and callbacks are borrowed, never disposed.
 /// Stream delivery awaits BOTH WriteAsync and FlushAsync before acknowledgement. Use Writer for partial writes.</summary>
-public sealed class SessionOutput
+public sealed partial class SessionOutput
 {
-    internal enum OutputKind { Memory, StandardOutput, Stream, Writer }
+    internal enum OutputKind { Memory, StandardOutput, Stream, Writer, HostedStandardOutput }
     internal OutputKind Kind { get; }
     internal Stream? Stream { get; }
     internal SessionOutputWriter? Write { get; }
     internal MemoryStream? Memory { get; }
     internal int MemoryLimit { get; }
     private int bound;
+    private volatile bool cancelHostedStdout;
     private SessionOutput(OutputKind kind, Stream? stream = null, SessionOutputWriter? writer = null, int memoryLimit = 8_388_608)
     { Kind = kind; Stream = stream; Write = writer; MemoryLimit = memoryLimit; if (kind == OutputKind.Memory) Memory = new(); }
     /// <summary>Bounded retained ANSI bytes. Exceeding the bound fails transport rather than dropping/replaying bytes.</summary>
@@ -24,6 +28,42 @@ public sealed class SessionOutput
         return new(OutputKind.Memory, memoryLimit: maxRetainedBytes);
     }
     public static SessionOutput StandardOutput() => new(OutputKind.StandardOutput);
+    internal static SessionOutput HostedStandardOutput() => new(OutputKind.HostedStandardOutput);
+    internal void CancelHostedStdout() => cancelHostedStdout = true;
+
+    // Runs on the existing copied-output worker, not the Context owner. Neither poll nor
+    // write changes fd flags. A blocking write that has already entered the kernel must
+    // still settle; the copied ticket keeps the terminal lease held even after cancellation.
+    internal unsafe void WriteHostedStdout(ReadOnlySpan<byte> bytes)
+    {
+        while (!bytes.IsEmpty)
+        {
+            if (cancelHostedStdout) throw new OperationCanceledException();
+            PollFd fd = new() { Descriptor = 1, Events = 4 }; // POLLOUT
+            int ready = Poll(ref fd, 1, 20);
+            int error = Marshal.GetLastPInvokeError();
+            if (ready == 0 || (ready < 0 && error == 4)) continue;
+            if (ready < 0) throw new HostedStdoutException(error);
+            if ((fd.ReturnedEvents & (8 | 16 | 32)) != 0) throw new HostedStdoutException(); // ERR/HUP/NVAL
+            if ((fd.ReturnedEvents & 4) == 0) continue;
+            if (cancelHostedStdout) throw new OperationCanceledException();
+            fixed (byte* data = bytes)
+            {
+                nint written = WriteStdout(1, data, (nuint)Math.Min(bytes.Length, 4096)); // Linux PIPE_BUF
+                error = Marshal.GetLastPInvokeError();
+                if (written < 0 && error is 4 or 11) continue; // EINTR/EAGAIN
+                if (written <= 0) throw new HostedStdoutException(written < 0 ? error : null);
+                bytes = bytes[(int)written..];
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollFd { public int Descriptor; public short Events, ReturnedEvents; }
+    [LibraryImport("libc", EntryPoint = "poll", SetLastError = true)]
+    private static partial int Poll(ref PollFd fd, nuint count, int timeout);
+    [LibraryImport("libc", EntryPoint = "write", SetLastError = true)]
+    private static unsafe partial nint WriteStdout(int fd, byte* bytes, nuint count);
     public static SessionOutput ToStream(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -36,3 +76,6 @@ public sealed class SessionOutput
         if (Interlocked.Exchange(ref bound, 1) != 0) throw new InvalidOperationException("An output strategy belongs to exactly one Session.");
     }
 }
+
+internal sealed class HostedStdoutException(int? errno = null) : IOException("Terminal output disconnected.",
+    errno is { } value ? new Win32Exception(value) : null);

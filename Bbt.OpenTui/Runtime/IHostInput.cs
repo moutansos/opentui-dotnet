@@ -7,5 +7,6 @@ internal interface IHostInput : IDisposable
     void Reserve() { }
     void EnterRawMode() { }
     void LeaveRawMode() { }
+    Task? WatchDisconnectAsync(CancellationToken cancellationToken) => null;
     Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken);
 }

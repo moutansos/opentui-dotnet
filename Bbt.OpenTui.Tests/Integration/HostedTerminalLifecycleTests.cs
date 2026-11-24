@@ -1,5 +1,7 @@
 using System.Text;
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
 
@@ -121,6 +123,95 @@ public sealed class HostedTerminalLifecycleTests
         Assert.AreEqual(TerminalState.Restored, driver.Host.Context.Session.TerminalState);
         await driver.Host.DisposeAsync();
         await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => driver.Host.ResumeAsync());
+    }
+
+    [TestMethod]
+    public async Task ResumeFencesMouseCorrectionAndCancellationDoesNotReleaseTheFence()
+    {
+        List<byte> output = [];
+        bool block = false;
+        TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using HostedRuntimeDriver driver = new(terminal: true, output: SessionOutput.ToWriter(bytes =>
+        {
+            if (block && bytes.IndexOf("\x1b[?1000l"u8) >= 0) { blocked.TrySetResult(); return 0; }
+            output.AddRange(bytes.ToArray());
+            return bytes.Length;
+        }));
+        await driver.StartAsync();
+        await driver.SettleTerminalTransitionAsync(driver.Host.SuspendAsync());
+        await driver.DispatchAsync(() => { block = true; output.Clear(); driver.Host.UseMouse = false; });
+        using CancellationTokenSource cancel = new();
+        Task cancelled = driver.Host.ResumeAsync(cancel.Token);
+        NativeSession session = driver.Host.Context.Session;
+        try
+        {
+            await blocked.Task.WaitAsync(Timeout);
+            Task resume = driver.Host.ResumeAsync();
+            await driver.DispatchAsync(() => { });
+            Assert.AreEqual(TerminalState.Active, session.TerminalState);
+            Assert.IsFalse(resume.IsCompleted);
+            cancel.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => cancelled);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => session.CloseAsync(Timeout).AsTask());
+            Assert.ThrowsExactly<InvalidOperationException>(session.DropOutput);
+            Assert.ThrowsExactly<InvalidOperationException>(() => session.PumpProcessExit());
+            Assert.ThrowsExactly<InvalidOperationException>(driver.Host.Context.Dispose);
+            await driver.DispatchAsync(() => { block = false; session.NotifyWritable(); });
+            await resume.WaitAsync(Timeout);
+            string wire = Encoding.ASCII.GetString(output.ToArray());
+            Assert.IsTrue(wire.Contains("\x1b[?1000h", StringComparison.Ordinal));
+            Assert.IsTrue(wire.Contains("\x1b[?1000l", StringComparison.Ordinal));
+        }
+        finally { if (!session.IsDestroyed) { block = false; session.NotifyWritable(); } }
+    }
+
+    [TestMethod]
+    public async Task SuspendEndsCaptureAndHoverUntilFreshPointerInput()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        CliRenderer host = driver.Host;
+        BoxRenderable box = new(host.Context) { Layout = new() { Width = 8, Height = 2 } };
+        host.Root.Add(box);
+        List<PointerEventKind> routed = [];
+        box.PointerOver += (_, e) => routed.Add(e.Kind);
+        box.PointerOut += (_, e) => routed.Add(e.Kind);
+        box.PointerDragEnd += (_, e) => { Assert.IsNull(host.Context.Captured); routed.Add(e.Kind); };
+        box.PointerUp += (_, e) => routed.Add(e.Kind);
+        box.PointerDrop += (_, e) => routed.Add(e.Kind);
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b[<0;1;1M\x1b[<32;2;1M");
+        Assert.AreSame(box, await driver.ReadAsync(() => host.Context.Captured));
+        await driver.SettleTerminalTransitionAsync(host.SuspendAsync());
+        Assert.IsNull(await driver.ReadAsync(() => host.Context.Captured));
+        CollectionAssert.AreEqual(new[] { PointerEventKind.Over, PointerEventKind.DragEnd, PointerEventKind.Out }, routed);
+        await host.ResumeAsync().WaitAsync(Timeout);
+        await driver.AdvanceAsync();
+        Assert.HasCount(3, routed, "A new presentation must not re-hit the stale pointer coordinates");
+        await driver.InputAsync("\x1b[<35;2;1M");
+        Assert.AreEqual(PointerEventKind.Over, routed[^1]);
+    }
+
+    [TestMethod]
+    public async Task RevocationFromFrameCallbackAbandonsAttemptWithoutFaultingRun()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        driver.Host.AddFrameCallback(_ => driver.Host.Context.Session.CancelTransport());
+        await driver.RunAsync().WaitAsync(Timeout);
+        Assert.IsEmpty(driver.Attempts);
+        Assert.IsTrue(driver.InputDisposed);
+        Assert.AreEqual(TerminalState.Cancelled, driver.Host.Context.Session.TerminalState);
+    }
+
+    [TestMethod]
+    public async Task RevocationDoesNotSwallowAnApplicationHandlerFailure()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        InvalidOperationException marker = new("application handler");
+        driver.Host.KeyDown += (_, _) => { driver.Host.Context.Session.CancelTransport(); throw marker; };
+        await driver.StartAsync();
+        Exception error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.InputAsync("ab"));
+        Assert.AreSame(marker, error);
+        Assert.IsTrue(driver.InputDisposed);
     }
 
     private static int Count(string value, string marker) => value.Split(marker).Length - 1;

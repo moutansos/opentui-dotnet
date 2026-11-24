@@ -165,6 +165,85 @@ public sealed class HostedProtocolTests
     }
 
     [TestMethod]
+    public async Task LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress()
+    {
+        bool writable = true;
+        int attempts = 0;
+        List<byte> output = [];
+        await using HostedRuntimeDriver driver = new(terminal: true,
+            output: SessionOutput.ToWriter(bytes =>
+            {
+                attempts++;
+                if (!writable) return 0;
+                output.AddRange(bytes.ToArray());
+                return bytes.Length;
+            }), sessionOptions: new() { MaxBytes = 8192 });
+        NativeSession session = driver.Host.Context.Session;
+        List<string> keys = [];
+        driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+        await driver.AdvanceAsync(TimeSpan.FromSeconds(6));
+        await driver.DispatchAsync(() =>
+        {
+            writable = false;
+            output.Clear();
+            session.Write(new byte[checked((int)session.WriteLimit)]);
+        });
+        try
+        {
+            int blockedAttempts = attempts;
+            await driver.InputAsync("\x1b[?0u\x1b[O\x1b[Ix");
+            Assert.AreEqual(KittyKeyboardFlags.None, await driver.ReadAsync(() => driver.Host.NegotiatedKittyKeyboard));
+            CollectionAssert.AreEqual(new[] { "x" }, keys);
+            Assert.AreEqual(blockedAttempts, attempts, "No polling or timer retries without writable progress");
+            await driver.DispatchAsync(() => { writable = true; session.NotifyWritable(); });
+            Assert.AreEqual((KittyKeyboardFlags)5, await driver.ReadAsync(() => driver.Host.NegotiatedKittyKeyboard));
+            string wire = System.Text.Encoding.ASCII.GetString(output.ToArray());
+            int kitty = wire.IndexOf("\x1b[>5u", StringComparison.Ordinal);
+            int restore = wire.IndexOf("\x1b[?1006h", StringComparison.Ordinal);
+            Assert.IsTrue(kitty >= 0 && restore > kitty, "Retry retained reply before focus restoration");
+        }
+        finally { if (!session.IsDestroyed) { writable = true; session.NotifyWritable(); } }
+    }
+
+    [TestMethod]
+    public async Task ReentrantKittyChangeSuppressesSupersededCapabilityNotification()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        await driver.StartAsync();
+        List<string> order = [];
+        driver.Host.CapabilitiesChanged += (_, caps) =>
+        {
+            order.Add($"first:{caps.KittyKeyboardFlags}");
+            if (caps.KittyKeyboardFlags == 5)
+                driver.Host.SetKittyKeyboardFlags(KittyKeyboardFlags.Disambiguate | KittyKeyboardFlags.EventTypes);
+        };
+        driver.Host.CapabilitiesChanged += (_, caps) =>
+        {
+            Assert.AreEqual(caps, driver.Host.Capabilities);
+            order.Add($"second:{caps.KittyKeyboardFlags}");
+        };
+        await driver.InputAsync("\x1b[?0u");
+        CollectionAssert.AreEqual(new[] { "first:5", "first:3", "second:3" }, order);
+    }
+
+    [TestMethod]
+    public async Task ReentrantCapabilityListenerFailureStopsWithOriginalError()
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true);
+        await driver.StartAsync();
+        InvalidOperationException marker = new("capability handler");
+        driver.Host.CapabilitiesChanged += (_, _) =>
+        {
+            driver.Host.SetKittyKeyboardFlags(KittyKeyboardFlags.Disambiguate);
+            throw marker;
+        };
+        driver.Host.CapabilitiesChanged += (_, _) => Assert.Fail("Delivered a superseded or post-failure notification");
+        Assert.AreSame(marker, await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.InputAsync("\x1b[?0u")));
+        Assert.IsTrue(driver.InputDisposed);
+    }
+
+    [TestMethod]
     public async Task SynchronizedOutputUsesNativePolicyAndForwardedEnvironment()
     {
         foreach (var policy in Enum.GetValues<SynchronizedOutputPolicy>())

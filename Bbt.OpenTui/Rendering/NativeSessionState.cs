@@ -35,6 +35,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     private volatile Exception? failure;
     private WeakReference<Action>? outputObserver;
     internal ulong DeliveryVersion { get; private set; }
+    internal bool OutputIdle { get; private set; } // A checked IDLE sample, invalidated by new output work.
     internal Exception? OutputFailure => failure;
     internal void ObserveOutput(Action? observer)
     {
@@ -209,7 +210,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         owner.Check(Native.ot_session_set_screen(owner.Pointer, &value, alternate ? 1u : 0, (uint)width, (uint)height, null, 0),
             "ot_session_set_screen", value);
         if (before.Width != width || before.Height != height) storageEpoch++;
-        Schedule();
+        ScheduleOutputWork();
     }
     internal unsafe void Setup(TerminalOptions flags, uint kittyFlags, bool fromHost = false)
     {
@@ -219,7 +220,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         setup.flags = (uint)flags; setup.kitty_keyboard_flags = kittyFlags;
         owner.Check(Native.ot_session_setup_terminal(owner.Pointer, &value, &setup), "ot_session_setup_terminal", value);
         shutdown.TerminalNeedsRestoration = true;
-        Schedule();
+        ScheduleOutputWork();
     }
     internal unsafe void ChangeTerminal(bool resume)
     {
@@ -227,7 +228,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         owner.Check(resume ? Native.ot_session_resume(owner.Pointer, &value) : Native.ot_session_suspend(owner.Pointer, &value),
             resume ? "ot_session_resume" : "ot_session_suspend", value);
         shutdown.TerminalNeedsRestoration = true;
-        Schedule();
+        ScheduleOutputWork();
     }
     internal unsafe void Control(uint kind, uint argument, byte[] bytes)
     {
@@ -236,7 +237,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         fixed (byte* payload = bytes)
             owner.Check(Native.ot_session_control(owner.Pointer, &value, &control, payload, (uint)bytes.Length), "ot_session_control", value);
         WidthMethod = (WidthMethod)Capabilities().UnicodeWidthMethod;
-        Schedule();
+        ScheduleOutputWork();
     }
     internal unsafe void Write(byte[] bytes)
     {
@@ -244,7 +245,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         RequireHostTerminalActive();
         fixed (byte* payload = bytes)
             owner.Check(Native.ot_session_write(owner.Pointer, &value, payload, (uint)bytes.Length), "ot_session_write", value);
-        Schedule();
+        ScheduleOutputWork();
     }
     private void RequireHostTerminalActive()
     {
@@ -379,7 +380,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         presentation = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<CellFrame?> completion = presentation.Task;
         ObservePresentation();
-        Schedule();
+        ScheduleOutputWork();
         return new(status, completion);
     }
     internal CellFrame Capture()
@@ -429,6 +430,8 @@ internal sealed class NativeSessionState : INativeSessionDriver
         closing = true; activeFrame = 0; failure = null;
         candidate = null; presentation?.TrySetResult(null); presentation = null;
         shutdown.TerminalNeedsRestoration = false;
+        if (output.TryGetTarget(out SessionOutput? target)) target.CancelHostedStdout();
+        OutputIdle = false;
         OutputChanged();
         Schedule(); owner.WakeClose();
     }
@@ -454,6 +457,12 @@ internal sealed class NativeSessionState : INativeSessionDriver
             _ = ObserveTurnAsync(turn);
         }
         catch (ObjectDisposedException) { Interlocked.Exchange(ref scheduled, 0); }
+    }
+
+    private void ScheduleOutputWork()
+    {
+        OutputIdle = false;
+        Schedule();
     }
     internal void CloseRequestedFromFinalizer()
     {
@@ -493,6 +502,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         PumpTurns++;
         shutdown.ObservePump(pump.status);
         LastPump = new((SessionPumpStatus)pump.status, pump.deadline_ns);
+        OutputIdle = pump.status == OT_PUMP_IDLE && !inFlight;
         if (pump.status == OT_PUMP_CLOSED)
         {
             if (closing && !inFlight) Destroy();
@@ -586,7 +596,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
                     return ticket.byte_count;
                 }
                 inFlight = true;
-                ThreadPool.UnsafeQueueUserWorkItem(static packet => { _ = WriteStreamAsync(packet); },
+                ThreadPool.UnsafeQueueUserWorkItem(static packet => { _ = WriteCopiedAsync(packet); },
                     new StreamWrite(this, target, bytes, ticket), preferLocal: false);
                 return 0;
         }
@@ -610,13 +620,19 @@ internal sealed class NativeSessionState : INativeSessionDriver
         catch (Exception error) { call.Error = error; return -1; }
     }
     private sealed record StreamWrite(NativeSessionState State, SessionOutput Output, byte[] Bytes, ot_output_ticket Ticket);
-    private static async Task WriteStreamAsync(StreamWrite packet)
+    private static async Task WriteCopiedAsync(StreamWrite packet)
     {
         Exception? error = null;
         try
         {
-            await packet.Output.Stream!.WriteAsync(packet.Bytes.AsMemory(0, checked((int)packet.Ticket.byte_count))).ConfigureAwait(false);
-            await packet.Output.Stream.FlushAsync().ConfigureAwait(false);
+            int count = checked((int)packet.Ticket.byte_count);
+            if (packet.Output.Kind == SessionOutput.OutputKind.HostedStandardOutput)
+                packet.Output.WriteHostedStdout(packet.Bytes.AsSpan(0, count));
+            else
+            {
+                await packet.Output.Stream!.WriteAsync(packet.Bytes.AsMemory(0, count)).ConfigureAwait(false);
+                await packet.Output.Stream.FlushAsync().ConfigureAwait(false);
+            }
         }
         catch (Exception caught) { error = caught; }
         // No native span/pointer crossed await. The whole native output ticket is returned unchanged.

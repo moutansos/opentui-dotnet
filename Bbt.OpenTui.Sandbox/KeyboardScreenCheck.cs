@@ -8,7 +8,8 @@ internal static class KeyboardScreenCheck
 {
     internal static async Task<int> RunAsync()
     {
-        await using CliRenderer host = CliRenderer.CreateTerminal();
+        // This diagnostic intentionally receives fragments with sleeps in the PTY gate.
+        await using CliRenderer host = CliRenderer.CreateTerminal(options: new() { Input = new() { EscapeTimeout = TimeSpan.FromMilliseconds(150) } });
         TextRenderable text = new(host.Context) { Content = "Input ready: " };
         host.Root.Add(text);
         bool submitted = false;

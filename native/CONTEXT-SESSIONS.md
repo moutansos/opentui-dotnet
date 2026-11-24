@@ -106,7 +106,10 @@ Choose one `SessionOutput` at construction; it binds once to one Session:
 * `StandardOutput()` — checked `ot_session_drain_stdout`, no second host byte queue.
   A nonblocking descriptor can return zero; call `NotifyWritable` on real progress.
   **A blocking descriptor can block the owner**; a byte budget cannot impose a wall
-  clock bound on a kernel write. This is not the later asynchronous stdout host.
+  clock bound on a kernel write. The hosted `CliRenderer.CreateTerminal` instead
+  uses the copied-output ticket path and a Linux stdout worker, so a stalled fd
+  does not block the owner. A syscall that entered the kernel still owns its
+  ticket/terminal lease until it returns; no global fd flags are changed.
 * `ToWriter(SessionOutputWriter)` — checked synchronous native writer callback,
   explicit unmanaged Cdecl entry point/user data and #85 Writer callback-phase guard.
   Return the actually delivered prefix, zero for pressure, or -1 for failure.

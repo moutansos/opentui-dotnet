@@ -17,10 +17,21 @@ internal static class TerminalLifecycleCheck
             if (key.Key == "s") suspend.TrySetResult();
             if (key.Key == "w") text.Content = "NEW FRAME AFTER PIPE CLOSED";
             if (key.Key == "c") throw new InvalidOperationException("Opt-in Ctrl+C was dispatched.");
+            if (mode == "cancel-batch")
+            {
+                if (key.Key == "a") host.Context.Session.CancelTransport();
+                if (key.Key == "b") throw new InvalidOperationException("A cancelled input batch continued.");
+            }
         };
         using CancellationTokenSource limit = new(TimeSpan.FromSeconds(12));
         Task run = host.RunAsync(limit.Token);
-        if (mode is "alternate" or "main")
+        if (mode == "suspended-hangup")
+        {
+            await suspend.Task.WaitAsync(limit.Token);
+            await host.SuspendAsync(limit.Token);
+            Console.WriteLine("SUSPEND FENCE");
+        }
+        else if (mode is "alternate" or "main")
         {
             TaskCompletionSource resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
             // Linux SIGUSR1, used only to resume the suspended verifier when stdin belongs to the shell.
@@ -43,8 +54,12 @@ internal static class TerminalLifecycleCheck
             await host.ResumeAsync(limit.Token);
             await host.InvokeAsync(() => text.Content = "resumed phase");
         }
-        await run;
+        try { await run; }
+        catch (TimeoutException) when (mode == "blocked-pipe" && host.Context.Session.TerminalState == TerminalState.Cancelled) { return; }
         limit.Token.ThrowIfCancellationRequested();
-        if (mode is not ("hangup" or "pipe")) Console.WriteLine("CLOSE FENCE");
+        if (mode == "blocked-pipe") throw new InvalidOperationException("Blocked output did not reach the graceful close deadline.");
+        if (mode == "cancel-batch" && host.Context.Session.TerminalState != TerminalState.Cancelled)
+            throw new InvalidOperationException("The cancelling key did not cancel transport.");
+        if (mode is not ("hangup" or "pipe" or "suspended-hangup")) Console.WriteLine("CLOSE FENCE");
     }
 }

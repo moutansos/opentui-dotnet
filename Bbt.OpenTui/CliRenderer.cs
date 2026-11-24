@@ -26,6 +26,11 @@ public sealed class CliRenderer : IAsyncDisposable
     private HostInputDecoder? decoder;
     private ITimer? capabilityTimer;
     private TerminalCapabilities? capabilities;
+    private bool publishingCapabilities, capabilitiesPulseQueued;
+    private readonly Queue<byte[]?> terminalControls = new(); // null = restore modes; at most one pending.
+    private bool restoreQueued;
+    private ulong? controlsBlockedAt, mouseBlockedAt;
+    private const int ReplyQueueLimit = 32, CapabilityPacketLimit = 4096;
     private KittyKeyboardFlags negotiatedKitty;
     private bool useMouse, mouseEnabled, restoreModesOnFocus;
     private bool? terminalFocused;
@@ -41,6 +46,7 @@ public sealed class CliRenderer : IAsyncDisposable
     private IHostInput? input;
     private TerminalSize? pendingResize;
     private Task? inputTask;
+    private Task? disconnectWatch;
     private CancellationTokenSource? readerCancellation;
     private PosixSignalRegistration? interruptSignal, terminateSignal;
     private (bool Resume, TaskCompletionSource Completion)? transition;
@@ -105,7 +111,7 @@ public sealed class CliRenderer : IAsyncDisposable
     /// <summary>Defers terminal setup until RunAsync. The native backend owns ANSI setup/restoration;
     /// the managed input source owns stdin raw mode. Supported on Linux x64.</summary>
     public static CliRenderer CreateTerminal(bool alternateScreen = true, CliRendererOptions? options = null) =>
-        CreateTerminal(SessionOutput.StandardOutput(), () => new TerminalInput(),
+        CreateTerminal(SessionOutput.HostedStandardOutput(), () => new TerminalInput(),
             alternateScreen, options, terminalDimensions: true);
 
     internal static CliRenderer CreateTerminal(SessionOutput output, Func<IHostInput> input, bool alternateScreen,
@@ -210,6 +216,16 @@ public sealed class CliRenderer : IAsyncDisposable
             case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
             case TerminalReplyEventArgs reply: ProcessReply(reply); break;
         }
+        TryStopOnTerminalCancellation();
+    }
+
+    internal bool TryStopOnTerminalCancellation()
+    {
+        var session = Context.Session;
+        if (setupAlternateScreen is null || session.AcceptsSceneOperations || session.TerminalState != TerminalState.Cancelled) return false;
+        transportLost = true;
+        RequestStop();
+        return true;
     }
 
     private void ChangeTerminalFocus(TerminalFocusEventArgs focus)
@@ -219,7 +235,12 @@ public sealed class CliRenderer : IAsyncDisposable
         else if (restoreModesOnFocus)
         {
             restoreModesOnFocus = false;
-            if (Context.Session.TerminalState == TerminalState.Active) Context.Session.RestoreTerminalModes();
+            if (!restoreQueued && Context.Session.TerminalState == TerminalState.Active)
+            {
+                terminalControls.Enqueue(null);
+                restoreQueued = true;
+                FlushTerminalControls();
+            }
         }
         if (terminalFocused == focus.IsFocused) return;
         terminalFocused = focus.IsFocused;
@@ -228,24 +249,84 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void ProcessReply(TerminalReplyEventArgs reply)
     {
-        if (reply.Kind == TerminalReplyKind.Other) return;
-        try { Context.Session.ProcessCapabilityResponse(reply.Bytes); }
-        // The managed classifier is broader than the checked pin (e.g. other DCS or
-        // DECRPM modes). Rejected terminal input must not discard the rest of the read.
-        catch (NativeException error) when (error.Error.Status is OT_INVALID_PHASE or OT_INVALID_ARGUMENT or OT_OUTPUT_BACKPRESSURE or OT_CONTROL_PACKET_LIMIT) { return; }
-        RefreshProtocols(notify: true);
+        if (reply.Kind == TerminalReplyKind.Other || reply.Bytes.Length > CapabilityPacketLimit ||
+            terminalControls.Count - (restoreQueued ? 1 : 0) >= ReplyQueueLimit) return;
+        terminalControls.Enqueue(reply.Bytes); // The parser (or normalized injection) already owns a byte[] copy.
+        FlushTerminalControls();
+    }
+
+    private void FlushTerminalControls()
+    {
+        NativeSession session = Context.Session;
+        if (controlsBlockedAt == session.DeliveryVersion && !session.OutputIdle) return;
+        while (!stopping.IsCancellationRequested && terminalControls.TryPeek(out byte[]? bytes))
+        {
+            bool accepted = false;
+            if (session.TerminalState is TerminalState.Active or TerminalState.SettingUp or TerminalState.Resuming)
+            {
+                try
+                {
+                    if (bytes is not null) session.ProcessOwnedCapabilityResponse(bytes);
+                    else session.RestoreTerminalModes();
+                    accepted = true;
+                }
+                catch (NativeException error) when (error.Error.Status == OT_OUTPUT_BACKPRESSURE ||
+                    (bytes is not null && error.Error.Status == OT_INVALID_PHASE))
+                {
+                    // The pinned ABI rejects atomically. A full queue or unpublished setup query can
+                    // clear on delivery. An identical rejection against checked IDLE cannot.
+                    if (!session.OutputIdle) { controlsBlockedAt = session.DeliveryVersion; return; }
+                }
+                catch (NativeException error) when (bytes is not null && error.Error.Status is OT_INVALID_ARGUMENT or OT_CONTROL_PACKET_LIMIT)
+                { /* The managed classifier also recognizes unsupported/invalid replies. */ }
+            }
+            terminalControls.Dequeue();
+            controlsBlockedAt = null;
+            if (bytes is null) restoreQueued = false;
+            else if (accepted) RefreshProtocols(notify: true);
+        }
+    }
+
+    private void DiscardTerminalControls()
+    {
+        terminalControls.Clear();
+        restoreQueued = false;
+        controlsBlockedAt = mouseBlockedAt = null;
     }
 
     private void RefreshProtocols(bool notify = false)
     {
         TerminalCapabilities? previous = capabilities;
-        capabilities = Context.Session.Capabilities;
+        TerminalCapabilities latest = Context.Session.Capabilities;
+        if (previous == latest) return;
+        capabilities = latest;
         negotiatedKitty = capabilities.KittyKeyboard ? (KittyKeyboardFlags)capabilities.KittyKeyboardFlags : KittyKeyboardFlags.None;
         decoder!.Parser.KittyKeyboard = negotiatedKitty != KittyKeyboardFlags.None;
         if (!notify || previous is null) return;
-        if (capabilities == previous) return;
         scheduler?.RequestFullRepaint(); // Detected output features (sync, explicit width…) change the encoding.
-        CapabilitiesChanged?.Invoke(this, capabilities!);
+        if (capabilitiesPulseQueued) return;
+        if (!publishingCapabilities) PublishCapabilities();
+        else
+        {
+            capabilitiesPulseQueued = true;
+            Deliver(() => { capabilitiesPulseQueued = false; PublishCapabilities(); });
+        }
+    }
+
+    private void PublishCapabilities()
+    {
+        if (CapabilitiesChanged is not { } handlers) return;
+        TerminalCapabilities snapshot = capabilities!;
+        publishingCapabilities = true;
+        try
+        {
+            foreach (EventHandler<TerminalCapabilities> handler in handlers.GetInvocationList())
+            {
+                if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation() || !ReferenceEquals(snapshot, capabilities)) break;
+                handler(this, snapshot);
+            }
+        }
+        finally { publishingCapabilities = false; }
     }
 
     private void ExpectStartupReplies()
@@ -270,12 +351,17 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void ApplyMouse()
     {
-        if (!acquired || Context.Session.TerminalState != TerminalState.Active || useMouse == mouseEnabled) return;
-        if (useMouse) Context.Session.EnableMouse(options.Input.MouseMovement);
-        else
+        NativeSession session = Context.Session;
+        if (!acquired || useMouse == mouseEnabled || session.TerminalState != TerminalState.Active ||
+            (mouseBlockedAt == session.DeliveryVersion && !session.OutputIdle)) return;
+        try
         {
-            Context.Session.DisableMouse();
+            if (useMouse) session.EnableMouse(options.Input.MouseMovement);
+            else session.DisableMouse();
         }
+        catch (NativeException error) when (error.Error.Status == OT_OUTPUT_BACKPRESSURE && !session.OutputIdle)
+        { mouseBlockedAt = session.DeliveryVersion; return; }
+        mouseBlockedAt = null;
         mouseEnabled = useMouse;
     }
 
@@ -330,11 +416,11 @@ public sealed class CliRenderer : IAsyncDisposable
                 foreach (EventHandler<T> handler in handlers.GetInvocationList())
                 {
                     handler(this, input);
-                    if (input.PropagationStopped || stopping.IsCancellationRequested) return;
+                    if (input.PropagationStopped || stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
                 }
             }
             if (target is not null && ReferenceEquals(Context.Focused, target) && target.IsFocusEligible)
-                target.DeliverInput(input, widgetHandlers, () => stopping.IsCancellationRequested);
+                target.DeliverInput(input, widgetHandlers, () => stopping.IsCancellationRequested || TryStopOnTerminalCancellation());
         }
         finally
         {
@@ -358,7 +444,7 @@ public sealed class CliRenderer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             ObjectDisposedException.ThrowIf(Context.IsDisposed, Context);
             if (completion is not null) throw new InvalidOperationException("A host can only run once.");
-            if (!Context.Session.TryAcquireHost()) throw new InvalidOperationException("The Session already has an active host.");
+            if (!Context.Session.TryAcquireHost()) throw new InvalidOperationException("The Session already has an active host or is closing.");
             completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
             accepting = true;
             PostInternal(() => Initialize(cancellationToken));
@@ -551,6 +637,8 @@ public sealed class CliRenderer : IAsyncDisposable
                 scheduler!.SetTerminalPaused(true);
                 ++readerGeneration; // Invalidate data/EOF/resize from the old reader, including deferred owner work.
                 readerCancellation?.Cancel();
+                if (disconnectWatch is null && input?.WatchDisconnectAsync(stopping.Token) is { } watch)
+                    disconnectWatch = ObserveDisconnectAsync(watch);
                 capabilityTimer?.Dispose();
                 capabilityTimer = null;
                 decoder!.Dispose(); // Reset partial sequences and timers; the same decoder is reused on resume.
@@ -558,11 +646,23 @@ public sealed class CliRenderer : IAsyncDisposable
                 decoder.ReplyTimeout = TimeSpan.Zero;
                 terminalFocused = null;
                 restoreModesOnFocus = false;
+                DiscardTerminalControls();
+                pointers?.Suspend();
                 if (inputTask is { } reader) _ = PulseAfterReaderAsync(reader);
             }
             catch (Exception error) { Finish(error); throw; }
         }
         return settled.Task;
+    }
+
+    private async Task ObserveDisconnectAsync(Task watch)
+    {
+        try { await watch.ConfigureAwait(false); }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { return; }
+        catch (TerminalDisconnectedException) { /* Some drivers report disconnection as a poll error. */ }
+        catch { RequestStop(); throw; }
+        transportLost = true;
+        RequestStop();
     }
 
     private async Task PulseAfterReaderAsync(Task reader)
@@ -712,16 +812,12 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void OnOutputProgress()
     {
-        if (stopping.IsCancellationRequested) return;
-        if (terminalSetupRequested && Context.Session.OutputFailure is null &&
-            (Context.Session.IsDestroyed || Context.Session.State == SessionState.Cancelled))
-        {
-            transportLost = true;
-            Finish();
-            return;
-        }
+        if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
         scheduler!.OutputProgress(); // Expose native output errors during setup as well.
         if (stopping.IsCancellationRequested) return;
+        FlushTerminalControls();
+        if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
+        ApplyMouse();
         if (transition is { } pending)
         {
             if (Context.Session.TerminalState != (pending.Resume ? TerminalState.Active : TerminalState.Suspended)) return;
@@ -736,9 +832,12 @@ public sealed class CliRenderer : IAsyncDisposable
             }
             else
             {
-                inputPaused = false;
-                ApplyMouse();
                 RefreshProtocols(notify: true);
+                // Active fences native resume, not a subsequent control packet. The ABI has no
+                // per-control endpoint, so wait for a checked IDLE pump after the correction.
+                if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation() ||
+                    useMouse != mouseEnabled || !Context.Session.OutputIdle) return;
+                inputPaused = false;
                 if (terminalDimensions) pendingResize = TerminalInput.GetSize();
                 ApplyPendingResize();
                 scheduler.RequestFullRepaint();
@@ -752,6 +851,7 @@ public sealed class CliRenderer : IAsyncDisposable
         if (Context.Session.TerminalState != TerminalState.Uninitialized && !Context.Session.TerminalReady.IsCompletedSuccessfully) return;
         initialStarted = true;
         RefreshProtocols(notify: true);
+        if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
         ApplyMouse();
         ArmCapabilityTimeout();
         RendererState size = Context.Session.RendererState;
@@ -766,7 +866,7 @@ public sealed class CliRenderer : IAsyncDisposable
         finished = true;
         lock (gate) accepting = false;
         if (terminalDimensions && (primary is TerminalDisconnectedException ||
-            (primary is NativeException { Error.Status: OT_OUTPUT_FAILED } && ReferenceEquals(primary, Context.Session.OutputFailure))))
+            (IsOutputLoss(primary) && ReferenceEquals(primary, Context.Session.OutputFailure))))
         {
             transportLost = true;
             primary = null;
@@ -776,6 +876,7 @@ public sealed class CliRenderer : IAsyncDisposable
         cancellationRegistration.Unregister();
         transition?.Completion.TrySetCanceled(stopping.Token);
         transition = null;
+        DiscardTerminalControls();
         RenderContext.TryCleanup(() => capabilityTimer?.Dispose(), errors);
         RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
         RenderContext.TryCleanup(() => scheduler?.Dispose(), errors);
@@ -801,19 +902,21 @@ public sealed class CliRenderer : IAsyncDisposable
     {
         try { if (inputTask is not null) await inputTask.ConfigureAwait(false); }
         catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
+        try { if (disconnectWatch is not null) await disconnectWatch.ConfigureAwait(false); }
+        catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
         if (terminalSetupRequested)
         {
-            if (terminalDimensions && Context.Session.OutputFailure is NativeException { Error.Status: OT_OUTPUT_FAILED })
+            if (terminalDimensions && IsOutputLoss(Context.Session.OutputFailure))
                 transportLost = true;
             try
             {
                 if (transportLost) await Context.Session.AbandonTransportAndWaitAsync().ConfigureAwait(false);
-                await Task.Run(Context.Dispose).ConfigureAwait(false);
+                await Task.Run(Context.DisposeFromHost).ConfigureAwait(false);
             }
             catch (Exception error)
             {
                 // Loss can be detected for the first time while draining restoration.
-                if (!terminalDimensions || error is not NativeException { Error.Status: OT_OUTPUT_FAILED }) errors.Add(error);
+                if (!terminalDimensions || !IsOutputLoss(error)) errors.Add(error);
                 if (!Context.Session.IsDestroyed)
                 {
                     // An expired graceful wait does not own the right to release the terminal.
@@ -827,6 +930,9 @@ public sealed class CliRenderer : IAsyncDisposable
         if (errors.Count == 0) completion!.TrySetResult();
         else completion!.TrySetException(errors);
     }
+
+    private static bool IsOutputLoss(Exception? error) => error is NativeException { Error.Status: OT_OUTPUT_FAILED }
+        or AggregateException { InnerExceptions: [HostedStdoutException, NativeException { Error.Status: OT_OUTPUT_FAILED }] };
 
     private void ReleaseInputWhenSafe()
     {
@@ -895,7 +1001,7 @@ public sealed class CliRenderer : IAsyncDisposable
         else if (!Context.IsDisposed) Context.Mutate(() => Context.ReleaseLive(this));
         if (ownsContext)
         {
-            try { Context.Dispose(); }
+            try { if (terminalSetupRequested) Context.DisposeFromHost(); else Context.Dispose(); }
             finally { ReleaseInputWhenSafe(); }
         }
         stopping.Dispose();

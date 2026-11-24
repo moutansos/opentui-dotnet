@@ -50,7 +50,7 @@ internal sealed class FrameScheduler : IDisposable
     internal void RenderInitial()
     {
         ready = true;
-        if (!Paused && !stopping() && !context.Session.RendererState.FramePending)
+        if (!Paused && !stopping() && !host.TryStopOnTerminalCancellation() && !context.Session.RendererState.FramePending)
             RenderFrame();
         else UpdateSchedule();
     }
@@ -61,7 +61,7 @@ internal sealed class FrameScheduler : IDisposable
     // Never wait for output or recursively publish a frame from one of its callbacks.
     internal bool CanDispatchInput(bool publishDuePresentation = false)
     {
-        if (disposed || publishing || stopping()) return false;
+        if (disposed || publishing || stopping() || host.TryStopOnTerminalCancellation()) return false;
         if (publishDuePresentation && awaiting is { } pending && pending.Submission.Presentation.IsCompletedSuccessfully &&
             pending.Submission.Presentation.Result is not null)
             OutputProgress();
@@ -97,7 +97,7 @@ internal sealed class FrameScheduler : IDisposable
             callbackError = Combine(callbackError, failure);
         if (retirementError is not null) callbackError = Combine(callbackError, retirementError);
         if (callbackError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackError).Throw();
-        if (stopping()) return;
+        if (stopping() || host.TryStopOnTerminalCancellation()) return;
         ObjectDisposedException.ThrowIf(!context.Session.AcceptsSceneOperations || context.Session.State != SessionState.Open, context.Session);
         if (skippedAt is { } version && version != context.Session.DeliveryVersion) skippedAt = null;
         applyPendingResize();
@@ -142,7 +142,7 @@ internal sealed class FrameScheduler : IDisposable
 
     internal void UpdateSchedule()
     {
-        if (disposed || rendering || !ready || stopping()) return;
+        if (disposed || rendering || !ready || stopping() || host.TryStopOnTerminalCancellation()) return;
         bool live = Live;
         if (!live || Paused) lastCallback = null;
         if (Paused || awaiting is not null || skippedAt is not null || context.Session.RendererState.FramePending ||
@@ -165,7 +165,7 @@ internal sealed class FrameScheduler : IDisposable
 
     private void Tick(int ticket)
     {
-        if (disposed || ticket != generation) return;
+        if (disposed || ticket != generation || stopping() || host.TryStopOnTerminalCancellation()) return;
         scheduled = false;
         timer?.Dispose();
         timer = null;
@@ -183,7 +183,7 @@ internal sealed class FrameScheduler : IDisposable
     {
         rendering = true;
         int active = interruption;
-        bool Interrupted() => interruption != active || Paused || stopping();
+        bool Interrupted() => interruption != active || Paused || stopping() || host.TryStopOnTerminalCancellation();
         try
         {
             // A queued tick can see a foreign presentation settle before its output pulse runs.
