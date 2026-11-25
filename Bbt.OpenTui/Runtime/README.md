@@ -255,8 +255,13 @@ Recognized terminal replies are not treated as typing. The managed decoder emits
 `Key == "unknown"` for unrecognized complete key sequences; the native option can
 classify them as internal replies instead. `Code` identifies recognized sequence keys,
 e.g. `[A` or `[57358u`; `KeyCode` identifies the numeric Kitty key, independent of `Text`;
-`BaseLayoutCode` is the optional base-layout scalar for a printable Kitty key. None of
-these fields changes existing shortcut matching or Ctrl+C policy.
+`BaseLayoutCode` is the optional base-layout scalar for a printable Kitty key; an
+invalid optional scalar is ignored without discarding the primary key. None of
+these fields changes existing shortcut matching or Ctrl+C policy. Both parsers
+distinguish Alt+Linefeed from Alt+Enter and apply .NET casing to synthesized Kitty
+text. Native intentionally keeps the pin's legacy Terminal.app Option+Left/Right
+mapping for `ESC B` / `ESC F`; Managed (including Shadow delivery) treats these
+same bytes as Alt+Shift+B/F with text.
 
 Bracketed paste produces exactly one `PasteEventArgs`, including empty paste,
 newlines and embedded escape bytes. Delimiters are excluded from owned `Bytes`;
@@ -268,7 +273,7 @@ managed terminal setup is introduced.
 | Boundary | Defined outcome |
 | --- | --- |
 | Read/chunk boundaries | No semantic effect; incomplete UTF-8 scalars and delimiters are retained. |
-| Escape ambiguity | Managed: after 25 ms inactivity (configurable `options.Input.EscapeTimeout`), emit Escape; an unfinished ordinary CSI/SS3 emits Escape then its literal suffix. Native: 20 ms from the pinned parser; unfinished units can be fragments or held replies/mouse/Kitty prefixes. A newly arrived native feed resolves an already-due unit before parsing its bytes. Stale queued timers cannot split a later unit. |
+| Escape ambiguity | Managed: after 25 ms inactivity (configurable `options.Input.EscapeTimeout`), emit Escape; an unfinished ordinary CSI/SS3 emits Escape then its literal suffix. A plausible startup reply waits for compatible continuations after that deadline; an incompatible byte starts fresh input. Native: 20 ms from the pinned parser; unfinished units can be fragments or held replies/mouse/Kitty prefixes. A newly arrived native feed resolves an already-due unit before parsing its bytes. Timer wakeups never advance the native clock or split a later unit. |
 | Incomplete UTF-8 | Wait for bytes without an Escape timeout, including Alt+Unicode. EOF emits a replacement character with the original pending bytes. Malformed UTF-8 before EOF follows .NET replacement in Managed mode; the pin can emit eight-bit Alt events instead. |
 | EOF | Deliver previously queued bytes first, resolve pending Escape/UTF-8, emit unfinished paste once with `IsComplete == false`, then stop. |
 | Stop/cancellation/failure | Stop consuming the current byte batch, discard partial parser state, cancel timers and join the single input source. No partial paste is committed, and bytes after a stopping handler cannot turn normal shutdown into a parser-overflow failure. |

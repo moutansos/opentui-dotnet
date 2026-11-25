@@ -60,6 +60,8 @@ var parserHost = new HostedInputParserModeTests();
     .. Enum.GetValues<TerminalInputParserMode>().SelectMany(mode => new (string, Func<Task>)[]
     {
         ($"ParserHost/{mode}/Da1SlowAndCombined", () => parserHost.Da1EndsSlowStartupBeforeTheNextSequenceInTheSameRead(mode)),
+        ($"ParserHost/{mode}/Da1FreshTyping", () => parserHost.DelayedStartupContinuationsDoNotConsumeFreshTyping(mode)),
+        ($"ParserHost/{mode}/OptionAndKittyUnicode", () => parserHost.LegacyOptionAndKittyUnicodeCompatibilityIsObservable(mode)),
         ($"ParserHost/{mode}/PixelExtendedAndHits", () => parserHost.PixelAndExtendedMouseReportsUsePresentedCellHits(mode)),
         ($"ParserHost/{mode}/SuspendReset", () => parserHost.SuspendAndResumeClearPartialParserUnitsAndStaleTimers(mode)),
         ($"ParserHost/{mode}/StartupEof", () => input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup(mode)),
@@ -72,6 +74,9 @@ var parserHost = new HostedInputParserModeTests();
     ("ParserHost/Shadow/CompareOrderedOnly", parserHost.ShadowComparesOrderedEventsWithoutADuplicateApplicationOrControlLane),
     ("ParserHost/NativeAndShadow/AssociatedTextLimit", parserHost.NativeAssociatedTextLimitFaultsButShadowDoesNotChangeManagedDelivery),
     ("ParserHost/NativeAndShadow/BorrowedSessionRehost", parserHost.BorrowedSessionResetsAFailedShadowBeforeNativeRehosting),
+    ("ParserHost/Native/EarlyTimerAndRehost", parserHost.EarlyNativeTimerRearmsWithoutAdvancingBorrowedSessionClock),
+    ("ParserHost/Native/EarlyTimerAndEof", parserHost.EarlyNativeTimerDoesNotReplaceRealEof),
+    ("ParserHost/Shadow/EofStopDiscardsSpeculation", parserHost.ShadowEofStopDoesNotReportSpeculativeSuffix),
     (nameof(protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection), protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection),
     (nameof(protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut), protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut),
     (nameof(protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled), protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled),

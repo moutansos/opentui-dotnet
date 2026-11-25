@@ -74,12 +74,9 @@ internal static class EnhancedKeyDecoder
         if (codes.Length > 3 || !CodePoint(codes[0], allowZero: true, out int code)) return Unknown(raw);
         int shifted = 0;
         if (codes.Length > 1 && codes[1].Length > 0 && !CodePoint(codes[1], allowZero: false, out shifted)) return Unknown(raw);
-        int? baseLayout = null;
-        if (codes.Length > 2 && codes[2].Length > 0)
-        {
-            if (!CodePoint(codes[2], allowZero: true, out int alternate) || !Rune.IsValid(alternate)) return Unknown(raw);
-            if (alternate != 0) baseLayout = alternate;
-        }
+        // A base-layout scalar is optional metadata, not part of the primary key identity.
+        int? baseLayout = codes.Length > 2 && CodePoint(codes[2], allowZero: false, out int alternate) && Rune.IsValid(alternate)
+            ? alternate : null;
         KeyModifiers mods = KeyModifiers.None;
         KeyLocks keyLocks = KeyLocks.None;
         KeyEventKind eventKind = KeyEventKind.Press;
@@ -140,15 +137,18 @@ internal static class EnhancedKeyDecoder
             key = code == 32 ? "space" : char.ConvertFromUtf32(code);
             if (code is >= 'A' and <= 'Z') { key = key.ToLowerInvariant(); modifiers |= KeyModifiers.Shift; }
         }
-        if (printable && text is null && (modifiers & (KeyModifiers.Control | KeyModifiers.Super | KeyModifiers.Hyper)) == 0)
-        {
-            text = char.ConvertFromUtf32(code);
-            bool shift = modifiers.HasFlag(KeyModifiers.Shift);
-            if (shift && shifted != 0 && Rune.IsValid(shifted)) text = char.ConvertFromUtf32(shifted);
-            else if (shift != locks.HasFlag(KeyLocks.CapsLock)) text = text.ToUpperInvariant();
-        }
+        if (printable && text is null) text = SynthesizePrintableText(code, shifted, modifiers, locks);
         return new(key, modifiers, kind == KeyEventKind.Release ? null : text, raw, kind, protocol, locks,
             protocol == InputProtocol.KittyKeyboard ? code : null, printable ? baseLayout : null);
+    }
+
+    internal static string? SynthesizePrintableText(int code, int shifted, KeyModifiers modifiers, KeyLocks locks)
+    {
+        if ((modifiers & (KeyModifiers.Control | KeyModifiers.Super | KeyModifiers.Hyper)) != 0) return null;
+        bool shift = modifiers.HasFlag(KeyModifiers.Shift);
+        if (shift && shifted != 0 && Rune.IsValid(shifted)) return char.ConvertFromUtf32(shifted);
+        string text = char.ConvertFromUtf32(code);
+        return shift != locks.HasFlag(KeyLocks.CapsLock) ? text.ToUpperInvariant() : text;
     }
 
     private static KeyEventArgs Unknown(ReadOnlySpan<byte> raw) => new("unknown", rawBytes: raw.ToArray());

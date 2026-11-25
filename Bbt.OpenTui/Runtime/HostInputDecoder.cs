@@ -18,6 +18,7 @@ internal sealed class HostInputDecoder : IDisposable
     private NativeInputDecoder? native;
     private NativeInputDecoder? failedShadowParser; // Still owes reset if the borrowed Session remains live.
     private readonly InputTimer managedTimer = new(), nativeTimer = new();
+    private long managedTimerArmedAt;
     private bool busy, observingSegment;
     private Exception? pendingShadowFailure;
 
@@ -56,6 +57,11 @@ internal sealed class HostInputDecoder : IDisposable
         try
         {
             ulong now = native is null ? 0 : owner.NowNanoseconds;
+            // An input turn can run ahead of the posted timer callback. Mark an already-due
+            // startup prefix before accepting a byte, without changing ordinary Escape order.
+            if (!bytes.IsEmpty && managed is { WaitingForStartupReplyTimeout: true } &&
+                clock.GetElapsedTime(managedTimerArmedAt) >= options.EscapeTimeout)
+                managed.OnEscapeTimeout();
             while (!bytes.IsEmpty && !interrupted())
             {
                 // End before the next ESC so the one delivering lane can admit a capability
@@ -89,17 +95,19 @@ internal sealed class HostInputDecoder : IDisposable
             managed!.Feed(bytes);
             completed = !interrupted();
         }
-        finally
-        {
-            observingSegment = false;
-            // A stopping handler can interrupt the primary lane before it consumes the segment.
-            // Do not turn the speculative suffix into apparent differences or faults.
-            if (!completed) shadow.DiscardSince(mark);
-            Exception? failure = pendingShadowFailure;
-            pendingShadowFailure = null;
-            if (completed && failure is not null) ShadowFailure(failure);
-        }
+        finally { EndShadowSegment(mark, completed); }
         shadow.Compare();
+    }
+
+    private void EndShadowSegment((int Managed, int Native) mark, bool completed)
+    {
+        observingSegment = false;
+        // A stopping handler can interrupt primary delivery, including recovered input at EOF.
+        // Do not turn the speculative suffix into apparent differences or faults.
+        if (!completed) shadow!.DiscardSince(mark);
+        Exception? failure = pendingShadowFailure;
+        pendingShadowFailure = null;
+        if (completed && failure is not null) ShadowFailure(failure);
     }
 
     // Expiring startup changes native expectations without emitting; an empty feed reconciles
@@ -107,7 +115,8 @@ internal sealed class HostInputDecoder : IDisposable
     internal void StartupBackstop()
     {
         if (interrupted()) return;
-        ResolveTimeout(isNative: true, forceDeadline: false);
+        ResolveTimeout(isNative: true);
+        managed?.EndStartupDeferral();
         UpdateTimers(updateManaged: true, updateNative: false);
     }
 
@@ -118,10 +127,24 @@ internal sealed class HostInputDecoder : IDisposable
         busy = true;
         try
         {
-            try { native?.Complete(); }
-            catch (Exception error) when (ShadowFailure(error)) { }
-            managed?.Complete();
-            shadow?.Compare(final: true);
+            if (shadow is null)
+            {
+                native?.Complete();
+                managed?.Complete();
+                return;
+            }
+            var mark = shadow.Mark();
+            observingSegment = true;
+            bool completed = false;
+            try
+            {
+                try { native?.Complete(); }
+                catch (Exception error) when (ShadowFailure(error)) { }
+                managed!.Complete();
+                completed = !interrupted();
+            }
+            finally { EndShadowSegment(mark, completed); }
+            shadow.Compare(final: true);
         }
         finally { busy = false; }
     }
@@ -137,7 +160,7 @@ internal sealed class HostInputDecoder : IDisposable
         return true;
     }
 
-    private void ResolveTimeout(bool isNative, bool forceDeadline)
+    private void ResolveTimeout(bool isNative)
     {
         if (interrupted()) return;
         busy = true;
@@ -147,12 +170,13 @@ internal sealed class HostInputDecoder : IDisposable
             {
                 if (native is { } parser)
                 {
-                    ulong now = owner.NowNanoseconds;
-                    try { parser.Feed([], forceDeadline ? Math.Max(now, parser.Deadline) : now); }
+                    // A timer is only a wakeup. A future timestamp would survive parser reset
+                    // in the native Session and reject real input from a subsequent host.
+                    try { parser.Feed([], owner.NowNanoseconds); }
                     catch (Exception error) when (ShadowFailure(error)) { }
                 }
             }
-            else managed?.ExpireEscape();
+            else managed?.OnEscapeTimeout();
             shadow?.Compare();
             UpdateTimers(updateManaged: !isNative, updateNative: isNative);
         }
@@ -165,8 +189,11 @@ internal sealed class HostInputDecoder : IDisposable
         if (updateManaged)
         {
             managedTimer.Cancel();
-            if (!stopped && managed is { NeedsEscapeTimeout: true } && !(managed.AwaitingStartupReply && managed.PendingReply))
-                managedTimer.Arm(clock, options.EscapeTimeout, post, () => ResolveTimeout(isNative: false, forceDeadline: false));
+            if (!stopped && managed is { NeedsEscapeTimer: true })
+            {
+                managedTimerArmedAt = clock.GetTimestamp();
+                managedTimer.Arm(clock, options.EscapeTimeout, post, () => ResolveTimeout(isNative: false));
+            }
         }
         if (updateNative)
         {
@@ -175,8 +202,12 @@ internal sealed class HostInputDecoder : IDisposable
             {
                 ulong now = owner.NowNanoseconds;
                 ulong remaining = parser.Deadline > now ? parser.Deadline - now : 0;
-                nativeTimer.Arm(owner.Clock, TimeSpan.FromTicks((long)((remaining + 99) / 100)), post,
-                    () => ResolveTimeout(isNative: true, forceDeadline: true));
+                // System.Threading.Timer truncates fractional milliseconds. A positive
+                // residual must never schedule an immediate wakeup loop on an early callback.
+                const ulong nanosPerMillisecond = 1_000_000;
+                ulong milliseconds = remaining / nanosPerMillisecond + (remaining % nanosPerMillisecond == 0 ? 0UL : 1UL);
+                nativeTimer.Arm(owner.Clock, TimeSpan.FromMilliseconds((long)milliseconds), post,
+                    () => ResolveTimeout(isNative: true));
             }
         }
     }

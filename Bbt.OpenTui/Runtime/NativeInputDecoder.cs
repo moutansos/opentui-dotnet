@@ -26,7 +26,6 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     private readonly MouseDecoder mouse = new(options.SgrPixelCellSize);
     private uint expectations, discarded;
     private bool haveDiscardBaseline;
-    private ulong lastNow;
 
     internal bool KittyKeyboard { get; set; }
     internal bool AwaitingStartupReply => (expectations & OT_INPUT_EXPECT_SENTINEL) != 0;
@@ -94,9 +93,7 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
 
     private ot_input_drain FeedChecked(ReadOnlySpan<byte> bytes, ulong now)
     {
-        now = Math.Max(lastNow, now);
         ot_input_drain drain = session.FeedInputOnOwner(bytes, now, records, payload);
-        lastNow = now;
         if (drain.consumed > bytes.Length || drain.count > records.Length || drain.payload_len > payload.Length)
             throw new IOException("The native input parser returned invalid drain counts.");
         return drain;
@@ -189,6 +186,10 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         KeyModifiers mods = (KeyModifiers)(record.modifiers & 63);
         KeyLocks locks = (KeyLocks)(record.modifiers >> 6);
         bool typed = (record.flags & OT_INPUT_KEY_TYPED) != 0;
+        // The pin uses the Enter code for both CR/LF. The raw wire still distinguishes Alt+LF
+        // from Alt+Enter. Do not apply this to functional Kitty Enter or SS3 keys.
+        if (!kitty && raw.SequenceEqual("\x1b\n"u8))
+            return LegacyKeyDecoder.Character(new Rune('\n'), raw.ToArray(), mods);
         if (!kitty && (raw.Length == 1 && raw[0] < 128 || raw[0] != 27 && typed && raw.Length > 1 ||
             raw[0] == 27 && raw.Length > 1 && typed && raw[1] != '[' && raw[1] != 'O'))
             return LegacyKeyDecoder.Character(new Rune(raw[^1] == '\n' && !typed ? '\n' :
@@ -206,22 +207,16 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
             _ => throw new IOException($"Unexpected native key action {record.action}."),
         };
         if (action == KeyEventKind.Release) value = null;
-        if (kitty)
+        if (kitty && action != KeyEventKind.Release && raw[^1] == 'u' && functional is null && code != 0)
         {
             int separator = raw.IndexOf((byte)';');
             int textSeparator = separator < 0 ? -1 : raw[(separator + 1)..^1].IndexOf((byte)';');
-            bool associatedText = raw[^1] == 'u' && textSeparator >= 0 && separator + textSeparator + 2 < raw.Length - 1;
-            // C# does not insert synthesized shortcut text. Adjust only the pin's synthesized
-            // printable text for the documented CapsLock policy, not associated text or keypad.
-            if (functional is null && !associatedText)
-            {
-                if ((mods & (KeyModifiers.Control | KeyModifiers.Super | KeyModifiers.Hyper)) != 0) value = null;
-                else if (value is not null && (locks & KeyLocks.CapsLock) != 0 && code != 0)
-                {
-                    if ((mods & KeyModifiers.Shift) == 0) value = value.ToUpperInvariant();
-                    else if (!HasShiftedCode(raw[..(separator < 0 ? raw.Length - 1 : separator)])) value = new Rune(code).ToString();
-                }
-            }
+            bool associatedText = textSeparator >= 0 && separator + textSeparator + 2 < raw.Length - 1;
+            // The pin's uppercase table covers only selected scripts, and doesn't suppress
+            // shortcut text. Apply the same C# synthesis as Managed only when text was omitted.
+            if (!associatedText)
+                value = EnhancedKeyDecoder.SynthesizePrintableText(code,
+                    ShiftedCode(raw[..(separator < 0 ? raw.Length - 1 : separator)]), mods, locks);
         }
         int? keyCode = kitty ? code : null;
         if (kitty && raw[^1] == 'u')
@@ -235,15 +230,15 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
             locks, keyCode, record.base_code == 0 ? null : checked((int)record.base_code));
     }
 
-    private static bool HasShiftedCode(ReadOnlySpan<byte> field)
+    private static int ShiftedCode(ReadOnlySpan<byte> field)
     {
         int colon = field.IndexOf((byte)':');
-        if (colon < 0) return false;
+        if (colon < 0) return 0;
         ReadOnlySpan<byte> shifted = field[(colon + 1)..];
         int end = shifted.IndexOf((byte)':');
         if (end >= 0) shifted = shifted[..end];
         return Utf8Parser.TryParse(shifted, out int code, out int consumed) && consumed == shifted.Length && code > 0 &&
-            Rune.IsValid(code) && !Rune.IsControl(new Rune(code));
+            Rune.IsValid(code) && !Rune.IsControl(new Rune(code)) ? code : 0;
     }
 
     private void CheckLimit(int length)

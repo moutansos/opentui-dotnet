@@ -12,9 +12,10 @@ internal static class TerminalParserStartupCheck
         {
             received.Add(key.Text ?? key.Key);
             if (key.Key == "p") text.Content = "CHUNK PARKED";
+            if (key.Key == "x") text.Content = "FRESH-TYPING";
             if (key.Key == "q")
             {
-                if (!received.SequenceEqual(new[] { "p", "f3", "A", "q" }) ||
+                if (!received.SequenceEqual(new[] { "p", "x", "f3", "A", "q" }) ||
                     !host.Capabilities.FocusTracking || host.NegotiatedKittyKeyboard == KittyKeyboardFlags.None)
                     throw new InvalidOperationException($"Unexpected startup input: {string.Join(',', received)}");
                 host.Stop();

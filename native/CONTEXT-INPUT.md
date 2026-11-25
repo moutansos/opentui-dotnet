@@ -43,9 +43,11 @@ truncation. Scanner limits do not imply a whole-Context or process memory budget
 
 `ot_session_input_feed` takes monotonic input nanoseconds and returns a deadline,
 not a timer. Empty feed resolves due work; per-lane one-shot timers post to the
-owner with versioned invalidation. No synthetic byte or synthetic future time is
-fed at EOF. For EOF, the adapter completes just its unresolved suffix with the
-managed EOF rule; for a native paste it adds the remaining delimiter prefix to
+owner with versioned invalidation. A native timer wakeup feeds only the sampled
+owner time. A positive remainder on early wakeup rounds up to whole milliseconds
+for rearming; neither the Session clock nor the pending Escape expires early.
+No synthetic byte or synthetic future time is fed at EOF. The adapter completes
+just its unresolved suffix with the managed EOF rule; for a native paste it adds the remaining delimiter prefix to
 the owned bytes and emits one `IsComplete == false` event. Stop, cancellation,
 suspend and resume-end discard pending parser/timer/button state. Unlike Core's
 `KEEP_REPLY` suspend policy, .NET intentionally doesn't carry a partial input unit
@@ -60,17 +62,19 @@ timed events reported on different owner turns; EOF/reset flushes unpaired work.
 The public drain retains the most recent 64 differences and reports evictions.
 Summaries include key/action/modifier/lock/metadata and raw/text SHA-256 fingerprints
 (paste bytes are not retained by the comparator). Unaccepted segments are not
-reported as a second application stream. The observation lane never dispatches a
-control, key, focus, paste, or pointer event. A shadow-specific expected parser
+reported as a second application stream, including when a recovered EOF event
+stops the primary lane before it delivers the rest of the suffix. The observation
+lane never dispatches a control, key, focus, paste, or pointer event. A shadow-specific expected parser
 error is reported and disables observation; the Managed lane continues unchanged.
 
 ## Protocol decisions and classified evidence
 
 | Area | Classification and behavior |
 | --- | --- |
-| DA1 | **Fixed** startup-window bug. `OT_TERMINAL_REPLY_SENTINEL` publishes one `CSI c` at the end of the checked setup query packet. `OT_INPUT_EXPECT_SENTINEL` / `CURSOR_POSITION` control native deferral; Managed holds plausible split reply prefixes. The first classified DA1 ends host expectations before the following sequence, regardless of output pressure on the native control packet. Native accepts the ordered capability/control results separately. A backstop starts after setup delivery if no DA1 answers. Both parsers can still emit a genuinely timed-out lone Escape; during startup its following introducer can recover a reply, not literal report typing. |
-| Key shape and metadata | **Adapted**. `Code` is the recognized terminal sequence code (as in Core `ParsedKey.code`), and `KeyCode` is the numeric key for Kitty (the reported number on `CSI u` even if the checked record canonicalizes a functional alias; a canonical number for event-type letter/tilde forms). `BaseLayoutCode` is the optional valid printable-key alternate scalar, corresponding to `baseCode`, not shifted or inserted text. Both modes retain existing C# binding policy; Core's base-layout fallback in shortcut matching is not adopted here. |
-| Ordinary and enhanced typing | **Fixed at adaptation**: preserve C# Shift/plain and Alt scalar text, CR vs LF for ordinary typing, C# synthesized Caps Lock text, release without insertable text, negotiated Kitty-only events and xterm `modifyOtherKeys`. The pin accepts numeric lower-case arrow forms; the adapter prevents `CSI 0c` from becoming a key and retains the C# legacy modifier bound on late CPR-like F3. Reported Kitty text is not normalized to uppercase or converted to shortcut text. |
+| DA1 | **Fixed** startup-window bug. `OT_TERMINAL_REPLY_SENTINEL` publishes one `CSI c` at the end of the checked setup query packet. `OT_INPUT_EXPECT_SENTINEL` / `CURSOR_POSITION` control native deferral. Managed tracks the Escape deadline even while awaiting DA1: once due, a plausible prefix can continue as a reply, but an incompatible byte starts fresh input. After a valid string header, arbitrary body bytes cannot be distinguished from typing. The first classified DA1 ends host expectations before the following sequence, regardless of output pressure on the native control packet. Native accepts the ordered capability/control results separately. A backstop starts after setup delivery if no DA1 answers. Both parsers can still emit a genuinely timed-out lone Escape; during startup its following introducer can recover a reply, not literal report typing. |
+| Key shape and metadata | **Adapted**. `Code` is the recognized terminal sequence code (as in Core `ParsedKey.code`), and `KeyCode` is the numeric key for Kitty (the reported number on `CSI u` even if the checked record canonicalizes a functional alias; a canonical number for event-type letter/tilde forms). `BaseLayoutCode` is optional, not shifted or inserted text. A surrogate or out-of-range optional scalar is `null` without rejecting the primary key. Both modes retain existing C# binding policy; Core's base-layout fallback in shortcut matching is not adopted here. |
+| Ordinary and enhanced typing | **Fixed at adaptation**: distinguish CR from LF, including Alt+Linefeed, from the wire bytes; use the same .NET Shift/Caps/alternate synthesis for printable Kitty scalars (including Deseret, outside the pin's uppercase table). Synthesized Ctrl/Super/Hyper text remains suppressed, associated text is preserved unchanged, and releases have no insertable text. Kitty-only events still require negotiation; xterm `modifyOtherKeys` remains supported. The adapter prevents native `CSI 0c` from becoming a key and retains the C# legacy modifier bound on late CPR-like F3. |
+| Terminal.app Option navigation | **Deliberate differential behavior**: the pin's `escapeByte` interprets `ESC B` / `ESC F` as legacy Option+Left/Right. Keep that navigation in opt-in Native mode because those bytes are an actual terminal encoding. They are indistinguishable from Alt+Shift+B/F on the wire, so preserve the existing Managed text interpretation (also Shadow's delivering lane). The focused Shadow trace reports exactly these two differences on the reviewed keyboard corpus. |
 | Unknown/malformed sequences | **Deliberate experimental difference**: a native unknown CSI/SS3 or timed out partial CSI can be a reply/fragment rather than the managed `unknown` key or Escape/literal suffix. Native drops malformed `CSI 0u` into a reply and interprets an unrecognized Kitty event type as Press; Managed produces unknown. `CSI 1;n R` while native terminal Kitty is active is classified as CPR; Kitty sends F3 as `CSI 13~`. Native also labels unambiguous row/column reports outside expectations; the host does not send unrequested CPR to native capability control. Unsupported replies are not application events. |
 | Input time/UTF-8 | **Pinned limitation / deliberate difference**: 20 ms native deadline versus configurable Managed Escape inactivity, and native can map malformed high-bit bytes to legacy eight-bit Alt before EOF. Incomplete UTF-8 remains pending without a timer and gets the C# EOF replacement rule. Mouse/Kitty/response recovery can depend on native's current feed buffer after a timeout (`input-parser.zig:batch_left`); equal-time valid chunk splits are tested, arbitrary delayed/nonstandard streams are not claimed equal. |
 | ABI bounds/EOF | **Scoped adaptation**: no EOF signal, no pending-byte read, fixed 256-byte CSI/SS3 pending capacity, 4096-byte control-string storage, eight associated-text scalars (32 UTF-8 bytes). See `input-parser.zig` constants/`Fields` and native `flags.key_text_truncated`. Overflow counts and indicated truncation fault rather than silently losing application text. C# owned paste and EOF are preserved with the bounded unresolved-wire suffix, not with an extra delivering parser or modified native binary. |
@@ -102,3 +106,14 @@ cutover is claimed. The full test and sandbox projects still stop at unmigrated
 `YogaDimension` and legacy renderable geometry/selection/paint overrides. No
 new support is claimed for 1015, theme/image processing, split-footer or terminal
 extensions outside the exercised corpus.
+
+### PR #151 review regressions
+
+The tests-only snapshot against `392edc8` reproduced the reported timing, key,
+DA1 typing and interrupted-EOF regressions; native DA1 typing was the passing
+control. The fixed `FrameVerifier` passed **224 cases per mode** on JIT, trimmed
+JIT and NativeAOT. Its real PTY startup peer now checks both fresh typing after
+an incompatible delayed prefix and successful delayed continuation before DA1,
+in Managed, Native and Shadow, with exact termios restoration. Logs:
+`/tmp/opencode/issue94-review-baseline.rQzgSI/results.log` and
+`/tmp/opencode/issue94-review-fixes/frame-matrix-final.log`.

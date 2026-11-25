@@ -54,6 +54,90 @@ public sealed class HostedInputParserModeTests
     [DataRow(TerminalInputParserMode.Managed)]
     [DataRow(TerminalInputParserMode.Native)]
     [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task DelayedStartupContinuationsDoNotConsumeFreshTyping(TerminalInputParserMode mode)
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true, input: new() { ParserMode = mode });
+        List<string> keys = [];
+        driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+
+        foreach (string prefix in new[] { "\x1b[?1004;", "\x1b[", "\x1bP", "\x1bP>", "\x1b]1", "\x1b[1;" })
+        {
+            await driver.InputAsync(prefix);
+            await driver.AdvanceAsync(TimeSpan.FromMilliseconds(650));
+            await driver.InputAsync("x");
+            await driver.InputAsync("y");
+        }
+        CollectionAssert.AreEqual(Enumerable.Repeat(new[] { "x", "y" }, 6).SelectMany(x => x).ToArray(), keys);
+
+        await driver.DispatchAsync(() =>
+        {
+            driver.Host.InjectInput("\x1b[?1004;"u8.ToArray());
+            driver.Clock.Advance(TimeSpan.FromMilliseconds(100)); // Timer wakeup is queued behind this owner turn.
+            driver.Host.InjectInput("x"u8.ToArray());
+        });
+        Assert.AreEqual(13, keys.Count);
+        Assert.AreEqual("x", keys[^1]);
+
+        // The next prefix can still complete long after the ordinary Escape deadline, and
+        // the DA1 following it must release the cursor expectation before F3 in this read.
+        await driver.InputAsync("\x1b[?1004;1$");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(650));
+        await driver.InputAsync("y\x1b[?62c\x1b[1;2R");
+        Assert.AreEqual(14, keys.Count);
+        Assert.AreEqual("f3", keys[^1]);
+        Assert.IsTrue(await driver.ReadAsync(() => driver.Host.Capabilities.FocusTracking));
+    }
+
+    [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task LegacyOptionAndKittyUnicodeCompatibilityIsObservable(TerminalInputParserMode mode)
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true, input: new() { ParserMode = mode });
+        List<KeyEventArgs> keys = [];
+        List<KeyEventArgs> releases = [];
+        driver.Host.KeyDown += (_, key) => keys.Add(key);
+        driver.Host.KeyUp += (_, key) => releases.Add(key);
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b[?62c\x1b[?0u\x1b");
+        await driver.InputAsync("B\x1b");
+        await driver.InputAsync("F\x1b\n\x1b\r\x1b[66600;2u\x1b[66600;66u\x1b[66600:33;66u" +
+            "\x1b[66600;6u\x1b[66600;6;66600u\x1b[66600;2:3;66600u" +
+            "\x1b[97::55296u\x1b[97::1114112u\x1b[97::99ux");
+
+        bool native = mode == TerminalInputParserMode.Native;
+        CollectionAssert.AreEqual(new[] { native ? "left" : "b", native ? "right" : "f", "linefeed", "enter",
+            "𐐨", "𐐨", "𐐨", "𐐨", "𐐨", "a", "a", "a", "x" }, keys.Select(key => key.Key).ToArray());
+        CollectionAssert.AreEqual(new[] { native ? null : "B", native ? null : "F", null, null,
+            "𐐀", "𐐨", "!", null, "𐐨", "a", "a", "a", "x" }, keys.Select(key => key.Text).ToArray());
+        Assert.AreEqual(native ? KeyModifiers.Alt : KeyModifiers.Alt | KeyModifiers.Shift, keys[0].Modifiers);
+        Assert.AreEqual(keys[0].Modifiers, keys[1].Modifiers);
+        Assert.AreEqual(KeyModifiers.Alt, keys[2].Modifiers);
+        Assert.AreEqual("\x1b\n", keys[2].RawSequence);
+        Assert.AreEqual(KeyModifiers.Alt, keys[3].Modifiers);
+        Assert.AreEqual(KeyModifiers.Control | KeyModifiers.Shift, keys[7].Modifiers);
+        Assert.AreEqual(keys[7].Modifiers, keys[8].Modifiers);
+        Assert.IsNull(releases.Single().Text, "A release must not insert associated text.");
+        CollectionAssert.AreEqual(new int?[] { null, null, 99 }, keys.Skip(9).Take(3).Select(key => key.BaseLayoutCode).ToArray());
+        Assert.IsTrue(keys.Skip(9).Take(3).All(key => key.KeyCode == 97));
+
+        if (mode == TerminalInputParserMode.Shadow)
+        {
+            InputParserDifferences diff = driver.Host.DrainInputParserDifferences();
+            Assert.AreEqual(2, diff.Differences.Count);
+            StringAssert.StartsWith(diff.Differences[0].Managed!, "key:b:Press:Legacy:Shift, Alt:");
+            StringAssert.StartsWith(diff.Differences[0].Native!, "key:left:Press:Legacy:Alt:");
+            StringAssert.StartsWith(diff.Differences[1].Managed!, "key:f:Press:Legacy:Shift, Alt:");
+            StringAssert.StartsWith(diff.Differences[1].Native!, "key:right:Press:Legacy:Alt:");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
     public async Task PixelAndExtendedMouseReportsUsePresentedCellHits(TerminalInputParserMode mode)
     {
         await using HostedRuntimeDriver driver = new(20, 4, input: new() { ParserMode = mode, SgrPixelCellSize = new(10, 20) });
@@ -235,6 +319,86 @@ public sealed class HostedInputParserModeTests
             native.Stop();
             await run;
         }
+    }
+
+    [TestMethod]
+    public async Task EarlyNativeTimerRearmsWithoutAdvancingBorrowedSessionClock()
+    {
+        ManualTimeProvider clock = new();
+        using RenderContext scene = new(new NativeSession(12, 2, timeProvider: clock));
+        using Renderer renderer = new(scene.Session);
+        using CancellationTokenSource limit = new(TimeSpan.FromSeconds(10));
+        CliRendererOptions options = new() { TimeProvider = clock, Input = new() { ParserMode = TerminalInputParserMode.Native } };
+        TimeSpan halfMillisecond = TimeSpan.FromTicks(5_000);
+        await using (CliRenderer first = new(renderer, scene, options))
+        {
+            List<string> keys = [];
+            first.KeyDown += (_, key) => keys.Add(key.Key);
+            Task run = first.RunAsync(limit.Token);
+            await first.InvokeAsync(() => first.InjectInput("\x1b"u8.ToArray()));
+            Assert.AreEqual(TimeSpan.FromMilliseconds(20), clock.UntilNextTimer);
+            await first.InvokeAsync(() =>
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(20) - halfMillisecond);
+                clock.FireOneShotEarly();
+            });
+            await first.InvokeAsync(() =>
+            {
+                Assert.IsEmpty(keys, "19.5 ms must not expire the 20 ms native Escape deadline.");
+                Assert.AreEqual(1, clock.PendingTimers);
+                Assert.AreEqual(TimeSpan.FromMilliseconds(1), clock.UntilNextTimer, "The timer's sub-ms remainder must round up, not spin.");
+            });
+            first.Stop();
+            await run;
+        }
+        Assert.AreEqual(TimeSpan.FromMilliseconds(19.5).Ticks, clock.GetTimestamp());
+        Assert.AreEqual(0, clock.PendingTimers);
+        await using (CliRenderer second = new(renderer, scene, options))
+        {
+            List<string> keys = [];
+            second.KeyDown += (_, key) => keys.Add(key.Key);
+            Task run = second.RunAsync(limit.Token);
+            // Same Session, same clock, no advance: a synthetic 20 ms feed in the previous
+            // host would survive native reset and reject this input at 19.5 ms.
+            await second.InvokeAsync(() => second.InjectInput("x\x1b"u8.ToArray()));
+            CollectionAssert.AreEqual(new[] { "x" }, keys);
+            await second.InvokeAsync(() => clock.Advance(TimeSpan.FromMilliseconds(20)));
+            await second.InvokeAsync(() => CollectionAssert.AreEqual(new[] { "x", "escape" }, keys));
+            second.Stop();
+            await run;
+        }
+    }
+
+    [TestMethod]
+    public async Task EarlyNativeTimerDoesNotReplaceRealEof()
+    {
+        await using HostedRuntimeDriver driver = new(input: new() { ParserMode = TerminalInputParserMode.Native });
+        List<string> keys = [];
+        driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(19.5));
+        await driver.DispatchAsync(driver.Clock.FireOneShotEarly);
+        Assert.IsEmpty(keys);
+        await driver.EndInputAsync();
+        CollectionAssert.AreEqual(new[] { "escape" }, keys);
+        Assert.AreEqual(TimeSpan.FromMilliseconds(19.5).Ticks, driver.Clock.GetTimestamp());
+        Assert.AreEqual(0, driver.Clock.PendingTimers);
+    }
+
+    [TestMethod]
+    public async Task ShadowEofStopDoesNotReportSpeculativeSuffix()
+    {
+        await using HostedRuntimeDriver driver = new(input: new() { ParserMode = TerminalInputParserMode.Shadow });
+        List<string> keys = [];
+        driver.Host.KeyDown += (_, key) => { keys.Add(key.Key); driver.Host.Stop(); };
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b[1;");
+        Assert.IsEmpty(keys);
+        await driver.EndInputAsync();
+        CollectionAssert.AreEqual(new[] { "escape" }, keys);
+        Assert.IsEmpty(driver.Host.DrainInputParserDifferences().Differences);
+        Assert.AreEqual(0, driver.Clock.PendingTimers);
     }
 
     private static int Count(string input, string target) => input.Split(target, StringSplitOptions.None).Length - 1;
