@@ -496,7 +496,7 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 | `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
 | `StateAsync` | After ready work, observe frame demand, owner FIFO and release/close work, pending output, in-flight writes and known failure, deferred host work, timers and the native pump deadline. Does not move the clock or join a stopping run. |
 | `RunUntilIdleAsync(maxPasses)` | Drains ready owner turns and advances to the next due timer until genuinely idle. Returns the number of commits (including skipped attempts) after the first FIFO observation. Bounds timer advances, consecutive ready passes and asynchronous settling (20 each by default). `maxPasses: 0` only observes. An endless live loop or blocked output throws `TimeoutException` with diagnostics. |
-| `CaptureAsync` | One FIFO read of the owned **last presented** cells. It neither drains later work nor paints, advances time, or waits for a pending frame. Before the first presentation it throws `InvalidOperationException`, even if a frame has been admitted. |
+| `CaptureAsync` | One FIFO read of the owned **last presented** cells. It neither drains later work nor paints, advances time, or waits for a pending frame or run shutdown. Before the first presentation it throws `InvalidOperationException`, even if a frame has been admitted. |
 | `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node; repeated disposal does nothing. |
 
 Dispatcher operations drain ready owner work, including a frame that was already
@@ -529,8 +529,10 @@ operation. `DisposeAsync` rethrows a run failure that no operation observed, and
 additional cleanup failures behind an observed one. If a handler stops the host
 normally (for example, Escape calls `Stop`), the operation that delivered the input
 completes normally. After a normal stop, operations that need active dispatch
-(including capture) reject. Previously returned snapshots remain usable after
-resize, stop or disposal. A failed or skipped submission never replaces them.
+(including capture) reject. Capture does not join a stopping run: if rejected
+or canceled, it reports an already-settled run failure if available, otherwise
+the dispatch error. Previously returned snapshots remain usable after resize,
+stop or disposal. A failed or skipped submission never replaces them.
 
 Native retention verification is enabled by default. Use `sceneMode:
 SceneTestMode.FullFrame` for a forced full-path control, or `SceneTestMode.Retained`

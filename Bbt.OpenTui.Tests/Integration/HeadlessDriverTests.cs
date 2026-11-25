@@ -261,15 +261,41 @@ public sealed class HeadlessDriverTests
     }
 
     [TestMethod]
-    public async Task StateDuringStopDoesNotDriveNativeRestoreDeadlines()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task StateAndCaptureDuringStopDoNotDriveNativeRestoreDeadlines(bool queuedCapture)
     {
         await using HostedRuntimeDriver driver = new(terminal: true, input: new() { CapabilityTimeout = TimeSpan.Zero });
         using IDisposable live = driver.Host.RequestLive();
         await driver.StartAsync();
         Assert.IsTrue((await driver.StateAsync()).Scheduler.HasScheduledFrame);
-        driver.Host.Stop();
-
         using CancellationTokenSource watchdog = new(TimeSpan.FromSeconds(5));
+        if (queuedCapture)
+        {
+            // Admit capture while the owner is parked. Stop cancels this invocation before
+            // its FIFO turn, rather than rejecting admission at the caller.
+            using ManualResetEventSlim parked = new(), release = new();
+            Task owner = driver.Host.Context.ResourceContext.InvokeAsync(() =>
+            {
+                parked.Set();
+                Assert.IsTrue(release.Wait(TimeSpan.FromSeconds(5)));
+            });
+            Task<FrameSnapshot> capture;
+            try
+            {
+                parked.Wait(watchdog.Token);
+                capture = driver.CaptureAsync();
+                driver.Host.Stop();
+            }
+            finally { release.Set(); }
+            await owner;
+            try { await capture.WaitAsync(watchdog.Token); Assert.Fail("Stop should discard the queued capture."); }
+            catch (OperationCanceledException) when (capture.IsCanceled) { }
+            Assert.AreEqual(0L, driver.Clock.GetTimestamp(), "A discarded capture cannot drive restoration.");
+            Assert.IsTrue(driver.InputRaw && !driver.InputDisposed);
+        }
+        else driver.Host.Stop();
+
         DriverState stopping;
         do
         {
@@ -284,11 +310,18 @@ public sealed class HeadlessDriverTests
         Assert.AreEqual(TimeSpan.FromMilliseconds(10), stopping.PumpDeadline);
         Assert.IsTrue(driver.InputRaw, "The terminal lease remains held until native restoration finishes.");
 
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.CaptureAsync());
+        Assert.AreEqual(0L, driver.Clock.GetTimestamp(), "Capture rejected at admission cannot drive restoration.");
+        Assert.IsTrue(driver.InputRaw && !driver.InputDisposed);
+        Assert.AreEqual(stopping.PumpDeadline, (await driver.StateAsync()).PumpDeadline);
+
         await driver.JoinAsync();
         await driver.WaitForTimerDisposalsAsync();
         Assert.AreEqual(TimeSpan.FromMilliseconds(20), driver.Clock.GetElapsedTime(0));
         Assert.IsTrue(driver.InputDisposed);
         Assert.IsTrue((await driver.StateAsync()).IsIdle);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.CaptureAsync());
+        Assert.AreEqual(TimeSpan.FromMilliseconds(20), driver.Clock.GetElapsedTime(0));
     }
 
     [TestMethod]

@@ -188,11 +188,11 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         { throw new TimeoutException($"The host was not idle within the owner wait budget: {last}", error); }
     }
 
-    /// <summary>One FIFO read of the owned last-presented copy. No paint, lease, pump, clock advance or idle wait.</summary>
+    /// <summary>One FIFO read of the owned last-presented copy. No paint, lease, pump, clock advance or shutdown join.</summary>
     internal async Task<FrameSnapshot> CaptureAsync()
     {
         FrameSnapshot? frame = null;
-        await InvokeAsync(() => frame = new(Host.CaptureFrame()));
+        await InvokeAsync(() => frame = new(Host.CaptureFrame()), joinOnRejection: false);
         return frame!;
     }
 
@@ -267,14 +267,25 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         await completion.WaitAsync(cancellation);
     }
 
-    // When the host stops instead of running the callback, rethrows a run failure rather than a cancellation.
-    private async Task InvokeAsync(Action action)
+    // Commands can join a stop to report its failure. Passive capture only observes an already settled run.
+    private async Task InvokeAsync(Action action, bool joinOnRejection = true)
     {
+        Task? activeRun = run;
         Task invocation;
         try { invocation = Host.InvokeAsync(action); }
-        catch (InvalidOperationException) when (run is not null) { await JoinAsync(); throw; }
+        catch (InvalidOperationException) when (activeRun is not null)
+        {
+            await ObserveRejectionAsync(activeRun);
+            throw;
+        }
         try { await invocation.WaitAsync(Timeout); }
-        catch (OperationCanceledException) when (invocation.IsCanceled && run is not null) { await JoinAsync(); throw; }
+        catch (OperationCanceledException) when (invocation.IsCanceled && activeRun is not null)
+        {
+            await ObserveRejectionAsync(activeRun);
+            throw;
+        }
+
+        Task ObserveRejectionAsync(Task rejectedRun) => joinOnRejection ? JoinAsync() : RethrowCompletedRunFailureAsync(rejectedRun);
     }
 
     private readonly record struct Observation(DriverState State, int Attempts, CellFrame? Presented, Task NextOwnerTurn, Task TimerChanged,

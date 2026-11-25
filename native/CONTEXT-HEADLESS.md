@@ -21,7 +21,8 @@ second layout, paint, hit model, or Session pump was added.
   frame's bytes have reached their endpoint, later blocked bytes do not hide it.
   A pending draft, a skipped/failed encode and encoder `CURRENT` cannot publish
   it. No initial presentation means no snapshot. After a normal stop capture
-  rejects; after a fault it reports the run failure. Keep the previously returned
+  rejects; it reports an already-settled run failure if available. Capture never
+  joins a stopping run, even when rejected or canceled. Keep the previously returned
   snapshot if you need it after stop. The JSON keeps resolved UTF-8, dimensions,
   native version, asset RID, width method, continuations, packed colors and full
   attributes. It does not keep live link URLs, native addresses or image pixels.
@@ -137,3 +138,15 @@ mode**, including **23 `HeadlessDriverTests` cases**, on JIT, trimmed JIT and
 NativeAOT, with the real TTY/PTY checks. The focused JIT cases also passed 20
 consecutive runs, and SessionVerifier passed 177 assertions per mode with its
 isolation and real PTY checks. Logs: `/tmp/opencode/issue95-idle-followup/`.
+
+### Capture rejection follow-up
+
+The two stop regressions fail against `d043a1a` with the tests alone: both
+rejected admission and a capture canceled before its FIFO turn move the
+manual clock from 0 to 20 ms. With passive rejection, neither path advances
+time or releases the input lease. Explicit join still performs restoration
+and releases input; capture after the joined stop still rejects.
+
+FrameVerifier passed 255 cases per mode (24 headless) in JIT, trimmed JIT and
+NativeAOT, with the unchanged real TTY/PTY checks. Both stop paths also passed
+20 consecutive focused JIT runs. Logs: `/tmp/opencode/issue95-passive-capture/`.
