@@ -3,7 +3,7 @@
 **Integration only.** This branch acquires OpenTUI 0.8.4 at
 `d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI **2**. Existing
 unmigrated public wrappers still use the incompatible 0.5.11 implementation;
-the complete library does not compile yet. See the focused [input](CONTEXT-INPUT.md), [interaction](CONTEXT-INTERACTION.md),
+the complete library does not compile yet. See the focused [headless harness](CONTEXT-HEADLESS.md), [input](CONTEXT-INPUT.md), [interaction](CONTEXT-INTERACTION.md),
 [frame-driver](CONTEXT-FRAMES.md), [scene-node](CONTEXT-SCENE-NODES.md) and [text/edit](CONTEXT-TEXT.md) slices for links
 to the earlier Context, buffer, and Session slices. The pinned 0.5.11 [text retention notes](legacy-0.5.11.md)
 are historical only: #87 removes the retained input pins and managed registry bookkeeping.

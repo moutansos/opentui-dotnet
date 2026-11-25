@@ -23,7 +23,11 @@ public sealed class FrameDraft : IDisposable
     });
     /// <summary>Copy the candidate, not presentation. CURRENT is encoder comparison state and
     /// deliberately has no legacy CurrentBuffer alias.</summary>
-    public CellFrame Capture() => Use((owner, handle, ticket) => BufferCapture.Copy(owner, handle, session.WidthMethod, true, frame: ticket));
+    public CellFrame Capture() => session.Invoke(core =>
+    {
+        ObjectDisposedException.ThrowIf(consumed, this);
+        return core.CaptureDraft(ResourceContext, request, epoch);
+    });
     public CellFrame CaptureEncoderComparison() => Use((owner, handle, ticket) =>
         BufferCapture.Copy(owner, handle, session.WidthMethod, true, frame: ticket, which: OT_SESSION_BUFFER_CURRENT));
     /// <summary>Copy this exact candidate into owned same-sized, same-Context storage without presenting it.</summary>
@@ -51,7 +55,7 @@ public sealed class FrameDraft : IDisposable
         // before reservation; a draft still retained when startup runs blocks the host.
         if (scene ? !session.PreparingScene : session.Hosted || session.PreparingScene)
             throw new InvalidOperationException("The scene owns frame submission during this operation.");
-        FrameSubmission result = core.Commit(request, epoch, force);
+        FrameSubmission result = core.Commit(ResourceContext, request, epoch, force);
         consumed = true;
         return result;
     });

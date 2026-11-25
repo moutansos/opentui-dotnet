@@ -25,6 +25,7 @@ internal sealed class NativeOwnerState
     private TaskCompletionSource? closeAttempt;
     private TaskCompletionSource? closeCompletion;
     private NativeReleaseRecord? releaseHead, releaseTail;
+    private TaskCompletionSource? nextOwnerTurn;
     private ITimer? timer;
     private nint pointer;
     private volatile NativeOwnerPhase phase = NativeOwnerPhase.Starting;
@@ -50,6 +51,21 @@ internal sealed class NativeOwnerState
     internal Task ThreadExited => exited.Task;
     internal NativeOwnerPhase Phase => phase;
     internal int PendingWorkCount { get { lock (queueGate) return work.Count; } }
+
+    // Passive owner-side observation. The signal belongs to the next turn, not the probe
+    // taking this snapshot, and includes release/close mailbox work outside the FIFO.
+    internal (int Queued, bool Maintenance, Task NextTurn) ObserveQueuedWork()
+    {
+        VerifyOwner();
+        lock (queueGate) return (work.Count, releaseHead is not null || closeRequested,
+            (nextOwnerTurn ??= NewCompletion()).Task);
+    }
+
+    private void SignalOwnerTurn()
+    {
+        nextOwnerTurn?.TrySetResult(); // queueGate held; continuations are asynchronous.
+        nextOwnerTurn = null;
+    }
     internal TimeProvider Clock => clock;
     internal unsafe ot_context* Pointer
     {
@@ -117,6 +133,7 @@ internal sealed class NativeOwnerState
                         release.Next = null; release.Queued = false;
                     }
                     else { close = closeRequested; closeRequested = false; }
+                    SignalOwnerTurn();
                 }
                 if (next is not null) { next.Run(this); next = null; }
                 else if (release is not null)
@@ -143,6 +160,7 @@ internal sealed class NativeOwnerState
             timer?.Dispose(); timer = null;
             lock (queueGate)
             {
+                SignalOwnerTurn();
                 // Control work can race a successful destroy; settle it without touching native.
                 while (work.TryDequeue(out IWork? pending)) pending.Reject(new ObjectDisposedException(nameof(ResourceContext)));
                 phase = NativeOwnerPhase.ThreadExited;

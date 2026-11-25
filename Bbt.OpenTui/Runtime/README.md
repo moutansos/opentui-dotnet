@@ -465,12 +465,12 @@ subsequent host listeners.
 
 ## Deterministic headless driver
 
-`Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver` (#40) drives the production
-`CliRenderer`: its dispatcher, scheduler, input decoder, tree, Yoga layout and native
-memory renderer, with explicit dimensions and a manual `TimeProvider` (10 FPS, so one
-frame interval is 100 ms). It is a test harness, not a second runtime or a public
-package API. Runtime and widget tests use it instead of mock trees, sleeps or
-dispatch barriers as presentation fences.
+`Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver` drives the production `CliRenderer`
+over one checked Context/Session, with memory output, explicit dimensions and a
+shared manual `TimeProvider` (10 FPS, so one frame interval is 100 ms). The owner
+uses that same clock for input, frame pacing and native pump deadlines. The harness
+does not replace native layout, paint or hit testing. Drive it from the test, not
+from an application callback or through concurrent clock-advancing operations.
 
 ```csharp
 await using HostedRuntimeDriver driver = new(width: 24, height: 5);
@@ -494,9 +494,9 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 | `ResizeAsync` | Reports dimensions through the input source; if deferred, the latest size applies after preparation or presentation completes. |
 | `EndInputAsync` | Terminal EOF: queued bytes decode, pending Escape/UTF-8/paste resolve, the host stops and the run is joined. |
 | `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
-| `StateAsync` | Snapshot of commit ID, dirty/live/paused/scheduled/output-wait state, queued owner work, pending timers and the next due time. |
-| `RunUntilIdleAsync(maxPasses)` | Advances time exactly to each next due timer until idle and returns the frame attempts made. A live loop or other work remaining after the bound (default 20 passes) throws `TimeoutException` with the state and last committed frame. A host that stops normally on the way is idle. |
-| `CaptureAsync` | `FrameSnapshot` of the last presented frame. It never paints pending changes. |
+| `StateAsync` | After ready work, observe frame demand, owner FIFO and release/close work, pending output and in-flight writes, deferred host work, timers and the native pump deadline. Does not move the clock. |
+| `RunUntilIdleAsync(maxPasses)` | Drains ready owner turns and advances to the next due timer until genuinely idle. Returns the number of commits (including skipped attempts) after the first FIFO observation. Bounds timer advances, consecutive ready passes and asynchronous settling (20 each by default). `maxPasses: 0` only observes. An endless live loop or blocked output throws `TimeoutException` with diagnostics. |
+| `CaptureAsync` | One FIFO read of the owned **last presented** cells. It neither drains later work nor paints, advances time, or waits for a pending frame. Before the first presentation it throws `InvalidOperationException`, even if a frame has been admitted. |
 | `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node; repeated disposal does nothing. |
 
 Dispatcher operations drain ready owner work, including a frame that was already
@@ -507,12 +507,18 @@ that keeps requeueing itself throws `TimeoutException` after a bounded number of
 passes. Terminal shutdown also advances exactly to armed native close deadlines
 after dispatch stops; blocked output still requires actual transport progress.
 
-Idle means no queued owner work, no scheduled or requested frame, no blocked frame
-delivery/retry and no pending timer. A paused host requests no frames, so it may
-be idle while dirty or live; it can still have a pending presentation.
-Escape/reply timeouts and the terminal capability window are timers too, so
-`RunUntilIdleAsync` advances to them. A `terminal: true` driver therefore moves its
-clock by `CapabilityTimeout` the first time it settles.
+Idle means no queued owner/input/dispatch work, no runnable or scheduled frame,
+no deferred host work, no pending output (including bytes **after** a presented
+frame and a Stream's in-flight flush), and no timer or native pump deadline. A
+paused host may be dirty or live without requesting a frame. A normally stopped
+memory host may still have accepted output to deliver; stop alone is not idle.
+Once no timer or runnable turn can help, `RunUntilIdleAsync` reports a blocked
+transport without polling it. For deliberate pressure, release the test's
+transport gate and call `Session.NotifyWritable()` for a synchronous writer;
+for a Stream, synchronize on its actual write/flush or a presentation event.
+Do not advance an arbitrary timeout to pretend that an undelivered write settled.
+Escape/reply timeouts and the terminal capability window are timers too; with
+`terminal: true`, startup may advance to `CapabilityTimeout` if no reply arrives.
 
 Failure boundaries match production. Input, resize, frame callback and paint failures
 stop the host and fault the run after cleanup. The driver operation that triggered the
@@ -520,8 +526,15 @@ failure rethrows the run's failure rather than a cancellation, and so does any l
 operation. `DisposeAsync` rethrows a run failure that no operation observed, and any
 additional cleanup failures behind an observed one. If a handler stops the host
 normally (for example, Escape calls `Stop`), the operation that delivered the input
-completes normally. After a normal stop, operations that need the host throw
-`InvalidOperationException`.
+completes normally. After a normal stop, operations that need active dispatch
+(including capture) reject. Previously returned snapshots remain usable after
+resize, stop or disposal. A failed or skipped submission never replaces them.
+
+Native retention verification is enabled by default. Use `sceneMode:
+SceneTestMode.FullFrame` for a forced full-path control, or `SceneTestMode.Retained`
+for ordinary retention without verification. A paint skip (zero damaged rows)
+is not a skipped commit. See [the #95 contract](../../native/CONTEXT-HEADLESS.md)
+for how to exercise and identify retained comparisons and run the focused tests.
 
 ## Upstream relationship
 

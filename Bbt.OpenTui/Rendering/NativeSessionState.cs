@@ -56,6 +56,17 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal bool HasRetainedFrame => activeFrame != 0;
     // Owner-only observation for the manual-clock harness, not another pump or timer.
     internal TimeSpan? LifecyclePumpDelay => lifecyclePumpDeadline is { } deadline ? UntilPumpDeadline(deadline) : null;
+    internal (bool Pending, bool InFlight, TimeSpan? PumpDelay, SessionPumpStatus LastPump) OutputWork
+    {
+        get
+        {
+            owner.VerifyOwner();
+            // WAIT_UNTIL is returned only with an empty native output queue. Its deadline
+            // is work but not pressure. New output also queues a turn to refresh this sample.
+            TimeSpan? delay = LifecyclePumpDelay;
+            return (!destroyed && (inFlight || (!OutputIdle && delay is null)), inFlight, delay, LastPump.Status);
+        }
+    }
     internal Task TerminalReady => terminalReady.Task;
     public bool HasOutstandingTransport => inFlight;
     private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -92,6 +103,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         owner.Register(root, NativeResourceKind.SceneNode, owningSession: session);
         WidthMethod = (WidthMethod)Capabilities().UnicodeWidthMethod;
         owner.RegisterSession(shutdown);
+        OutputIdle = true; // Fresh attachment admits no output or lifecycle work.
     }
 
     internal void Verify(bool ordinary = true)
@@ -372,12 +384,42 @@ internal sealed class NativeSessionState : INativeSessionDriver
         if (!allowRetired || status != OT_STALE_FRAME) owner.Check(status, "ot_scene_frame_cancel", value);
         activeFrame = 0;
     }
-    internal unsafe FrameSubmission Commit(ot_scene_frame_request request, uint epoch, bool force)
+    internal CellFrame CaptureDraft(ResourceContext context, ot_scene_frame_request request, uint epoch)
+    {
+        VerifyDraft(request, epoch);
+        return CopyDraft(context, request, RendererState());
+    }
+
+    private unsafe CellFrame CopyDraft(ResourceContext context, ot_scene_frame_request request, RendererState size)
+    {
+        // A frame-qualified lease of NEXT *or* CURRENT taints retained paint in 0.8.4,
+        // even for a read. Copy the exact DONE draft instead, and lease only offscreen
+        // storage. Both the lease and buffer are released before commit.
+        OptimizedBuffer? scratch = null;
+        CellFrame? copy = null;
+        OptimizedBuffer.RunScope(
+            () => scratch = new(context, size.Width, size.Height, widthMethod: WidthMethod),
+            () => scratch!.Dispose(),
+            () =>
+            {
+                scratch!.Use(NativeOperation.Mutation, (state, target) =>
+                {
+                    ot_handle session = handle;
+                    ot_scene_frame_request ticket = request;
+                    state.Check(Native.ot_scene_frame_copy_buffer(state.Pointer, &session, &ticket, &target), "ot_scene_frame_copy_buffer", session);
+                    return 0;
+                });
+                copy = scratch.Capture();
+            });
+        return copy!;
+    }
+
+    internal unsafe FrameSubmission Commit(ResourceContext context, ot_scene_frame_request request, uint epoch, bool force)
     {
         VerifyDraft(request, epoch); ot_handle value = handle;
-        // Snapshot NEXT while the EXACT DONE ticket is live; Copy always releases before commit.
-        CellFrame copy = BufferCapture.Copy(owner, value, WidthMethod, true, frame: request);
-        ulong endpoint = checked(RendererState().PresentedFrames + 1);
+        RendererState size = RendererState();
+        CellFrame copy = CopyDraft(context, request, size);
+        ulong endpoint = checked(size.PresentedFrames + 1);
         uint outcome = uint.MaxValue;
         owner.Check(Native.ot_scene_frame_commit(owner.Pointer, &value, &request, force ? 1u : 0, &outcome), "ot_scene_frame_commit", value);
         activeFrame = 0; // OT_OK consumes EVERY outcome. An ot_status exception above preserves it.
@@ -396,7 +438,9 @@ internal sealed class NativeSessionState : INativeSessionDriver
         return new(status, completion);
     }
     internal CellFrame Capture()
-    { Verify(); return presented ?? throw new InvalidOperationException("No frame has been presented."); }
+    { Verify(); return PresentedFrame ?? throw new InvalidOperationException("No frame has been presented."); }
+
+    internal CellFrame? PresentedFrame { get { owner.VerifyOwner(); return presented; } }
 
     private void ObservePresentation()
     {

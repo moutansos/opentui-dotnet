@@ -31,6 +31,7 @@
     <Compile Include="../../Bbt.OpenTui/Rendering/Renderer.cs" Link="Production/Renderer.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Harness/FrameSnapshot.cs" Link="Harness/FrameSnapshot.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Harness/RendererHarness.cs" Link="Harness/RendererHarness.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/SceneTestMode.cs" Link="Harness/SceneTestMode.cs" />
     <EmbeddedResource Include="../opentui.lock.json" LogicalName="opentui.lock.json" />
     <None Include="$(NativeRoot)/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

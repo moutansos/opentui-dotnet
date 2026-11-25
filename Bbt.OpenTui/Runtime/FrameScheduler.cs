@@ -45,7 +45,8 @@ internal sealed class FrameScheduler : IDisposable
     private bool Paused => paused || terminalPaused;
     internal bool HasUnpublishedFrame => awaiting is not null;
     internal SchedulerState State => new(frameId, context.IsDirty, Live, Paused, scheduled,
-        awaiting is not null || skippedAt is not null || (ready && context.Session.RendererState.FramePending));
+        awaiting is not null || skippedAt is not null || (ready && context.Session.RendererState.FramePending),
+        ready && !Paused && (initial || retrySkipped || context.IsDirty || Live));
 
     internal void RenderInitial()
     {
@@ -258,8 +259,9 @@ internal sealed class FrameScheduler : IDisposable
 
 /// <summary>UI-thread scheduler snapshot for diagnostics and the deterministic headless driver.
 /// <paramref name="HasScheduledFrame"/> covers both a pending pacing timer and an already queued tick.</summary>
-internal readonly record struct SchedulerState(long FrameId, bool IsDirty, bool IsLive, bool IsPaused, bool HasScheduledFrame, bool WaitingForOutput)
+internal readonly record struct SchedulerState(long FrameId, bool IsDirty, bool IsLive, bool IsPaused,
+    bool HasScheduledFrame, bool WaitingForOutput, bool HasFrameDemand)
 {
     /// <summary>No frame attempt is scheduled or requested. Paused hosts are idle even when dirty or live.</summary>
-    internal bool IsIdle => !WaitingForOutput && !HasScheduledFrame && (IsPaused || !(IsDirty || IsLive));
+    internal bool IsIdle => !WaitingForOutput && !HasScheduledFrame && !HasFrameDemand;
 }

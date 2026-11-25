@@ -2,6 +2,7 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Tests.Harness;
 
+/// <summary>An offscreen Context-owned buffer, with no Session or presentation semantics.</summary>
 public sealed class BufferHarness : IDisposable
 {
     private readonly bool ownsOwner;
@@ -31,9 +32,12 @@ public sealed class BufferHarness : IDisposable
         ArgumentNullException.ThrowIfNull(draw);
         FrameSnapshot? frame = null;
         // Callback AND capture are one operation, not separately queued native commands.
-        Owner.Invoke(() => { draw(Buffer); frame = new(Buffer.Capture()); });
+        Owner.Invoke(() => { draw(Buffer); frame = CaptureFrame(); });
         return frame!;
     }
+
+    /// <summary>Copies resolved cells from a checked buffer lease, releasing it before returning.</summary>
+    public FrameSnapshot CaptureFrame() => new(Buffer.Capture());
 
     public void Dispose()
     {

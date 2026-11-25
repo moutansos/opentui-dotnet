@@ -1,0 +1,117 @@
+# Deterministic Context/Session harness — #95
+
+This test slice targets OpenTUI **0.8.4**, commit
+`d4a2af24ba50636da5f222367f91746a1bf89644`, checked ABI 2. See the
+[runtime guide](../Bbt.OpenTui/Runtime/README.md#deterministic-headless-driver) for
+an example, [ADR004](../plans/004-native-scene-architecture.md) for ownership, and
+the [#93 terminal lifecycle](../Bbt.OpenTui/Runtime/README.md#terminal-lifecycle-and-test-seams)
+and [#94 input](CONTEXT-INPUT.md) guides for the input boundary. No
+second layout, paint, hit model, or Session pump was added.
+
+## What to assert
+
+- `HostedRuntimeDriver` drives the real host and its canonical memory Session.
+  Use `DispatchAsync`/`ReadAsync` for owner-side state and compound mutations;
+  `InputAsync` and `ResizeAsync` use the production input seam. `Attempts` records
+  commits, `Frames` records actual presentations. Use `RunUntilIdleAsync` for
+  finite work with the manual clock, or `AdvanceAsync` for a deliberate step in
+  a live animation. A quiescence sample describes what had been admitted by that
+  owner turn, not future I/O or externally posted work.
+- `CaptureAsync` reads an already-owned `CellFrame` at one FIFO observation. If a
+  frame's bytes have reached their endpoint, later blocked bytes do not hide it.
+  A pending draft, a skipped/failed encode and encoder `CURRENT` cannot publish
+  it. No initial presentation means no snapshot. After a normal stop capture
+  rejects; after a fault it reports the run failure. Keep the previously returned
+  snapshot if you need it after stop. The JSON keeps resolved UTF-8, dimensions,
+  native version, asset RID, width method, continuations, packed colors and full
+  attributes. It does not keep live link URLs, native addresses or image pixels.
+- `RendererHarness` drives direct, checked DONE drafts, not hosted callbacks; its
+  `RenderOnce(draw)` waits for the memory presentation, not just admission.
+  `BufferHarness` owns a Context or borrows the exact supplied one. `Draw` and
+  its capture are one owner operation; `CaptureFrame` on an offscreen buffer is
+  just a checked copy, not a presentation. Compose only within the same Context.
+
+## What native verification covers
+
+As in pinned Core `packages/core/src/testing/test-renderer.ts`, the hosted and
+direct renderer harnesses set `OT_SCENE_DEBUG_VERIFY` before the first frame by
+default. `Retained` disables verification; `FullFrame` selects the distinct
+`OT_SCENE_DEBUG_FULL_FRAME` mode. Use this only as a control, not as evidence
+that retention was verified. According to pinned `opentui.h` and
+`scene.zig:paintPlanned`, VERIFY checks reused preparation and, on a native paint
+skip or band repaint, checks retained rows and compares cells and hits against a
+scratch full repaint. A mismatch propagates through the checked frame step as
+`OT_INTERNAL_ERROR`. An error setting the flag fails harness construction; it
+does not silently turn verification off. A full paint (e.g. first frame, resize, tainted draft, image
+or non-local recording) does not run that scratch paint comparison. Direct
+post-DONE drawing is outside it. Image snapshot capture is unsupported; no
+managed fallback comparison or release-to-release stats promise is made.
+
+The ABI exports `ot_scene_get_stats` for the **last presented scene work**; it
+has no verification counter/flag readback. A nonzero matching `work_frame_id`,
+zero `full_path_reasons`, and `damage_rows` of 0 or 1 in the six-row fixture
+demonstrate, respectively, the unchanged retained or changed band path under
+VERIFY. They do not quantify the scratch work: verification leaves the counts
+unchanged. Forcing full work reports `FORCED` and six damaged rows in that same
+fixture. `damage_rows == height` alone does not distinguish full-path paint
+from a retained path with damage on every row; some reason bits (e.g. SCREEN)
+can also come from encoding. Cancelled, failed and output-skipped commits leave
+those presented work counts unchanged.
+
+Pinned `context.zig:sceneFrameAcquireBufferLease` taints a frame even when a
+consumer only reads the planes. Leasing NEXT before every commit therefore
+prevents retention from being exercised on the next frame. Use the exact DONE
+ticket with `ot_scene_frame_copy_buffer` into a temporary, same-sized,
+same-Context buffer instead (`session.zig:copySceneFrame`); lease **only that
+copy**, release it and the scratch buffer before submitting, then publish the
+owned cells at the native frame-count endpoint. This uses one additional
+temporary native buffer allocation/slot, not an extra renderer or scene.
+Explicit `CaptureEncoderComparison` remains a frame-qualified, retention-tainting
+diagnostic, never the source for a presented snapshot.
+
+## Reproduce the checks
+
+```sh
+dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline
+python3 native/FrameVerifier/verify.py
+python3 native/SessionVerifier/verify.py
+python3 native/BufferVerifier/verify.py
+```
+
+`FrameVerifier` source-links the actual `HeadlessDriverTests` (including both
+input failure data rows), not a simulated runtime. To iterate on just those
+methods after acquiring the pinned asset, build and run:
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/headless-95.XXXXXXXX)
+dotnet build native/FrameVerifier -c Release --artifacts-path "$scratch/build" --output "$scratch/jit"
+"$scratch/jit/FrameVerifier" Headless/ --report
+```
+
+The matrix also runs the existing real-TTY isolation, actual sandbox drag,
+host diagnostic (`cancel`, `fail`, `input`, `input-delayed`, `input-invalid`,
+`protocol`), terminal lifecycle and parser-startup PTY checks. This is not the
+full sandbox suite. Full project builds still reach the known unmigrated
+`YogaDimension` and renderable override errors; the full test/sandbox/package
+gate remains #104, unchanged.
+
+## Observed on Linux x64/glibc, .NET SDK 10.0.114
+
+- The unchanged FrameVerifier gate passed **250 cases per mode**, including
+  **19 `HeadlessDriverTests` cases**, on JIT, trimmed self-contained JIT and
+  NativeAOT, with real TTY/PTY checks in all three modes. An earlier trimmed
+  PTY keyboard run observed literal `B` instead of the fragmented Shift+Down;
+  the unchanged gate passed on a full rerun, and the two keyboard PTY cases
+  also passed against the `a958634` trimmed baseline. No PTY assertion changed.
+- The retained-path assertion initially observed six damaged rows rather than
+  one with the original pre-commit lease. With the checked offscreen copy, the
+  same fixture shows a one-row band, then a zero-row retained paint skip. No
+  snapshot golden or pinned native asset changed.
+- JIT, trimmed self-contained JIT and NativeAOT passed the Session (177
+  assertions), buffer (589 assertions), owner (169 assertions) and scene (48
+  cases) verifiers. The Session gate also exercised untouched stdin and actual
+  PTY output/restoration and transport failure. Offline native CI verified ABI
+  2 and the immutable asset/header/source set, with 155 acquisition assertions
+  and zero fixture HTTP requests.
+- Local verifier logs and full-build failure diagnostics are in
+  `/tmp/opencode/issue95/`.

@@ -4,8 +4,10 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Tests.Harness;
 
-public sealed class FrameSnapshot(CellFrame frame)
+/// <summary>An owned native cell copy. This never holds a Session, native storage or a live lease.</summary>
+public sealed class FrameSnapshot(CellFrame cells)
 {
+    private readonly CellFrame frame = cells ?? throw new ArgumentNullException(nameof(cells));
     public int Width => frame.Width;
     public int Height => frame.Height;
     public string NativeVersion => frame.NativeVersion;
