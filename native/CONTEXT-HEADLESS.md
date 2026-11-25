@@ -115,3 +115,25 @@ gate remains #104, unchanged.
   and zero fixture HTTP requests.
 - Local verifier logs and full-build failure diagnostics are in
   `/tmp/opencode/issue95/`.
+
+### Idle review follow-up
+
+`StateAsync` observes a stopping host without joining or driving its native
+restore deadlines. `StopAsync` and `JoinAsync` still drive those deadlines.
+The idle wait keeps the run's completion in the wait set when the FIFO sample
+says it is still ending, even if the run completes before that wait is built.
+Known output failure is not writable pressure: it follows the run's error
+boundary after cleanup, whereas an accepted write/flush still holds the lease
+and requires real transport progress.
+
+The review probes against `0e41177` demonstrated the missed shutdown wakeup,
+the misleading blocked-output error in place of the writer failure, and a
+passive state read that incorrectly consumed both 10 ms restore deadlines.
+The maintained regressions gate real reader retirement and Stream flush; they
+use no sleeps or simulated frame outcomes.
+
+After the fixes, the unchanged FrameVerifier matrix passed **254 cases per
+mode**, including **23 `HeadlessDriverTests` cases**, on JIT, trimmed JIT and
+NativeAOT, with the real TTY/PTY checks. The focused JIT cases also passed 20
+consecutive runs, and SessionVerifier passed 177 assertions per mode with its
+isolation and real PTY checks. Logs: `/tmp/opencode/issue95-idle-followup/`.

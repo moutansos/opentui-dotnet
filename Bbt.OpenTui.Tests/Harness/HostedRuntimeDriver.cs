@@ -29,6 +29,8 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal List<FrameRenderedEventArgs> Attempts { get; } = [];
     internal bool InputDisposed => source.Disposed;
     internal bool InputRaw => source.Raw;
+    // Optional input-source seam for tests of in-progress EOF/cancellation teardown. Set before RunAsync.
+    internal Task? InputExitGate { set => source.ExitGate = value; }
 
     /// <param name="terminal">Runs native terminal setup against memory output, so startup queries and
     /// protocol negotiation follow the terminal path without touching a real terminal.</param>
@@ -125,10 +127,10 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// <summary>Advances the manual clock on the UI thread, firing due timers, then drains the work they queued.</summary>
     internal Task AdvanceAsync(TimeSpan? amount = null) => DispatchAsync(() => Clock.Advance(amount ?? FrameInterval));
 
-    /// <summary>A FIFO snapshot after draining ready work; this does not advance time or wait for output.</summary>
+    /// <summary>A FIFO snapshot after draining ready work; never joins teardown, advances time or waits for output.</summary>
     internal async Task<DriverState> StateAsync()
     {
-        return (await DrainAsync()).State;
+        return (await DrainAsync(joinOnStop: false)).State;
     }
 
     /// <summary>Drives queued owner work and due timers, not transport or implicit paints. Reports a live loop,
@@ -161,13 +163,19 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
                     else if (readyPasses++ == maxPasses) throw NotIdle($"after {maxPasses} passes (work changed before advancing)", step);
                 }
                 else if (last.PendingOutput)
-                    throw NotIdle("(blocked output; transport must make progress)", observed);
-                else if (last.FinishingTransition || (last.Ending && (last.EndingRun || last.PendingTimers != 0)))
+                    throw NotIdle(last.OutputFailed ? "(failed transport still owns an in-flight write)" :
+                        "(blocked output; transport must make progress)", observed);
+                else if (last.OutputFailed && activeRun.IsCompletedSuccessfully)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(observed.OutputFailure!).Throw();
+                else if (last.OutputFailed || last.FinishingTransition || (last.Ending && (last.EndingRun || last.PendingTimers != 0)))
                 {
                     if (settlingPasses++ == maxPasses) throw NotIdle($"after {maxPasses} passes (teardown still settling)", observed);
                     // Finishing an input lease/Context is asynchronous. Never advance a close
                     // timeout to make a blocked transport appear idle or released.
-                    Task[] progress = activeRun.IsCompleted
+                    // Use the sampled state: completion between the FIFO sample and here is
+                    // itself progress, including completion with an error. Only an already
+                    // sampled stopped run should wait on timer disposal without the run task.
+                    Task[] progress = last.Ending && !last.EndingRun
                         ? [observed.NextOwnerTurn, observed.TimerChanged]
                         : [observed.NextOwnerTurn, observed.TimerChanged, activeRun];
                     await Task.WhenAny(progress).WaitAsync(bound.Token);
@@ -270,11 +278,18 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     }
 
     private readonly record struct Observation(DriverState State, int Attempts, CellFrame? Presented, Task NextOwnerTurn, Task TimerChanged,
-        bool Advanced = false);
+        Exception? OutputFailure = null, bool Advanced = false);
+
+    private async Task RethrowCompletedRunFailureAsync(Task activeRun)
+    {
+        if (!activeRun.IsCompleted || activeRun.IsCompletedSuccessfully) return;
+        if (activeRun.IsFaulted) runObserved = true;
+        await activeRun; // Already settled: never drive a native deadline from an observation.
+    }
 
     private async Task<Observation> ObserveAsync(Task activeRun, CancellationToken cancellation, bool advance = false)
     {
-        if (activeRun.IsCompleted && !activeRun.IsCompletedSuccessfully) await JoinAsync();
+        await RethrowCompletedRunFailureAsync(activeRun);
         NativeSession session = Host.Context.Session;
         NativeContext owner = session.ResourceContext.Native;
         Task changed = Clock.TimerChanged; // Subscribe before sampling; don't miss a concurrent teardown rearm.
@@ -284,33 +299,33 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
             observed = await owner.ControlAsync(state =>
             {
                 (SchedulerState scheduler, bool ending, bool deferred, bool transition) = Host.PendingWork;
-                (bool pending, bool inFlight, TimeSpan? pump, SessionPumpStatus status) = session.OutputWork;
+                (bool pending, bool inFlight, TimeSpan? pump, SessionPumpStatus status, Exception? failure) = session.OutputWork;
                 (int timers, TimeSpan? due) = Clock.SampleTimers();
                 (int queued, bool maintenance, Task nextTurn) = state.ObserveQueuedWork();
                 TimeSpan? next = pump is { } deadline && (due is null || deadline < due) ? deadline : due;
                 bool endingRun = ending && !activeRun.IsCompleted;
-                DriverState snapshot = new(scheduler, queued, maintenance, timers, next, pending, inFlight, pump, status,
+                DriverState snapshot = new(scheduler, queued, maintenance, timers, next, pending, inFlight, failure is not null, pump, status,
                     ending, endingRun, deferred, transition);
                 TimeSpan? delay = advance && !cancellation.IsCancellationRequested && queued == 0 && !maintenance
                     ? ending ? pump : next : null;
                 if (delay is { } amount) Clock.Advance(amount);
-                return new Observation(snapshot, Attempts.Count, session.PresentedFrame, nextTurn, changed, delay.HasValue);
+                return new Observation(snapshot, Attempts.Count, session.PresentedFrame, nextTurn, changed, failure, delay.HasValue);
             }).WaitAsync(cancellation);
         }
         catch (ObjectDisposedException) when (owner.State.IsNativeDestroyed)
         {
             (int timers, TimeSpan? due) = Clock.SampleTimers();
-            DriverState retired = new(default, 0, false, timers, due, false, false, null,
+            DriverState retired = new(default, 0, false, timers, due, false, false, false, null,
                 SessionPumpStatus.Closed, true, !activeRun.IsCompleted, false, false);
             observed = new(retired, Attempts.Count, null, changed, changed);
         }
-        if (activeRun.IsCompleted && !activeRun.IsCompletedSuccessfully) await JoinAsync();
+        await RethrowCompletedRunFailureAsync(activeRun);
         return observed;
     }
 
     // Only drains ready work. The same observation tracks ordinary FIFO work as well as
     // owner maintenance, without racing a release or close by repeatedly enqueueing probes.
-    private async Task<Observation> DrainAsync()
+    private async Task<Observation> DrainAsync(bool joinOnStop = true)
     {
         Task activeRun = RequireRun();
         using CancellationTokenSource bound = new(Timeout);
@@ -319,7 +334,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
             for (int pass = 0; ; pass++)
             {
                 Observation observed = await ObserveAsync(activeRun, bound.Token);
-                if (observed.State.Ending)
+                if (joinOnStop && observed.State.Ending)
                 {
                     await JoinAsync();
                     return await ObserveAsync(activeRun, bound.Token);
@@ -377,6 +392,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         private readonly TaskCompletionSource eof = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Func<ReadOnlyMemory<byte>, Task>? input;
         private Action<TerminalSize>? resize;
+        internal Task? ExitGate { get; set; }
         internal bool Disposed { get; private set; }
         internal bool Raw { get; private set; }
 
@@ -387,7 +403,14 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         {
             this.input = input;
             this.resize = resize;
-            return eof.Task.WaitAsync(cancellationToken);
+            Task reading = eof.Task.WaitAsync(cancellationToken);
+            return ExitGate is { } gate ? WaitForExitAsync(reading, gate) : reading;
+        }
+
+        private static async Task WaitForExitAsync(Task reading, Task gate)
+        {
+            try { await reading.ConfigureAwait(false); }
+            finally { await gate.ConfigureAwait(false); }
         }
 
         internal Task Send(ReadOnlyMemory<byte> bytes) => input!(bytes);
@@ -399,9 +422,9 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
 
 /// <summary>Pending work sampled on the Context owner; capture of presented cells is independent of idle.</summary>
 internal readonly record struct DriverState(SchedulerState Scheduler, int QueuedWork, bool OwnerMaintenance,
-    int PendingTimers, TimeSpan? NextTimer, bool PendingOutput, bool InFlightOutput, TimeSpan? PumpDeadline,
+    int PendingTimers, TimeSpan? NextTimer, bool PendingOutput, bool InFlightOutput, bool OutputFailed, TimeSpan? PumpDeadline,
     SessionPumpStatus LastPump, bool Ending, bool EndingRun, bool DeferredHostWork, bool FinishingTransition)
 {
     internal bool IsIdle => Scheduler.IsIdle && QueuedWork == 0 && !OwnerMaintenance &&
-        PendingTimers == 0 && !PendingOutput && PumpDeadline is null && !EndingRun && !DeferredHostWork;
+        PendingTimers == 0 && !PendingOutput && !OutputFailed && PumpDeadline is null && !EndingRun && !DeferredHostWork;
 }

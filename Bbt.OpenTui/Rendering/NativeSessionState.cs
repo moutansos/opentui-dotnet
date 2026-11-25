@@ -56,7 +56,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal bool HasRetainedFrame => activeFrame != 0;
     // Owner-only observation for the manual-clock harness, not another pump or timer.
     internal TimeSpan? LifecyclePumpDelay => lifecyclePumpDeadline is { } deadline ? UntilPumpDeadline(deadline) : null;
-    internal (bool Pending, bool InFlight, TimeSpan? PumpDelay, SessionPumpStatus LastPump) OutputWork
+    internal (bool Pending, bool InFlight, TimeSpan? PumpDelay, SessionPumpStatus LastPump, Exception? Failure) OutputWork
     {
         get
         {
@@ -64,7 +64,10 @@ internal sealed class NativeSessionState : INativeSessionDriver
             // WAIT_UNTIL is returned only with an empty native output queue. Its deadline
             // is work but not pressure. New output also queues a turn to refresh this sample.
             TimeSpan? delay = LifecyclePumpDelay;
-            return (!destroyed && (inFlight || (!OutputIdle && delay is null)), inFlight, delay, LastPump.Status);
+            // Failed output cannot be unblocked by a writer notification. A copied write/flush,
+            // however, still owns its transport fence until the worker settles on the owner.
+            return (!destroyed && (inFlight || (failure is null && !OutputIdle && delay is null)),
+                inFlight, delay, LastPump.Status, failure);
         }
     }
     internal Task TerminalReady => terminalReady.Task;

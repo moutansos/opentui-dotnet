@@ -494,7 +494,7 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 | `ResizeAsync` | Reports dimensions through the input source; if deferred, the latest size applies after preparation or presentation completes. |
 | `EndInputAsync` | Terminal EOF: queued bytes decode, pending Escape/UTF-8/paste resolve, the host stops and the run is joined. |
 | `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
-| `StateAsync` | After ready work, observe frame demand, owner FIFO and release/close work, pending output and in-flight writes, deferred host work, timers and the native pump deadline. Does not move the clock. |
+| `StateAsync` | After ready work, observe frame demand, owner FIFO and release/close work, pending output, in-flight writes and known failure, deferred host work, timers and the native pump deadline. Does not move the clock or join a stopping run. |
 | `RunUntilIdleAsync(maxPasses)` | Drains ready owner turns and advances to the next due timer until genuinely idle. Returns the number of commits (including skipped attempts) after the first FIFO observation. Bounds timer advances, consecutive ready passes and asynchronous settling (20 each by default). `maxPasses: 0` only observes. An endless live loop or blocked output throws `TimeoutException` with diagnostics. |
 | `CaptureAsync` | One FIFO read of the owned **last presented** cells. It neither drains later work nor paints, advances time, or waits for a pending frame. Before the first presentation it throws `InvalidOperationException`, even if a frame has been admitted. |
 | `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node; repeated disposal does nothing. |
@@ -517,6 +517,8 @@ transport without polling it. For deliberate pressure, release the test's
 transport gate and call `Session.NotifyWritable()` for a synchronous writer;
 for a Stream, synchronize on its actual write/flush or a presentation event.
 Do not advance an arbitrary timeout to pretend that an undelivered write settled.
+Known output failure is not recoverable pressure: let the run finish its cleanup
+and surface the error; any accepted in-flight write still holds its lease.
 Escape/reply timeouts and the terminal capability window are timers too; with
 `terminal: true`, startup may advance to `CapabilityTimeout` if no reply arrives.
 

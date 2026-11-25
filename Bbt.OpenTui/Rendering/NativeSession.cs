@@ -91,7 +91,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     internal ScenePropertyStream SceneProperties => state.Properties;
     internal ulong DeliveryVersion => state.DeliveryVersion; // owner only
     internal bool OutputIdle => state.OutputIdle; // owner only
-    internal (bool Pending, bool InFlight, TimeSpan? PumpDelay, SessionPumpStatus LastPump) OutputWork => state.OutputWork;
+    internal (bool Pending, bool InFlight, TimeSpan? PumpDelay, SessionPumpStatus LastPump, Exception? Failure) OutputWork => state.OutputWork;
     internal CellFrame? PresentedFrame => state.PresentedFrame; // Owner-side diagnostics; no probing of native buffers.
     internal Exception? OutputFailure => state.OutputFailure;
     internal void ObserveOutput(Action? observer) => state.ObserveOutput(observer); // owner only
