@@ -379,8 +379,10 @@ public sealed class CliRenderer : IAsyncDisposable
         capabilityTimer = options.TimeProvider.CreateTimer(_ => Deliver(() =>
         {
             if (!awaitingStartupDa1 || !scheduler!.CanDispatchInput()) return;
+            // Both deadlines can be due on this turn even if the Escape callback is still queued.
+            decoder!.SettleDueManagedStartupPrefix();
             EndStartupReplies();
-            decoder!.StartupBackstop();
+            decoder.StartupBackstop();
         }), null, options.Input.CapabilityTimeout, Timeout.InfiniteTimeSpan);
     }
 

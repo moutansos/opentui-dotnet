@@ -59,9 +59,7 @@ internal sealed class HostInputDecoder : IDisposable
             ulong now = native is null ? 0 : owner.NowNanoseconds;
             // An input turn can run ahead of the posted timer callback. Mark an already-due
             // startup prefix before accepting a byte, without changing ordinary Escape order.
-            if (!bytes.IsEmpty && managed is { WaitingForStartupReplyTimeout: true } &&
-                clock.GetElapsedTime(managedTimerArmedAt) >= options.EscapeTimeout)
-                managed.OnEscapeTimeout();
+            if (!bytes.IsEmpty) SettleDueManagedStartupPrefix();
             while (!bytes.IsEmpty && !interrupted())
             {
                 // End before the next ESC so the one delivering lane can admit a capability
@@ -110,6 +108,14 @@ internal sealed class HostInputDecoder : IDisposable
         if (completed && failure is not null) ShadowFailure(failure);
     }
 
+    // Runs on the owner before clearing startup expectations or accepting a fresh byte.
+    // OnEscapeTimeout only marks deferral under this guard; it cannot call input handlers.
+    internal void SettleDueManagedStartupPrefix()
+    {
+        if (managed is { WaitingForStartupReplyTimeout: true } && ManagedEscapeRemaining() <= TimeSpan.Zero)
+            managed.OnEscapeTimeout();
+    }
+
     // Expiring startup changes native expectations without emitting; an empty feed reconciles
     // any deferred unit. The two parsers have independent clocks/deadlines in Shadow mode.
     internal void StartupBackstop()
@@ -117,7 +123,8 @@ internal sealed class HostInputDecoder : IDisposable
         if (interrupted()) return;
         ResolveTimeout(isNative: true);
         managed?.EndStartupDeferral();
-        UpdateTimers(updateManaged: true, updateNative: false);
+        // A prefix that wasn't due (or an ordinary Escape) keeps its original timer/deadline.
+        if (managed is not { NeedsEscapeTimer: true }) managedTimer.Cancel();
     }
 
     internal void Complete()
@@ -176,12 +183,29 @@ internal sealed class HostInputDecoder : IDisposable
                     catch (Exception error) when (ShadowFailure(error)) { }
                 }
             }
-            else managed?.OnEscapeTimeout();
+            else if (managed is { NeedsEscapeTimer: true })
+            {
+                TimeSpan remaining = ManagedEscapeRemaining();
+                if (remaining > TimeSpan.Zero)
+                {
+                    // Waking is not expiry. Keep the original start timestamp so another
+                    // input turn still sees the same deadline, and invalidate this wakeup.
+                    managedTimer.Cancel();
+                    ArmManagedTimer(remaining);
+                    return;
+                }
+                managed.OnEscapeTimeout();
+            }
             shadow?.Compare();
             UpdateTimers(updateManaged: !isNative, updateNative: isNative);
         }
         finally { busy = false; }
     }
+
+    private TimeSpan ManagedEscapeRemaining() => options.EscapeTimeout - clock.GetElapsedTime(managedTimerArmedAt);
+
+    private void ArmManagedTimer(TimeSpan remaining) => managedTimer.Arm(clock,
+        TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), post, () => ResolveTimeout(isNative: false));
 
     private void UpdateTimers(bool updateManaged, bool updateNative)
     {
@@ -192,7 +216,7 @@ internal sealed class HostInputDecoder : IDisposable
             if (!stopped && managed is { NeedsEscapeTimer: true })
             {
                 managedTimerArmedAt = clock.GetTimestamp();
-                managedTimer.Arm(clock, options.EscapeTimeout, post, () => ResolveTimeout(isNative: false));
+                ArmManagedTimer(options.EscapeTimeout);
             }
         }
         if (updateNative)

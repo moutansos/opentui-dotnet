@@ -387,6 +387,44 @@ public sealed class HostedInputParserModeTests
     }
 
     [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task EarlyManagedTimerPreservesTheOriginalEscapeDeadline(TerminalInputParserMode mode)
+    {
+        TimeSpan beforeDue = TimeSpan.FromMilliseconds(25);
+        TimeSpan halfMillisecond = TimeSpan.FromTicks(5_000);
+        await using HostedRuntimeDriver driver = new(terminal: true,
+            input: new() { ParserMode = mode, EscapeTimeout = beforeDue + halfMillisecond });
+        List<string> keys = [];
+        driver.Host.KeyDown += (_, key) => keys.Add($"{key.Key}:{key.Modifiers}");
+        await driver.StartAsync();
+
+        async Task<TimeSpan?> WakeEarlyAsync()
+        {
+            await driver.InputAsync("\x1b[1;");
+            await driver.AdvanceAsync(beforeDue);
+            // Select the native-independent Managed one-shot, not the 5 s backstop.
+            // The native shadow has already reached its own 20 ms deadline.
+            await driver.DispatchAsync(() => driver.Clock.FireOneShotEarly(TimeSpan.FromMilliseconds(1)));
+            return (await driver.StateAsync()).NextTimer;
+        }
+
+        TimeSpan? firstRearm = await WakeEarlyAsync();
+        await driver.InputAsync("2A");
+        CollectionAssert.AreEqual(new[] { "up:Shift" }, keys, "At 25 ms this is still a complete Shift+Up.");
+        Assert.AreEqual(TimeSpan.FromMilliseconds(1), firstRearm);
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(1));
+        Assert.AreEqual(1, keys.Count, "A stale rearm must not duplicate delivery.");
+
+        Assert.AreEqual(TimeSpan.FromMilliseconds(1), await WakeEarlyAsync());
+        await driver.AdvanceAsync(halfMillisecond);
+        // Arrive at the original deadline, before the rounded-up rearm fires. A final 'A'
+        // cannot finish a held cursor report: only 'A' is fresh typing, not Shift+Up again.
+        await driver.InputAsync("2A");
+        CollectionAssert.AreEqual(new[] { "up:Shift", "a:Shift" }, keys);
+    }
+
+    [TestMethod]
     public async Task ShadowEofStopDoesNotReportSpeculativeSuffix()
     {
         await using HostedRuntimeDriver driver = new(input: new() { ParserMode = TerminalInputParserMode.Shadow });

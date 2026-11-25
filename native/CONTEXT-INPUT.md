@@ -46,6 +46,12 @@ not a timer. Empty feed resolves due work; per-lane one-shot timers post to the
 owner with versioned invalidation. A native timer wakeup feeds only the sampled
 owner time. A positive remainder on early wakeup rounds up to whole milliseconds
 for rearming; neither the Session clock nor the pending Escape expires early.
+Managed also checks elapsed time at wakeup and rounds a positive remainder up
+without restarting the recorded Escape interval. The owner samples the same
+clock that armed the Managed timer. If the Escape and missing-DA1
+backstop callbacks are both due, the backstop checks the recorded Managed deadline
+before clearing startup expectations. It retires an already-due reply fragment
+without consuming fresh typing; a prefix that is not yet due keeps its timer.
 No synthetic byte or synthetic future time is fed at EOF. The adapter completes
 just its unresolved suffix with the managed EOF rule; for a native paste it adds the remaining delimiter prefix to
 the owned bytes and emits one `IsComplete == false` event. Stop, cancellation,
@@ -117,3 +123,11 @@ an incompatible delayed prefix and successful delayed continuation before DA1,
 in Managed, Native and Shadow, with exact termios restoration. Logs:
 `/tmp/opencode/issue94-review-baseline.rQzgSI/results.log` and
 `/tmp/opencode/issue94-review-fixes/frame-matrix-final.log`.
+
+The next tests-only snapshot against `30cc1e9` failed both Managed and Shadow
+co-due backstop and early Escape cases; the young-prefix, native same-clock
+rehosting and Shadow interrupted-EOF controls passed. With the timer fixes,
+FrameVerifier passed **231 cases per mode** on JIT, trimmed JIT and NativeAOT,
+including the complete real PTY checks. Logs:
+`/tmp/opencode/issue94-rereview-baseline.Hf9Rj7/results.log` and
+`/tmp/opencode/issue94-rereview-fixes/frame-matrix.log`.
