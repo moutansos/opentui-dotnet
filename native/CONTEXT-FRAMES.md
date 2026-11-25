@@ -140,7 +140,8 @@ now park or request work in real native preparation, not at a fake paint hook.
 The two synthetic `Skipped` tests now fill real native output capacity and require
 delivery before retrying. Pause/resume inside the active callback abandons that
 attempt with no commit ID. Shared driver `Frames` are now presentations;
-`Attempts` records commits. Queue quiescence is **not** a transport fence.
+`Attempts` records commits. Dispatcher quiescence is **not** a transport fence.
+See [#95](CONTEXT-HEADLESS.md) for the idle and native verification contract.
 
 The owned legacy terminal adapter still uses the existing decoder/source, requests
 checked Session setup on run, waits for readiness, and closes/restores that owned

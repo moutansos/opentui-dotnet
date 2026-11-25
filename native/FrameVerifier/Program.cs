@@ -18,6 +18,7 @@ if (args.Contains("--drag-pty"))
 }
 
 var frames = new FrameSchedulingTests();
+var headless = new HeadlessDriverTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var pointer = new PointerRoutingTests();
@@ -31,6 +32,30 @@ var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"Headless/{nameof(headless.StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically)}", headless.StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically),
+    ($"Headless/{nameof(headless.RunUntilIdleDistinguishesNoPendingWorkFromABoundedLiveLoop)}", headless.RunUntilIdleDistinguishesNoPendingWorkFromABoundedLiveLoop),
+    ($"Headless/{nameof(headless.WorkAlreadyDueRunsWithinTheOperationThatCausedIt)}", headless.WorkAlreadyDueRunsWithinTheOperationThatCausedIt),
+    ($"Headless/{nameof(headless.BoundedBusyLoopsThatAreNotLiveAreReported)}", headless.BoundedBusyLoopsThatAreNotLiveAreReported),
+    ($"Headless/{nameof(headless.RunUntilIdleResolvesInputAndCapabilityTimersAtTheirDueTime)}", headless.RunUntilIdleResolvesInputAndCapabilityTimersAtTheirDueTime),
+    ($"Headless/{nameof(headless.RunUntilIdleDrivesNativeSuspendDeadlinesWithoutProbingOutput)}", headless.RunUntilIdleDrivesNativeSuspendDeadlinesWithoutProbingOutput),
+    ("Headless/RestoreDeadlinesStayPassiveWhenCaptureAdmissionIsRejected", () => headless.StateAndCaptureDuringStopDoNotDriveNativeRestoreDeadlines(false)),
+    ("Headless/RestoreDeadlinesStayPassiveWhenQueuedCaptureIsCancelled", () => headless.StateAndCaptureDuringStopDoNotDriveNativeRestoreDeadlines(true)),
+    ($"Headless/{nameof(headless.IdleObservesFinalRunCompletionAfterTheOwnerSample)}", headless.IdleObservesFinalRunCompletionAfterTheOwnerSample),
+    ($"Headless/{nameof(headless.IdlePropagatesWriterFailureInsteadOfReportingBackpressureDuringTeardown)}", headless.IdlePropagatesWriterFailureInsteadOfReportingBackpressureDuringTeardown),
+    ($"Headless/{nameof(headless.CaptureObservesOnlyDeliveredFramesEvenWithLaterOutputBlocked)}", headless.CaptureObservesOnlyDeliveredFramesEvenWithLaterOutputBlocked),
+    ($"Headless/{nameof(headless.InFlightFlushWithoutPendingFramePreventsIdle)}", headless.InFlightFlushWithoutPendingFramePreventsIdle),
+    ($"Headless/{nameof(headless.IdleDoesNotPollAnAcceptedFlushAfterTerminalStop)}", headless.IdleDoesNotPollAnAcceptedFlushAfterTerminalStop),
+    ($"Headless/{nameof(headless.FailedEncodeNeverReplacesTheRememberedPresentation)}", headless.FailedEncodeNeverReplacesTheRememberedPresentation),
+    ($"Headless/{nameof(headless.NativeVerifyDefaultUsesRetainedBandsAndSkipsNotForcedFullPath)}", headless.NativeVerifyDefaultUsesRetainedBandsAndSkipsNotForcedFullPath),
+    ($"Headless/{nameof(headless.CaptureDoesNotDrainOrAdvanceQueuedLiveWork)}", headless.CaptureDoesNotDrainOrAdvanceQueuedLiveWork),
+    ($"Headless/{nameof(headless.IdleIncludesQueuedLeaseReleaseButNotAnUnchangedOffscreenLease)}", headless.IdleIncludesQueuedLeaseReleaseButNotAnUnchangedOffscreenLease),
+    ("Headless/RawInputFailure", () => headless.InputFailureFaultsTheRunAfterCleanupWhileDispatchFailuresAreObserved(false)),
+    ("Headless/NormalizedInputFailure", () => headless.InputFailureFaultsTheRunAfterCleanupWhileDispatchFailuresAreObserved(true)),
+    ($"Headless/{nameof(headless.PaintFrameCallbackAndResizeFailuresSurfaceTheRunFailure)}", headless.PaintFrameCallbackAndResizeFailuresSurfaceTheRunFailure),
+    ($"Headless/{nameof(headless.EndOfInputFlushesPendingInputThenStopsThroughTheInputSource)}", headless.EndOfInputFlushesPendingInputThenStopsThroughTheInputSource),
+    ($"Headless/{nameof(headless.HandlerStopCompletesTheTriggeringInputAndLaterOperationsFail)}", headless.HandlerStopCompletesTheTriggeringInputAndLaterOperationsFail),
+    ($"Headless/{nameof(headless.DisposalJoinsTheRunAndReleasesTheOwnedTreeLeasesAndTimers)}", headless.DisposalJoinsTheRunAndReleasesTheOwnedTreeLeasesAndTimers),
+    ($"Headless/{nameof(headless.DisposalRethrowsAnUnobservedRunFailureOnce)}", headless.DisposalRethrowsAnUnobservedRunFailureOnce),
     .. new[] { TerminalInputParserMode.Managed, TerminalInputParserMode.Native }.SelectMany(mode => new[]
     {
         Test($"Parser/{mode}/EverySplitAndSingleByteReads", () => parser.EverySplitAndSingleByteReadsProduceIdenticalKeysAndPaste(mode)),

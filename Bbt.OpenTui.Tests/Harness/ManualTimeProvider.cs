@@ -26,14 +26,19 @@ internal sealed class ManualTimeProvider : TimeProvider
     }
 
     /// <summary>Time until the earliest pending timer is due, or null when no timer is pending.</summary>
-    internal TimeSpan? UntilNextTimer
+    internal (int Count, TimeSpan? Delay) SampleTimers()
     {
-        get
+        lock (gate)
         {
-            lock (gate)
-                return timers.Min(timer => timer.Due) is { } due ? TimeSpan.FromTicks(Math.Max(0, due - timestamp)) : null;
+            int count = 0;
+            long next = long.MaxValue;
+            foreach (ManualTimer timer in timers)
+                if (timer.Due is { } due) { count++; next = Math.Min(next, due); }
+            return (count, count != 0 ? TimeSpan.FromTicks(Math.Max(0, next - timestamp)) : null);
         }
     }
+
+    internal TimeSpan? UntilNextTimer => SampleTimers().Delay;
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {

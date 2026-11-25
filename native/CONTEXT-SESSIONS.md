@@ -69,7 +69,10 @@ Capture uses #86's **same** `BufferCapture`: native resolved UTF-8/cell lengths,
 four packed ushort color words, complete u32 attributes, continuation metadata,
 width method/version/asset RID and image rejection. No local grapheme/color
 conversion is duplicated. The candidate is copied from qualified **NEXT before
-commit**, and its lease is released before submission, including all failure paths.
+commit** into a same-Context scratch buffer with `ot_scene_frame_copy_buffer`.
+Only that offscreen copy is leased; both the lease and buffer are released before
+submission, including all failure paths. A direct frame lease taints retention
+in this pin; see [#95](CONTEXT-HEADLESS.md).
 
 `ot_status` is checked separately from outcome. Explicit mappings preserve old
 managed values (`Rendered=0`, `Skipped=1`) while adding `Pending=2`, `Failed=3`:

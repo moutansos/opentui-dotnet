@@ -2,9 +2,25 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Tests.Harness;
 
-public sealed class RendererHarness(int width, int height) : IDisposable
+/// <summary>Checked direct drawing on a memory Session, separate from hosted scene preparation.</summary>
+public sealed class RendererHarness : IDisposable
 {
-    public Renderer Renderer { get; } = new(width, height);
+    public Renderer Renderer { get; }
+
+    public RendererHarness(int width, int height) : this(width, height, SceneTestMode.Verify) { }
+
+    internal RendererHarness(int width, int height, SceneTestMode mode)
+    {
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        Renderer = new(width, height);
+        try { mode.Apply(Renderer.Session); }
+        catch (Exception primary)
+        {
+            try { Renderer.Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
+    }
 
     /// <summary>Real native DONE draft + checked drawing/commit + memory delivery fence.
     /// Not callable on the owner: presentation completion is distinct from dispatch completion.</summary>

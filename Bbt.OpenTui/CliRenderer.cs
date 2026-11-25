@@ -202,13 +202,18 @@ public sealed class CliRenderer : IAsyncDisposable
 
     internal void CompleteInput() { VerifyAccess(); if (scheduler!.CanDispatchInput() && !inputPaused) decoder!.Complete(); }
 
-    /// <summary>Pending frame work and dispatcher items queued behind the current callback. UI thread only while running.</summary>
-    internal (SchedulerState Scheduler, int QueuedWork) PendingWork
+    /// <summary>Passive owner-thread observation, including work waiting on startup or terminal I/O.</summary>
+    internal (SchedulerState Scheduler, bool Ending, bool HasDeferredWork, bool FinishingTransition) PendingWork
     {
         get
         {
-            VerifyAccess();
-            return (scheduler!.State, Owner.PendingWorkCount);
+            Owner.VerifyOwner();
+            bool ending;
+            lock (gate) ending = !accepting;
+            return (acquired ? scheduler!.State : default, ending,
+                !ending && (!initialStarted || pendingResize is not null || transition is not null ||
+                    terminalControls.Count != 0 || mouseBlockedAt is not null),
+                !ending && transition is { Resume: false } && inputTask is not null);
         }
     }
 

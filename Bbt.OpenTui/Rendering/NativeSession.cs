@@ -91,6 +91,8 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     internal ScenePropertyStream SceneProperties => state.Properties;
     internal ulong DeliveryVersion => state.DeliveryVersion; // owner only
     internal bool OutputIdle => state.OutputIdle; // owner only
+    internal (bool Pending, bool InFlight, TimeSpan? PumpDelay, SessionPumpStatus LastPump, Exception? Failure) OutputWork => state.OutputWork;
+    internal CellFrame? PresentedFrame => state.PresentedFrame; // Owner-side diagnostics; no probing of native buffers.
     internal Exception? OutputFailure => state.OutputFailure;
     internal void ObserveOutput(Action? observer) => state.ObserveOutput(observer); // owner only
     public SessionState State => Control(core => core.State());
@@ -225,6 +227,17 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     });
     internal void MeasureScene() => Invoke(core => { core.MeasureScene(); SceneLayoutCompleted?.Invoke(); return 0; });
     public CellFrame CaptureFrame() => Invoke(core => core.Capture());
+    internal unsafe void SetSceneDebugFlags(uint flags) => WithHandle((owner, handle) =>
+    {
+        owner.Check(Native.ot_scene_set_debug_flags(owner.Pointer, &handle, flags), "ot_scene_set_debug_flags", handle);
+        return 0;
+    });
+    internal unsafe ot_scene_stats GetSceneStats() => WithHandle((owner, handle) =>
+    {
+        ot_scene_stats stats = ot_scene_stats.Init();
+        owner.Check(Native.ot_scene_get_stats(owner.Pointer, &handle, &stats), "ot_scene_get_stats", handle);
+        return stats;
+    });
     public SessionPumpResult Pump() => Control(core => core.Drive());
     /// <summary>After a zero/partial synchronous writer or nonblocking stdout becomes writable,
     /// request a fair bounded owner turn. No active polling or recursive pumping.</summary>

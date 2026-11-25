@@ -6,9 +6,10 @@
   <Import Project="../SceneVerifier/ProductionSources.props" />
   <ItemGroup>
     <Compile Include="../../Bbt.OpenTui/CliRenderer.cs;../../Bbt.OpenTui/CliRendererOptions.cs;../../Bbt.OpenTui/FrameRenderedEventArgs.cs;../../Bbt.OpenTui/Runtime/*.cs" Link="Production/%(Filename)%(Extension)" />
-    <Compile Include="../../Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver.cs;../../Bbt.OpenTui.Tests/Harness/ManualTimeProvider.cs;../../Bbt.OpenTui.Tests/Harness/InputParserHarness.cs" Link="Harness/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver.cs;../../Bbt.OpenTui.Tests/Harness/ManualTimeProvider.cs;../../Bbt.OpenTui.Tests/Harness/InputParserHarness.cs;../../Bbt.OpenTui.Tests/Harness/BufferHarness.cs" Link="Harness/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Input/TerminalInputParserTests.cs;../../Bbt.OpenTui.Tests/Input/TerminalProtocolParserTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/FrameSchedulingTests.cs;../../Bbt.OpenTui.Tests/Rendering/LifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/HeadlessDriverTests.cs" Link="Cases/HeadlessDriverTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedInputParserModeTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/HostedTreeCheck.cs;../../Bbt.OpenTui.Sandbox/ProtocolScreenCheck.cs;../../Bbt.OpenTui.Sandbox/KeyboardScreenCheck.cs" Link="Sandbox/%(Filename)%(Extension)" />
