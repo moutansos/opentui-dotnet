@@ -226,7 +226,7 @@ public sealed class CliRendererTests
         Task run = host.RunAsync();
         await host.InvokeAsync(() => { }).WaitAsync(Timeout);
         byte[] bytes = [1, 2, 3];
-        input.Input!(bytes);
+        await input.Input!(bytes);
         bytes[0] = 99; // Producers can reuse their read buffer immediately.
         input.Resize!(new(14, 4));
         await host.InvokeAsync(() =>
@@ -274,12 +274,12 @@ public sealed class CliRendererTests
     private sealed class FakeInput : IHostInput
     {
         public TaskCompletionSource End { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Action<ReadOnlyMemory<byte>>? Input;
+        public Func<ReadOnlyMemory<byte>, Task>? Input;
         public Action<TerminalSize>? Resize;
         public bool Finished, Disposed;
         public Action? OnDispose;
 
-        public async Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
+        public async Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
         {
             Input = input;
             Resize = resize;
@@ -298,7 +298,7 @@ public sealed class CliRendererTests
     private sealed class FailingInput : IHostInput
     {
         public bool Disposed;
-        public Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken) =>
+        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken) =>
             throw new IOException("input startup");
         public void Dispose() => Disposed = true;
     }

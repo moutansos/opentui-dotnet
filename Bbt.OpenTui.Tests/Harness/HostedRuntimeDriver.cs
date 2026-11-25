@@ -6,7 +6,7 @@ using Bbt.OpenTui.Runtime;
 
 namespace Bbt.OpenTui.Tests.Harness;
 
-/// <summary>Drives the production host, Context owner, scheduler, legacy decoder seam and native scene
+/// <summary>Drives the production host, Context owner, scheduler, input decoder and native scene
 /// with a manual clock. There are no wall-clock sleeps, terminal I/O or second runtime: raw bytes, resizes and EOF
 /// enter through the host's input-source seam, exactly as a terminal reader delivers them. Call operations from the
 /// test, not from UI callbacks, where they run inline and cannot wait for queued work.</summary>
@@ -80,7 +80,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal async Task InputAsync(ReadOnlyMemory<byte> bytes)
     {
         await EnsureRunningAsync();
-        source.Send(bytes);
+        await source.Send(bytes).WaitAsync(Timeout);
         await DrainAsync();
     }
 
@@ -292,7 +292,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     private sealed class DriverInput : IHostInput
     {
         private readonly TaskCompletionSource eof = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private Action<ReadOnlyMemory<byte>>? input;
+        private Func<ReadOnlyMemory<byte>, Task>? input;
         private Action<TerminalSize>? resize;
         internal bool Disposed { get; private set; }
         internal bool Raw { get; private set; }
@@ -300,14 +300,14 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         public void EnterRawMode() => Raw = true;
         public void LeaveRawMode() => Raw = false;
 
-        public Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
+        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
         {
             this.input = input;
             this.resize = resize;
             return eof.Task.WaitAsync(cancellationToken);
         }
 
-        internal void Send(ReadOnlyMemory<byte> bytes) => input!(bytes);
+        internal Task Send(ReadOnlyMemory<byte> bytes) => input!(bytes);
         internal void Resize(TerminalSize size) => resize!(size);
         internal void End() => eof.TrySetResult();
         public void Dispose() { LeaveRawMode(); Disposed = true; }

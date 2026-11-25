@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Bbt.OpenTui.Renderables;
 
 namespace Bbt.OpenTui.Input;
@@ -29,16 +30,20 @@ public enum KeyLocks { None = 0, CapsLock = 1, NumLock = 2 }
 public enum KeyEventKind { Press, Repeat, Release }
 
 /// <summary>The wire encoding that produced an event.</summary>
-public enum InputProtocol { Legacy, BracketedPaste, ModifyOtherKeys, KittyKeyboard, SgrMouse, X10Mouse, FocusReporting }
+public enum InputProtocol { Legacy, BracketedPaste, ModifyOtherKeys, KittyKeyboard, SgrMouse, X10Mouse, FocusReporting, SgrPixelMouse }
 
 /// <summary>One normalized key. Text is a complete Unicode scalar when provided by legacy input;
 /// key names are lower-case (enter, escape, up, pageup, f1, etc.). Legacy input has no releases;
 /// repeats and releases require a negotiated kitty keyboard protocol with event types.</summary>
-public sealed class KeyEventArgs : InputEventArgs
+public sealed partial class KeyEventArgs : InputEventArgs
 {
     public KeyEventArgs(string key, KeyModifiers modifiers = KeyModifiers.None, string? text = null,
         ReadOnlyMemory<byte> rawBytes = default, KeyEventKind kind = KeyEventKind.Press,
         InputProtocol protocol = InputProtocol.Legacy, KeyLocks locks = KeyLocks.None)
+        : this(key, modifiers, text, rawBytes, kind, protocol, locks, null, null) { }
+
+    public KeyEventArgs(string key, KeyModifiers modifiers, string? text, ReadOnlyMemory<byte> rawBytes,
+        KeyEventKind kind, InputProtocol protocol, KeyLocks locks, int? keyCode, int? baseLayoutCode)
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
         Key = key;
@@ -48,6 +53,9 @@ public sealed class KeyEventArgs : InputEventArgs
         Kind = kind;
         Protocol = protocol;
         Locks = locks;
+        KeyCode = keyCode;
+        BaseLayoutCode = baseLayoutCode;
+        Code = TerminalCode();
     }
 
     public string Key { get; }
@@ -58,7 +66,28 @@ public sealed class KeyEventArgs : InputEventArgs
     public KeyEventKind Kind { get; }
     public InputProtocol Protocol { get; }
     public KeyLocks Locks { get; }
-    internal override InputEventArgs Copy() => new KeyEventArgs(Key, Modifiers, Text, RawBytes, Kind, Protocol, Locks);
+    /// <summary>Numeric key identity in a Kitty report, not the shifted character or inserted text.</summary>
+    public int? KeyCode { get; }
+    /// <summary>Recognized terminal sequence code without modifier parameters or leading Escape, e.g. <c>[A</c>
+    /// or <c>[57358u</c>. Ordinary text has no sequence code.</summary>
+    public string? Code { get; }
+    /// <summary>Optional Kitty base-layout Unicode scalar (e.g. the corresponding US-layout key).</summary>
+    public int? BaseLayoutCode { get; }
+    internal override InputEventArgs Copy() => new KeyEventArgs(Key, Modifiers, Text, RawBytes, Kind, Protocol, Locks, KeyCode, BaseLayoutCode);
+
+    private string? TerminalCode()
+    {
+        ReadOnlySpan<byte> raw = RawBytes.Span;
+        if (raw.Length < 3 || raw[0] != 27 || Key == "unknown") return null;
+        if (Protocol == InputProtocol.KittyKeyboard)
+            return raw[^1] == 'u' && KeyCode is 8 or 9 or 13 or 27 or 127 or >= 57344 and <= 57454 ? $"[{KeyCode}u" : null;
+        if (Protocol != InputProtocol.Legacy) return null;
+        Match match = LegacySequenceCode().Match(Encoding.ASCII.GetString(raw));
+        return match.Success ? string.Concat(match.Groups[1].Value, match.Groups[2].Value, match.Groups[3].Value, match.Groups[4].Value) : null;
+    }
+
+    [GeneratedRegex(@"^\x1b+(O|\[\[?)(?:(\d+)(?:;\d+)?([~^$])|(?:1;)?\d*([a-zA-Z]))$", RegexOptions.CultureInvariant)]
+    private static partial Regex LegacySequenceCode();
 }
 
 /// <summary>One owned paste, never synthetic keys. Invalid UTF-8 is decoded with replacement characters.
@@ -80,8 +109,9 @@ public sealed class PasteEventArgs : InputEventArgs
 }
 
 public enum MouseEventKind { Down, Up, Move, Drag, Scroll }
-public enum MouseButton { None, Left, Middle, Right }
+public enum MouseButton { None, Left, Middle, Right, Button8 = 8, Button9, Button10, Button11 }
 public enum ScrollDirection { None, Up, Down, Left, Right }
+public readonly record struct MousePixelPosition(int X, int Y);
 
 /// <summary>One terminal mouse report in zero-based terminal cells. Coordinates are reported as sent and
 /// are not clamped to the current size. Drag means motion while the decoder has an unreleased button.</summary>
@@ -90,12 +120,19 @@ public sealed class MouseEventArgs : InputEventArgs
     public MouseEventArgs(MouseEventKind kind, int x, int y, MouseButton button = MouseButton.None,
         KeyModifiers modifiers = KeyModifiers.None, ScrollDirection scroll = ScrollDirection.None,
         ReadOnlyMemory<byte> rawBytes = default, InputProtocol protocol = InputProtocol.SgrMouse, double scrollDelta = 1)
+        : this(kind, x, y, button, modifiers, scroll, rawBytes, protocol, scrollDelta, null) { }
+
+    public MouseEventArgs(MouseEventKind kind, int x, int y, MouseButton button,
+        KeyModifiers modifiers, ScrollDirection scroll, ReadOnlyMemory<byte> rawBytes,
+        InputProtocol protocol, double scrollDelta, MousePixelPosition? pixels)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(x);
         ArgumentOutOfRangeException.ThrowIfNegative(y);
         if ((kind == MouseEventKind.Scroll) != (scroll != ScrollDirection.None))
             throw new ArgumentException("Scroll events require a direction; other kinds must not have one.", nameof(scroll));
         if (!double.IsFinite(scrollDelta) || scrollDelta < 0) throw new ArgumentOutOfRangeException(nameof(scrollDelta));
+        if ((pixels is not null) != (protocol == InputProtocol.SgrPixelMouse) || pixels is { X: < 0 } or { Y: < 0 })
+            throw new ArgumentException("Pixel reports require nonnegative pixel coordinates.", nameof(pixels));
         Kind = kind;
         X = x;
         Y = y;
@@ -105,6 +142,7 @@ public sealed class MouseEventArgs : InputEventArgs
         ScrollDelta = kind == MouseEventKind.Scroll ? scrollDelta : 0;
         RawBytes = rawBytes.ToArray();
         Protocol = protocol;
+        Pixels = pixels;
     }
 
     public MouseEventKind Kind { get; }
@@ -119,7 +157,9 @@ public sealed class MouseEventArgs : InputEventArgs
     public double ScrollDelta { get; }
     public ReadOnlyMemory<byte> RawBytes { get; }
     public InputProtocol Protocol { get; }
-    internal override InputEventArgs Copy() => new MouseEventArgs(Kind, X, Y, Button, Modifiers, Scroll, RawBytes, Protocol, ScrollDelta);
+    /// <summary>Original zero-based pixels for a DEC 1016 report. X/Y remain zero-based cells.</summary>
+    public MousePixelPosition? Pixels { get; }
+    internal override InputEventArgs Copy() => new MouseEventArgs(Kind, X, Y, Button, Modifiers, Scroll, RawBytes, Protocol, ScrollDelta, Pixels);
 }
 
 /// <summary>Terminal window focus (DEC mode 1004). This is not widget focus.</summary>

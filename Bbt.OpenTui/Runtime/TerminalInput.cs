@@ -33,7 +33,7 @@ internal sealed partial class TerminalInput : IHostInput
         raw = true;
     }
 
-    public Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken) =>
+    public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken) =>
         Task.Factory.StartNew(() => ReadLoop(input, resize, cancellationToken), CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
@@ -50,7 +50,7 @@ internal sealed partial class TerminalInput : IHostInput
         cancellationToken.ThrowIfCancellationRequested();
     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    private static void ReadLoop(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
+    private static void ReadLoop(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
     {
         byte[] bytes = new byte[4096];
         TerminalSize previous = GetSize();
@@ -59,7 +59,7 @@ internal sealed partial class TerminalInput : IHostInput
             int count = ReadAvailable(bytes);
             if (cancellationToken.IsCancellationRequested) return;
             if (count < 0) return; // EOF/hangup.
-            if (count > 0) input(bytes.AsMemory(0, count));
+            if (count > 0) input(bytes.AsMemory(0, count)).WaitAsync(cancellationToken).GetAwaiter().GetResult();
             TerminalSize size = GetSize();
             if (size != previous) { previous = size; resize(size); }
         }

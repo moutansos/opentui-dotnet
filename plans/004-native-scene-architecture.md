@@ -221,6 +221,8 @@ differences, and use that evidence to decide the default and any managed-parser
 removal. This ADR does not make either decision in advance. Shadow results are
 comparison evidence only, never a second event-delivery path. The prohibition on
 parallel layout/paint/hit authorities does not prohibit staged parser evaluation.
+The [#94 implementation evidence](../native/CONTEXT-INPUT.md) records the decision
+to keep Managed as the default and retain the experimental checked path.
 
 ## 5. Public low-level APIs and resource compatibility
 

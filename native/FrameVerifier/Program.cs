@@ -1,9 +1,12 @@
 using Bbt.OpenTui.Tests.Integration;
+using Bbt.OpenTui.Tests.Input;
+using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Tests.Rendering;
 using Bbt.OpenTui.Sandbox;
 using Bbt.OpenTui.Sandbox.Demos;
 
 if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.RunAsync(mode); return; }
+if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParserStartupCheck.RunAsync(Enum.Parse<TerminalInputParserMode>(parserMode)); return; }
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
 if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
@@ -23,27 +26,74 @@ var renderer = new RendererTests();
 var protocol = new HostedProtocolTests();
 var input = new HostedInputTests();
 var terminal = new HostedTerminalLifecycleTests();
+var parser = new TerminalInputParserTests();
+var protocolParser = new TerminalProtocolParserTests();
+var parserHost = new HostedInputParserModeTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    .. new[] { TerminalInputParserMode.Managed, TerminalInputParserMode.Native }.SelectMany(mode => new[]
+    {
+        Test($"Parser/{mode}/EverySplitAndSingleByteReads", () => parser.EverySplitAndSingleByteReadsProduceIdenticalKeysAndPaste(mode)),
+        Test($"Parser/{mode}/LegacyKeys", () => parser.LegacyKeysAndModifiersAreNormalizedWithoutInventingReleases(mode)),
+        Test($"Parser/{mode}/RxvtAndDa1", () => parser.RxvtShiftArrowsRemainKeysAlongsideDeviceAttributeRepliesAtEverySplit(mode)),
+        Test($"Parser/{mode}/TimeoutAndEof", () => parser.TimeoutAndEofResolveEscapeAndIncompleteSequencesDeterministically(mode)),
+        Test($"Parser/{mode}/IncompleteUtf8", () => parser.IncompleteUtf8DoesNotTimeOutOrSplitAndEofReplacesIt(mode)),
+        Test($"Parser/{mode}/MalformedUtf8AndTruncatedPaste", () => parser.MalformedUtf8AndTruncatedPastePreserveRawBytesWithoutSyntheticKeys(mode)),
+        Test($"Parser/{mode}/BoundsAndCancellation", () => parser.BufferLimitsFailExplicitlyAndCancellationDiscardsPartialInput(mode)),
+        Test($"Parser/{mode}/EmptyPasteAndReplies", () => parser.EmptyPasteRepeatedDelimitersAndProtocolRepliesAreNotKeys(mode)),
+        Test($"Parser/{mode}/InterleavedAtEverySplit", () => protocolParser.InterleavedKeyMouseFocusPasteAndRepliesRouteIdenticallyAtEverySplit(mode)),
+        Test($"Parser/{mode}/ModifyOtherKeys", () => protocolParser.TraditionalTerminalsKeepLegacyKeysAndOnlyDecodeModifyOtherKeys(mode)),
+        Test($"Parser/{mode}/Kitty", () => protocolParser.KittyKeysReportEventKindsModifiersAndText(mode)),
+        Test($"Parser/{mode}/LateCprModifierLimit", () => protocolParser.LateRowOneCursorReportsKeepTheLegacyModifierLimit(mode)),
+        Test($"Parser/{mode}/Mouse", () => protocolParser.MouseReportsTrackButtonsAndDropUnsupportedOrMalformedReports(mode)),
+        Test($"Parser/{mode}/CursorExpectations", () => protocolParser.CursorReportsAreRepliesOnlyWhileExpected(mode)),
+    }),
+    Test(nameof(parser.PayloadsOwnBytesAndCancellationFlagsAreIndependent), parser.PayloadsOwnBytesAndCancellationFlagsAreIndependent),
+    Test("Parser/Native/UnitLimitsAndOwnedDrains", parser.NativeUnitExhaustionFaultsAndBoundedDrainsOwnTheirBytes),
+    .. new[] { TerminalInputParserMode.Managed, TerminalInputParserMode.Native }.SelectMany(mode => new (string, Func<Task>)[]
+    {
+        ($"ParserHost/{mode}/EscapeTimer", () => input.EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts(mode)),
+        ($"ParserHost/{mode}/OutputFailsBeforeQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(false, false, mode)),
+        ($"ParserHost/{mode}/DeliveredFrameBeforeLaterFailureAndQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(true, false, mode)),
+        ($"ParserHost/{mode}/DeliveredFrameBeforeCancelAndQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(true, true, mode)),
+    }),
+    .. Enum.GetValues<TerminalInputParserMode>().SelectMany(mode => new (string, Func<Task>)[]
+    {
+        ($"ParserHost/{mode}/Da1SlowAndCombined", () => parserHost.Da1EndsSlowStartupBeforeTheNextSequenceInTheSameRead(mode)),
+        ($"ParserHost/{mode}/Da1FreshTyping", () => parserHost.DelayedStartupContinuationsDoNotConsumeFreshTyping(mode)),
+        ($"ParserHost/{mode}/Da1BackstopCoDue", () => protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut(mode)),
+        ($"ParserHost/{mode}/Da1BackstopNotYetDue", () => protocol.StartupBackstopDoesNotExpireAJustReceivedPrefix(mode)),
+        ($"ParserHost/{mode}/OptionAndKittyUnicode", () => parserHost.LegacyOptionAndKittyUnicodeCompatibilityIsObservable(mode)),
+        ($"ParserHost/{mode}/PixelExtendedAndHits", () => parserHost.PixelAndExtendedMouseReportsUsePresentedCellHits(mode)),
+        ($"ParserHost/{mode}/SuspendReset", () => parserHost.SuspendAndResumeClearPartialParserUnitsAndStaleTimers(mode)),
+        ($"ParserHost/{mode}/StartupEof", () => input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup(mode)),
+        ($"ParserHost/{mode}/RecoveredReplyEof", () => parserHost.EofDoesNotTypeAReplyRecoveredAfterALoneEscape(mode)),
+        ($"ParserHost/{mode}/CancellationResets", () => input.CancellationDiscardsPartialPasteAndCancelsEscapeTimer(mode)),
+        ($"ParserHost/{mode}/StopBeforeOverflow", () => input.StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow(mode)),
+        ($"ParserHost/{mode}/ControlBackpressure", () => protocol.LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress(mode)),
+        ($"ParserHost/{mode}/TransportLossInBatch", () => pointer.TransportLossDuringInputAbortsRemainingReports(mode)),
+    }),
+    ("ParserHost/Shadow/CompareOrderedOnly", parserHost.ShadowComparesOrderedEventsWithoutADuplicateApplicationOrControlLane),
+    ("ParserHost/NativeAndShadow/AssociatedTextLimit", parserHost.NativeAssociatedTextLimitFaultsButShadowDoesNotChangeManagedDelivery),
+    ("ParserHost/NativeAndShadow/BorrowedSessionRehost", parserHost.BorrowedSessionResetsAFailedShadowBeforeNativeRehosting),
+    ("ParserHost/Native/EarlyTimerAndRehost", parserHost.EarlyNativeTimerRearmsWithoutAdvancingBorrowedSessionClock),
+    ("ParserHost/Native/EarlyTimerAndEof", parserHost.EarlyNativeTimerDoesNotReplaceRealEof),
+    ("ParserHost/Managed/EarlyTimerDeadline", () => parserHost.EarlyManagedTimerPreservesTheOriginalEscapeDeadline(TerminalInputParserMode.Managed)),
+    ("ParserHost/Shadow/EarlyTimerDeadline", () => parserHost.EarlyManagedTimerPreservesTheOriginalEscapeDeadline(TerminalInputParserMode.Shadow)),
+    ("ParserHost/Shadow/EofStopDiscardsSpeculation", parserHost.ShadowEofStopDoesNotReportSpeculativeSuffix),
     (nameof(protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection), protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection),
-    (nameof(protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut), protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut),
     (nameof(protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled), protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled),
     (nameof(protocol.MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning), protocol.MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning),
     (nameof(protocol.StartupRepliesSplitBySlowDeliveryAreNotTyping), protocol.StartupRepliesSplitBySlowDeliveryAreNotTyping),
     (nameof(protocol.LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput), protocol.LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput),
-    (nameof(protocol.LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress), protocol.LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress),
     (nameof(protocol.ReentrantKittyChangeSuppressesSupersededCapabilityNotification), protocol.ReentrantKittyChangeSuppressesSupersededCapabilityNotification),
     (nameof(protocol.ReentrantCapabilityListenerFailureStopsWithOriginalError), protocol.ReentrantCapabilityListenerFailureStopsWithOriginalError),
     (nameof(protocol.SynchronizedOutputUsesNativePolicyAndForwardedEnvironment), protocol.SynchronizedOutputUsesNativePolicyAndForwardedEnvironment),
     (nameof(protocol.BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers), protocol.BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers),
     Test(nameof(protocol.MouseEventPayloadValidatesScrollDirectionAndCoordinates), protocol.MouseEventPayloadValidatesScrollDirectionAndCoordinates),
     (nameof(input.RawAndNormalizedInjectionDriveTheSameProductionTree), input.RawAndNormalizedInjectionDriveTheSameProductionTree),
-    (nameof(input.EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts), input.EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts),
     (nameof(input.ListenerSnapshotsAndIndependentFlagsApplyToKeysReleasesAndPaste), input.ListenerSnapshotsAndIndependentFlagsApplyToKeysReleasesAndPaste),
-    (nameof(input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup), input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup),
-    (nameof(input.CancellationDiscardsPartialPasteAndCancelsEscapeTimer), input.CancellationDiscardsPartialPasteAndCancelsEscapeTimer),
     (nameof(input.RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup), input.RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup),
-    (nameof(input.StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow), input.StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow),
     (nameof(terminal.SuspensionWaitsForDeliveryAndQuiescesInputAndFrames), terminal.SuspensionWaitsForDeliveryAndQuiescesInputAndFrames),
     (nameof(terminal.StopRevokesUnsentSetupAndDoesNotReleaseAcceptedStreamFlush), terminal.StopRevokesUnsentSetupAndDoesNotReleaseAcceptedStreamFlush),
     (nameof(terminal.OwnerCallbackCanQueueSuspendAndStopWinsWithoutReacquiringInput), terminal.OwnerCallbackCanQueueSuspendAndStopWinsWithoutReacquiringInput),
@@ -66,10 +116,6 @@ var terminal = new HostedTerminalLifecycleTests();
     (nameof(pointer.AncestorStopAndDefaultAreIndependent), pointer.AncestorStopAndDefaultAreIndependent),
     ("DeliveredHoverAndFocusPrecedeQueuedMouse", () => pointer.DeliveredHoverAndFocusPrecedeQueuedMouseAndResize(false)),
     ("DeliveredHoverAndFocusPrecedeQueuedMouseAndResize", () => pointer.DeliveredHoverAndFocusPrecedeQueuedMouseAndResize(true)),
-    ("OutputFailsBeforeQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(false, false)),
-    ("DeliveredFrameBeforeLaterFailureAndQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(true, false)),
-    ("DeliveredFrameBeforeCancelAndQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(true, true)),
-    (nameof(pointer.TransportLossDuringInputAbortsRemainingReports), pointer.TransportLossDuringInputAbortsRemainingReports),
     ("CancelDuringDueHover", () => pointer.HoverInterruptionDuringDuePublication(false)),
     ("HandlerErrorDuringDueHover", () => pointer.HoverInterruptionDuringDuePublication(true)),
     ("PostEncodeSkipAdvancesLinks", () => pointer.PostEncodeRejectionAdvancesLinksButNotDeliveredHitsOrCapture(false)),

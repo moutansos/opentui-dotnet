@@ -55,26 +55,59 @@ public sealed class HostedProtocolTests
     }
 
     [TestMethod]
-    public async Task StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut()
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut(TerminalInputParserMode mode)
     {
-        await using HostedRuntimeDriver driver = new(terminal: true);
+        TerminalInputOptions options = new() { ParserMode = mode };
+        await using HostedRuntimeDriver driver = new(terminal: true, input: options);
         List<string> keys = [];
         driver.Host.KeyDown += (_, key) => keys.Add($"{key.Key}:{key.Modifiers}");
         await driver.StartAsync();
         await driver.InputAsync("\x1b[5;1R\x1b[1;2R"u8.ToArray());
         Assert.AreEqual(0, keys.Count);
-        await driver.AdvanceAsync(new TerminalInputOptions().CapabilityTimeout);
+        await driver.InputAsync("\x1b[?1004;");
+        // One owner turn makes the backstop and Escape due. The backstop was armed first,
+        // so its queued callback must settle the prefix before the Escape callback can run.
+        await driver.AdvanceAsync(options.CapabilityTimeout);
+        Assert.IsEmpty(keys);
+        Assert.AreEqual(0, driver.Clock.PendingTimers);
+        await driver.InputAsync("xy");
         await driver.InputAsync("\x1b[1;2R"u8.ToArray());
-        CollectionAssert.AreEqual(new[] { "f3:Shift" }, keys);
+        CollectionAssert.AreEqual(new[] { "x:None", "y:None", "f3:Shift" }, keys);
+        Assert.IsEmpty(driver.Host.DrainInputParserDifferences().Differences);
 
         // A memory host never sent queries, so the same bytes are always a key.
-        await using HostedRuntimeDriver memory = new();
+        await using HostedRuntimeDriver memory = new(input: options);
         List<string> memoryKeys = [];
         memory.Host.KeyDown += (_, key) => memoryKeys.Add(key.Key);
         await memory.StartAsync();
         await memory.InputAsync("\x1b[1;2R"u8.ToArray());
         CollectionAssert.AreEqual(new[] { "f3" }, memoryKeys);
         Assert.AreEqual(0, memory.Clock.PendingTimers);
+    }
+
+    [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task StartupBackstopDoesNotExpireAJustReceivedPrefix(TerminalInputParserMode mode)
+    {
+        TerminalInputOptions options = new() { ParserMode = mode };
+        await using HostedRuntimeDriver driver = new(terminal: true, input: options);
+        List<string> keys = [];
+        driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+        TimeSpan remaining = TimeSpan.FromMilliseconds(5);
+        await driver.AdvanceAsync(options.CapabilityTimeout - remaining);
+        // Only five milliseconds old at the backstop, still before either Escape deadline.
+        await driver.InputAsync("\x1b[?1004;");
+        await driver.AdvanceAsync(remaining);
+        await driver.InputAsync("1$yxy");
+        CollectionAssert.AreEqual(new[] { "x", "y" }, keys);
+        Assert.IsTrue(await driver.ReadAsync(() => driver.Host.Capabilities.FocusTracking));
+        Assert.IsEmpty(driver.Host.DrainInputParserDifferences().Differences);
     }
 
     [TestMethod]
@@ -165,12 +198,15 @@ public sealed class HostedProtocolTests
     }
 
     [TestMethod]
-    public async Task LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress()
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress(TerminalInputParserMode mode)
     {
         bool writable = true;
         int attempts = 0;
         List<byte> output = [];
-        await using HostedRuntimeDriver driver = new(terminal: true,
+        await using HostedRuntimeDriver driver = new(terminal: true, input: new() { ParserMode = mode },
             output: SessionOutput.ToWriter(bytes =>
             {
                 attempts++;

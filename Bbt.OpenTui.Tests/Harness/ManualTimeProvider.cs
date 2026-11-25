@@ -61,6 +61,24 @@ internal sealed class ManualTimeProvider : TimeProvider
         foreach (ManualTimer timer in due) timer.Fire();
     }
 
+    /// <summary>Fault injection for a provider that invokes its one-shot callback before the due timestamp.</summary>
+    internal void FireOneShotEarly() => FireOneShotEarly(maximumRemaining: null);
+
+    internal void FireOneShotEarly(TimeSpan? maximumRemaining)
+    {
+        ManualTimer timer;
+        lock (gate)
+        {
+            timer = timers.Single(timer => timer.Due is { } due &&
+                (maximumRemaining is null || due - timestamp <= maximumRemaining.Value.Ticks));
+            if (timer.Period != Timeout.InfiniteTimeSpan || timer.Due <= timestamp)
+                throw new InvalidOperationException("Expected one pending future one-shot timer.");
+            timer.Due = null;
+            SignalTimerChanged();
+        }
+        timer.Fire();
+    }
+
     private sealed class ManualTimer(ManualTimeProvider clock, TimerCallback callback, object? state) : ITimer
     {
         internal long? Due;

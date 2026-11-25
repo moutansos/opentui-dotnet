@@ -102,6 +102,18 @@ internal sealed class NativeSessionState : INativeSessionDriver
 
     internal T WithHandle<T>(Func<NativeOwnerState, ot_handle, T> action)
     { Verify(); return action(owner, handle); }
+
+    internal unsafe ot_input_drain FeedInput(ReadOnlySpan<byte> bytes, ulong now, ot_input_event[] records, byte[] payload)
+    {
+        Verify();
+        ot_handle value = handle;
+        ot_input_drain drain = ot_input_drain.Init();
+        fixed (byte* input = bytes, data = payload)
+        fixed (ot_input_event* events = records)
+            owner.Check(Native.ot_session_input_feed(owner.Pointer, &value, input, (uint)bytes.Length, now,
+                events, (uint)records.Length, data, (uint)payload.Length, &drain), "ot_session_input_feed", value);
+        return drain;
+    }
     internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action, NativeOperation operation)
     {
         owner.VerifyOperation(operation);

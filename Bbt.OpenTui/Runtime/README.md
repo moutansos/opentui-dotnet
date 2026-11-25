@@ -198,8 +198,11 @@ flags. The deadline cannot interrupt a syscall already blocked in the kernel;
 the input lease still stays held until that write returns. The low-level
 `SessionOutput.StandardOutput()` path remains synchronous.
 
-Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
-replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Keyboard and paste
+Raw bytes enter one UI-thread delivery lane for keys, paste, mouse, focus and terminal
+replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). The process
+reader waits off-owner for each copied read to be processed or discarded before reading
+the next 4 KiB; it does not wait for output delivery. Cancellation releases the handoff
+wait and stale reader generations cannot dispatch after suspend. Keyboard and paste
 then follow the [focused target](#focus-and-keyboardpaste-dispatch). Mouse reports follow the
 [presented native hits](#pointer-routing). Ctrl+C is an ordinary key by default;
 `ExitOnCtrlC` consumes a Control+C press with no additional modifiers and stops
@@ -248,8 +251,17 @@ whole Unicode scalars (including supplementary characters); combining/ZWJ cluste
 can span multiple keys and are not claimed to be single physical key strokes.
 Legacy bytes produce presses only, never invented repeats or releases; those require
 the negotiated kitty protocol below. Normalized injection can deliver all three kinds.
-Complete terminal replies/control strings are never treated as typing; unknown complete
-key sequences produce `Key == "unknown"` with their raw bytes.
+Recognized terminal replies are not treated as typing. The managed decoder emits
+`Key == "unknown"` for unrecognized complete key sequences; the native option can
+classify them as internal replies instead. `Code` identifies recognized sequence keys,
+e.g. `[A` or `[57358u`; `KeyCode` identifies the numeric Kitty key, independent of `Text`;
+`BaseLayoutCode` is the optional base-layout scalar for a printable Kitty key; an
+invalid optional scalar is ignored without discarding the primary key. None of
+these fields changes existing shortcut matching or Ctrl+C policy. Both parsers
+distinguish Alt+Linefeed from Alt+Enter and apply .NET casing to synthesized Kitty
+text. Native intentionally keeps the pin's legacy Terminal.app Option+Left/Right
+mapping for `ESC B` / `ESC F`; Managed (including Shadow delivery) treats these
+same bytes as Alt+Shift+B/F with text.
 
 Bracketed paste produces exactly one `PasteEventArgs`, including empty paste,
 newlines and embedded escape bytes. Delimiters are excluded from owned `Bytes`;
@@ -261,11 +273,19 @@ managed terminal setup is introduced.
 | Boundary | Defined outcome |
 | --- | --- |
 | Read/chunk boundaries | No semantic effect; incomplete UTF-8 scalars and delimiters are retained. |
-| Escape ambiguity | After 25 ms inactivity (configurable `options.Input.EscapeTimeout`), emit Escape. An unfinished CSI/SS3 emits Escape then its literal suffix. Stale queued timers cannot split later input. |
-| Incomplete UTF-8 | Wait for bytes without an Escape timeout, including Alt+Unicode. EOF emits a replacement character with the original pending bytes. Invalid UTF-8 follows .NET scalar replacement behavior. |
+| Escape ambiguity | Managed: after 25 ms inactivity (configurable `options.Input.EscapeTimeout`), emit Escape; an unfinished ordinary CSI/SS3 emits Escape then its literal suffix. A plausible startup reply waits for compatible continuations after that deadline; an incompatible byte starts fresh input. Native: 20 ms from the pinned parser; unfinished units can be fragments or held replies/mouse/Kitty prefixes. A newly arrived native feed resolves an already-due unit before parsing its bytes. Timer wakeups never advance the native clock or split a later unit. |
+| Incomplete UTF-8 | Wait for bytes without an Escape timeout, including Alt+Unicode. EOF emits a replacement character with the original pending bytes. Malformed UTF-8 before EOF follows .NET replacement in Managed mode; the pin can emit eight-bit Alt events instead. |
 | EOF | Deliver previously queued bytes first, resolve pending Escape/UTF-8, emit unfinished paste once with `IsComplete == false`, then stop. |
 | Stop/cancellation/failure | Stop consuming the current byte batch, discard partial parser state, cancel timers and join the single input source. No partial paste is committed, and bytes after a stopping handler cannot turn normal shutdown into a parser-overflow failure. |
-| Buffer limits | Default 256-byte escape sequence, 1 MiB paste plus at most a delimiter/scalar suffix. Configurable via `TerminalInputOptions`; overflow throws `IOException` and faults the terminal run, never silently truncates Unicode or splits a paste. |
+| Buffer limits | Default 256-byte escape sequence, 1 MiB paste plus a bounded delimiter/scalar suffix. Configurable via `TerminalInputOptions`. The native parser additionally has fixed pending-unit limits (256-byte CSI/SS3, 4 KiB strings) and eight associated-text scalars per key. Observed overflow/truncation faults with `IOException`; a paste is never split or silently truncated. |
+
+`CliRendererOptions.Input.ParserMode` defaults to `Managed`. `Native` opts into
+the checked parser on the **same** Session. `Shadow` keeps Managed delivery and
+compares a passive Native lane, without running application handlers or terminal
+control twice. Read observations with `host.DrainInputParserDifferences()`; the
+bounded snapshot is also available after shutdown. Treat summaries as sensitive
+input diagnostics; they can contain key names and input fingerprints. See
+[the #94 evidence and exact pin differences](../../native/CONTEXT-INPUT.md).
 
 `HostedRuntimeDriver.InputAsync` accepts raw bytes through the host's input-source
 seam or normalized payloads; normalized injection copies the payload and resets its
@@ -357,11 +377,11 @@ detection hints, not changes to the process environment or an SSH transport.
 | Phase | Behavior |
 | --- | --- |
 | Start | Checked `ot_session_set_screen` selects the screen and size. Checked `ot_session_setup_terminal` requests startup queries, kitty/mouse intent and synchronized-output policy. The pump drains setup packets before the initial frame. |
-| Replies | Complete classified DECRPM, kitty flags, DA1, DCS, APC and OSC feature replies go to `OT_CONTROL_CAPABILITY_RESPONSE`, including after the startup window. A changed snapshot forces repaint and raises `CapabilitiesChanged`; an identical one does neither. A reentrant change supersedes remaining delivery of the older snapshot and publishes the latest on a later owner turn. During startup an unfinished reply can wait up to 500 ms; afterwards the ordinary Escape timeout applies. |
-| Pending cursor reports | Setup asks for one cursor report plus two explicit-width probes unless `OPENTUI_FORCE_EXPLICIT_WIDTH=0`/`false` skips the probes. Until those `CSI row;col R` replies arrive or `CapabilityTimeout` expires, they are capability replies; afterwards `CSI 1;n R` is Shift/Ctrl+F3 again. A Shift+F3 pressed during that window before the terminal answers is consumed. Memory hosts without setup and borrowed renderers send no new queries and expect no cursor replies. |
+| Replies | Checked setup ends its query packet with DA1 (`CSI c`), including inside tmux. Split reply prefixes can wait for `CSI ? … c`, not a fixed 500 ms inactivity window. The 5 s `CapabilityTimeout` is a fallback if no DA1 arrives and starts after setup delivery; zero disables these startup expectations. Complete classified replies still go to `OT_CONTROL_CAPABILITY_RESPONSE` later. A changed snapshot forces repaint and raises `CapabilitiesChanged`; a reentrant change supersedes delivery of the older snapshot. |
+| Pending cursor reports | Setup asks for one cursor report plus two explicit-width probes unless `OPENTUI_FORCE_EXPLICIT_WIDTH=0`/`false` skips the probes. Matching `CSI row;col R` replies consume these expectations until the count, DA1 or the backstop ends them. DA1 ends parser expectations even if that reply waits in the ordered control queue. Without a cursor expectation, `CSI 1;n R` can be legacy modified F3; Native reserves that form for replies when Kitty is active. Memory hosts without setup and borrowed renderers send no new queries and expect no cursor replies. |
 | Kitty keyboard | `NegotiatedKittyKeyboard` is the renderer's requested flags once native reports support (native pushes exactly those), otherwise `None`. Only then are `CSI … u` and `CSI …;mods:event` sequences decoded as kitty keys, with `Repeat` (to `KeyDown`) and `Release` (to `KeyUp`), the Meta modifier, associated text and kitty key names (`kp0`, `leftshift`, `mediaplay`, …). Caps/Num Lock are reported in `KeyEventArgs.Locks`, not `Modifiers`, so shortcut matching is the same as on legacy terminals; Caps Lock uppercases synthesized text. |
 | Traditional terminals | Legacy keys keep working. xterm modifyOtherKeys (`CSI 27;m;c ~`, `CSI c;m u`) are decoded as presses with `Protocol == ModifyOtherKeys`. Event-type subparameters without negotiation produce `unknown`. |
-| Mouse | SGR (1006) and X10 reports become `MouseEventArgs`: zero-based cells, `Down`/`Up`/`Move`/`Drag`/`Scroll`, Left/Middle/Right, Shift/Alt/Control. Drag is motion while the decoder tracks an unreleased button. Coordinates are as reported (not clamped after resize). Setting `UseMouse` on the UI thread enables/disables reporting; disabled hosts drop mouse reports, including normalized injections, and clear button state. Delivery to renderables is the [pointer route](#pointer-routing). |
+| Mouse | SGR (1006) and X10 reports become zero-based cells, including extended buttons `Button8`–`Button11`. Motion is a drag while an unreleased button is tracked; only left drag initiates capture. `SgrPixelCellSize` declares a preconfigured pixel source (1016): `Pixels` stores zero-based pixels and `X`/`Y` stay zero-based cells for the [pointer route](#pointer-routing). X10 remains cell-based. Coordinates are not clamped. `UseMouse` gates host delivery and disabling clears tracked presses. |
 | Terminal focus | `CSI I`/`CSI O` become deduplicated `TerminalFocusChanged` events (`TerminalFocused` holds the last state). Focus regained after a blur re-sends all active modes through native `restoreTerminalModes`, because some terminals drop them while unfocused. |
 | Resize / pause | No renegotiation or mode change. Pending cursor-report expectations and button state are retained. |
 | Suspend / stop | Parser partial sequences and button state are discarded; the capability timer is disposed. The checked suspend/close pump pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
@@ -375,12 +395,16 @@ unsupported packets, and controls still rejected at checked idle are discarded.
 Suspend and stop discard pending unadmitted controls; already accepted bytes
 still follow the native Session’s delivery/cancellation rules.
 
-Unsupported or consumed without delivery: extended mouse buttons 8–11, wheel releases,
-SGR reports with zero coordinates, pixel mouse (1016) and urxvt (1015) encodings (the
-latter decodes as `unknown`), OSC 10/11 theme replies and color-scheme notifications,
+The checked mouse control enables 1006, not 1016. Pixel decoding is opt-in for a
+source already supplying 1016 with the declared positive cell dimensions; it does
+not activate 1016, infer it from `Capabilities.SgrPixels`, guess from coordinates,
+or derive pixel size from a resize. Unsupported or consumed without application
+delivery: wheel releases, SGR zero coordinates, urxvt (1015), OSC 10/11 theme
+replies and color-scheme notifications,
 pixel-size (`CSI 4;h;w t`), DA2/DA3 and other `CSI >`/`CSI =` replies, kitty image
-transport replies (images are deferred) and other OSC/PM strings. Kitty alternate-key
-code points are used only for shifted text; base-layout codes are not exposed.
+transport replies (images are deferred) and other OSC strings. Managed consumes
+PM strings; the pinned native parser does not frame PM and can interpret its bytes
+as ordinary/Alt keys instead.
 
 `HostedRuntimeDriver(terminal: true)` runs native terminal setup against memory output,
 so tests feed real reply bytes through the production pipeline. `--protocol-check` is
@@ -503,8 +527,8 @@ completes normally. After a normal stop, operations that need the host throw
 
 Upstream's imperative renderer/root/property model is preserved with C# naming,
 typed size payloads, explicit resource ownership and asynchronous shutdown. The
-native dependency remains OpenTUI 0.5.11 at the repository lock's commit, rather
-than the newer issue-reference commit. JavaScript event-loop semantics are adapted
+native dependency for these checked runtime seams is OpenTUI 0.8.4 at `d4a2af24`.
+The full package is still in cutover (#104). JavaScript event-loop semantics are adapted
 to one managed UI thread and explicit dispatch. Against issue #37's fixed
 `4954312d` reference, live-request counters become ownership-safe leases and async
 JavaScript frame callbacks become synchronous C# callbacks. One target FPS limit
@@ -519,6 +543,6 @@ snapshot. Upstream reports kitty
 repeats as presses with a `repeated` flag; here they are `KeyEventKind.Repeat`.
 Upstream's `useKittyKeyboard` boolean becomes typed flags; mouse coordinates and
 modifier sets are typed rather than raw button codes. Key naming adapts upstream
-`return` to `enter`, and all high-bit bytes are UTF-8 (not legacy 8-bit Alt encoding).
+`return` to `enter`. The default managed path treats high-bit input as UTF-8.
 Bounded buffering fails explicitly instead of truncating; EOF paste carries an
 explicit incomplete marker. The native pin is unchanged.

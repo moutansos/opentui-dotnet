@@ -343,14 +343,17 @@ public sealed class PointerRoutingTests
     }
 
     [TestMethod]
-    [DataRow(false, false)]
-    [DataRow(true, false)]
-    [DataRow(true, true)]
-    public async Task OwnerFifoOutputInterruptionPrecedesInput(bool afterDelivery, bool cancel)
+    [DataRow(false, false, TerminalInputParserMode.Managed)]
+    [DataRow(true, false, TerminalInputParserMode.Managed)]
+    [DataRow(true, true, TerminalInputParserMode.Managed)]
+    [DataRow(false, false, TerminalInputParserMode.Native)]
+    [DataRow(true, false, TerminalInputParserMode.Native)]
+    [DataRow(true, true, TerminalInputParserMode.Native)]
+    public async Task OwnerFifoOutputInterruptionPrecedesInput(bool afterDelivery, bool cancel, TerminalInputParserMode mode)
     {
         const byte fail = 0xfe;
         bool writable = true, rejectFrame = false;
-        await using HostedRuntimeDriver driver = new(20, 6, output: SessionOutput.ToWriter(bytes =>
+        await using HostedRuntimeDriver driver = new(20, 6, input: new() { ParserMode = mode }, output: SessionOutput.ToWriter(bytes =>
             !writable ? 0 : rejectFrame || bytes[0] == fail ? -1 : bytes.Length));
         var host = driver.Host;
         RenderContext scene = host.Context;
@@ -434,10 +437,13 @@ public sealed class PointerRoutingTests
     }
 
     [TestMethod]
-    public async Task TransportLossDuringInputAbortsRemainingReports()
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task TransportLossDuringInputAbortsRemainingReports(TerminalInputParserMode mode)
     {
         const byte fail = 0xfe;
-        await using HostedRuntimeDriver driver = new(output: SessionOutput.ToWriter(bytes => bytes[0] == fail ? -1 : bytes.Length));
+        await using HostedRuntimeDriver driver = new(input: new() { ParserMode = mode }, output: SessionOutput.ToWriter(bytes => bytes[0] == fail ? -1 : bytes.Length));
         var host = driver.Host;
         NativeSession session = host.Context.Session;
         List<string> order = [];

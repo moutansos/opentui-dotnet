@@ -26,7 +26,10 @@ public sealed class CliRenderer : IAsyncDisposable
     private readonly bool hostMultiplexer;
     private FrameScheduler? scheduler;
     private HostInputDecoder? decoder;
+    private readonly InputShadow? inputShadow;
     private ITimer? capabilityTimer;
+    private bool awaitingStartupDa1;
+    private int cursorReportsRemaining;
     private TerminalCapabilities? capabilities;
     private bool publishingCapabilities, capabilitiesPulseQueued;
     private readonly Queue<byte[]?> terminalControls = new(); // null = restore modes; at most one pending.
@@ -91,6 +94,7 @@ public sealed class CliRenderer : IAsyncDisposable
         int startupCursorReports = 3, bool hostMultiplexer = false)
     {
         this.options = Validate(options);
+        if (this.options.Input.ParserMode == TerminalInputParserMode.Shadow) inputShadow = new();
         if (setupAlternateScreen is not null && !ownsContext)
             throw new ArgumentException("Terminal setup requires the host to own the scene's Session.", nameof(ownsContext));
         if (renderer is not null && !ReferenceEquals(context.Session, renderer.Session))
@@ -177,6 +181,9 @@ public sealed class CliRenderer : IAsyncDisposable
     public event EventHandler<FocusChangedEventArgs>? FocusChanged;
     /// <summary>Raised on the UI thread when a processed terminal reply changes the native capability snapshot.</summary>
     public event EventHandler<TerminalCapabilities>? CapabilitiesChanged;
+    /// <summary>Reads and clears bounded, ordered shadow-parser differences, including those finalized at shutdown.
+    /// Shadow comparisons do not invoke any input, diagnostic or terminal-control handlers.</summary>
+    public InputParserDifferences DrainInputParserDifferences() => inputShadow?.Drain() ?? new([], 0);
     internal event Action<ReadOnlyMemory<byte>>? InputReceived;
 
     internal void InjectInput(ReadOnlyMemory<byte> bytes)
@@ -193,7 +200,7 @@ public sealed class CliRenderer : IAsyncDisposable
         DispatchInput(input.Copy());
     }
 
-    internal void CompleteInput() { VerifyAccess(); decoder!.Complete(); }
+    internal void CompleteInput() { VerifyAccess(); if (scheduler!.CanDispatchInput() && !inputPaused) decoder!.Complete(); }
 
     /// <summary>Pending frame work and dispatcher items queued behind the current callback. UI thread only while running.</summary>
     internal (SchedulerState Scheduler, int QueuedWork) PendingWork
@@ -219,7 +226,9 @@ public sealed class CliRenderer : IAsyncDisposable
             case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
             case TerminalReplyEventArgs reply: ProcessReply(reply); break;
         }
-        TryStopOnTerminalCancellation();
+        if (!TryStopOnTerminalCancellation() && !stopping.IsCancellationRequested &&
+            (Context.Session.OutputFailure is not null || !Context.Session.AcceptsSceneOperations))
+            scheduler.CanDispatchInput();
     }
 
     internal bool TryStopOnTerminalCancellation()
@@ -252,6 +261,18 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void ProcessReply(TerminalReplyEventArgs reply)
     {
+        if (reply.Kind == TerminalReplyKind.CursorPosition)
+        {
+            if (cursorReportsRemaining == 0) return;
+            cursorReportsRemaining--;
+            UpdateInputExpectations();
+        }
+        else if (reply.Kind == TerminalReplyKind.Capability && awaitingStartupDa1 && TerminalReply.IsDa1(reply.Bytes))
+        {
+            // This is an input boundary, not a control-output delivery fence. End expectations
+            // immediately, even if the ordered native control queue has to retry this packet.
+            EndStartupReplies();
+        }
         if (reply.Kind == TerminalReplyKind.Other || reply.Bytes.Length > CapabilityPacketLimit ||
             terminalControls.Count - (restoreQueued ? 1 : 0) >= ReplyQueueLimit) return;
         terminalControls.Enqueue(reply.Bytes); // The parser (or normalized injection) already owns a byte[] copy.
@@ -304,7 +325,7 @@ public sealed class CliRenderer : IAsyncDisposable
         if (previous == latest) return;
         capabilities = latest;
         negotiatedKitty = capabilities.KittyKeyboard ? (KittyKeyboardFlags)capabilities.KittyKeyboardFlags : KittyKeyboardFlags.None;
-        decoder!.Parser.KittyKeyboard = negotiatedKitty != KittyKeyboardFlags.None;
+        UpdateInputExpectations();
         if (!notify || previous is null) return;
         scheduler?.RequestFullRepaint(); // Detected output features (sync, explicit width…) change the encoding.
         if (capabilitiesPulseQueued) return;
@@ -335,22 +356,35 @@ public sealed class CliRenderer : IAsyncDisposable
     private void ExpectStartupReplies()
     {
         if (setupAlternateScreen is null || options.Input.CapabilityTimeout <= TimeSpan.Zero) return;
-        decoder!.Parser.ExpectedCursorReports = startupCursorReports;
-        decoder.ReplyTimeout = ReplyTimeout;
+        awaitingStartupDa1 = true;
+        cursorReportsRemaining = startupCursorReports;
+        UpdateInputExpectations();
+    }
+
+    private void UpdateInputExpectations() => decoder!.Expect(awaitingStartupDa1, cursorReportsRemaining,
+        negotiatedKitty != KittyKeyboardFlags.None);
+
+    private void EndStartupReplies()
+    {
+        capabilityTimer?.Dispose();
+        capabilityTimer = null;
+        awaitingStartupDa1 = false;
+        cursorReportsRemaining = 0;
+        UpdateInputExpectations();
     }
 
     private void ArmCapabilityTimeout()
     {
-        if (setupAlternateScreen is null || options.Input.CapabilityTimeout <= TimeSpan.Zero) return;
+        if (!awaitingStartupDa1) return;
         capabilityTimer = options.TimeProvider.CreateTimer(_ => Deliver(() =>
         {
-            if (decoder is null) return;
-            decoder.Parser.ExpectedCursorReports = 0;
-            decoder.ReplyTimeout = TimeSpan.Zero;
+            if (!awaitingStartupDa1 || !scheduler!.CanDispatchInput()) return;
+            // Both deadlines can be due on this turn even if the Escape callback is still queued.
+            decoder!.SettleDueManagedStartupPrefix();
+            EndStartupReplies();
+            decoder.StartupBackstop();
         }), null, options.Input.CapabilityTimeout, Timeout.InfiniteTimeSpan);
     }
-
-    internal static readonly TimeSpan ReplyTimeout = TimeSpan.FromMilliseconds(500);
 
     private void ApplyMouse()
     {
@@ -382,8 +416,9 @@ public sealed class CliRenderer : IAsyncDisposable
                 if (completion is null) { useMouse = value; return; }
             }
             VerifyAccess();
+            bool changed = useMouse != value;
             useMouse = value;
-            if (!value) decoder?.Parser.ResetMouse();
+            if (changed) decoder?.ResetMouse(); // In-flight reports while disabled cannot seed the next drag.
             ApplyMouse();
         }
     }
@@ -517,12 +552,12 @@ public sealed class CliRenderer : IAsyncDisposable
             if (accepting) PostInternal(callback);
     }
 
-    private void PostInternal(Action callback, bool cleanup = false)
+    private Task PostInternal(Action callback, bool cleanup = false)
     {
         try
         {
             // Always FIFO, even if called by an owner timer/output notification or another callback.
-            _ = Owner.InvokeAsync(cleanup ? NativeOperation.Control : NativeOperation.Mutation, _ =>
+            return Owner.InvokeAsync(cleanup ? NativeOperation.Control : NativeOperation.Mutation, _ =>
             {
                 try { if (cleanup || !stopping.IsCancellationRequested) callback(); }
                 catch (Exception error) { Finish(error); }
@@ -539,6 +574,7 @@ public sealed class CliRenderer : IAsyncDisposable
                 ReleaseHostAdmission();
                 completion!.TrySetException(error);
             }
+            return Task.CompletedTask;
         }
     }
 
@@ -646,9 +682,9 @@ public sealed class CliRenderer : IAsyncDisposable
                     disconnectWatch = ObserveDisconnectAsync(watch);
                 capabilityTimer?.Dispose();
                 capabilityTimer = null;
-                decoder!.Dispose(); // Reset partial sequences and timers; the same decoder is reused on resume.
-                decoder.Parser.ExpectedCursorReports = 0;
-                decoder.ReplyTimeout = TimeSpan.Zero;
+                awaitingStartupDa1 = false;
+                cursorReportsRemaining = 0;
+                decoder!.Reset(); // Reset partial sequences and timers; the same decoder is reused on resume.
                 terminalFocused = null;
                 restoreModesOnFocus = false;
                 DiscardTerminalControls();
@@ -745,7 +781,9 @@ public sealed class CliRenderer : IAsyncDisposable
         Context.Session.RequireNoRetainedDraft();
         acquired = true;
         Context.WidgetFocusChanged += focusChanged;
-        decoder = new(options.Input, options.TimeProvider, Deliver, DispatchInput, () => stopping.IsCancellationRequested);
+        decoder = new(Context.Session, options.Input, options.TimeProvider,
+            action => Deliver(() => { if (scheduler!.CanDispatchInput()) action(); }), DispatchInput,
+            () => stopping.IsCancellationRequested, inputShadow);
         pointers = new(Context, () => stopping.IsCancellationRequested);
         Context.HoverReleased += pointers.HoverEnded;
         scheduler = new(Context, this, options, Deliver, frame => FrameAttempted?.Invoke(this, frame), frame =>
@@ -771,6 +809,7 @@ public sealed class CliRenderer : IAsyncDisposable
             TerminalSize size = terminalDimensions ? TerminalInput.GetSize() : new(current.Width, current.Height);
             Context.Session.SetScreen(alternate, size.Width, size.Height);
             TerminalOptions flags = alternate ? TerminalOptions.AlternateScreen : TerminalOptions.None;
+            if (options.Input.CapabilityTimeout > TimeSpan.Zero) flags |= TerminalOptions.ReplySentinel;
             if (useMouse) flags |= TerminalOptions.Mouse | (options.Input.MouseMovement ? TerminalOptions.MouseMovement : 0);
             if (hostMultiplexer) flags |= TerminalOptions.HostMultiplexer;
             flags |= options.SynchronizedOutput switch
@@ -803,10 +842,14 @@ public sealed class CliRenderer : IAsyncDisposable
         int received = 0;
         Task reading = input.RunAsync(bytes =>
         {
-            if (token.IsCancellationRequested || bytes.IsEmpty) return;
-            byte[] copy = bytes.ToArray();
-            Interlocked.Exchange(ref received, 1);
-            Deliver(() => { if (generation == readerGeneration) InjectInput(copy); });
+            if (token.IsCancellationRequested || bytes.IsEmpty) return Task.CompletedTask;
+            lock (gate)
+            {
+                if (!accepting) return Task.CompletedTask;
+                byte[] copy = bytes.ToArray();
+                Interlocked.Exchange(ref received, 1);
+                return PostInternal(() => { if (generation == readerGeneration) InjectInput(copy); });
+            }
         }, size => Deliver(() => { if (generation == readerGeneration) Resize(size.Width, size.Height); }), token);
         inputTask = ObserveInputAsync(reading, generation, token, () => Volatile.Read(ref received) != 0);
     }
@@ -863,6 +906,8 @@ public sealed class CliRenderer : IAsyncDisposable
                     if (resized) QueueOutputPulse();
                     return;
                 }
+                decoder!.Reset(); // Bytes admitted during resume must not leave typing fragments behind its fence.
+                UpdateInputExpectations();
                 inputPaused = false;
                 scheduler.RequestFullRepaint();
                 scheduler.SetTerminalPaused(false);
