@@ -10,6 +10,14 @@ if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParse
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
 if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
+if (args is ["--text-demo-snapshot", var demoName])
+{
+    IDemo demo = demoName switch { "styled-text" => new StyledTextDemo(), "text-nodes" => new TextNodesDemo(), _ => throw new ArgumentException("Unknown text demo.") };
+    using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+    demo.Run(host);
+    Console.WriteLine(new Bbt.OpenTui.Tests.Harness.FrameSnapshot(host.Capture()).Serialize());
+    return;
+}
 if (args.Contains("--drag-pty"))
 {
     using (DemoHost host = DemoHost.CreateTerminal()) new DragDemo().Run(host);
@@ -21,6 +29,8 @@ var frames = new FrameSchedulingTests();
 var headless = new HeadlessDriverTests();
 var box = new NativeBoxTests();
 var golden = new GoldenTests();
+var styled = new StyledTextRenderableTests();
+var text = new NativeTextRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var pointer = new PointerRoutingTests();
@@ -34,6 +44,19 @@ var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"Text/Styled/{nameof(styled.LaterLifecycleMutationsUploadBeforeLayoutEvenWhenYogaSkipsMeasurement)}", styled.LaterLifecycleMutationsUploadBeforeLayoutEvenWhenYogaSkipsMeasurement),
+    ($"Text/Styled/{nameof(styled.InlineInheritanceWrapsAsOneFlowAndMutationsReflowThroughTheHostedRuntime)}", styled.InlineInheritanceWrapsAsOneFlowAndMutationsReflowThroughTheHostedRuntime),
+    Test($"Text/Styled/{nameof(styled.InlineTreeMovesDetachesValidatesAndDisposesWithExplicitOwnership)}", styled.InlineTreeMovesDetachesValidatesAndDisposesWithExplicitOwnership),
+    ($"Text/Styled/{nameof(styled.StyledAssignmentPlainReplacementInsetsAndTruncationUseNativeMeasurement)}", styled.StyledAssignmentPlainReplacementInsetsAndTruncationUseNativeMeasurement),
+    ($"Text/Styled/{nameof(styled.GraphemesSplitAcrossChunksAreNotSplitIntoIndependentLayoutRuns)}", styled.GraphemesSplitAcrossChunksAreNotSplitIntoIndependentLayoutRuns),
+    ($"Text/Styled/{nameof(styled.NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown)}", styled.NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown),
+    ($"Text/{nameof(text.OwnedAndBoundNativeMetadataAlignmentScrollingAndSelection)}", text.OwnedAndBoundNativeMetadataAlignmentScrollingAndSelection),
+    ($"Text/{nameof(text.NativeInvalidationDistinguishesPaintIdenticalBytesAndChangedBytes)}", text.NativeInvalidationDistinguishesPaintIdenticalBytesAndChangedBytes),
+    ($"Text/{nameof(text.BoundViewOwnershipAndNativeTabWidth)}", text.BoundViewOwnershipAndNativeTabWidth),
+    ($"Text/{nameof(text.RecordingPhasesSurroundNativeTextWithoutLeakingTheScope)}", text.RecordingPhasesSurroundNativeTextWithoutLeakingTheScope),
+    ($"Text/{nameof(text.StyledCompositionKeepsTypesColorsLinksAndTransparency)}", text.StyledCompositionKeepsTypesColorsLinksAndTransparency),
+    ("Text/Sandbox/styled-text", TextDemoChecks.StyledText),
+    ("Text/Sandbox/text-nodes", TextDemoChecks.TextNodes),
     ($"Box/{nameof(box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing)}", box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing),
     ($"Box/{nameof(box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides)}", box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides),
     ($"Box/{nameof(box.TitleFitsByNativeColumnsAndCanBeClearedIndependently)}", box.TitleFitsByNativeColumnsAndCanBeClearedIndependently),

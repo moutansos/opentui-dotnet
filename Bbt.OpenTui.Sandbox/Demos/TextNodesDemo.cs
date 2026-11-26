@@ -8,7 +8,9 @@ public sealed class TextNodesDemo : IDemo
 {
     public string Title => "Text nodes";
     public string Description => "Nested inline composition and inherited styles. Space mutates a node; C changes its ancestor; W toggles wrapping.";
-    public void Run(DemoHost host) => host.RunTree(session =>
+    public void Run(DemoHost host) => host.RunTree(Build);
+
+    internal void Build(TreeSession session)
     {
         session.Screen.Layout = session.Screen.Layout with { Padding = new(1), Gap = 1 };
         session.Screen.Add(new TextRenderable(session.Context)
@@ -24,7 +26,6 @@ public sealed class TextNodesDemo : IDemo
         TextNode counter = sentence.Add("Counter: 0", new(Attributes: TextAttributes.Italic));
         flow.Add("\n\nfunction calculateTotal(items) {\n\treturn items.Sum(item => item.Price);\n}",
             new(Color.Rgb(170, 220, 170), Color.Rgb(20, 30, 40)));
-        flow.TabWidth = 4;
         flow.TabIndicator = new('→');
         flow.TabIndicatorColor = Color.Rgb(255, 220, 80);
         session.Screen.Add(flow);
@@ -43,5 +44,5 @@ public sealed class TextNodesDemo : IDemo
             }
         };
         if (!session.IsInteractive) Update();
-    });
+    }
 }

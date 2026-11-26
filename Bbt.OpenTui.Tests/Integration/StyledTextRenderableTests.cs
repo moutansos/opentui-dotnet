@@ -114,7 +114,7 @@ public sealed class StyledTextRenderableTests
     }
 
     [TestMethod]
-    public async Task StyledAssignmentPlainReplacementPaddingAndTruncationUseSharedNativeMeasurement()
+    public async Task StyledAssignmentPlainReplacementInsetsAndTruncationUseNativeMeasurement()
     {
         await using HostedRuntimeDriver driver = new(8, 4);
         TextRenderable flow = new(driver.Host.Context)
@@ -122,13 +122,15 @@ public sealed class StyledTextRenderableTests
             StyledContent = new(new StyledChunk("ab", new(Attributes: TextAttributes.Bold)),
                 new StyledChunk("cdefghij", new(Attributes: TextAttributes.Italic))),
             WrapMode = WrapMode.Character,
-            Layout = new() { Width = 8, Height = 4 }
+            Layout = new() { FlexShrink = 0 }
         };
-        driver.Host.Root.Add(flow);
+        BoxRenderable inset = new(driver.Host.Context) { Layout = new() { Width = 8, Height = 4 } };
+        inset.Add(flow);
+        driver.Host.Root.Add(inset);
         await driver.StartAsync();
         await driver.RunUntilIdleAsync();
-        Assert.AreEqual(2u, await driver.ReadAsync(() => flow.MeasureText(8).LineCount));
-        await driver.DispatchAsync(() => flow.Layout = flow.Layout with { Padding = new(1) });
+        Assert.AreEqual(2, flow.Bounds.Height, "Measure through the actual scene constraint; an owned node has no arbitrary-width ABI probe.");
+        await driver.DispatchAsync(() => inset.Layout = inset.Layout with { Padding = new(1) });
         await driver.RunUntilIdleAsync();
         FrameSnapshot frame = await driver.CaptureAsync();
         Assert.AreEqual("abcdef", frame.GetText(1, 1, 6));
@@ -163,30 +165,32 @@ public sealed class StyledTextRenderableTests
         FrameSnapshot frame = await driver.CaptureAsync();
         Assert.AreEqual("e\u0301界", frame.GetText(0, 0, 3));
         Assert.AreEqual("👩‍💻", frame.GetText(0, 1, 2));
-        Assert.AreEqual(5u, await driver.ReadAsync(() => flow.MeasureText().MaximumWidth));
+        Assert.AreEqual(5u, await driver.ReadAsync(() => flow.ScrollWidth));
     }
 
     [TestMethod]
-    public async Task TabMetricChangesRebuildInheritedStylesAndHiddenMutationsReflowWhenShown()
+    public async Task NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown()
     {
         await using HostedRuntimeDriver driver = new(16, 4);
-        TextRenderable flow = new(driver.Host.Context) { TabWidth = 2, WrapMode = WrapMode.Character };
+        TextRenderable flow = new(driver.Host.Context) { TabIndicator = new('→'), WrapMode = WrapMode.Character };
         flow.Add("a\t");
         TextNode colored = flow.Add("b", new(Color.Rgb(255, 0, 0)));
         driver.Host.Root.Add(flow);
         await driver.StartAsync();
         await driver.RunUntilIdleAsync();
-        Assert.AreEqual(Color.Rgb(255, 0, 0), (await driver.CaptureAsync())[3, 0].Foreground);
-        await driver.DispatchAsync(() => flow.TabWidth = 4);
+        FrameSnapshot initial = await driver.CaptureAsync();
+        Assert.AreEqual("a→ b", initial.GetText(0, 0, 4));
+        Assert.AreEqual(Color.Rgb(255, 0, 0), initial[3, 0].Foreground);
+        await driver.DispatchAsync(() => flow.TabIndicatorColor = Color.Rgb(0, 200, 255));
         await driver.RunUntilIdleAsync();
-        Assert.AreEqual(Color.Rgb(255, 0, 0), (await driver.CaptureAsync())[5, 0].Foreground);
+        Assert.AreEqual(Color.Rgb(0, 200, 255), (await driver.CaptureAsync())[1, 0].Foreground);
         await driver.DispatchAsync(() => { flow.Visible = false; colored.Text = "bcdef"; });
         await driver.RunUntilIdleAsync();
         await driver.ResizeAsync(6, 4);
         await driver.DispatchAsync(() => flow.Visible = true);
         await driver.RunUntilIdleAsync();
         FrameSnapshot frame = await driver.CaptureAsync();
-        Assert.AreEqual("cdef", frame.GetText(0, 1, 4));
+        Assert.AreEqual("ef", frame.GetText(0, 1, 2));
         Assert.AreEqual(Color.Rgb(255, 0, 0), frame[0, 1].Foreground);
     }
 }

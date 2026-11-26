@@ -7,11 +7,12 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 namespace Bbt.OpenTui.Renderables;
 
 /// <summary>Plain, styled and nested inline text measured and painted as one native text flow.</summary>
-public sealed class TextRenderable : Renderable
+public sealed class TextRenderable : TextFlowRenderable
 {
     private readonly TextNode root;
     private sealed record Options(Color Foreground, Color Background, TextAttributes Attributes = 0,
-        WrapMode Wrap = WrapMode.Word, bool Truncate = false, Rune? TabIndicator = null, Color? TabColor = null);
+        WrapMode Wrap = WrapMode.Word, bool Truncate = false, Rune? TabIndicator = null, Color? TabColor = null,
+        TextAlign Align = TextAlign.Left, double ScrollX = 0, double ScrollY = 0);
     private Options options = new(Color.White, Color.Transparent);
 
     public TextRenderable(RenderContext context, string? id = null) : base(context, id, OT_SCENE_TEXT)
@@ -21,7 +22,10 @@ public sealed class TextRenderable : Renderable
 
     /// <summary>One authoritative inline tree; these nodes are not layout children.</summary>
     public TextNode TextNode => Read(() => root);
-    protected override bool CanHaveChildren => false;
+    private protected override TextBufferView? BoundView => null;
+    private protected override (double X, double Y) ReadScroll() => (options.ScrollX, options.ScrollY);
+    private protected override void ApplyScroll(double x, double y, int viewportWidth, int viewportHeight) =>
+        SetOptions(options with { ScrollX = x, ScrollY = y });
 
     /// <summary>Concatenated plain content. Assignment replaces inline content (detaching old nodes).</summary>
     public string Content
@@ -59,10 +63,14 @@ public sealed class TextRenderable : Renderable
     public Color Foreground { get => Read(() => options.Foreground); set => Mutate(() => SetOptions(options with { Foreground = value })); }
     public Color Background { get => Read(() => options.Background); set => Mutate(() => SetOptions(options with { Background = value })); }
     public TextAttributes Attributes { get => Read(() => options.Attributes); set => Mutate(() => SetOptions(options with { Attributes = value })); }
-    public WrapMode WrapMode { get => Read(() => options.Wrap); set => Mutate(() => SetOptions(options with { Wrap = value })); }
-    public bool Truncate { get => Read(() => options.Truncate); set => Mutate(() => SetOptions(options with { Truncate = value })); }
-    public Rune? TabIndicator { get => Read(() => options.TabIndicator); set => Mutate(() => SetOptions(options with { TabIndicator = value })); }
-    public Color TabIndicatorColor { get => Read(() => options.TabColor ?? Color.White); set => Mutate(() => SetOptions(options with { TabColor = value })); }
+    public override WrapMode WrapMode { get => Read(() => options.Wrap); set => Mutate(() => SetOptions(options with
+        { Wrap = value, ScrollX = value == WrapMode.None ? options.ScrollX : 0 })); }
+    public override TextAlign TextAlign { get => Read(() => options.Align); set => Mutate(() => SetOptions(options with { Align = value })); }
+    public override bool Truncate { get => Read(() => options.Truncate); set => Mutate(() => SetOptions(options with
+        { Truncate = value, ScrollX = value ? 0 : options.ScrollX })); }
+    public Rune? TabIndicator { get => Read(() => options.TabIndicator); set => Mutate(() => SetOptions(options with { TabIndicator = value is { Value: 0 } ? null : value })); }
+    public Color TabIndicatorColor { get => Read(() => options.TabColor ?? Color.White); set => SetTabIndicatorColor(value); }
+    public void SetTabIndicatorColor(Color? color) => Mutate(() => SetOptions(options with { TabColor = color }));
 
     private unsafe void SetOptions(Options value)
     {
@@ -75,6 +83,10 @@ public sealed class TextRenderable : Renderable
         };
         native.attributes = (uint)value.Attributes;
         native.truncate = value.Truncate ? 1u : 0u;
+        if (!Enum.IsDefined(value.Align)) throw new ArgumentOutOfRangeException(nameof(TextAlign));
+        native.text_align = (uint)value.Align;
+        native.scroll_x = value.ScrollX;
+        native.scroll_y = value.ScrollY;
         native.tab_indicator = (uint)(value.TabIndicator?.Value ?? 0);
         if (value.TabColor is { } tab) { native.tab_color_set = 1; OptimizedBuffer.Pack(native.tab_color, tab); }
         OptimizedBuffer.Pack(native.foreground, value.Foreground);
@@ -100,29 +112,8 @@ public sealed class TextRenderable : Renderable
         if (chunks.All(chunk => chunk.Style == default))
             return new(node, TextCoordinates.Utf8.GetBytes(string.Concat(chunks.Select(chunk => chunk.Text))));
 
-        using MemoryStream bytes = new(), urls = new();
-        List<ot_styled_text_chunk> records = new(chunks.Length);
-        foreach (StyledChunk chunk in chunks)
-        {
-            if (chunk.Text.Length == 0) continue;
-            byte[] part = TextCoordinates.Utf8.GetBytes(chunk.Text);
-            bytes.Write(part);
-            var record = ot_styled_text_chunk.Init();
-            record.byte_count = (uint)part.Length;
-            record.attributes = (uint)chunk.Style.Attributes;
-            if (chunk.Style.Foreground is { } fg) { record.flags |= OT_SCENE_TEXT_FOREGROUND; OptimizedBuffer.Pack(record.foreground, fg); }
-            if (chunk.Style.Background is { } bg) { record.flags |= OT_SCENE_TEXT_BACKGROUND; OptimizedBuffer.Pack(record.background, bg); }
-            if (chunk.Style.Link is { Length: > 0 } link && TextCoordinates.Utf8.GetByteCount(link) <= 512)
-            {
-                byte[] url = TextCoordinates.Utf8.GetBytes(link);
-                record.flags |= OT_SCENE_TEXT_LINK;
-                record.link_offset = checked((uint)urls.Length);
-                record.link_byte_count = (uint)url.Length;
-                urls.Write(url);
-            }
-            records.Add(record);
-        }
-        return new(node, bytes.ToArray(), records.ToArray(), urls.ToArray());
+        var (bytes, records, urls) = TextAbi.EncodeStyled(chunks, allowLinks: true);
+        return new(node, bytes, records, urls);
     }
 
     protected override void DisposeResources() => root.DisposeOwned();
