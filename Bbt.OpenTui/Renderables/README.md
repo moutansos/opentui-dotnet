@@ -6,7 +6,7 @@
 > imperative contract, not the current status of hosted/widget migration.
 
 Behavioral reference: upstream OpenTUI [`ac753b48`](https://github.com/sst/opentui/tree/ac753b48d386707a931dcf881d0741905b64b4f9).
-Native ABI: the unchanged `native/opentui.lock.json` pin, OpenTUI 0.5.11 at
+Historical native ABI for those legacy sections: OpenTUI 0.5.11 at
 `6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`. This is a functional subset, not full upstream class parity.
 
 The [imperative API decision](../../plans/003-imperative-api-contract.md) specifies
@@ -91,6 +91,28 @@ descendants to its border box; zero-size hidden nodes paint nothing. Text always
 its content viewport. Clip and opacity stacks restore in `finally`, including when hooks fail.
 `Overflow.Scroll` uses the same drawing/hit clipping but lets Yoga measure unbounded content
 along the flex main axis. It does not create offsets by itself; `ScrollBoxRenderable` supplies those.
+
+### Native box options
+
+On the native 0.8 branch, `BoxRenderable` paints its body in the scene. Set
+`Border` to select the sides, `Title`/`BottomTitle` to label their respective
+edges, and `ShouldFill` to control the interior fill. Set `Focusable = true`
+and `FocusedBorderColor` to style the focus path without a managed paint hook.
+`TitleColor = null` follows the current border color.
+
+To override glyphs, import `System.Text` and assign an eleven-rune
+`BorderCharacters` value. For example, with `Border = BorderSides.All`:
+
+```csharp
+panel.CustomBorderChars = new(new('+'), new('+'), new('+'), new('+'),
+    new('-'), new('|'), new('+'), new('+'), new('+'), new('+'), new('+'));
+panel.FocusedBorderColor = Color.Rgb(0, 170, 255);
+```
+
+Use a space rune for a blank cell; use `CustomBorderChars = null` to restore
+the built-in style. Each scalar must pass native one-cell validation. See the
+[native box contract](../../native/CONTEXT-SCENE-NODES.md#native-boxes-96)
+for resets, validation, and deliberate C# differences from TypeScript.
 
 ### Custom painting and intrinsic measurement
 

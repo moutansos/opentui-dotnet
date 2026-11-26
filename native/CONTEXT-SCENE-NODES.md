@@ -81,6 +81,53 @@ composition if needed. There is no legacy `Paint(OptimizedBuffer)` traversal.
   `BoxRenderable` parent to inset the painted text and get the old 4→3 total
   height on resize. No C# padding subtraction or viewport repositioning is added.
 
+### Native boxes (#96)
+
+`BoxRenderable` uses `OT_SCENE_BOX`. Its paint properties set the native side
+mask, style, fill and colors; `ot_scene_set_box_details` replaces both titles,
+their alignments, the optional title color and optional custom glyphs together.
+There is no managed layout or drawing fallback. Native reserves a cell for each
+enabled side even if its color is transparent. For subclass paint, the #91
+before/after hooks still surround the native body; `SetRecordedBody(true)`
+explicitly replaces it with `RenderSelf(RecordingSurface)`.
+
+- `CustomBorderChars` is a nullable, immutable `BorderCharacters` value with
+  eleven named `Rune`s in native order. Unlike the TypeScript string slots, C#
+  requires a single scalar rather than taking the first scalar of a string;
+  use `new Rune(' ')` for a blank. Controls are rejected before upload; the
+  pinned native validator checks one-cell width, including on junctions that
+  the box body does not draw. `null` clears the override without changing the
+  built-in style, sides or titles. Assigning custom glyphs does not enable sides
+  (like the TypeScript setter, unlike its constructor options); set `Border`
+  explicitly in a C# object initializer.
+- Assigning `BorderColor` or `FocusedBorderColor`, or changing `BorderStyle`,
+  enables all sides if none are enabled; an existing partial mask is preserved.
+  Setting a style when sides are disabled also enables the border, even if the
+  style value is unchanged. A style write that takes effect clears custom glyphs;
+  reassigning the current style with sides already enabled is a no-op. To clear
+  unconditionally, assign `CustomBorderChars = null`. Style and width changes and
+  the glyph reset use one native record. Each border color and its side mask also
+  use one record. These setters flush preceding staged properties and publish
+  only after the isolated record is accepted. Unlike the upstream TypeScript
+  setters, they do not publish a requested value before native acceptance.
+  `Border`, `BackgroundColor` and `ShouldFill` retain the staged contract below.
+- `FocusedBorderColor` is a typed `Color`, defaults to `Color.Rgb(0, 170, 255)`,
+  and can be reset by assigning that value. It does not change `Focusable`.
+  Native selects the focused color for a focusable box on the accepted focus
+  path, including a focusable ancestor of the target. `TitleColor = null` uses
+  the active border color; an explicit color is independent of focus.
+- Titles paint only on their enabled edge and only if the native single-row
+  text fits with four spare columns. Native measures display columns and
+  handles controls and clipping; no managed truncation is used. Empty and null
+  both remove the painted title. Each title is bounded by 65,536 UTF-8 bytes.
+
+`FrameVerifier` source-links `NativeBoxTests` and `GoldenTests`, with default
+native retention verification via the [#95 driver](CONTEXT-HEADLESS.md). It
+checks composed cells, focus repaint without managed draw, and presented band
+and zero-damage work. `SceneVerifier` still runs the existing box layout/title
+and recording-phase cases. The locked library, existing snapshot baseline and
+full #104 cutover gate are unchanged.
+
 ## Flush and correction
 
 Style writes and visual patches share one FIFO record stream per Session; no

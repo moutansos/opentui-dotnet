@@ -1,3 +1,6 @@
+using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -53,5 +56,50 @@ public sealed class GoldenTests
             Assert.AreEqual(Color.Black, frame[i, 0].Background);
             Assert.AreEqual(TextAttributes.None, frame[i, 0].Attributes);
         }
+    }
+
+    [TestMethod]
+    public async Task TransparentNativeBoxBorderComposesOverVisibleGlyphs()
+    {
+        await using HostedRuntimeDriver driver = new(10, 6);
+        var scene = driver.Host.Context;
+        Color ink = Color.Rgb(240, 200, 60);
+        Color paper = Color.Rgb(20, 40, 80);
+        scene.Root.Add(new TextRenderable(scene)
+        {
+            Content = "abcdefghij\nklmnopqrst\nuvwxyz1234", Foreground = ink, Background = paper,
+            Attributes = TextAttributes.Bold, Layout = new() { Height = 3 },
+        });
+        BoxRenderable box = new(scene)
+        {
+            Layout = new() { Position = PositionType.Absolute, Width = 10, Height = 3 }, ZIndex = 1,
+            Border = BorderSides.All, BorderColor = Color.Transparent,
+        };
+        scene.Root.Add(box);
+        await driver.StartAsync();
+
+        var frame = await driver.CaptureAsync();
+        Assert.AreEqual("abcdefghij\nklmnopqrst\nuvwxyz1234", frame.ToPlainText().TrimEnd(' ', '\n'));
+        Assert.AreEqual(ink, frame[0, 0].Foreground);
+        Assert.AreEqual(paper, frame[0, 0].Background);
+        Assert.AreEqual(TextAttributes.Bold, frame[0, 0].Attributes);
+
+        // Opaque border glyphs replace the underlying glyph and style without changing its background.
+        // A custom space follows native alpha blending and leaves the glyph below it visible.
+        await driver.DispatchAsync(() =>
+        {
+            box.BorderColor = Color.White;
+            box.CustomBorderChars = new(new('A'), new('B'), new('C'), new('D'), new(' '), new('|'),
+                new('+'), new('+'), new('+'), new('+'), new('+'));
+        });
+        Assert.AreEqual(1, await driver.RunUntilIdleAsync());
+        frame = await driver.CaptureAsync();
+        Assert.AreEqual("AbcdefghiB", frame.GetText(0, 0, 10));
+        Assert.AreEqual("|lmnopqrs|", frame.GetText(0, 1, 10));
+        Assert.AreEqual("Cvwxyz123D", frame.GetText(0, 2, 10));
+        Assert.AreEqual(Color.White, frame[0, 0].Foreground);
+        Assert.AreEqual(TextAttributes.None, frame[0, 0].Attributes);
+        Assert.AreEqual(paper, frame[0, 0].Background);
+        Assert.AreEqual(paper, frame[1, 0].Background);
     }
 }
