@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Rendering;
 using static Bbt.OpenTui.Interop.NativeConstants;
@@ -5,15 +7,24 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 namespace Bbt.OpenTui.Renderables;
 
 /// <summary>A native box body with background, borders and optional border titles.</summary>
-public class BoxRenderable(RenderContext context, string? id = null) : Renderable(context, id)
+public class BoxRenderable(RenderContext context, string? id = null) : Renderable(context, id, OT_SCENE_BOX)
 {
+    private const uint TitleColorPresent = 1, BorderCharactersPresent = 2;
     private Color backgroundColor = Color.Transparent, borderColor = Color.White;
+    private Color focusedBorderColor = Color.Rgb(0, 170, 255);
     private BorderSides border;
     private BorderStyle borderStyle;
     private bool shouldFill = true;
     private sealed record Details(string? Title = null, string? BottomTitle = null, Color? Color = null,
-        TitleAlignment Top = TitleAlignment.Left, TitleAlignment Bottom = TitleAlignment.Left);
+        TitleAlignment Top = TitleAlignment.Left, TitleAlignment Bottom = TitleAlignment.Left,
+        BorderCharacters? Characters = null);
     private Details details = new();
+
+    // Payloads follow the ABI's increasing field-bit order, not the managed property order.
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct BorderStylePatch(BorderSides Sides, BorderStyle Style);
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct BorderColorPatch(BorderSides Sides, Color Color);
 
     public Color BackgroundColor
     {
@@ -44,25 +55,45 @@ public class BoxRenderable(RenderContext context, string? id = null) : Renderabl
         });
     }
 
+    /// <summary>A built-in style. Changing it clears custom glyphs and enables all sides if none are enabled.</summary>
     public BorderStyle BorderStyle
     {
         get => Read(() => borderStyle);
         set => Mutate(() =>
         {
             if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            SetPaint(ref borderStyle, value, nameof(BorderStyle), OT_SCENE_PROPERTY_BORDER_STYLE);
-            if (border == BorderSides.None) Border = BorderSides.All;
+            if (borderStyle == value && border != BorderSides.None) return;
+            BorderSides sides = BorderOrAll;
+            // Prepare the managed replacement before the native reset, which is part of the same
+            // checked record as style and Yoga border widths; titles and their color are unaffected.
+            var replacement = details with { Characters = null };
+            ApplyPaint(nameof(BorderStyle), OT_SCENE_PROPERTY_BORDER | OT_SCENE_PROPERTY_BORDER_STYLE |
+                OT_SCENE_PROPERTY_RESET_BORDER_CHARACTERS, new BorderStylePatch(sides, value));
+            borderStyle = value;
+            border = sides;
+            details = replacement;
+            Context.Invalidate();
         });
     }
 
     public Color BorderColor
     {
         get => Read(() => borderColor);
-        set => Mutate(() =>
-        {
-            SetPaint(ref borderColor, value, nameof(BorderColor), OT_SCENE_PROPERTY_BORDER_COLOR);
-            if (border == BorderSides.None) Border = BorderSides.All;
-        });
+        set => Mutate(() => SetBorderColor(ref borderColor, value, nameof(BorderColor), OT_SCENE_PROPERTY_BORDER_COLOR));
+    }
+
+    /// <summary>The border color while this focusable box or one of its descendants has focus. Defaults to #00AAFF.</summary>
+    public Color FocusedBorderColor
+    {
+        get => Read(() => focusedBorderColor);
+        set => Mutate(() => SetBorderColor(ref focusedBorderColor, value, nameof(FocusedBorderColor), OT_SCENE_PROPERTY_FOCUSED_BORDER_COLOR));
+    }
+
+    /// <summary>Overrides the built-in border glyphs without enabling any sides. Null restores the current built-in style.</summary>
+    public BorderCharacters? CustomBorderChars
+    {
+        get => Read(() => details.Characters);
+        set => Mutate(() => SetDetails(details with { Characters = value }));
     }
 
     public string? Title { get => Read(() => details.Title); set => Mutate(() => SetDetails(details with { Title = value })); }
@@ -70,6 +101,36 @@ public class BoxRenderable(RenderContext context, string? id = null) : Renderabl
     public Color? TitleColor { get => Read(() => details.Color); set => Mutate(() => SetDetails(details with { Color = value })); }
     public TitleAlignment TitleAlignment { get => Read(() => details.Top); set => Mutate(() => SetDetails(details with { Top = value })); }
     public TitleAlignment BottomTitleAlignment { get => Read(() => details.Bottom); set => Mutate(() => SetDetails(details with { Bottom = value })); }
+
+    private BorderSides BorderOrAll => border == BorderSides.None ? BorderSides.All : border;
+
+    private void SetBorderColor(ref Color field, Color value, string property, uint mask)
+    {
+        if (field == value && border != BorderSides.None) return;
+        BorderSides sides = BorderOrAll;
+        ApplyPaint(property, OT_SCENE_PROPERTY_BORDER | mask, new BorderColorPatch(sides, value));
+        field = value;
+        border = sides;
+        Context.Invalidate();
+    }
+
+    private unsafe void ApplyPaint<T>(string property, uint fields, T payload) where T : unmanaged
+    {
+        var owner = Context.ResourceContext.Native.State;
+        ot_handle node = NodeHandle(owner);
+        var record = ScenePropertyStream.Record.Paint(node, NativeNumber, property, fields, payload);
+        Span<byte> bytes = stackalloc byte[record.Size];
+        record.Write(bytes);
+        Context.Session.SceneProperties.Flush();
+        // Keep the candidate out of the FIFO: failure of an earlier record must not leave
+        // an unreported style/reset (or implicit border enable) queued for a later boundary.
+        uint applied = 0;
+        int status;
+        fixed (byte* data = bytes)
+            status = Native.ot_scene_flush(owner.Pointer, data, (uint)bytes.Length, &applied);
+        if (status != OT_OK) throw owner.Error(status, $"ot_scene_flush: {property}", node);
+        if (applied != 1) throw new InvalidDataException("Native box paint update returned an invalid applied count.");
+    }
 
     private unsafe void SetDetails(Details value)
     {
@@ -80,7 +141,21 @@ public class BoxRenderable(RenderContext context, string? id = null) : Renderabl
         ot_scene_box_details native = ot_scene_box_details.Init();
         native.title_alignment = (uint)value.Top;
         native.bottom_title_alignment = (uint)value.Bottom;
-        if (value.Color is { } color) { native.flags = 1; OptimizedBuffer.Pack(native.title_color, color); }
+        if (value.Color is { } color) { native.flags = TitleColorPresent; OptimizedBuffer.Pack(native.title_color, color); }
+        if (value.Characters is { } chars)
+        {
+            native.flags |= BorderCharactersPresent;
+            // Rune rules out malformed scalars. Reject controls before flushing any pending
+            // writes; native validates the width of every glyph using its own Unicode tables.
+            ReadOnlySpan<Rune> glyphs = [chars.TopLeft, chars.TopRight, chars.BottomLeft, chars.BottomRight,
+                chars.Horizontal, chars.Vertical, chars.TopT, chars.BottomT, chars.LeftT, chars.RightT, chars.Cross];
+            for (int i = 0; i < glyphs.Length; i++)
+            {
+                if (Rune.IsControl(glyphs[i]))
+                    throw new ArgumentException("Border glyphs must not be control characters; use a space for a blank cell.", nameof(CustomBorderChars));
+                native.border_characters[i] = (uint)glyphs[i].Value;
+            }
+        }
         var owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner);
         Context.Session.SceneProperties.Flush();

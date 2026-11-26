@@ -931,6 +931,11 @@ public sealed class SceneLayoutMutationTests
                 _ = observed.GetLayout(LayoutObservation.Yoga);
                 _ = observed.GetLayout(LayoutObservation.Paint);
                 Assert.ThrowsExactly<InvalidOperationException>(() => observed.TranslateX = 8);
+                Assert.ThrowsExactly<InvalidOperationException>(() => observed.CustomBorderChars = default(BorderCharacters));
+                Assert.ThrowsExactly<InvalidOperationException>(() => observed.FocusedBorderColor = Red);
+                Assert.ThrowsExactly<InvalidOperationException>(() => observed.BorderStyle = BorderStyle.Rounded);
+                Assert.IsNull(observed.CustomBorderChars);
+                Assert.AreEqual(Color.Rgb(0, 170, 255), observed.FocusedBorderColor);
                 Assert.ThrowsExactly<InvalidOperationException>(() => observed.AttachmentChanged += (_, _) => { });
                 Assert.ThrowsExactly<InvalidOperationException>(() => b.Root.Remove(observed));
                 Assert.ThrowsExactly<InvalidOperationException>(observed.Dispose);

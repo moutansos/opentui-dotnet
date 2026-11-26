@@ -331,7 +331,12 @@ public sealed class RenderableTests
         Assert.AreEqual(0UL, context.Session.RendererState.PresentedFrames);
 
         box.AfterRender -= fail;
-        box.BeforeRender += (_, _) => Assert.ThrowsExactly<InvalidOperationException>(() => box.Border = BorderSides.All);
+        box.BeforeRender += (_, _) =>
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => box.Border = BorderSides.All);
+            Assert.ThrowsExactly<InvalidOperationException>(() => box.CustomBorderChars = default(BorderCharacters));
+            Assert.ThrowsExactly<InvalidOperationException>(() => box.FocusedBorderColor = Color.Black);
+        };
         Renderable edge = new(context) { Layout = new() { Position = PositionType.Absolute, Width = 10, Height = 5 } };
         edge.AfterRender += (_, recording) => recording.FillRect(9, 4, 1, 1, Color.White);
         context.Root.Add(edge);
@@ -339,6 +344,8 @@ public sealed class RenderableTests
 
         Assert.AreEqual(Color.White, frame[9, 4].Background);
         Assert.AreEqual(BorderSides.None, box.Border);
+        Assert.IsNull(box.CustomBorderChars);
+        Assert.AreEqual(Color.Rgb(0, 170, 255), box.FocusedBorderColor);
     }
 
     [TestMethod]

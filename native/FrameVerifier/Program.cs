@@ -19,6 +19,8 @@ if (args.Contains("--drag-pty"))
 
 var frames = new FrameSchedulingTests();
 var headless = new HeadlessDriverTests();
+var box = new NativeBoxTests();
+var golden = new GoldenTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var pointer = new PointerRoutingTests();
@@ -32,6 +34,13 @@ var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"Box/{nameof(box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing)}", box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing),
+    ($"Box/{nameof(box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides)}", box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides),
+    ($"Box/{nameof(box.TitleFitsByNativeColumnsAndCanBeClearedIndependently)}", box.TitleFitsByNativeColumnsAndCanBeClearedIndependently),
+    ($"Box/{nameof(box.RejectedBoxDetailsAndPaintLeavePublishedStateAndAcceptedCellsIntact)}", box.RejectedBoxDetailsAndPaintLeavePublishedStateAndAcceptedCellsIntact),
+    ($"Box/Golden/{nameof(golden.TransparentNativeBoxBorderComposesOverVisibleGlyphs)}", golden.TransparentNativeBoxBorderComposesOverVisibleGlyphs),
+    Test($"Golden/{nameof(golden.UnicodeFrameMatchesReviewedGolden)}", golden.UnicodeFrameMatchesReviewedGolden),
+    Test($"Golden/{nameof(golden.ReviewedNativeUnicodeCellBoundaries)}", golden.ReviewedNativeUnicodeCellBoundaries),
     ($"Headless/{nameof(headless.StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically)}", headless.StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically),
     ($"Headless/{nameof(headless.RunUntilIdleDistinguishesNoPendingWorkFromABoundedLiveLoop)}", headless.RunUntilIdleDistinguishesNoPendingWorkFromABoundedLiveLoop),
     ($"Headless/{nameof(headless.WorkAlreadyDueRunsWithinTheOperationThatCausedIt)}", headless.WorkAlreadyDueRunsWithinTheOperationThatCausedIt),
