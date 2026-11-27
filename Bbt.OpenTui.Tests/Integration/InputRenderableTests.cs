@@ -757,6 +757,93 @@ public sealed class InputRenderableTests
     }
 
     [TestMethod]
+    public void PartialSuffixDeletesKeepBytesOmittedAtBothDisplayRangeEdges()
+    {
+        using RenderContext scene = new();
+        foreach ((string leading, string middle, string trailing) in new[]
+        {
+            ("\u200b", "", "\u2060"), ("\u200b\u200b", "", "\u200b\u200b"),
+            ("\u2060\u200b", "\u200b", "\u200b\u2060"), ("\u200b\u2060", "", ""),
+        })
+        {
+            string original = leading + "a" + middle + "b" + trailing;
+            string deleted = leading + "a" + middle + trailing;
+            foreach (string action in new[] { "selection", "backspace", "delete" })
+            {
+                using InputRenderable input = MakeSeparatelyEditedInput(scene, leading, middle, trailing);
+                Assert.AreEqual(original, input.Value);
+                Assert.AreEqual("a" + middle + "b", input.Buffer.GetTextRange(0, 2));
+                if (action == "selection")
+                {
+                    input.Select(1, 2, Color.White, Color.Black);
+                    Assert.AreEqual("b", input.View.GetSelectedText());
+                }
+                if (action == "delete") { input.Buffer.SetCursorByOffset(1); input.Delete(); }
+                else input.Backspace();
+                Assert.AreEqual(deleted, input.Value, action);
+                input.Undo();
+                Assert.AreEqual(original, input.Value, action);
+                input.Redo();
+                Assert.AreEqual(deleted, input.Value, action);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void LimitedReplacementAndCombiningInsertionUseTheProvenTrailingBytes()
+    {
+        using RenderContext scene = new();
+        foreach ((string leading, string middle, string trailing) in new[]
+        {
+            ("\u200b", "", "\u2060"), ("\u200b\u200b", "\u2060", "\u200b\u200b"),
+        })
+        {
+            using InputRenderable input = MakeSeparatelyEditedInput(scene, leading, middle, trailing);
+            string original = leading + "a" + middle + "b" + trailing;
+            string deleted = leading + "a" + middle + trailing;
+            string replaced = leading + "a" + middle + "X" + trailing;
+            input.Select(1, 2, Color.White, Color.Black);
+            input.InsertText("XY");
+            Assert.AreEqual(replaced, input.Value);
+            Assert.AreEqual(input.MaxLength, StringInfo.ParseCombiningCharacters(input.Value).Length);
+            input.Undo();
+            Assert.AreEqual(deleted, input.Value);
+            input.Undo();
+            Assert.AreEqual(original, input.Value);
+            input.Redo();
+            Assert.AreEqual(deleted, input.Value);
+            input.Redo();
+            Assert.AreEqual(replaced, input.Value);
+        }
+
+        using InputRenderable combining = MakeSeparatelyEditedInput(scene, "\u200b", "", "\u2060");
+        combining.InsertText("\u0301");
+        Assert.AreEqual("\u200bab\u0301\u2060", combining.Value, "A continuation fits before the proven tail, even with a skipped leading leaf");
+        combining.Undo();
+        Assert.AreEqual("\u200bab\u2060", combining.Value);
+        combining.Redo();
+        Assert.AreEqual("\u200bab\u0301\u2060", combining.Value);
+    }
+
+    private static InputRenderable MakeSeparatelyEditedInput(RenderContext scene, string leading, string middle, string trailing)
+    {
+        InputRenderable input = new(scene, new InputRenderable.InputOptions
+        {
+            Value = "ab", MaxLength = StringInfo.ParseCombiningCharacters(leading + "a" + middle + "b" + trailing).Length,
+        });
+        for (int i = leading.Length - 1; i >= 0; i--)
+        {
+            input.GotoBufferHome();
+            input.InsertText(leading[i..(i + 1)]);
+        }
+        input.Buffer.SetCursorByOffset(1);
+        input.InsertText(middle);
+        input.GotoBufferEnd();
+        foreach (Rune format in trailing.EnumerateRunes()) input.InsertText(format.ToString());
+        return input;
+    }
+
+    [TestMethod]
     public async Task HorizontalWheelBubblesWhenNativeCaretCancelsItAndConsumesPresentedMotion()
     {
         await using HostedRuntimeDriver driver = new(12, 4);

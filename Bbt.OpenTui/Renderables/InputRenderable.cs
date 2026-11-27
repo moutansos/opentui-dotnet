@@ -268,8 +268,8 @@ public class InputRenderable : TextareaRenderable
         Func<bool>? reachesTerminal = null)
     {
         // At document end the pin splits by weight with left bias, so all terminal
-        // zero-weight leaves go into the deleted side. A byte-exact checked range
-        // prefix identifies which tail the range did not copy, before any edit.
+        // zero-weight leaves go into the deleted side. The full checked display
+        // range identifies the omitted terminal bytes before any edit.
         // A range starting at zero keeps native semantics (including a full clear).
         if (start == 0 || start >= end || end != Buffer.DocumentLength)
         {
@@ -295,8 +295,17 @@ public class InputRenderable : TextareaRenderable
 
     private string? GetTerminalTail(string original, uint end)
     {
-        string prefix = Buffer.GetTextRange(0, end);
-        return prefix.Length < original.Length && original.StartsWith(prefix, StringComparison.Ordinal) ? original[prefix.Length..] : null;
+        // In pinned extractTextBetweenOffsets, findByWeight(0) skips leading
+        // zero-weight leaves, then the walk copies whole leaves until the final
+        // display column. Only the two edges can be omitted; the copy between
+        // them is contiguous. ABI 2 doesn't return its byte position: require
+        // a unique exact match before using the bytes following it.
+        string displayRange = Buffer.GetTextRange(0, end);
+        if (displayRange.Length == 0 || displayRange.Length >= original.Length) return null;
+        int first = original.IndexOf(displayRange, StringComparison.Ordinal);
+        if (first < 0 || first != original.LastIndexOf(displayRange, StringComparison.Ordinal)) return null;
+        int afterRange = first + displayRange.Length;
+        return afterRange < original.Length ? original[afterRange..] : null;
     }
 
     protected override void InsertPreparedText(string text)
@@ -354,8 +363,8 @@ public class InputRenderable : TextareaRenderable
 
     private bool TryInsertBeforeTerminalTail(string prefix, string tail, string text, uint deletionCaret, bool replacedSelection)
     {
-        // The checked range proved a byte-exact prefix, and the suffix has no separate
-        // caret position. Use undoable replace for this bounded one-row case only.
+        // The checked range proved the terminal bytes, which have no separate caret
+        // position. Use undoable replace for this bounded one-row case only.
         int[] boundaries = StringInfo.ParseCombiningCharacters(text);
         string deleted = prefix + tail;
         int capacity = Math.Max(0, maxLength - Length(deleted));

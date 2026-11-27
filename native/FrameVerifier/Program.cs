@@ -91,6 +91,8 @@ var field = new InputRenderableTests();
     Test($"Editor/Input/{nameof(field.SelectedAndExplicitSuffixDeletionsKeepUnselectedZeroColumnBytesAndHistory)}", field.SelectedAndExplicitSuffixDeletionsKeepUnselectedZeroColumnBytesAndHistory),
     Test($"Editor/Input/{nameof(field.DeletingOrReplacingTheLastVisibleSelectionKeepsBothUnselectedChunks)}", field.DeletingOrReplacingTheLastVisibleSelectionKeepsBothUnselectedChunks),
     Test($"Editor/Input/{nameof(field.DeletingAtTheCaretProtectsTerminalBytesWithoutDuplicatingAnInteriorTail)}", field.DeletingAtTheCaretProtectsTerminalBytesWithoutDuplicatingAnInteriorTail),
+    Test($"Editor/Input/{nameof(field.PartialSuffixDeletesKeepBytesOmittedAtBothDisplayRangeEdges)}", field.PartialSuffixDeletesKeepBytesOmittedAtBothDisplayRangeEdges),
+    Test($"Editor/Input/{nameof(field.LimitedReplacementAndCombiningInsertionUseTheProvenTrailingBytes)}", field.LimitedReplacementAndCombiningInsertionUseTheProvenTrailingBytes),
     ($"Editor/Input/{nameof(field.HorizontalWheelBubblesWhenNativeCaretCancelsItAndConsumesPresentedMotion)}", field.HorizontalWheelBubblesWhenNativeCaretCancelsItAndConsumesPresentedMotion),
     Test($"Editor/Input/{nameof(field.InputChangedReentryKeepsOneFacadeNotificationPerEditAndRawOrder)}", field.InputChangedReentryKeepsOneFacadeNotificationPerEditAndRawOrder),
     Test($"Editor/Input/{nameof(field.FocusAppearanceAndIncomingBaselineAreAcceptedBeforeCommitCallbacks)}", field.FocusAppearanceAndIncomingBaselineAreAcceptedBeforeCommitCallbacks),

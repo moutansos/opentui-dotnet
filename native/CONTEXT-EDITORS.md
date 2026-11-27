@@ -81,14 +81,17 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
 - Input retains `StringInfo` grapheme limits, line-separator normalization and
   the rejected-history boundary. The checked pin rejoins `👩` + `‍💻` into a
   two-cell cluster; the legacy range `[2,4)` is now empty, not an independently
-  editable continuation. `extractTextBetweenOffsets` stops before separate
-  zero-column chunks at the terminal boundary, while `replaceByWeight` can
-  consume those chunks during a suffix selection delete. For a nonzero start
-  and a range ending at document length, Input can use a byte-exact native range
-  prefix plus the unchanged copied tail to retain unselected zero-column bytes.
-  A pure deletion is one checked undo checkpoint; replacement remains two.
-  Proof uses the original range: the terminal rope split uses left bias and
-  consumes all zero-weight leaves there. A different chunk becoming terminal
+  editable continuation. For a full display range, `extractTextBetweenOffsets`
+  starts at the first nonzero-weight leaf (`findByWeight(0)`) and stops once it
+  reaches the last display column. It copies one contiguous sequence of stored
+  bytes, including interior zero-column chunks, and can omit separate chunks at
+  **both** ends. The checked header returns copied text and display positions,
+  with no byte offsets for that range. Input requires a unique ordinal match of
+  the nonempty checked copy in the complete original text before recovering the
+  bytes after it. A missing or ambiguous match leaves native behavior in place;
+  the wrapper does not choose an occurrence by guessing from display columns.
+  This proof runs before a partial suffix edit: the terminal rope split uses
+  left bias and consumes all zero-weight leaves there. A different chunk becoming terminal
   after deletion does not imply that the old tail survived. At-caret deletions
   use the same preservation for a partial suffix. Backspace queries native
   `PREV_CHAR`; when a forward delete may reach a proven tail, the pin's checked
@@ -96,7 +99,8 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
   restoration run inside the owner capture without publishing probe events,
   editing history, or preparing the view. A range starting at zero keeps native
   full-delete semantics. The policy does not infer byte positions from display
-  columns or apply to direct `Buffer` edits.
+  columns or apply to direct `Buffer` edits. A pure deletion is one checked undo
+  checkpoint; replacement remains two.
   For a rejected insertion at the terminal boundary it can likewise try before
   that proven tail (one checked undo point).
   This bounded one-row exception does not guess a UTF-16 splice index from a cell
@@ -184,3 +188,11 @@ event order. FrameVerifier passed **324 cases per mode**, including **45
 editor/demo cases** and the existing TTY/PTY checks. Scene (**48**) and Text
 (**38**) also passed JIT, trimmed JIT and NativeAOT. Logs:
 `/tmp/opencode/issue98-second-fixes/`.
+
+The mixed-edge deletion and replacement cases failed against untouched
+`b32b0b7`. They exercise separate leading and trailing chunks (including
+identical and repeated characters), a retained interior chunk, a leading-only
+control, grapheme-limited replacement and combining insertion, with checked
+undo/redo. FrameVerifier passed **326 cases per mode**, including **47
+editor/demo cases** and the existing TTY/PTY checks, in JIT, trimmed JIT and
+NativeAOT. Logs: `/tmp/opencode/issue98-third-fixes/`.
