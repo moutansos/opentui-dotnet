@@ -43,11 +43,11 @@ internal sealed class ScenePropertyStream(NativeOwnerState owner)
             return new(node, num, name, fields, payload[0], payload[1], size);
         }
 
-        internal static Record Style(ot_handle node, uint num, string name, uint group, uint kind, uint edge, uint unit, float value)
+        internal static Record Style(ot_handle node, uint num, string name, uint group, uint kind, uint edge, uint unit, float value, uint flags = 0)
             => Paint(node, num, name, OT_SCENE_PROPERTY_STYLE, new ot_scene_style_property
             {
                 group = checked((byte)group), kind = checked((byte)kind), edge = checked((byte)edge),
-                unit = checked((byte)unit), value = value
+                unit = checked((byte)unit), value = value, flags = flags
             });
 
         internal void Write(Span<byte> target)

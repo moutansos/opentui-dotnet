@@ -212,7 +212,8 @@ public sealed class SelectionCoordinator
     {
         CellRect bounds = node.SelectionBounds;
         foreach (Renderable ancestor in node.AncestorChain().Skip(1))
-            if (ancestor.Layout.Overflow != Layout.Overflow.Visible || ReferenceEquals(ancestor, node.Context.Root))
+            if (ancestor is ScrollBoxRenderable scroll) bounds = TextSelectionGeometry.Intersect(bounds, scroll.Viewport.Bounds);
+            else if (ancestor.Layout.Overflow != Layout.Overflow.Visible || ReferenceEquals(ancestor, node.Context.Root))
                 bounds = TextSelectionGeometry.Intersect(bounds, ancestor.Bounds);
         return bounds;
     }
@@ -265,7 +266,7 @@ public sealed class SelectionCoordinator
         IEnumerable<Renderable> chain = (extent?.Target ?? dragOwner).AncestorChain().Concat(dragOwner.AncestorChain());
         foreach (ScrollBoxRenderable box in chain.OfType<ScrollBoxRenderable>().Distinct())
         {
-            CellRect bounds = VisibleBounds(box.Viewport);
+            CellRect bounds = TextSelectionGeometry.Intersect(VisibleBounds(box), box.Viewport.Bounds);
             if (bounds.Width <= 0 || bounds.Height <= 0) continue;
             int x = pointer.X < bounds.X ? -1 : pointer.X >= bounds.X + bounds.Width ? 1 : 0;
             int y = pointer.Y < bounds.Y ? -1 : pointer.Y >= bounds.Y + bounds.Height ? 1 : 0;

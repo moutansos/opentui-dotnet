@@ -197,6 +197,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
                 throw new InvalidOperationException("This run does not own the active terminal Session reservation.");
     }
     internal bool PreparingScene { get; set; } // Canonical owner only.
+    internal long CompletedSceneFrames { get; private set; } // Includes low-level DONE drafts, even if later cancelled.
     internal void RequireNoRetainedDraft() => Invoke(core => core.HasRetainedFrame
         ? throw new InvalidOperationException("Dispose or commit the existing frame draft before starting a host.") : 0);
     public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => Invoke(_ =>
@@ -212,6 +213,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     {
         if (core.Begin(background ?? Color.Black, useMouse, getExcludedHitNumber, handleRequest, layoutRounds,
                 hostRequests, recordPaint, beforePlayback) is not { } draft) return null;
+        CompletedSceneFrames++;
         try
         {
             if (painted is null) SceneLayoutCompleted?.Invoke();

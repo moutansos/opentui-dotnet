@@ -12,6 +12,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     private bool hasPointer;
     private CellPoint pointer;
     private KeyModifiers modifiers;
+    private object inputEpoch = new();
 
     internal Renderable? Captured => context.CapturedCore;
     internal long MouseEpoch { get; private set; }
@@ -89,6 +90,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     internal long ResetMouse()
     {
         long epoch = ++MouseEpoch;
+        inputEpoch = new();
         hovered = null;
         hasPointer = false;
         context.SetCaptured(null);
@@ -158,6 +160,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         Func<bool> stopDelivery = () => Interrupted(epoch);
         pointer.Interrupted = stopDelivery;
         pointer.ScheduleHold = scheduleHold;
+        pointer.MouseEpoch = inputEpoch;
         // The chain is snapshotted. A handler that removes a later ancestor drops that ancestor;
         // a node inserted during delivery does not join this event.
         try
@@ -176,6 +179,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
             pointer.CurrentTarget = null;
             pointer.Interrupted = null;
             pointer.ScheduleHold = null;
+            pointer.MouseEpoch = null;
         }
     }
 

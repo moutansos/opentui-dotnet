@@ -70,6 +70,11 @@ wheel fallback and stop/default flags remain managed. This intentionally keeps
 the .NET policy rather than porting TS press-source capture, automatic focus,
 selection or terminal protocol behavior in this issue.
 
+[Standalone controls](CONTEXT-SLIDERS.md) and [native scroll boxes](CONTEXT-SCROLLBOX.md)
+also use the common capture lifecycle for thumbs and arrows that take capture on
+press. The scroll box's native bar hits share the box's public focus and capture
+identity.
+
 Core's `NativeScene.setFocus` calls the same checked native setter. In .NET an
 eligible gain sets the one native target before publishing managed flags/events;
 native paints the focus path on the next paint. Application focus requests from

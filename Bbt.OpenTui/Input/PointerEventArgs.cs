@@ -38,6 +38,8 @@ public sealed class PointerEventArgs : InputEventArgs
     internal Renderable? HitPart { get; init; }
     internal Func<bool>? Interrupted { get; set; }
     internal Func<TimeSpan, Action, ITimer>? ScheduleHold { get; set; }
+    internal bool ScrollConsumed { get; set; }
+    internal object? MouseEpoch { get; set; }
 
     internal override InputEventArgs Copy() =>
         new PointerEventArgs(Kind, Position, Button, Modifiers, Scroll, Source, (MouseEventArgs?)Terminal?.Copy());

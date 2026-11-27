@@ -11,7 +11,12 @@ public sealed partial class RenderContext : IDisposable
     private readonly Dictionary<uint, Renderable> nodes = [];
     private readonly HashSet<Renderable> lifecycle = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Renderable> geometrySubscribers = new(ReferenceEqualityComparer.Instance);
-    private int paintHookNodes, bufferedNodes;
+    private readonly HashSet<Renderable> eagerBounds = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Renderable> scrollLayout = new(ReferenceEqualityComparer.Instance);
+    private int paintHookNodes, scrollHookNodes, bufferedNodes;
+    internal bool HasCompletedGeometry { get; private set; }
+    internal int LastFrameBoundsReads { get; private set; }
+    internal long FrameAttempt { get; private set; }
     private readonly List<Registration> registrations = [];
     private volatile bool disposed;
     private bool disposing;
@@ -271,8 +276,9 @@ public sealed partial class RenderContext : IDisposable
     {
         // Cache a native observation only, not a second geometry engine. Publish together only after
         // all reads succeed; an ordinary query can see accepted transforms without changing Bounds.
-        var completed = nodes.Values.Select(node => (Node: node, Box: node.ObservePaintBox())).ToArray();
+        var completed = eagerBounds.Select(node => (Node: node, Box: node.ObservePaintBox())).ToArray();
         foreach (var entry in completed) entry.Node.AcceptPaintBox(entry.Box);
+        HasCompletedGeometry = true;
     }
 
     internal void RequestFocus(Renderable target)
@@ -515,7 +521,8 @@ public sealed partial class RenderContext : IDisposable
     {
         if (disposing) throw new InvalidOperationException("Cannot create nodes during scene disposal.");
         nodes.Add(renderable.NativeNumber, renderable);
-        ChangePaintHookCount(0, renderable.PaintHookFlags);
+        RefreshBoundsTracking(renderable);
+        ChangeHookCounts(0, renderable.HookFlags);
         if (renderable is BufferedRenderable) bufferedNodes++;
         // A newly created node is detached. Invalidate when it changes or joins the tree.
     }
@@ -536,14 +543,31 @@ public sealed partial class RenderContext : IDisposable
         lifecycle.Remove(renderable); // The native node was already retired (except the Session root).
         bool lastGeometry = geometrySubscribers.Remove(renderable) && geometrySubscribers.Count == 0;
         nodes.Remove(renderable.NativeNumber);
-        ChangePaintHookCount(renderable.PaintHookFlags, 0);
+        eagerBounds.Remove(renderable);
+        scrollLayout.Remove(renderable);
+        ChangeHookCounts(renderable.HookFlags, 0);
         if (renderable is BufferedRenderable) bufferedNodes--;
         return lastGeometry;
     }
 
-    internal void ChangePaintHookCount(uint oldFlags, uint newFlags)
+    internal void RefreshBoundsTracking(Renderable node)
     {
-        if ((oldFlags == 0) != (newFlags == 0)) paintHookNodes += newFlags == 0 ? -1 : 1;
+        if (node.UsesEagerBounds) eagerBounds.Add(node);
+        else eagerBounds.Remove(node);
+    }
+
+    internal void TrackScrollLayout(Renderable node, bool pending)
+    {
+        if (pending) scrollLayout.Add(node);
+        else scrollLayout.Remove(node);
+    }
+
+    internal void ChangeHookCounts(uint oldFlags, uint newFlags)
+    {
+        paintHookNodes += Delta(Renderable.PaintHooks);
+        scrollHookNodes += Delta(OT_SCENE_HOOK_SCROLL);
+
+        int Delta(uint flags) => ((newFlags & flags) != 0 ? 1 : 0) - ((oldFlags & flags) != 0 ? 1 : 0);
     }
 
     public void RequestRender() => RequestRender(null);
@@ -599,9 +623,15 @@ public sealed partial class RenderContext : IDisposable
             SettlePaint();
             beforeLayout?.Invoke();
             if (interrupted()) return null;
+            FrameAttempt++;
+            LastFrameBoundsReads = 0;
+            // If interruption or a measurement failure consumed a LAYOUT ticket before
+            // managed delivery, the callbacks still belong to a later visible attempt.
+            foreach (Renderable node in scrollLayout)
+                if (node.IsEffectivelyVisibleCore) node.RearmNativeScrollLayout();
             long requestAtStart = requestedRevision;
             long revisionAtDone = revision;
-            bool preparationHooks = lifecycle.Count != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0;
+            bool preparationHooks = lifecycle.Count != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0 || scrollHookNodes != 0;
             FrameSubmission? result = null;
             bool completedLayout = false;
             try
@@ -611,10 +641,11 @@ public sealed partial class RenderContext : IDisposable
                     painted: () =>
                     {
                         completedLayout = true;
+                        HasCompletedGeometry = true;
                         revisionAtDone = revision;
                         // On a retirement attempt, DONE observations also must not call application
                         // code ahead of the retired focus loss or while the draft can be invalidated.
-                        if (retirements?.HasAccepted != true && !interrupted()) ObserveGeometry(nodes.Values, interrupted);
+                        if (retirements?.HasAccepted != true && !interrupted()) ObserveGeometry(eagerBounds, interrupted);
                     }, recordPaint: preparationHooks || paintHookNodes != 0 ? RecordPaint : null,
                     beforePlayback: () =>
                     {
@@ -645,7 +676,7 @@ public sealed partial class RenderContext : IDisposable
             {
                 List<Exception> failures = [];
                 TryCleanup(retirements.Settle, failures);
-                if (completedLayout && !interrupted()) TryCleanup(() => ObserveGeometry(nodes.Values, interrupted), failures);
+                if (completedLayout && !interrupted()) TryCleanup(() => ObserveGeometry(eagerBounds, interrupted), failures);
                 try { ThrowCleanup(failures); }
                 catch (Exception error) when (result is not null && reportPostCommitFailure is not null)
                 { reportPostCommitFailure(error); }
@@ -681,6 +712,11 @@ public sealed partial class RenderContext : IDisposable
                         ? new(geometry.paint) : node.ObservePaintBox();
                     if (node is BufferedRenderable resized) resized.PrepareSurface(next.Cells, sizeChangedOnly: true);
                     if (!stopDelivery() && !node.IsDisposed) PublishGeometry(node, next, stopDelivery);
+                    break;
+                case OT_SCENE_FRAME_SCROLL:
+                    if ((node.HookFlags & OT_SCENE_HOOK_SCROLL) == 0)
+                        throw new InvalidDataException("Native scroll request did not name a subscribed node.");
+                    node.NotifyNativeScroll(interrupted);
                     break;
                 default: throw new InvalidDataException($"Unexpected native scene request {ticket.kind}.");
             }
@@ -725,7 +761,11 @@ public sealed partial class RenderContext : IDisposable
         // restores the original tree before returning. Let the next native request/DONE
         // (or, from DONE callbacks, the next frame) refresh the undispatched observations.
         Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
-        var observed = targets.Select(node => (Node: node, Box: node.ObservePaintBox())).ToArray();
+        var observed = targets.Select(node =>
+        {
+            if (node.IsAttachedCore) LastFrameBoundsReads++;
+            return (Node: node, Box: node.ObservePaintBox());
+        }).ToArray();
         foreach (var entry in observed)
         {
             if (stopDelivery()) break;

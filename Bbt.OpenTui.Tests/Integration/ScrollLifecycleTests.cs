@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
@@ -25,10 +26,9 @@ public sealed class ScrollLifecycleTests
     [DataRow("by")]
     public void DisposingFromProgrammaticScrollEndsTheOperation(string operation)
     {
-        using RenderContext context = new();
-        using Renderer renderer = new(20, 10);
+        using RenderContext context = new(20, 10);
         ScrollBoxRenderable box = Create(context);
-        context.Render(renderer);
+        context.Render();
         int late = 0;
         box.ScrollChanged += (_, _) => box.Dispose();
         box.ScrollChanged += (_, _) => late++;
@@ -41,7 +41,7 @@ public sealed class ScrollLifecycleTests
         }
         Assert.IsTrue(box.IsDisposed);
         Assert.AreEqual(0, late);
-        context.Render(renderer);
+        context.Render();
     }
 
     [TestMethod]
@@ -62,7 +62,7 @@ public sealed class ScrollLifecycleTests
     }
 
     [TestMethod]
-    public async Task DisposingFromAutomaticScrollbarBlurDoesNotFaultTheHost()
+    public async Task DisposingFromLayoutClampWhenScrollbarDisappearsDoesNotFaultTheHost()
     {
         await using HostedRuntimeDriver driver = new(20, 10);
         ScrollBoxRenderable box = Create(driver.Host.Context);
@@ -70,8 +70,15 @@ public sealed class ScrollLifecycleTests
         await driver.RunUntilIdleAsync();
         await driver.DispatchAsync(() =>
         {
-            box.VerticalScrollBar.Focus();
-            box.VerticalScrollBar.LostFocus += (_, _) => box.Dispose();
+            box.Focus();
+            box.ScrollTop = 3;
+            box.ScrollChanged += (_, change) =>
+            {
+                Assert.AreEqual(ScrollChangeReason.Layout, change.Reason);
+                Assert.AreEqual(0, change.Position.Y);
+                Assert.IsFalse(box.VerticalScrollBar.Visible);
+                box.Dispose();
+            };
             box.Children[0].Layout = new() { Width = 1, Height = 1 };
         });
         await driver.RunUntilIdleAsync();
@@ -87,7 +94,7 @@ public sealed class ScrollLifecycleTests
     {
         await using HostedRuntimeDriver driver = new(20, 10);
         ScrollBoxRenderable box = Create(driver.Host.Context);
-        box.VerticalScrollBar.GotFocus += (_, _) =>
+        box.GotFocus += (_, _) =>
         {
             if (mutation == "hide") box.Visible = false;
             else if (mutation == "detach") driver.Host.Root.Remove(box);
@@ -99,7 +106,7 @@ public sealed class ScrollLifecycleTests
         await driver.RunUntilIdleAsync();
         await driver.DispatchAsync(() => Assert.IsNull(driver.Host.Context.Captured));
         await driver.InputAsync(new MouseEventArgs(MouseEventKind.Drag, 19, 9, MouseButton.Left));
-        await driver.DispatchAsync(() => Assert.AreNotSame(box.VerticalScrollBar, driver.Host.Context.Captured));
+        await driver.DispatchAsync(() => Assert.AreNotSame(box, driver.Host.Context.Captured));
     }
 
     [TestMethod]
@@ -115,7 +122,7 @@ public sealed class ScrollLifecycleTests
         box.StickyStart = edge;
         if (edge == StickyEdge.Bottom) box.ScrollTop = position;
         else box.ScrollLeft = position;
-        Assert.IsFalse(box.IsFollowing);
+        Assert.IsTrue(box.IsFollowing, "Before its first solve native still reports an empty, stuck range");
         await driver.StartAsync();
         await driver.RunUntilIdleAsync();
         await driver.DispatchAsync(() =>
@@ -126,7 +133,54 @@ public sealed class ScrollLifecycleTests
     }
 
     [TestMethod]
-    public async Task AutomaticGuttersDisappearWhenBothAxesFitWithoutThem()
+    public void RelativeRequestCanReplaceTheExplicitStartBeforeFirstLayout()
+    {
+        using RenderContext scene = new(20, 10);
+        var box = Create(scene);
+        box.StickyScroll = true;
+        box.StickyStart = StickyEdge.Bottom;
+        box.ScrollTop = 0;
+        box.ScrollBy(3);
+        scene.Render();
+        Assert.AreEqual(3, box.ScrollTop);
+        Assert.IsTrue(box.HasManualScroll);
+        box.ScrollBy(1);
+        Assert.AreEqual(4, box.ScrollTop);
+    }
+
+    [TestMethod]
+    public void HookFreePaintWorksBeforeAndAfterScrollSubscriptionsAndLayoutCallbacks()
+    {
+        using RenderContext scene = new(20, 10);
+        var box = Create(scene);
+        box.StickyScroll = true;
+        box.StickyStart = StickyEdge.Bottom;
+        box.ScrollTop = 0;
+        PaintWithoutHooks();
+        Assert.AreEqual(0, box.ScrollTop);
+
+        int notifications = 0;
+        EventHandler<ScrollPositionChangedEventArgs> listener = (_, _) => notifications++;
+        box.VerticalScrollBar.PositionChanged += listener;
+        box.ScrollBy(3);
+        Assert.AreEqual(1, notifications);
+        box.VerticalScrollBar.PositionChanged -= listener;
+        int layouts = 0;
+        box.AfterLayout(() => layouts++);
+        scene.Render();
+        Assert.AreEqual(1, layouts);
+        PaintWithoutHooks();
+        Assert.AreEqual(3, box.ScrollTop);
+
+        void PaintWithoutHooks()
+        {
+            using var draft = scene.Session.BeginFrame(useMouse: true);
+            draft.Commit().Presentation.GetAwaiter().GetResult();
+        }
+    }
+
+    [TestMethod]
+    public async Task AutomaticGuttersResolveWhenBothAxesFitTheCurrentViewport()
     {
         await using HostedRuntimeDriver driver = new(20, 10);
         ScrollBoxRenderable box = Create(driver.Host.Context);
@@ -141,6 +195,17 @@ public sealed class ScrollLifecycleTests
         await driver.RunUntilIdleAsync();
         await driver.DispatchAsync(() =>
         {
+            Assert.IsTrue(box.VerticalScrollBar.Visible);
+            Assert.IsTrue(box.HorizontalScrollBar.Visible);
+            Assert.AreEqual(new CellRect(0, 0, 11, 4), box.Viewport.Bounds);
+            // Native auto starts with the existing gutters. Overlay removes the feedback loop
+            // for exactly fitting content; the next prepare should hide both native bars.
+            box.VerticalScrollBar.Options = box.VerticalScrollBar.Options with { Overlay = true };
+            box.HorizontalScrollBar.Options = box.HorizontalScrollBar.Options with { Overlay = true };
+        });
+        await driver.RunUntilIdleAsync();
+        await driver.DispatchAsync(() =>
+        {
             Assert.IsFalse(box.VerticalScrollBar.Visible);
             Assert.IsFalse(box.HorizontalScrollBar.Visible);
             Assert.AreEqual(new CellRect(0, 0, 12, 5), box.Viewport.Bounds);
@@ -151,7 +216,7 @@ public sealed class ScrollLifecycleTests
     }
 
     [TestMethod]
-    public async Task WrappedTextShrinkConvergesToTheSameLayoutAsFreshContent()
+    public async Task WrappedTextShrinkConvergesOnceItFitsTheCurrentInsetViewport()
     {
         await using HostedRuntimeDriver driver = new(30, 12);
         ScrollBoxRenderable old = new(driver.Host.Context) { Layout = new() { Width = 12, Height = 5 } };
@@ -164,7 +229,7 @@ public sealed class ScrollLifecycleTests
         ScrollBoxRenderable fresh = new(driver.Host.Context) { Layout = new() { Width = 12, Height = 5 } };
         fresh.Add(new TextRenderable(driver.Host.Context)
         {
-            Content = new('x', 60), WrapMode = WrapMode.Character, Layout = new() { FlexShrink = 0 }
+            Content = new('x', 55), WrapMode = WrapMode.Character, Layout = new() { FlexShrink = 0 }
         });
         driver.Host.Root.Add(fresh);
         await driver.StartAsync();
@@ -173,7 +238,7 @@ public sealed class ScrollLifecycleTests
         {
             Assert.IsTrue(old.VerticalScrollBar.Visible);
             Assert.IsFalse(fresh.VerticalScrollBar.Visible);
-            text.Content = new('x', 60);
+            text.Content = new('x', 55);
         });
         await driver.RunUntilIdleAsync();
         await driver.DispatchAsync(() =>
@@ -195,21 +260,21 @@ public sealed class ScrollLifecycleTests
         int lost = 0;
         await driver.DispatchAsync(() =>
         {
-            box.VerticalScrollBar.Focus();
-            box.VerticalScrollBar.LostFocus += (_, _) => lost++;
+            box.Focus();
+            box.LostFocus += (_, _) => lost++;
             ((TextRenderable)box.Children[0]).Content = "changed";
         });
         await driver.RunUntilIdleAsync();
         await driver.DispatchAsync(() =>
         {
-            Assert.AreSame(box.VerticalScrollBar, driver.Host.Focused);
+            Assert.AreSame(box, driver.Host.Focused);
             Assert.AreEqual(0, lost);
         });
         await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 11, 0, MouseButton.Left));
         await driver.RunUntilIdleAsync();
         await driver.DispatchAsync(() =>
         {
-            Assert.AreSame(box.VerticalScrollBar, driver.Host.Context.Captured);
+            Assert.AreSame(box, driver.Host.Context.Captured);
             Assert.AreEqual(0, lost);
         });
         await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 11, 0, MouseButton.Left));
@@ -228,26 +293,79 @@ public sealed class ScrollLifecycleTests
     }
 
     [TestMethod]
-    public void FailedGutterProbeRestoresNativeDisplayAndCanBeRetried()
+    public void FailedNativeMeasurementDoesNotPresentAndCanBeRetried()
     {
-        using RenderContext context = new();
-        using Renderer renderer = new(20, 10);
+        using RenderContext context = new(20, 10);
         ScrollBoxRenderable box = new(context) { Layout = new() { Width = 12, Height = 5 } };
         MeasuredChild child = new(context);
         box.Add(child);
         context.Root.Add(box);
-        context.Render(renderer);
+        CellFrame first = context.Render().Presentation.GetAwaiter().GetResult()!;
         Assert.IsTrue(box.VerticalScrollBar.Visible);
         child.Fail = true;
         child.InvalidateMeasurement();
-        Assert.ThrowsExactly<InvalidOperationException>(() => context.Render(renderer));
+        int callbacks = 0;
+        box.AfterLayout(() => callbacks++);
+        var failure = Assert.Throws<Exception>(() => context.Render());
+        IReadOnlyList<Exception> errors = failure is AggregateException many ? many.Flatten().InnerExceptions : [failure];
+        Assert.IsTrue(errors.All(error => error is InvalidOperationException { Message: "measure" }), failure.ToString());
         Assert.IsTrue(context.IsDirty);
-        Assert.IsTrue(box.VerticalScrollBar.Visible);
+        Assert.AreSame(first, context.Session.CaptureFrame());
+        Assert.AreEqual(0, callbacks);
         child.Fail = false;
         child.InvalidateMeasurement();
-        context.Render(renderer);
+        context.Render();
+        Assert.AreEqual(1, callbacks);
         Assert.AreEqual(11, box.Viewport.Bounds.Width);
         Assert.AreEqual(new CellRect(11, 0, 1, 5), box.VerticalScrollBar.Bounds);
+    }
+
+    [TestMethod]
+    public void FailedPreflushKeepsAcceptedPrefixWithoutApplyingScrollAndCallbackWaitsWhileHidden()
+    {
+        using RenderContext context = new(20, 10);
+        var scroll = Create(context);
+        var sibling = new BoxRenderable(context) { Layout = new() { Width = 2, Height = 1 } };
+        context.Root.Add(sibling);
+        context.Render();
+        int callbacks = 0;
+        scroll.Visible = false;
+        scroll.AfterLayout(() => callbacks++);
+        context.Render();
+        Assert.AreEqual(0, callbacks);
+        sibling.TranslateX = 2;
+        sibling.BackgroundColor = new(0xffff, 0xffff, 0xffff, 0xffff);
+        sibling.TranslateX = 5;
+        var error = Assert.ThrowsExactly<ScenePropertyException>(() => scroll.ScrollTo(2, 3));
+        Assert.AreEqual(1, error.AcceptedCount);
+        Assert.IsTrue(error.Discarded);
+        context.Mutate(() => Assert.AreEqual(2d, sibling.ReadNativeLayout(LayoutObservation.Paint, flush: false).screen_x));
+        Assert.AreEqual(0, scroll.ScrollTop);
+        Assert.AreEqual(0, scroll.ScrollLeft);
+        scroll.Visible = true;
+        context.Render();
+        Assert.AreEqual(5, sibling.Bounds.X);
+        Assert.AreEqual(1, callbacks);
+        context.Render();
+        Assert.AreEqual(1, callbacks);
+    }
+
+    [TestMethod]
+    public void ARejectedScrollOptionOrTargetKeepsPreviouslyAcceptedOptionsAndPosition()
+    {
+        using RenderContext scene = new(20, 10), other = new(20, 10);
+        var box = Create(scene);
+        var rejected = box.VerticalScrollBar.Options with { TrackColor = new(0xffff, 0xffff, 0xffff, 0xffff) };
+        var native = Assert.ThrowsExactly<NativeException>(() => box.VerticalScrollBar.Options = rejected);
+        Assert.AreEqual(NativeConstants.OT_INVALID_ARGUMENT, native.Error.Status);
+        Assert.AreNotEqual(rejected, box.VerticalScrollBar.Options);
+        scene.Render();
+        box.ScrollTo(3);
+        Assert.ThrowsExactly<ArgumentException>(() => box.Anchor(new BoxRenderable(other)));
+        Assert.ThrowsExactly<ArgumentException>(() => box.ScrollChildIntoView(scene.Root));
+        Assert.AreEqual(3, box.ScrollTop);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => box.Viewport.Options = new() { PaddingTop = 65536 });
+        Assert.AreEqual(0, box.Viewport.Options.PaddingTop);
     }
 
     private sealed class MeasuredChild : Renderable
@@ -257,9 +375,9 @@ public sealed class ScrollLifecycleTests
         internal MeasuredChild(RenderContext context) : base(context)
         {
             Layout = new() { FlexShrink = 0 };
-            LayoutNode.SetMeasureFunc((_, _, _, _) => Fail ? throw new InvalidOperationException("measure") : new LayoutSize(6, 20));
+            SetMeasureProvider((_, _, _, _) => Fail ? throw new InvalidOperationException("measure") : new LayoutSize(6, 20));
         }
 
-        internal void InvalidateMeasurement() { LayoutNode.MarkDirty(); RequestRender(); }
+        internal void InvalidateMeasurement() => InvalidateIntrinsicSize();
     }
 }

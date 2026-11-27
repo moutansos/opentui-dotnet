@@ -1,485 +1,515 @@
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
-/// <summary>A layout-correct scroll container: a root box containing a wrapper, a clipping viewport
-/// and a translated content box. Public child operations are routed to <see cref="Content"/>, while
-/// the managed Yoga layout of that content stays unchanged and only its computed geometry is offset.</summary>
-public class ScrollBoxRenderable : BoxRenderable
+/// <summary>A native scroll box. Application children belong directly to this renderable;
+/// its parts are views over native state and have no independent scene identity.</summary>
+public partial class ScrollBoxRenderable : BoxRenderable
 {
-    private sealed class ContentRenderable : BoxRenderable
+    private const uint BothRelative = OT_SCENE_SCROLL_RELATIVE_X | OT_SCENE_SCROLL_RELATIVE_Y;
+    private static readonly LayoutOptions RootLayout = new() { FlexDirection = FlexDirection.Row, Overflow = Overflow.Hidden };
+    private static readonly LayoutValue Full = LayoutValue.Percent(100);
+    private sealed record Configuration
     {
-        private readonly ScrollBoxRenderable owner;
-
-        internal ContentRenderable(ScrollBoxRenderable owner, RenderContext context, string? id)
-            : base(context, id) => this.owner = owner;
-
-        internal override void SynchronizeBounds(int x, int y)
-        {
-            if (!Visible)
-            {
-                base.SynchronizeBounds(x, y);
-                return;
-            }
-
-            LayoutRect rect = LayoutNode.Layout;
-            CellRect next = new(
-                checked(x + (int)MathF.Round(rect.Left) - owner.ScrollLeft),
-                checked(y + (int)MathF.Round(rect.Top) - owner.ScrollTop),
-                Math.Max(0, (int)MathF.Round(rect.Width)),
-                Math.Max(0, (int)MathF.Round(rect.Height)));
-            if (next != Bounds) PublishGeometry(next);
-
-            foreach (Renderable child in Children.ToArray())
-                if (!child.IsDisposed) child.SynchronizeBounds(Bounds.X, Bounds.Y);
-        }
+        internal uint Axes { get; init; } = OT_SCENE_SCROLL_Y;
+        internal bool Sticky { get; init; }
+        internal StickyEdge? Edge { get; init; }
+        internal bool Culling { get; init; } = true;
+        internal Color? WrapperBackground { get; init; }
+        internal Color? ContentBackground { get; init; }
+        internal ScrollBoxViewportOptions Viewport { get; init; } = new();
+        internal ScrollBoxBarOptions Horizontal { get; init; } = new();
+        internal ScrollBoxBarOptions Vertical { get; init; } = new();
     }
 
-    private bool scrollX;
-    private bool scrollY = true;
-    private bool stickyScroll, stickyPending, updatingMetrics;
-    private StickyEdge? stickyStart;
-    private bool pinnedTop = true, pinnedBottom, pinnedLeft = true, pinnedRight;
-    private double wheelX, wheelY;
-    private ScrollDirection wheelDirection;
-    private IScrollAcceleration acceleration = new LinearScrollAcceleration();
+    private Configuration configuration = new();
+    private LayoutOptions contentLayout = new();
+    private IDisposable? cleanup;
     private EventHandler<ScrollChangedEventArgs>? scrollChanged;
+    private readonly Queue<(long Attempt, Action Callback)> layoutCallbacks = new();
+    private CellPoint reportedPosition;
+    private long positionRevision;
+    private uint explicitStarts;
+    private long explicitStartsFrame;
+    private object? anchorToken;
 
-    public BoxRenderable Wrapper { get; }
-    public BoxRenderable Viewport { get; }
-    public BoxRenderable Content { get; }
-    public ScrollBarRenderable VerticalScrollBar { get; }
-    public ScrollBarRenderable HorizontalScrollBar { get; }
+    public ScrollBoxWrapper Wrapper { get; }
+    public ScrollBoxViewport Viewport { get; }
+    public ScrollBoxContent Content { get; }
+    public ScrollBoxBar VerticalScrollBar { get; }
+    public ScrollBoxBar HorizontalScrollBar { get; }
 
-    /// <summary>The structural root is a row (wrapper plus vertical gutter); put application flow on Content.Layout.</summary>
+    public ScrollBoxRenderable(RenderContext context, string? id = null)
+        : base(context, id, RootLayout,
+            static (node, native) => ((ScrollBoxRenderable)node).Initialize(native),
+            static node => ((ScrollBoxRenderable)node).cleanup?.Dispose())
+    {
+        Wrapper = new(this);
+        Viewport = new(this);
+        Content = new(this);
+        VerticalScrollBar = new(this, ScrollOrientation.Vertical);
+        HorizontalScrollBar = new(this, ScrollOrientation.Horizontal);
+    }
+
+    private void Initialize(NativeRegistration native)
+    {
+        UploadConfiguration(native.GetHandle(Owner), configuration);
+        cleanup = RegisterCleanup(ResetWheel);
+    }
+
+    /// <summary>Layout of the outer box. Application flow is set on <see cref="ScrollBoxContent.Layout"/>;
+    /// outer padding is forwarded to it. Use <see cref="ScrollBoxViewport.Options"/> for viewport padding.</summary>
     public override LayoutOptions Layout
     {
         get => base.Layout;
-        set
+        set => Mutate(() =>
         {
             ArgumentNullException.ThrowIfNull(value);
-            base.Layout = value with { FlexDirection = FlexDirection.Row };
-        }
+            value.Validate();
+            ReplaceLayout(value with { FlexDirection = FlexDirection.Row, Overflow = Overflow.Hidden }, EncodeContent(contentLayout, value));
+        });
     }
 
-    public ScrollBoxRenderable(RenderContext context, string? id = null) : base(context, id)
+    internal LayoutOptions ContentLayout
     {
-        Focusable = true;
-        Layout = Layout with { FlexDirection = FlexDirection.Row };
-        Wrapper = new BoxRenderable(context, $"{Id}-wrapper")
+        get => Read(() => contentLayout);
+        set => Mutate(() =>
         {
-            Layout = new() { FlexDirection = FlexDirection.Column, FlexGrow = 1, FlexBasis = 0, MinWidth = 0, MinHeight = 0 }
-        };
-        Viewport = new BoxRenderable(context, $"{Id}-viewport")
+            ArgumentNullException.ThrowIfNull(value);
+            value.Validate();
+            Context.Session.SceneProperties.AddRange(EncodeContent(value, Layout));
+            contentLayout = value;
+            Context.Invalidate();
+        });
+    }
+
+    private ScenePropertyStream.Record[] EncodeContent(LayoutOptions content, LayoutOptions outer) =>
+        SceneStyle.Encode(NodeHandle(Owner), NativeNumber, content with
         {
-            Layout = new() { FlexDirection = FlexDirection.Column, FlexGrow = 1, FlexBasis = 0, MinWidth = 0, MinHeight = 0, Overflow = Overflow.Scroll }
-        };
-        Content = new ContentRenderable(this, context, $"{Id}-content")
-        {
-            Layout = new()
+            AlignSelf = content.AlignSelf == Align.Auto ? Align.FlexStart : content.AlignSelf,
+            FlexShrink = content.FlexShrink ?? 0,
+            MinWidth = Fallback(content.MinWidth, Full), MinHeight = Fallback(content.MinHeight, Full),
+            MaxWidth = AxisEnabled(0) ? content.MaxWidth : Full, MaxHeight = AxisEnabled(1) ? content.MaxHeight : Full,
+            PaddingHorizontal = Fallback(content.PaddingHorizontal, outer.PaddingHorizontal),
+            PaddingVertical = Fallback(content.PaddingVertical, outer.PaddingVertical),
+            Padding = new()
             {
-                AlignSelf = Align.FlexStart,
-                FlexShrink = 0
+                Left = Fallback(content.Padding.Left, outer.Padding.Left), Top = Fallback(content.Padding.Top, outer.Padding.Top),
+                Right = Fallback(content.Padding.Right, outer.Padding.Right), Bottom = Fallback(content.Padding.Bottom, outer.Padding.Bottom)
             }
-        };
-        VerticalScrollBar = new(context, ScrollOrientation.Vertical, $"{Id}-vertical-scrollbar");
-        HorizontalScrollBar = new(context, ScrollOrientation.Horizontal, $"{Id}-horizontal-scrollbar");
-        HorizontalScrollBar.SetAxisEnabled(false);
-        ApplyAxisConstraints();
+        }, OT_STYLE_CONTENT);
 
-        base.Add(Wrapper);
-        Wrapper.Add(Viewport);
-        Viewport.Add(Content);
-        base.Add(VerticalScrollBar);
-        Wrapper.Add(HorizontalScrollBar);
-        VerticalScrollBar.PositionChanged += (_, change) => PositionChanged(change, vertical: true);
-        HorizontalScrollBar.PositionChanged += (_, change) => PositionChanged(change, vertical: false);
-        RegisterCleanup(ResetWheel);
-    }
+    private static LayoutValue Fallback(LayoutValue local, LayoutValue fallback) => local.Unit == LayoutUnit.Undefined ? fallback : local;
 
-    public int ScrollTop
-    {
-        get { Check(); return VerticalScrollBar.ScrollPosition; }
-        set
-        {
-            CheckMutable();
-            ResetWheel();
-            stickyPending = false;
-            VerticalScrollBar.ScrollPosition = value;
-            if (!IsDisposed) UpdatePinned();
-        }
-    }
-
-    public int ScrollLeft
-    {
-        get { Check(); return HorizontalScrollBar.ScrollPosition; }
-        set
-        {
-            CheckMutable();
-            ResetWheel();
-            stickyPending = false;
-            HorizontalScrollBar.ScrollPosition = value;
-            if (!IsDisposed) UpdatePinned();
-        }
-    }
-
-    public int ScrollWidth
-    {
-        get
-        {
-            Check();
-            return HorizontalScrollBar.ScrollSize;
-        }
-    }
-
-    public int ScrollHeight
-    {
-        get
-        {
-            Check();
-            return VerticalScrollBar.ScrollSize;
-        }
-    }
-
-    public void ScrollTo(int position) => ScrollTop = position;
-
-    public void ScrollTo(int left, int top)
-    {
-        ScrollLeft = left;
-        if (!IsDisposed) ScrollTop = top;
-    }
-
-    public void ScrollTo((int X, int Y) position) => ScrollTo(position.X, position.Y);
-
-    public void ScrollBy(int delta) => ScrollTop = AddClamped(ScrollTop, delta);
-
-    public void ScrollBy(int x, int y)
-    {
-        ScrollLeft = AddClamped(ScrollLeft, x);
-        if (!IsDisposed) ScrollTop = AddClamped(ScrollTop, y);
-    }
-
-    public void ScrollBy((int X, int Y) delta) => ScrollBy(delta.X, delta.Y);
-
-    private static int AddClamped(int position, int delta) => (int)Math.Clamp((long)position + delta, 0, int.MaxValue);
-
-    /// <summary>Whether horizontal scrolling is enabled. When false (default), content width is fixed to the viewport
-    /// so wrapped text reflows; when true, content can grow beyond the viewport.</summary>
-    public bool ScrollX
-    {
-        get { Check(); return scrollX; }
-        set
-        {
-            CheckMutable();
-            if (scrollX == value) return;
-            scrollX = value;
-            HorizontalScrollBar.SetAxisEnabled(value);
-            if (IsDisposed) return;
-            ResetWheel();
-            ApplyAxisConstraints();
-            RequestRender();
-        }
-    }
-
-    /// <summary>Whether vertical scrolling is enabled. When false, content height is fixed to the viewport;
-    /// when true (default), content can grow beyond the viewport.</summary>
-    public bool ScrollY
-    {
-        get { Check(); return scrollY; }
-        set
-        {
-            CheckMutable();
-            if (scrollY == value) return;
-            scrollY = value;
-            VerticalScrollBar.SetAxisEnabled(value);
-            if (IsDisposed) return;
-            ResetWheel();
-            ApplyAxisConstraints();
-            RequestRender();
-        }
-    }
-
-    private void ApplyAxisConstraints()
-    {
-        LayoutOptions layout = Content.Layout;
-        if (scrollX)
-        {
-            layout = layout with { MinWidth = LayoutValue.Percent(100), MaxWidth = LayoutValue.Undefined };
-        }
-        else
-        {
-            layout = layout with { MinWidth = LayoutValue.Percent(100), MaxWidth = LayoutValue.Percent(100) };
-        }
-
-        if (scrollY)
-        {
-            layout = layout with { MinHeight = LayoutValue.Percent(100), MaxHeight = LayoutValue.Undefined };
-        }
-        else
-        {
-            layout = layout with { MinHeight = LayoutValue.Percent(100), MaxHeight = LayoutValue.Percent(100) };
-        }
-        Content.Layout = layout;
-    }
-
-    /// <summary>Follows a pinned edge across content and viewport changes. Scrolling away cancels following;
-    /// returning to that edge re-engages it. Without StickyStart, each axis follows whichever edge was pinned.</summary>
-    public bool StickyScroll
-    {
-        get { Check(); return stickyScroll; }
-        set
-        {
-            CheckMutable();
-            if (stickyScroll == value) return;
-            stickyScroll = value;
-            stickyPending = value && stickyStart is not null;
-            UpdatePinned();
-            RequestRender();
-        }
-    }
-
-    /// <summary>An optional initial/relevant edge. Applied on enabling sticky scrolling or changing this property.</summary>
+    public bool ScrollX { get => Read(() => AxisEnabled(0)); set => Mutate(() => SetAxis(0, value)); }
+    public bool ScrollY { get => Read(() => AxisEnabled(1)); set => Mutate(() => SetAxis(1, value)); }
+    public bool StickyScroll { get => Read(() => configuration.Sticky); set => Mutate(() => Apply(configuration with { Sticky = value })); }
     public StickyEdge? StickyStart
     {
-        get { Check(); return stickyStart; }
-        set
+        get => Read(() => configuration.Edge);
+        set => Mutate(() =>
         {
-            CheckMutable();
             if (value is { } edge && !Enum.IsDefined(edge)) throw new ArgumentOutOfRangeException(nameof(value));
-            if (stickyStart == value) return;
-            stickyStart = value;
-            stickyPending = stickyScroll && value is not null;
-            RequestRender();
-        }
+            Apply(configuration with { Edge = value });
+        });
     }
 
-    public bool IsFollowing
+    /// <summary>Whether native is following the one configured edge. A null edge disables following.</summary>
+    public bool IsFollowing => Read(() => Follow(configuration) != OT_SCENE_SCROLL_FOLLOW_NONE && ReadState().stuck != 0);
+    public bool HasManualScroll => Read(() => Follow(configuration) != OT_SCENE_SCROLL_FOLLOW_NONE && ReadState().stuck == 0);
+    public bool ViewportCulling { get => Read(() => configuration.Culling); set => Mutate(() => Apply(configuration with { Culling = value })); }
+
+    private bool AxisEnabled(int axis) => (configuration.Axes & (1u << axis)) != 0;
+
+    private void SetAxis(int axis, bool enabled)
     {
-        get
+        if (AxisEnabled(axis) == enabled) return;
+        uint bit = 1u << axis;
+        Apply(configuration with { Axes = enabled ? configuration.Axes | bit : configuration.Axes & ~bit }, restoreContentSize: enabled);
+        if (CanNotify) ResetWheel();
+    }
+
+    private static uint Follow(Configuration options) => (options.Sticky, options.Edge) switch
+    {
+        (true, StickyEdge.Top) when (options.Axes & OT_SCENE_SCROLL_Y) != 0 => OT_SCENE_SCROLL_FOLLOW_TOP,
+        (true, StickyEdge.Bottom) when (options.Axes & OT_SCENE_SCROLL_Y) != 0 => OT_SCENE_SCROLL_FOLLOW_BOTTOM,
+        (true, StickyEdge.Left) when (options.Axes & OT_SCENE_SCROLL_X) != 0 => OT_SCENE_SCROLL_FOLLOW_LEFT,
+        (true, StickyEdge.Right) when (options.Axes & OT_SCENE_SCROLL_X) != 0 => OT_SCENE_SCROLL_FOLLOW_RIGHT,
+        _ => OT_SCENE_SCROLL_FOLLOW_NONE
+    };
+
+    internal Color? WrapperBackground { get => Read(() => configuration.WrapperBackground); set => Mutate(() => Apply(configuration with { WrapperBackground = value })); }
+    internal Color? ContentBackground { get => Read(() => configuration.ContentBackground); set => Mutate(() => Apply(configuration with { ContentBackground = value })); }
+    internal ScrollBoxViewportOptions ViewportConfiguration
+    {
+        get => Read(() => configuration.Viewport);
+        set => Mutate(() => { ArgumentNullException.ThrowIfNull(value); Apply(configuration with { Viewport = value }); });
+    }
+
+    internal ScrollBoxBarOptions GetBarOptions(int axis) => Read(() => BarOptions(axis));
+    private ScrollBoxBarOptions BarOptions(int axis) => axis == 1 ? configuration.Vertical : configuration.Horizontal;
+    internal void UpdateBarOptions(int axis, Func<ScrollBoxBarOptions, ScrollBoxBarOptions> update) => Mutate(() =>
+    {
+        var options = update(BarOptions(axis));
+        ArgumentNullException.ThrowIfNull(options);
+        Apply(axis == 1 ? configuration with { Vertical = options } : configuration with { Horizontal = options });
+    });
+
+    private NativeOwnerState Owner => Context.ResourceContext.Native.State;
+    private bool CanNotify => !IsDisposed && Context.Session.AcceptsSceneOperations;
+
+    private void Apply(Configuration next, bool restoreContentSize = false)
+    {
+        if (configuration == next) return;
+        var previous = configuration;
+        UploadConfiguration(NodeHandle(Owner), next);
+        configuration = next;
+        // set_scroll resets max constraints when the axes change. Re-stage any requested content overrides.
+        if (restoreContentSize && (contentLayout.MaxWidth.Unit != LayoutUnit.Undefined || contentLayout.MaxHeight.Unit != LayoutUnit.Undefined))
+            Context.Session.SceneProperties.AddRange(EncodeContent(contentLayout, Layout));
+        bool geometryChanged = previous.Axes != next.Axes || Geometry(previous.Horizontal) != Geometry(next.Horizontal) ||
+            Geometry(previous.Vertical) != Geometry(next.Vertical);
+        if (geometryChanged) partsRevision++;
+        List<Exception> failures = [];
+        if (geometryChanged) RenderContext.TryCleanup(CancelBarCapture, failures);
+        RenderContext.TryCleanup(Context.Invalidate, failures);
+        RenderContext.ThrowCleanup(failures);
+
+        static (ScrollBarVisibility, bool, int, int, bool) Geometry(ScrollBoxBarOptions options) =>
+            (options.Visibility, options.Overlay, options.Thickness, options.Gap, options.ShowArrows);
+    }
+
+    private unsafe void UploadConfiguration(ot_handle node, Configuration next)
+    {
+        var options = ot_scene_scroll_options.Init();
+        options.axes = next.Axes;
+        options.culling = next.Culling ? 1u : 0u;
+        options.follow = Follow(next);
+        options.padding[0] = Padding(next.Viewport.PaddingLeft);
+        options.padding[1] = Padding(next.Viewport.PaddingTop);
+        options.padding[2] = Padding(next.Viewport.PaddingRight);
+        options.padding[3] = Padding(next.Viewport.PaddingBottom);
+        if (next.WrapperBackground is { } wrapper)
         {
-            Check();
-            return stickyScroll && (stickyPending || stickyStart switch
-            {
-                StickyEdge.Top => scrollY && pinnedTop, StickyEdge.Bottom => scrollY && pinnedBottom,
-                StickyEdge.Left => scrollX && pinnedLeft, StickyEdge.Right => scrollX && pinnedRight,
-                _ => (scrollY && (pinnedTop || pinnedBottom)) || (scrollX && (pinnedLeft || pinnedRight))
-            });
+            options.fills |= OT_SCENE_SCROLL_FILL_WRAPPER;
+            OptimizedBuffer.Pack(options.wrapper_background, wrapper);
         }
+        if (next.Viewport.BackgroundColor is { } viewport)
+        {
+            options.fills |= OT_SCENE_SCROLL_FILL_VIEWPORT;
+            OptimizedBuffer.Pack(options.viewport_background, viewport);
+        }
+        if (next.ContentBackground is { } content)
+        {
+            options.fills |= OT_SCENE_SCROLL_FILL_CONTENT;
+            OptimizedBuffer.Pack(options.content_background, content);
+        }
+        options.bars[0] = EncodeBar(next.Horizontal, next.Axes, OT_SCENE_SCROLL_X);
+        options.bars[1] = EncodeBar(next.Vertical, next.Axes, OT_SCENE_SCROLL_Y);
+        Context.Session.SceneProperties.Flush();
+        Owner.Check(Native.ot_scene_set_scroll(Owner.Pointer, &node, &options), "ot_scene_set_scroll", node);
+
+        static float Padding(int cells) => cells is >= 0 and <= ushort.MaxValue ? cells :
+            throw new ArgumentOutOfRangeException(nameof(next), "Viewport padding must be between 0 and 65,535 cells.");
     }
 
-    public bool HasManualScroll { get { Check(); return stickyScroll && !IsFollowing; } }
-
-    public IScrollAcceleration ScrollAcceleration
+    private static unsafe ot_scene_scroll_bar_options EncodeBar(ScrollBoxBarOptions options, uint axes, uint axis)
     {
-        get { Check(); return acceleration; }
-        set { CheckMutable(); ArgumentNullException.ThrowIfNull(value); ResetWheel(); acceleration = value; }
+        if (options.Thickness is < 1 or > 255 || options.Gap is < 0 or > 255 || !Enum.IsDefined(options.Visibility))
+            throw new ArgumentOutOfRangeException(nameof(options));
+        ot_scene_scroll_bar_options result = new()
+        {
+            policy = (axes & axis) == 0 ? OT_SCENE_SCROLL_BAR_NEVER : (uint)options.Visibility,
+            placement = options.Overlay ? OT_SCENE_SCROLL_BAR_OVERLAY : OT_SCENE_SCROLL_BAR_INSET,
+            thickness = (uint)options.Thickness, gap = (uint)options.Gap, arrows = options.ShowArrows ? 1u : 0u
+        };
+        OptimizedBuffer.Pack(result.track_foreground, options.ThumbColor);
+        OptimizedBuffer.Pack(result.track_background, options.TrackColor);
+        return result;
+    }
+
+    internal T Observe<T>(Func<ot_scene_scroll_state, T> read) => Read(() => read(ReadState()));
+
+    private unsafe ot_scene_scroll_state ReadState(bool flush = true)
+    {
+        if (flush && !Owner.InMeasurementCallback && !Owner.InRecording) Context.Session.SceneProperties.Flush();
+        ot_handle node = NodeHandle(Owner);
+        var result = ot_scene_scroll_state.Init();
+        Owner.Check(Native.ot_scene_get_scroll(Owner.Pointer, &node, &result), "ot_scene_get_scroll", node);
+        return result;
+    }
+
+    internal static unsafe CellPoint Position(ot_scene_scroll_state state) => new((int)state.offset[0], (int)state.offset[1]);
+    internal static unsafe int Extent(ot_scene_scroll_state state, int axis) => checked((int)state.content[axis + 2]);
+    internal static unsafe int Maximum(ot_scene_scroll_state state, int axis) => checked((int)state.max[axis]);
+    internal static unsafe CellRect ViewportBounds(ot_scene_scroll_state state) => Box(state.viewport).Cells;
+    internal static unsafe ScenePaintBox Box(double* rect) => new(rect[0], rect[1], (float)rect[2], (float)rect[3]);
+    internal int ViewportSize(ot_scene_scroll_state state, int axis)
+    {
+        var bounds = ViewportBounds(state);
+        var p = configuration.Viewport;
+        return Math.Max(0, axis == 1 ? bounds.Height - p.PaddingTop - p.PaddingBottom : bounds.Width - p.PaddingLeft - p.PaddingRight);
+    }
+
+    internal unsafe CellRect GetContentBounds() => Observe(state =>
+    {
+        var outer = ReadNativeLayout(LayoutObservation.Paint, flush: false);
+        return new ScenePaintBox(outer.screen_x + state.content[0] - state.offset[0], outer.screen_y + state.content[1] - state.offset[1],
+            (float)state.content[2], (float)state.content[3]).Cells;
+    });
+
+    internal CellRect GetWrapperBounds() => Observe<CellRect>(state =>
+    {
+        var horizontal = ScrollBoxBar.Envelope(state.bars[0], 0);
+        var vertical = ScrollBoxBar.Envelope(state.bars[1], 1);
+        return new(horizontal.X, vertical.Y, horizontal.Width, vertical.Height);
+    });
+
+    public int ScrollTop { get => Observe(state => Position(state).Y); set => ScrollAxis(1, value, false); }
+    public int ScrollLeft { get => Observe(state => Position(state).X); set => ScrollAxis(0, value, false); }
+    public int ScrollWidth => Observe(state => Extent(state, 0));
+    public int ScrollHeight => Observe(state => Extent(state, 1));
+
+    public void ScrollTo(int position) => ScrollTop = position;
+    public void ScrollTo(int left, int top) => Programmatic(left, top, 0);
+    public void ScrollTo((int X, int Y) position) => ScrollTo(position.X, position.Y);
+    public void ScrollBy(int delta) => ScrollAxis(1, delta, true);
+    public void ScrollBy(int x, int y) => Programmatic(x, y, BothRelative);
+    public void ScrollBy((int X, int Y) delta) => ScrollBy(delta.X, delta.Y);
+
+    internal void ScrollAxis(int axis, double value, bool relative) => Programmatic(axis == 0 ? value : 0, axis == 1 ? value : 0,
+        relative ? BothRelative : axis == 1 ? OT_SCENE_SCROLL_RELATIVE_X : OT_SCENE_SCROLL_RELATIVE_Y);
+
+    private void Programmatic(double x, double y, uint flags) => Mutate(() =>
+    {
+        ResetWheel();
+        if (!CanNotify) return;
+        // The pin drops a reapply target that equals the current stuck offset. Negative infinity
+        // explicitly means the start, even before a far-following view has any laid-out range.
+        var state = ReadState();
+        uint follow = Follow(configuration);
+        uint starts = explicitStartsFrame == Context.Session.CompletedSceneFrames ? explicitStarts : 0;
+        x = Target(x, OT_SCENE_SCROLL_RELATIVE_X, follow == OT_SCENE_SCROLL_FOLLOW_RIGHT && Position(state).X == 0);
+        y = Target(y, OT_SCENE_SCROLL_RELATIVE_Y, follow == OT_SCENE_SCROLL_FOLLOW_BOTTOM && Position(state).Y == 0);
+        Move(state, x, y, flags | OT_SCENE_SCROLL_REAPPLY, ScrollChangeReason.Programmatic, starts);
+
+        double Target(double value, uint bit, bool farEdgeAtZero)
+        {
+            if ((flags & bit) != 0)
+            {
+                // For relative requests, the sentinel represents numeric zero, not a true infinity.
+                if (value == 0 || (starts & bit) == 0) return value;
+                flags &= ~bit;
+                starts &= ~bit;
+                return value;
+            }
+
+            starts &= ~bit;
+            if (value == int.MaxValue) return double.PositiveInfinity;
+            if (value != 0 || !farEdgeAtZero) return value;
+            starts |= bit;
+            return double.NegativeInfinity;
+        }
+    });
+
+    private unsafe void Move(ot_scene_scroll_state before, double x, double y, uint flags, ScrollChangeReason reason, uint starts = 0)
+    {
+        ot_handle node = NodeHandle(Owner);
+        var after = ot_scene_scroll_state.Init();
+        Owner.Check(Native.ot_scene_scroll_to(Owner.Pointer, &node, x, y, flags, &after), "ot_scene_scroll_to", node);
+        (explicitStarts, explicitStartsFrame) = (starts, Context.Session.CompletedSceneFrames);
+        var previous = Position(before);
+        var current = Position(after);
+        if (previous != current || (flags & OT_SCENE_SCROLL_REAPPLY) != 0) Context.Invalidate();
+        NotifyPosition(previous, current, reason);
     }
 
     public event EventHandler<ScrollChangedEventArgs> ScrollChanged
     {
-        add { Check(); scrollChanged += value; }
-        remove { Check(); scrollChanged -= value; }
+        add => Mutate(() => ChangeScrollListeners(scrollChanged + value));
+        remove => Mutate(() => ChangeScrollListeners(scrollChanged - value));
     }
 
-    internal IEnumerable<ScrollBarRenderable> AutomaticScrollBars
+    private void ChangeScrollListeners(EventHandler<ScrollChangedEventArgs>? handlers)
     {
-        get
+        SetScrollHook(handlers is not null || HasPartListeners || HasPendingScrollWork);
+        scrollChanged = handlers;
+    }
+
+    internal void ChangeBarListeners(int axis, bool listening) =>
+        SetScrollHook(listening || Bar(1 - axis).HasListeners || scrollChanged is not null || HasPendingScrollWork);
+
+    private bool HasPartListeners => HorizontalScrollBar.HasListeners || VerticalScrollBar.HasListeners;
+    private bool HasPendingScrollWork => barPress is not null || layoutCallbacks.Count > 0;
+    private void RefreshScrollHook() => SetScrollHook(scrollChanged is not null || HasPartListeners || HasPendingScrollWork);
+
+    private void SetScrollHook(bool enabled)
+    {
+        if (((HookFlags & OT_SCENE_HOOK_SCROLL) != 0) == enabled || !HasNativeNode || !CanNotify) return;
+        var previous = enabled ? Position(ReadState()) : default;
+        SetHook(OT_SCENE_HOOK_SCROLL, enabled);
+        if (enabled) reportedPosition = previous;
+    }
+
+    private void NotifyPosition(CellPoint previous, CellPoint current, ScrollChangeReason reason, Func<bool>? interrupted = null)
+    {
+        reportedPosition = current;
+        if (previous == current) return;
+        long revision = ++positionRevision;
+        bool Current() => CanNotify && positionRevision == revision && interrupted?.Invoke() != true;
+        var change = new ScrollChangedEventArgs(previous, current, reason);
+        if (scrollChanged is { } handlers)
         {
-            if (Viewport.IsDisposed || !Viewport.IsEffectivelyVisible) yield break;
-            if (scrollY && !VerticalScrollBar.IsDisposed && ReferenceEquals(VerticalScrollBar.Parent, this)
-                && VerticalScrollBar.Visibility == ScrollBarVisibility.Auto) yield return VerticalScrollBar;
-            if (scrollX && !HorizontalScrollBar.IsDisposed && ReferenceEquals(HorizontalScrollBar.Parent, Wrapper)
-                && HorizontalScrollBar.Parent.IsEffectivelyVisible
-                && HorizontalScrollBar.Visibility == ScrollBarVisibility.Auto) yield return HorizontalScrollBar;
-        }
-    }
-
-    internal bool NeedsScrollBar(ScrollBarRenderable bar)
-    {
-        LayoutRect viewport = Viewport.ComputedLayout, content = Content.ComputedLayout;
-        return bar.Orientation == ScrollOrientation.Vertical
-            ? MathF.Round(content.Height) > MathF.Round(viewport.Height)
-            : MathF.Round(content.Width) > MathF.Round(viewport.Width);
-    }
-
-    internal override void SynchronizeBounds(int x, int y)
-    {
-        // Read the complete Yoga result, not partially synchronized Bounds. Resolve scroll before walking
-        // content so drawing, hits, child geometry and editor cursors all see the same transform this frame.
-        if (Visible)
-        {
-            LayoutRect viewport = Viewport.ComputedLayout, content = Content.ComputedLayout;
-            int width = Math.Max(0, (int)MathF.Round(viewport.Width));
-            int height = Math.Max(0, (int)MathF.Round(viewport.Height));
-            int sizeX = Math.Max(0, (int)MathF.Round(content.Width));
-            int sizeY = Math.Max(0, (int)MathF.Round(content.Height));
-            int maxX = scrollX ? Math.Max(0, sizeX - width) : 0;
-            int maxY = scrollY ? Math.Max(0, sizeY - height) : 0;
-            int left = scrollX ? ScrollLeft : 0, top = scrollY ? ScrollTop : 0;
-            if (stickyScroll)
+            foreach (EventHandler<ScrollChangedEventArgs> handler in handlers.GetInvocationList())
             {
-                bool topEdge = stickyStart == StickyEdge.Top || (stickyStart is null && pinnedTop);
-                bool bottomEdge = stickyStart == StickyEdge.Bottom || (stickyStart is null && pinnedBottom);
-                bool leftEdge = stickyStart == StickyEdge.Left || (stickyStart is null && pinnedLeft);
-                bool rightEdge = stickyStart == StickyEdge.Right || (stickyStart is null && pinnedRight);
-                if (topEdge && (stickyPending || pinnedTop)) top = 0;
-                else if (bottomEdge && (stickyPending || pinnedBottom)) top = maxY;
-                if (leftEdge && (stickyPending || pinnedLeft)) left = 0;
-                else if (rightEdge && (stickyPending || pinnedRight)) left = maxX;
+                if (!Current()) return;
+                handler(this, change);
             }
-            updatingMetrics = true;
-            try
+        }
+        if (previous.Y != current.Y && Current()) VerticalScrollBar.Notify(previous.Y, current.Y, reason, Current);
+        if (previous.X != current.X && Current()) HorizontalScrollBar.Notify(previous.X, current.X, reason, Current);
+    }
+
+    /// <summary>Keep a descendant at its viewport position across layout. The returned action releases
+    /// this anchor if it is still current. Removing the descendant or scrolling to the end releases it natively.</summary>
+    public Action Anchor(Renderable node) => Mutate<Action>(() =>
+    {
+        ValidateDescendant(node);
+        object token = new();
+        Request(OT_SCENE_SCROLL_REQUEST_ANCHOR, node);
+        anchorToken = token;
+        Context.Invalidate();
+        return () =>
+        {
+            if (IsDisposed) return;
+            Mutate(() =>
             {
-                ScrollChangeReason reason = stickyScroll && IsFollowing ? ScrollChangeReason.Sticky : ScrollChangeReason.Layout;
-                VerticalScrollBar.UpdateMetrics(sizeY, height, top, reason, updateVisibility: false);
-                if (IsDisposed) return;
-                HorizontalScrollBar.UpdateMetrics(sizeX, width, left, reason, updateVisibility: false);
-                if (IsDisposed) return;
-            }
-            finally { updatingMetrics = false; }
-            if (width > 0 && height > 0) stickyPending = false;
-            UpdatePinned(preserveEmpty: true);
-        }
-        base.SynchronizeBounds(x, y);
-    }
+                if (!ReferenceEquals(anchorToken, token)) return;
+                Request(OT_SCENE_SCROLL_REQUEST_ANCHOR);
+                anchorToken = null;
+                Context.Invalidate();
+            });
+        };
+    });
 
-    private void UpdatePinned(bool preserveEmpty = false)
+    /// <summary>Runs once on the owner after a later visible frame's native layout and before paint.
+    /// Work scheduled from preparation waits for another attempt; disposing the box drops pending callbacks.</summary>
+    public void AfterLayout(Action callback) => Mutate(() =>
     {
-        if (!preserveEmpty || VerticalScrollBar.Maximum > 0)
+        ArgumentNullException.ThrowIfNull(callback);
+        layoutCallbacks.EnsureCapacity(layoutCallbacks.Count + 1);
+        SetScrollHook(true);
+        try { Request(OT_SCENE_SCROLL_REQUEST_LAYOUT); }
+        catch (Exception primary)
         {
-            pinnedTop = ScrollTop == 0;
-            pinnedBottom = VerticalScrollBar.HasMetrics && ScrollTop == VerticalScrollBar.Maximum;
+            try { RefreshScrollHook(); }
+            catch (Exception cleanupError) { throw new AggregateException(primary, cleanupError); }
+            throw;
         }
-        if (!preserveEmpty || HorizontalScrollBar.Maximum > 0)
+        layoutCallbacks.Enqueue((Context.FrameAttempt, callback));
+        Context.TrackScrollLayout(this, true);
+        Context.RequestRender();
+    });
+
+    internal override void RearmNativeScrollLayout() => Request(OT_SCENE_SCROLL_REQUEST_LAYOUT);
+
+    internal override void NotifyNativeScroll(Func<bool> interrupted)
+    {
+        var state = ReadState(flush: false);
+        if (barPress is { } press && state.bars[press.Axis].visible == 0) Context.SetCaptured(null);
+        var position = Position(state);
+        var before = reportedPosition;
+        var follow = Follow(configuration);
+        bool onFollowAxis = follow switch
         {
-            pinnedLeft = ScrollLeft == 0;
-            pinnedRight = HorizontalScrollBar.HasMetrics && ScrollLeft == HorizontalScrollBar.Maximum;
-        }
-        // When content fits, the configured edge is still pinned and must follow later growth.
-        if (stickyScroll && VerticalScrollBar.HasMetrics && VerticalScrollBar.Maximum == 0 && stickyStart is StickyEdge.Top or StickyEdge.Bottom)
-            (pinnedTop, pinnedBottom) = (stickyStart == StickyEdge.Top, stickyStart == StickyEdge.Bottom);
-        if (stickyScroll && HorizontalScrollBar.HasMetrics && HorizontalScrollBar.Maximum == 0 && stickyStart is StickyEdge.Left or StickyEdge.Right)
-            (pinnedLeft, pinnedRight) = (stickyStart == StickyEdge.Left, stickyStart == StickyEdge.Right);
-    }
-
-    private void PositionChanged(ScrollPositionChangedEventArgs change, bool vertical)
-    {
-        if (!updatingMetrics)
+            OT_SCENE_SCROLL_FOLLOW_TOP or OT_SCENE_SCROLL_FOLLOW_BOTTOM => before.Y != position.Y,
+            OT_SCENE_SCROLL_FOLLOW_LEFT or OT_SCENE_SCROLL_FOLLOW_RIGHT => before.X != position.X,
+            _ => false
+        };
+        ScrollChangeReason reason = onFollowAxis && state.stuck != 0 ? ScrollChangeReason.Sticky : ScrollChangeReason.Layout;
+        NotifyPosition(before, position, reason, interrupted);
+        if ((state.changes & OT_SCENE_SCROLL_CHANGED_LAYOUT) == 0) return;
+        List<Exception> failures = [];
+        while (CanNotify && !interrupted() && IsEffectivelyVisibleCore &&
+            layoutCallbacks.TryPeek(out var next) && next.Attempt < Context.FrameAttempt)
         {
-            stickyPending = false;
-            if (change.Reason != ScrollChangeReason.Wheel) ResetWheel();
+            layoutCallbacks.Dequeue();
+            RenderContext.TryCleanup(next.Callback, failures);
         }
-        UpdatePinned(preserveEmpty: updatingMetrics);
-        if (scrollChanged is null) return;
-        CellPoint current = new(ScrollLeft, ScrollTop);
-        CellPoint previous = vertical ? current with { Y = change.PreviousPosition } : current with { X = change.PreviousPosition };
-        foreach (EventHandler<ScrollChangedEventArgs> handler in scrollChanged.GetInvocationList())
-        {
-            if (IsDisposed) break;
-            handler(this, new(previous, current, change.Reason));
-        }
+        if (layoutCallbacks.Count == 0) Context.TrackScrollLayout(this, false);
+        else if (CanNotify && !interrupted())
+            RenderContext.TryCleanup(RearmNativeScrollLayout, failures);
+        if (CanNotify && !interrupted()) RenderContext.TryCleanup(RefreshScrollHook, failures);
+        RenderContext.ThrowCleanup(failures);
     }
 
-    protected override void OnKeyDown(KeyEventArgs key)
+    public void ScrollChildIntoView(string childId, ScrollAlignment align = ScrollAlignment.Nearest, int inset = 0) => Mutate(() =>
     {
-        if (TryScrollKey(key)) return;
-        foreach (ScrollBoxRenderable ancestor in AncestorChain().Skip(1).OfType<ScrollBoxRenderable>())
-            if (ancestor.TryScrollKey(key)) return;
-    }
-
-    internal override bool TryScrollKey(KeyEventArgs key)
-    {
-        bool changed = (scrollY && VerticalScrollBar.TryScrollKey(key)) || (scrollX && HorizontalScrollBar.TryScrollKey(key));
-        if (changed && !IsDisposed) ResetWheel();
-        return changed;
-    }
-
-    protected override void OnPointer(PointerEventArgs pointer)
-    {
-        if (pointer.Kind == PointerEventKind.Down && !HasFocusedDescendant) Focus();
-        if (pointer.Kind != PointerEventKind.Scroll || pointer.ScrollDelta == 0) return;
-        ScrollDirection direction = pointer.Scroll;
-        if (pointer.Modifiers.HasFlag(KeyModifiers.Shift))
-            direction = direction switch
-            {
-                ScrollDirection.Up => ScrollDirection.Left, ScrollDirection.Down => ScrollDirection.Right,
-                ScrollDirection.Left => ScrollDirection.Up, _ => ScrollDirection.Down
-            };
-        bool horizontal = direction is ScrollDirection.Left or ScrollDirection.Right;
-        ScrollBarRenderable bar = horizontal ? HorizontalScrollBar : VerticalScrollBar;
-        int sign = direction is ScrollDirection.Up or ScrollDirection.Left ? -1 : 1;
-        if (!(horizontal ? scrollX : scrollY) || (sign < 0 ? bar.ScrollPosition == 0 : bar.ScrollPosition >= bar.Maximum))
-        {
-            ResetWheel();
-            return; // At a boundary, the unchanged report bubbles to the enclosing scrollbox.
-        }
-        if (direction != wheelDirection) ResetWheel();
-        wheelDirection = direction;
-        double multiplier = acceleration.Tick();
-        if (!double.IsFinite(multiplier) || multiplier < 0) throw new InvalidOperationException("Scroll acceleration must return a finite nonnegative multiplier.");
-        ref double accumulator = ref (horizontal ? ref wheelX : ref wheelY);
-        accumulator = Math.Clamp(accumulator + sign * Math.Min(int.MaxValue, pointer.ScrollDelta * multiplier), -int.MaxValue, int.MaxValue);
-        int cells = (int)Math.Truncate(accumulator);
-        accumulator -= cells;
-        if (cells != 0) bar.ChangePosition(AddClamped(bar.ScrollPosition, cells), ScrollChangeReason.Wheel);
-        // A fractional report belongs to this container too: never also scroll its parent.
-        pointer.StopPropagation();
-    }
-
-    private void ResetWheel()
-    {
-        wheelX = wheelY = 0;
-        wheelDirection = ScrollDirection.None;
-        acceleration.Reset();
-    }
-
-    /// <summary>Scrolls by the smallest amount that reveals a descendant; does not change focus.</summary>
-    public void ScrollChildIntoView(string childId)
-    {
-        CheckMutable();
         ArgumentNullException.ThrowIfNull(childId);
-        if (Content.FindDescendantById(childId) is not { } child) return;
-        CellRect childBounds = child.Bounds, viewport = Viewport.Bounds;
-        static int Delta(int start, int size, int viewStart, int viewSize)
-        {
-            if (start < viewStart && start + size > viewStart + viewSize) return 0;
-            if (start < viewStart) return start - viewStart;
-            return start + size > viewStart + viewSize ? start + size - viewStart - viewSize : 0;
-        }
-        ScrollBy(scrollX ? Delta(childBounds.X, childBounds.Width, viewport.X, viewport.Width) : 0,
-            scrollY ? Delta(childBounds.Y, childBounds.Height, viewport.Y, viewport.Height) : 0);
+        ValidateAlignment(align, inset);
+        if (FindDescendantById(childId) is { } child) Reveal(child, align, inset);
+    });
+
+    /// <summary>Reveal a descendant using native layout, without changing focus.</summary>
+    public void ScrollChildIntoView(Renderable child, ScrollAlignment align = ScrollAlignment.Nearest, int inset = 0) => Mutate(() =>
+    {
+        ValidateDescendant(child);
+        ValidateAlignment(align, inset);
+        Reveal(child, align, inset);
+    });
+
+    private void Reveal(Renderable child, ScrollAlignment align, int inset)
+    {
+        ResetWheel();
+        if (!CanNotify) return;
+        var previous = Position(ReadState());
+        var state = Request(OT_SCENE_SCROLL_REQUEST_INTO_VIEW, child, (uint)align, (uint)inset);
+        explicitStarts = 0;
+        Context.Invalidate();
+        NotifyPosition(previous, Position(state), ScrollChangeReason.Programmatic);
     }
 
-    public override int Add(Renderable child, int? index = null) => Content.Add(child, index);
-
-    public override int InsertBefore(Renderable child, Renderable? anchor = null) => Content.InsertBefore(child, anchor);
-
-    public override bool Remove(Renderable child)
+    private static void ValidateAlignment(ScrollAlignment align, int inset)
     {
-        CheckMutable();
+        if (!Enum.IsDefined(align)) throw new ArgumentOutOfRangeException(nameof(align));
+        ArgumentOutOfRangeException.ThrowIfNegative(inset);
+    }
+
+    private void ValidateDescendant(Renderable child)
+    {
         ArgumentNullException.ThrowIfNull(child);
-        if (ReferenceEquals(child.Parent, this)) return base.Remove(child);
-        if (ReferenceEquals(child.Parent, Wrapper)) return Wrapper.Remove(child);
-        if (ReferenceEquals(child.Parent, Viewport)) return Viewport.Remove(child);
-        return Content.Remove(child);
+        if (!ReferenceEquals(child.Context, Context) || !child.AncestorChain().Skip(1).Contains(this))
+            throw new ArgumentException("Expected a live descendant of this scroll box.", nameof(child));
     }
 
-    public override Renderable? GetRenderable(string id) => Content.GetRenderable(id);
-
-    public override Renderable? FindDescendantById(string id)
+    private unsafe ot_scene_scroll_state Request(uint kind, Renderable? target = null, uint align = 0, uint inset = 0)
     {
-        Renderable? found = Content.FindDescendantById(id);
-        return found ?? base.FindDescendantById(id);
+        ot_handle node = NodeHandle(Owner), child = target?.NodeHandle(Owner) ?? default;
+        var result = ot_scene_scroll_state.Init();
+        Context.Session.SceneProperties.Flush();
+        Owner.Check(Native.ot_scene_scroll_request(Owner.Pointer, &node, kind, target is null ? null : &child, align, inset, &result),
+            "ot_scene_scroll_request", node);
+        return result;
     }
 
-    public override IReadOnlyList<Renderable> Children => Content.Children;
-
-    protected override void DisposeResources() => scrollChanged = null;
+    protected override void DisposeResources()
+    {
+        layoutCallbacks.Clear();
+        scrollChanged = null;
+        VerticalScrollBar.ClearHandlers();
+        HorizontalScrollBar.ClearHandlers();
+        anchorToken = null;
+        ClearBarPress();
+        base.DisposeResources();
+    }
 }
 
 public enum StickyEdge { Top, Bottom, Left, Right }
+public enum ScrollAlignment { Nearest, Start, End }
 
 public sealed class ScrollChangedEventArgs : EventArgs
 {
