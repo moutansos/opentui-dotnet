@@ -24,6 +24,7 @@ public partial class ScrollBoxRenderable
         internal int Axis { get; } = axis;
         internal int Arrow { get; } = arrow;
         internal double GrabOffset { get; } = grabOffset;
+        internal Func<bool> PlacementIsCurrent { get; set; } = null!;
         internal bool Repeat { get; set; }
         internal ITimer? Timer { get; set; }
     }
@@ -155,7 +156,7 @@ public partial class ScrollBoxRenderable
         for (int axis = 1; axis >= 0; axis--)
         {
             var native = state.bars[axis];
-            if (!AxisEnabled(axis) || native.visible == 0) continue;
+            if (!BarCanMove(state, axis)) continue;
             int arrow = ScrollBoxBar.Arrow(native, 0).Contains(pointer.Position) ? -1 :
                 ScrollBoxBar.Arrow(native, 1).Contains(pointer.Position) ? 1 : 0;
             var thumb = ScrollBoxBar.Thumb(native, axis);
@@ -167,7 +168,9 @@ public partial class ScrollBoxRenderable
             Focus();
             if (pointer.Interrupted?.Invoke() == true || !current() || !Focused) return true;
             // Focus callbacks can change the offset; use the resulting native thumb, with the same press target.
-            thumb = ScrollBoxBar.Thumb(ReadState().bars[axis], axis);
+            state = ReadState();
+            if (!BarCanMove(state, axis)) return true;
+            thumb = ScrollBoxBar.Thumb(state.bars[axis], axis);
             if (arrow != 0) PressArrow(pointer, axis, arrow, current);
             else if (thumb.Bounds.Contains(pointer.Position))
                 BeginBarPress(pointer, new(axis, 0, thumb.GrabOffset(Coordinate(pointer.Position, axis))), current);
@@ -192,6 +195,8 @@ public partial class ScrollBoxRenderable
 
     private static int Coordinate(CellPoint point, int axis) => axis == 1 ? point.Y : point.X;
     private static int AxisPosition(ot_scene_scroll_state state, int axis) => Coordinate(Position(state), axis);
+    private bool BarCanMove(ot_scene_scroll_state state, int axis) =>
+        AxisEnabled(axis) && state.bars[axis].visible != 0 && Maximum(state, axis) > 0;
 
     private void MoveFromInput(int axis, double target, ScrollChangeReason reason, bool relative = true)
     {
@@ -218,7 +223,9 @@ public partial class ScrollBoxRenderable
             catch (Exception cleanupError) { throw new AggregateException(primary, cleanupError); }
             throw;
         }
+        press.PlacementIsCurrent = current;
         barPress = press;
+        Context.TrackScrollLayout(this, true); // Visibility and max can change without a SCROLL change bit.
         return true;
     }
 
@@ -270,7 +277,7 @@ public partial class ScrollBoxRenderable
         if (press is null) return;
         List<Exception> failures = [];
         if (press.Timer is { } timer) RenderContext.TryCleanup(timer.Dispose, failures);
-        RenderContext.TryCleanup(RefreshScrollHook, failures);
+        RenderContext.TryCleanup(RefreshLayoutTracking, failures);
         RenderContext.ThrowCleanup(failures);
     }
 

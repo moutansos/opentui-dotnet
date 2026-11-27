@@ -587,7 +587,14 @@ public sealed class ScrollBoxRenderableTests
     public async Task ThousandRowStickyAppendUsesOneNativeScrollRequestAndNoPerRowHostBoundsReads()
     {
         await using HostedRuntimeDriver driver = new(20, 10);
-        var box = Create(driver, rows: 1000);
+        var box = Create(driver, rows: 0);
+        // Materialize the whole detached batch before attaching. A sparse eager collection can
+        // retain 1,000 holes here and scan all of them even when it performs only two native reads.
+        var rows = Enumerable.Range(0, 1000).Select(i => new TextRenderable(box.Context, $"row-{i}")
+        {
+            Content = $"row {i:00}", Layout = new() { Height = 1 }
+        }).ToArray();
+        foreach (var row in rows) box.Add(row);
         box.StickyScroll = true;
         box.StickyStart = StickyEdge.Bottom;
         await driver.StartAsync();
@@ -608,10 +615,120 @@ public sealed class ScrollBoxRenderableTests
             Assert.AreEqual(ScrollChangeReason.Sticky, changes.Single().Reason);
             Assert.AreEqual(1u, box.Context.Session.GetSceneStats().host_requests);
             Assert.AreEqual(2, box.Context.LastFrameBoundsReads, "The completion pass only observes the root and the scroll box");
+            Assert.AreEqual(2, box.Context.LastFrameBoundsVisits, "Completed layout iterates only the two live eager entries");
             Assert.AreSame(last, box.Context.HitTest(new(2, 4)));
             Assert.AreEqual(new CellRect(0, 4, 11, 1), last.Bounds);
         });
         Assert.AreEqual("row 1000", (await driver.CaptureAsync()).GetText(0, 4, 8));
+    }
+
+    [TestMethod]
+    public async Task SameTurnRevealSurvivesUnchangedStickyTopUntilNativeLayout()
+    {
+        await using HostedRuntimeDriver driver = new(20, 10);
+        var box = Create(driver, rows: 15);
+        box.StickyScroll = true;
+        box.StickyStart = StickyEdge.Top;
+        var target = box.Children[2];
+        await driver.StartAsync();
+        await driver.RunUntilIdleAsync();
+        await driver.DispatchAsync(() =>
+        {
+            box.Add(new BoxRenderable(box.Context) { Layout = new() { Height = 8 } }, 0);
+            box.ScrollChildIntoView(target);
+            Assert.AreEqual(0, box.ScrollTop, "The target still fits in the previously solved native layout");
+            box.AfterLayout(() => Assert.AreEqual(6, box.ScrollTop));
+        });
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual(6, box.ScrollTop);
+        Assert.AreEqual("row 02", (await driver.CaptureAsync()).GetText(0, 4, 6));
+        Assert.AreSame(target, box.Context.HitTest(new(0, 4)));
+    }
+
+    [TestMethod]
+    [DataRow("reveal")]
+    [DataRow("move")]
+    [DataRow("replace")]
+    [DataRow("remove")]
+    public void PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands(string later)
+    {
+        using RenderContext scene = new(20, 10);
+        var box = new ScrollBoxRenderable(scene) { Layout = new() { Width = 12, Height = 5 } };
+        scene.Root.Add(box);
+        for (int i = 0; i < 15; i++) box.Add(new BoxRenderable(scene) { Layout = new() { Height = 1 } });
+        scene.Render();
+        box.Visible = false;
+        var target = new TextRenderable(scene) { Content = "new target", Layout = new() { Height = 1 } };
+        box.Add(target);
+        box.ScrollChildIntoView(target);
+        scene.Render();
+        switch (later)
+        {
+            case "move": box.ScrollTo(1); break;
+            case "replace": box.ScrollChildIntoView(box.Children[3], ScrollAlignment.Start, inset: 1); break;
+            case "remove": box.Remove(target); break;
+        }
+        box.Visible = true;
+        var frame = scene.Render().Presentation.GetAwaiter().GetResult()!;
+        Assert.AreEqual(later switch { "move" => 1, "replace" => 2, "remove" => 0, _ => 11 }, box.ScrollTop);
+        if (later != "reveal") return;
+        Assert.AreEqual("new target", frame.GetText(0, 4, 10));
+        Assert.AreSame(target, scene.HitTest(new(0, 4)));
+    }
+
+    [TestMethod]
+    public void ReparentingKeepsTheOldNativeBoundsUntilTheOrdinaryParentPaints()
+    {
+        using RenderContext scene = new(20, 10);
+        var scroll = new ScrollBoxRenderable(scene) { Layout = new() { Width = 12, Height = 5 } };
+        var ordinary = new BoxRenderable(scene) { Layout = new() { Width = 7, Height = 5 } };
+        scene.Root.Add(scroll);
+        scene.Root.Add(ordinary);
+        var row = new BoxRenderable(scene) { Layout = new() { Height = 2 } };
+        var text = new TextRenderable(scene) { Content = "row", Layout = new() { Height = 1 } };
+        row.Add(text);
+        scroll.Add(row);
+        scene.Render();
+        var previous = row.Bounds;
+        ordinary.Add(row);
+        Assert.AreEqual(previous, row.Bounds);
+        Assert.AreEqual(new CellRect(0, 0, 12, 1), text.Bounds, "The unqueried descendant also keeps its old native placement");
+        scene.Render();
+        Assert.AreEqual(new CellRect(0, 5, 7, 2), row.Bounds);
+        Assert.AreEqual(new CellRect(0, 5, 7, 1), text.Bounds);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange(bool changePadding)
+    {
+        await using HostedRuntimeDriver driver = new(20, 10);
+        var box = Create(driver, height: 6, rows: 0);
+        var row = new BoxRenderable(box.Context) { Layout = new() { Height = changePadding ? 6 : 7 } };
+        box.Add(row);
+        if (changePadding) box.Viewport.Options = new() { PaddingTop = 1 };
+        var bar = box.VerticalScrollBar;
+        bar.Options = new() { Overlay = true, ShowArrows = true, Visibility = changePadding ? ScrollBarVisibility.Auto : ScrollBarVisibility.Always };
+        await driver.StartAsync();
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual(1, bar.Maximum);
+        var arrow = bar.StartArrowBounds;
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, arrow.X, arrow.Y, MouseButton.Left));
+        Assert.AreSame(box, box.Context.Captured);
+        Assert.AreEqual(0, box.ScrollTop);
+        await driver.DispatchAsync(() =>
+        {
+            if (changePadding) box.Viewport.Options = new();
+            else row.Layout = row.Layout with { Height = 6 };
+        });
+        await driver.AdvanceAsync();
+        Assert.AreEqual(0, bar.Maximum);
+        Assert.AreEqual(!changePadding, bar.Visible);
+        Assert.IsNull(box.Context.Captured);
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(600));
+        Assert.AreEqual(0, (await driver.StateAsync()).PendingTimers);
+        Assert.AreEqual(0, box.ScrollTop);
     }
 
     [TestMethod]

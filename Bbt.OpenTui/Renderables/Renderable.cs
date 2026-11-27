@@ -193,6 +193,7 @@ public partial class Renderable : BaseRenderable
         ? paintBox : Context.HasCompletedGeometry || Context.Session.PreparingScene ? ObservePaintBox() : default;
     internal CellRect BoundsCore => paintBox.Cells;
     internal bool UsesEagerBounds => !scrollDescendant || geometryChanged is not null;
+    internal LinkedListNode<Renderable>? EagerBoundsEntry, ScrollLayoutEntry;
     internal ulong HookGeneration => hookGeneration;
     internal uint HookFlags => hookFlags;
     internal unsafe void SetHook(uint flag, bool enabled)
@@ -840,8 +841,19 @@ public partial class Renderable : BaseRenderable
     {
         NativeOwnerState owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner), parentHandle = destination?.NodeHandle(owner) ?? default;
+        if (scrollDescendant && destination is not ({ scrollDescendant: true } or { nativeScroll: true }))
+            PreserveLazyBounds();
         owner.Check(Native.ot_scene_move_node(owner.Pointer, &node, destination is null ? null : &parentHandle, checked((uint)index)),
             "ot_scene_move_node", node);
+    }
+
+    private void PreserveLazyBounds()
+    {
+        // Once this subtree leaves scroll ancestry, Bounds reads the eager cache. Snapshot
+        // the old native observation while the old placement still exists; DONE will replace it.
+        if (!UsesEagerBounds) AcceptPaintBox(PaintBoxCore);
+        if (!nativeScroll)
+            foreach (Renderable child in children) child.PreserveLazyBounds();
     }
 
     private void Unlink(AttachmentReason reason)

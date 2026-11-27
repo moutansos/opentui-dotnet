@@ -11,11 +11,12 @@ public sealed partial class RenderContext : IDisposable
     private readonly Dictionary<uint, Renderable> nodes = [];
     private readonly HashSet<Renderable> lifecycle = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Renderable> geometrySubscribers = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<Renderable> eagerBounds = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<Renderable> scrollLayout = new(ReferenceEqualityComparer.Instance);
+    private readonly LinkedList<Renderable> eagerBounds = new();
+    private readonly LinkedList<Renderable> scrollLayout = new();
     private int paintHookNodes, scrollHookNodes, bufferedNodes;
     internal bool HasCompletedGeometry { get; private set; }
     internal int LastFrameBoundsReads { get; private set; }
+    internal int LastFrameBoundsVisits { get; private set; }
     internal long FrameAttempt { get; private set; }
     private readonly List<Registration> registrations = [];
     private volatile bool disposed;
@@ -543,23 +544,28 @@ public sealed partial class RenderContext : IDisposable
         lifecycle.Remove(renderable); // The native node was already retired (except the Session root).
         bool lastGeometry = geometrySubscribers.Remove(renderable) && geometrySubscribers.Count == 0;
         nodes.Remove(renderable.NativeNumber);
-        eagerBounds.Remove(renderable);
-        scrollLayout.Remove(renderable);
+        Track(eagerBounds, ref renderable.EagerBoundsEntry, renderable, false);
+        TrackScrollLayout(renderable, false);
         ChangeHookCounts(renderable.HookFlags, 0);
         if (renderable is BufferedRenderable) bufferedNodes--;
         return lastGeometry;
     }
 
-    internal void RefreshBoundsTracking(Renderable node)
-    {
-        if (node.UsesEagerBounds) eagerBounds.Add(node);
-        else eagerBounds.Remove(node);
-    }
+    internal void RefreshBoundsTracking(Renderable node) =>
+        Track(eagerBounds, ref node.EagerBoundsEntry, node, node.UsesEagerBounds);
 
-    internal void TrackScrollLayout(Renderable node, bool pending)
+    internal void TrackScrollLayout(Renderable node, bool pending) =>
+        Track(scrollLayout, ref node.ScrollLayoutEntry, node, pending);
+
+    private static void Track(LinkedList<Renderable> list, ref LinkedListNode<Renderable>? entry, Renderable node, bool track)
     {
-        if (pending) scrollLayout.Add(node);
-        else scrollLayout.Remove(node);
+        // Enumerate only live entries even after a large detached batch enters a scroll subtree.
+        if (track) entry ??= list.AddLast(node);
+        else if (entry is not null)
+        {
+            list.Remove(entry);
+            entry = null;
+        }
     }
 
     internal void ChangeHookCounts(uint oldFlags, uint newFlags)
@@ -625,6 +631,7 @@ public sealed partial class RenderContext : IDisposable
             if (interrupted()) return null;
             FrameAttempt++;
             LastFrameBoundsReads = 0;
+            LastFrameBoundsVisits = 0;
             // If interruption or a measurement failure consumed a LAYOUT ticket before
             // managed delivery, the callbacks still belong to a later visible attempt.
             foreach (Renderable node in scrollLayout)
@@ -763,6 +770,7 @@ public sealed partial class RenderContext : IDisposable
         Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
         var observed = targets.Select(node =>
         {
+            LastFrameBoundsVisits++;
             if (node.IsAttachedCore) LastFrameBoundsReads++;
             return (Node: node, Box: node.ObservePaintBox());
         }).ToArray();

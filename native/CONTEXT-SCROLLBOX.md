@@ -34,6 +34,9 @@ Context ABI 2. The public API and migration examples are in the
   shared router. Layout-driven loss of a bar, eligibility changes, accepted
   geometry changes to the bars, or capture loss end its gesture. The standalone
   `ScrollBarRenderable` retains its own native slider/arrow children and lifetime.
+  Viewport padding changes invalidate in-flight grabs. While a gesture is held,
+  a single explicit `LAYOUT` request per rendered attempt also checks native bar
+  visibility and range: changes to those fields alone need not emit `SCROLL`.
 - For an ordinary box, `SetCullingViewport` binds another box or root in the same
   scene with checked `ot_scene_set_viewport`. Clear/rebind before destroying a
   viewport; the native reference is borrowed. A native scroll node already owns
@@ -47,13 +50,16 @@ Context ABI 2. The public API and migration examples are in the
   In that case a direct bounds observation can see accepted composition before
   the next paint. It is not a presentation fence. Explicit subscriptions still
   receive the normal preparation/completion observations and cost host work.
+  The eager sweep visits only live entries even after a detached batch attaches,
+  and moving into an ordinary subtree preserves the old native observation until
+  the next geometry pass.
 - Checked option/reveal/scroll calls run on the Context owner. They flush preceding
   property records before issuing a mutation or dependent read, except in the
   admitted read-only callbacks. A failed preflush preserves its accepted prefix;
   the synchronous scroll that was waiting on it is not applied. `SCROLL` uses
   the production frame/request path with exact Session/root/node/generation
   validation and acknowledgement. The hook is registered while a listener,
-  after-layout callback or bar gesture needs it. A scroll box without these
+  after-layout callback, deferred reveal or bar gesture needs it. A scroll box without these
   can use the low-level hook-free paint path. Release and finalization do not
   deliver scroll notifications.
 
@@ -81,17 +87,24 @@ Context ABI 2. The public API and migration examples are in the
   solves, including a newly laid-out target, and releases them when a solve
   finds the target gone or an end request supersedes them. A release action for an older
   anchor cannot release a replacement. Reveal uses the requested nearest/start/end
-  alignment and inset. `AfterLayout` waits while hidden/detached; it is once per
+  alignment and inset. The pin can drop an unchanged stuck reveal, or consume
+  its frame window while the target is hidden. The wrapper retains the latest
+  accepted intent through a visible `LAYOUT` ticket and reissues the checked
+  native reveal before user layout callbacks. A later move/reveal supersedes it;
+  the retry respects current membership and held anchors. `AfterLayout` waits while hidden/detached; it is once per
   registration, and requests added during native preparation wait for a later
   attempt. If a ticket was consumed before callback delivery on a cancelled or
   failed attempt, the still-pending callbacks are rearmed for a visible attempt.
 - The ABI's notification bits distinguish offset, content and viewport changes,
   and a layout callback ticket. They do not include the source of an offset
   change. Immediate movement reports the C# source (including wheel, keyboard,
-  arrow, thumb and track). Native-driven movement is classified as `Sticky` on
-  the configured following axis, or `Layout` otherwise. A deferred command or
-  anchor adjustment can thus report `Layout`; the native event does not imply a
-  matching immediate reason. Cells/hits are still published at presentation.
+  arrow, thumb and track). Native-driven movement is classified per axis as
+  `Sticky` on the configured following axis when native reports it stuck, or
+  `Layout` otherwise. The ABI cannot distinguish a clamp, anchor adjustment or
+  reapply that lands on the same configured edge. A mixed box event exposes
+  each reason separately and uses `Layout` for the aggregate. Reentry retires
+  older deliveries on changed axes; other accepted axis notifications still run
+  if a listener throws. Cells/hits are still published at presentation.
 - Wheel acceleration and fractional remainders belong to the innermost eligible
   scroller. Shift swaps axes; the existing pointer pipeline runs ancestor
   listeners, but only the first scroller that can move consumes default scroll.
@@ -115,8 +128,9 @@ dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline
 `FrameVerifier` source-links `ScrollBoxRenderableTests` and
 `ScrollLifecycleTests` and runs the actual scroll box and sticky log sandbox
 entry points headlessly. Filter `ScrollBox/` for the focused cases. The
-1,000-row sticky append creates one native host request and two managed eager
-bounds reads (the root and box). It verifies the newly appended text, its native
+1,000-row sticky append batch-creates the detached rows and then attaches them.
+Appending creates one native host request and visits and reads exactly two active
+eager bounds entries (the root and box). It verifies the newly appended text, its native
 hit identity and on-demand bounds, and the exact sticky position/reason. The
 driver default compares retained native paths with scratch repaint where
 applicable; input and arrow-repeat tests use a manual clock.
@@ -125,11 +139,12 @@ Full test and sandbox builds still stop at the outstanding standalone Yoga,
 Select and TabSelect compilation errors. Full library/test/sandbox, packaging
 and release validation remain [#104](https://github.com/moutansos/opentui-dotnet/issues/104).
 
-Observed on Linux x64/glibc with .NET SDK 10.0.114: `FrameVerifier` ran **431**
-cases per mode, including **46** scroll cases (two source-linked demos), in JIT,
+Observed on Linux x64/glibc with .NET SDK 10.0.114: `FrameVerifier` ran **442**
+cases per mode, including **57** scroll cases (two source-linked demos), in JIT,
 trimmed self-contained JIT and NativeAOT, with the real TTY/PTY suite in all
 three modes. `SceneVerifier` ran **48** cases and its real TTY test per mode.
 Offline native CI passed **155** acquisition assertions and the locked ABI 2
 smoke check. The Session (**177** assertions), owner (**169**), buffer (**589**),
 text (**38** cases) and ABI verifiers passed their respective three-mode gates.
-Logs: `/tmp/opencode/issue100/`.
+Follow-up logs: `/tmp/opencode/issue100-review-fixes/`. Initial and other prior
+gate results: `/tmp/opencode/issue100/`.

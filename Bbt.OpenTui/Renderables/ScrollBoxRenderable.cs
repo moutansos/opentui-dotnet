@@ -31,11 +31,14 @@ public partial class ScrollBoxRenderable : BoxRenderable
     private IDisposable? cleanup;
     private EventHandler<ScrollChangedEventArgs>? scrollChanged;
     private readonly Queue<(long Attempt, Action Callback)> layoutCallbacks = new();
+    private sealed record RevealIntent(Renderable Target, ScrollAlignment Align, int Inset, long Attempt);
+    private RevealIntent? pendingReveal;
+    private bool layoutTicketArmed;
     private CellPoint reportedPosition;
-    private long positionRevision;
+    private long positionRevision, horizontalRevision, verticalRevision;
     private uint explicitStarts;
     private long explicitStartsFrame;
-    private object? anchorToken;
+    private WeakReference<Renderable>? anchor;
 
     public ScrollBoxWrapper Wrapper { get; }
     public ScrollBoxViewport Viewport { get; }
@@ -171,7 +174,8 @@ public partial class ScrollBoxRenderable : BoxRenderable
         // set_scroll resets max constraints when the axes change. Re-stage any requested content overrides.
         if (restoreContentSize && (contentLayout.MaxWidth.Unit != LayoutUnit.Undefined || contentLayout.MaxHeight.Unit != LayoutUnit.Undefined))
             Context.Session.SceneProperties.AddRange(EncodeContent(contentLayout, Layout));
-        bool geometryChanged = previous.Axes != next.Axes || Geometry(previous.Horizontal) != Geometry(next.Horizontal) ||
+        bool geometryChanged = previous.Axes != next.Axes || Padding(previous.Viewport) != Padding(next.Viewport) ||
+            Geometry(previous.Horizontal) != Geometry(next.Horizontal) ||
             Geometry(previous.Vertical) != Geometry(next.Vertical);
         if (geometryChanged) partsRevision++;
         List<Exception> failures = [];
@@ -181,6 +185,8 @@ public partial class ScrollBoxRenderable : BoxRenderable
 
         static (ScrollBarVisibility, bool, int, int, bool) Geometry(ScrollBoxBarOptions options) =>
             (options.Visibility, options.Overlay, options.Thickness, options.Gap, options.ShowArrows);
+        static (int, int, int, int) Padding(ScrollBoxViewportOptions options) =>
+            (options.PaddingLeft, options.PaddingTop, options.PaddingRight, options.PaddingBottom);
     }
 
     private unsafe void UploadConfiguration(ot_handle node, Configuration next)
@@ -322,10 +328,19 @@ public partial class ScrollBoxRenderable : BoxRenderable
         var after = ot_scene_scroll_state.Init();
         Owner.Check(Native.ot_scene_scroll_to(Owner.Pointer, &node, x, y, flags, &after), "ot_scene_scroll_to", node);
         (explicitStarts, explicitStartsFrame) = (starts, Context.Session.CompletedSceneFrames);
+        // The pinned move cancels its reveal. Retire our matching retry only after acceptance.
+        bool cancelledReveal = pendingReveal is not null;
+        pendingReveal = null;
+        if ((flags & OT_SCENE_SCROLL_REAPPLY) != 0 &&
+            (RequestsEnd(x, 0, OT_SCENE_SCROLL_RELATIVE_X) || RequestsEnd(y, 1, OT_SCENE_SCROLL_RELATIVE_Y))) anchor = null;
         var previous = Position(before);
         var current = Position(after);
         if (previous != current || (flags & OT_SCENE_SCROLL_REAPPLY) != 0) Context.Invalidate();
+        if (cancelledReveal) RefreshLayoutTracking();
         NotifyPosition(previous, current, reason);
+
+        bool RequestsEnd(double value, int axis, uint relativeFlag) => double.IsPositiveInfinity(value) ||
+            ((flags & relativeFlag) == 0 && value > 0 && value >= Maximum(before, axis) && Extent(before, axis) > 0);
     }
 
     public event EventHandler<ScrollChangedEventArgs> ScrollChanged
@@ -344,8 +359,14 @@ public partial class ScrollBoxRenderable : BoxRenderable
         SetScrollHook(listening || Bar(1 - axis).HasListeners || scrollChanged is not null || HasPendingScrollWork);
 
     private bool HasPartListeners => HorizontalScrollBar.HasListeners || VerticalScrollBar.HasListeners;
-    private bool HasPendingScrollWork => barPress is not null || layoutCallbacks.Count > 0;
+    private bool HasPendingScrollWork => barPress is not null || layoutCallbacks.Count > 0 || pendingReveal is not null || layoutTicketArmed;
     private void RefreshScrollHook() => SetScrollHook(scrollChanged is not null || HasPartListeners || HasPendingScrollWork);
+
+    private void RefreshLayoutTracking()
+    {
+        Context.TrackScrollLayout(this, HasPendingScrollWork);
+        RefreshScrollHook();
+    }
 
     private void SetScrollHook(bool enabled)
     {
@@ -356,22 +377,36 @@ public partial class ScrollBoxRenderable : BoxRenderable
     }
 
     private void NotifyPosition(CellPoint previous, CellPoint current, ScrollChangeReason reason, Func<bool>? interrupted = null)
+        => NotifyPosition(previous, current, reason, reason, interrupted);
+
+    private void NotifyPosition(CellPoint previous, CellPoint current, ScrollChangeReason xReason, ScrollChangeReason yReason,
+        Func<bool>? interrupted)
     {
         reportedPosition = current;
         if (previous == current) return;
+        bool xMoved = previous.X != current.X, yMoved = previous.Y != current.Y;
+        long x = xMoved ? ++horizontalRevision : horizontalRevision;
+        long y = yMoved ? ++verticalRevision : verticalRevision;
         long revision = ++positionRevision;
-        bool Current() => CanNotify && positionRevision == revision && interrupted?.Invoke() != true;
-        var change = new ScrollChangedEventArgs(previous, current, reason);
-        if (scrollChanged is { } handlers)
+        bool Active() => CanNotify && interrupted?.Invoke() != true;
+        bool CurrentX() => Active() && horizontalRevision == x;
+        bool CurrentY() => Active() && verticalRevision == y;
+        List<Exception> failures = [];
+        RenderContext.TryCleanup(NotifyBox, failures);
+        if (yMoved && CurrentY()) RenderContext.TryCleanup(() => VerticalScrollBar.Notify(previous.Y, current.Y, yReason, CurrentY), failures);
+        if (xMoved && CurrentX()) RenderContext.TryCleanup(() => HorizontalScrollBar.Notify(previous.X, current.X, xReason, CurrentX), failures);
+        RenderContext.ThrowCleanup(failures);
+
+        void NotifyBox()
         {
+            if (scrollChanged is not { } handlers) return;
+            ScrollChangedEventArgs change = new(previous, current, xMoved ? xReason : null, yMoved ? yReason : null);
             foreach (EventHandler<ScrollChangedEventArgs> handler in handlers.GetInvocationList())
             {
-                if (!Current()) return;
+                if (!Active() || positionRevision != revision) return;
                 handler(this, change);
             }
         }
-        if (previous.Y != current.Y && Current()) VerticalScrollBar.Notify(previous.Y, current.Y, reason, Current);
-        if (previous.X != current.X && Current()) HorizontalScrollBar.Notify(previous.X, current.X, reason, Current);
     }
 
     /// <summary>Keep a descendant at its viewport position across layout. The returned action releases
@@ -379,18 +414,18 @@ public partial class ScrollBoxRenderable : BoxRenderable
     public Action Anchor(Renderable node) => Mutate<Action>(() =>
     {
         ValidateDescendant(node);
-        object token = new();
+        var token = new WeakReference<Renderable>(node);
         Request(OT_SCENE_SCROLL_REQUEST_ANCHOR, node);
-        anchorToken = token;
+        anchor = token;
         Context.Invalidate();
         return () =>
         {
             if (IsDisposed) return;
             Mutate(() =>
             {
-                if (!ReferenceEquals(anchorToken, token)) return;
+                if (!ReferenceEquals(anchor, token)) return;
                 Request(OT_SCENE_SCROLL_REQUEST_ANCHOR);
-                anchorToken = null;
+                anchor = null;
                 Context.Invalidate();
             });
         };
@@ -403,48 +438,60 @@ public partial class ScrollBoxRenderable : BoxRenderable
         ArgumentNullException.ThrowIfNull(callback);
         layoutCallbacks.EnsureCapacity(layoutCallbacks.Count + 1);
         SetScrollHook(true);
-        try { Request(OT_SCENE_SCROLL_REQUEST_LAYOUT); }
-        catch (Exception primary)
-        {
-            try { RefreshScrollHook(); }
-            catch (Exception cleanupError) { throw new AggregateException(primary, cleanupError); }
-            throw;
-        }
         layoutCallbacks.Enqueue((Context.FrameAttempt, callback));
         Context.TrackScrollLayout(this, true);
         Context.RequestRender();
     });
 
-    internal override void RearmNativeScrollLayout() => Request(OT_SCENE_SCROLL_REQUEST_LAYOUT);
+    internal override void RearmNativeScrollLayout()
+    {
+        Request(OT_SCENE_SCROLL_REQUEST_LAYOUT);
+        layoutTicketArmed = true;
+    }
 
     internal override void NotifyNativeScroll(Func<bool> interrupted)
     {
         var state = ReadState(flush: false);
-        if (barPress is { } press && state.bars[press.Axis].visible == 0) Context.SetCaptured(null);
-        var position = Position(state);
-        var before = reportedPosition;
-        var follow = Follow(configuration);
-        bool onFollowAxis = follow switch
-        {
-            OT_SCENE_SCROLL_FOLLOW_TOP or OT_SCENE_SCROLL_FOLLOW_BOTTOM => before.Y != position.Y,
-            OT_SCENE_SCROLL_FOLLOW_LEFT or OT_SCENE_SCROLL_FOLLOW_RIGHT => before.X != position.X,
-            _ => false
-        };
-        ScrollChangeReason reason = onFollowAxis && state.stuck != 0 ? ScrollChangeReason.Sticky : ScrollChangeReason.Layout;
-        NotifyPosition(before, position, reason, interrupted);
-        if ((state.changes & OT_SCENE_SCROLL_CHANGED_LAYOUT) == 0) return;
+        bool layout = (state.changes & OT_SCENE_SCROLL_CHANGED_LAYOUT) != 0;
+        if (layout) layoutTicketArmed = false;
         List<Exception> failures = [];
-        while (CanNotify && !interrupted() && IsEffectivelyVisibleCore &&
-            layoutCallbacks.TryPeek(out var next) && next.Attempt < Context.FrameAttempt)
+        try
         {
-            layoutCallbacks.Dequeue();
-            RenderContext.TryCleanup(next.Callback, failures);
+            if (barPress is { } press && (!press.PlacementIsCurrent() || !BarCanMove(state, press.Axis))) Context.SetCaptured(null);
+            uint follow = state.stuck != 0 ? Follow(configuration) : OT_SCENE_SCROLL_FOLLOW_NONE;
+            ScrollChangeReason xReason = follow is OT_SCENE_SCROLL_FOLLOW_LEFT or OT_SCENE_SCROLL_FOLLOW_RIGHT
+                ? ScrollChangeReason.Sticky : ScrollChangeReason.Layout;
+            ScrollChangeReason yReason = follow is OT_SCENE_SCROLL_FOLLOW_TOP or OT_SCENE_SCROLL_FOLLOW_BOTTOM
+                ? ScrollChangeReason.Sticky : ScrollChangeReason.Layout;
+            NotifyPosition(reportedPosition, Position(state), xReason, yReason, interrupted);
+            if (layout && Ready()) ReplayReveal(interrupted);
+            while (layout && Ready() && layoutCallbacks.TryPeek(out var next) && next.Attempt < Context.FrameAttempt)
+            {
+                layoutCallbacks.Dequeue();
+                RenderContext.TryCleanup(next.Callback, failures);
+            }
         }
-        if (layoutCallbacks.Count == 0) Context.TrackScrollLayout(this, false);
-        else if (CanNotify && !interrupted())
-            RenderContext.TryCleanup(RearmNativeScrollLayout, failures);
-        if (CanNotify && !interrupted()) RenderContext.TryCleanup(RefreshScrollHook, failures);
+        catch (Exception failure) { failures.Add(failure); }
+        if (layout && CanNotify) RenderContext.TryCleanup(RefreshLayoutTracking, failures);
         RenderContext.ThrowCleanup(failures);
+
+        bool Ready() => CanNotify && !interrupted() && IsEffectivelyVisibleCore;
+    }
+
+    private void ReplayReveal(Func<bool> interrupted)
+    {
+        if (pendingReveal is not { } intent || intent.Attempt >= Context.FrameAttempt) return;
+        if (!IsDescendant(intent.Target) || anchor?.TryGetTarget(out var anchored) == true && IsDescendant(anchored))
+        {
+            // A held anchor wins over a reveal during layout, just as in the native solve.
+            pendingReveal = null;
+            return;
+        }
+        if (!intent.Target.IsEffectivelyVisibleCore) return;
+        var previous = Position(ReadState());
+        var state = Request(OT_SCENE_SCROLL_REQUEST_INTO_VIEW, intent.Target, (uint)intent.Align, (uint)intent.Inset);
+        pendingReveal = null; // Publish before callbacks can replace the intent or dispose the box.
+        NotifyPosition(previous, Position(state), ScrollChangeReason.Layout, interrupted);
     }
 
     public void ScrollChildIntoView(string childId, ScrollAlignment align = ScrollAlignment.Nearest, int inset = 0) => Mutate(() =>
@@ -466,10 +513,22 @@ public partial class ScrollBoxRenderable : BoxRenderable
     {
         ResetWheel();
         if (!CanNotify) return;
+        ValidateDescendant(child);
         var previous = Position(ReadState());
-        var state = Request(OT_SCENE_SCROLL_REQUEST_INTO_VIEW, child, (uint)align, (uint)inset);
+        var intent = new RevealIntent(child, align, inset, Context.FrameAttempt);
+        SetScrollHook(true);
+        ot_scene_scroll_state state;
+        try { state = Request(OT_SCENE_SCROLL_REQUEST_INTO_VIEW, child, (uint)align, (uint)inset); }
+        catch (Exception primary)
+        {
+            try { RefreshScrollHook(); }
+            catch (Exception cleanupError) { throw new AggregateException(primary, cleanupError); }
+            throw;
+        }
         explicitStarts = 0;
-        Context.Invalidate();
+        pendingReveal = intent;
+        Context.TrackScrollLayout(this, true);
+        Context.RequestRender();
         NotifyPosition(previous, Position(state), ScrollChangeReason.Programmatic);
     }
 
@@ -482,9 +541,12 @@ public partial class ScrollBoxRenderable : BoxRenderable
     private void ValidateDescendant(Renderable child)
     {
         ArgumentNullException.ThrowIfNull(child);
-        if (!ReferenceEquals(child.Context, Context) || !child.AncestorChain().Skip(1).Contains(this))
+        if (!IsDescendant(child))
             throw new ArgumentException("Expected a live descendant of this scroll box.", nameof(child));
     }
+
+    private bool IsDescendant(Renderable child) => !child.IsDisposed && ReferenceEquals(child.Context, Context) &&
+        child.AncestorChain().Skip(1).Contains(this);
 
     private unsafe ot_scene_scroll_state Request(uint kind, Renderable? target = null, uint align = 0, uint inset = 0)
     {
@@ -499,10 +561,12 @@ public partial class ScrollBoxRenderable : BoxRenderable
     protected override void DisposeResources()
     {
         layoutCallbacks.Clear();
+        pendingReveal = null;
+        layoutTicketArmed = false;
         scrollChanged = null;
         VerticalScrollBar.ClearHandlers();
         HorizontalScrollBar.ClearHandlers();
-        anchorToken = null;
+        anchor = null;
         ClearBarPress();
         base.DisposeResources();
     }
@@ -513,10 +577,18 @@ public enum ScrollAlignment { Nearest, Start, End }
 
 public sealed class ScrollChangedEventArgs : EventArgs
 {
-    internal ScrollChangedEventArgs(CellPoint previousPosition, CellPoint position, ScrollChangeReason reason)
-        => (PreviousPosition, Position, Reason) = (previousPosition, position, reason);
+    internal ScrollChangedEventArgs(CellPoint previousPosition, CellPoint position, ScrollChangeReason? horizontalReason,
+        ScrollChangeReason? verticalReason)
+        => (PreviousPosition, Position, HorizontalReason, VerticalReason) = (previousPosition, position, horizontalReason, verticalReason);
 
     public CellPoint PreviousPosition { get; }
     public CellPoint Position { get; }
-    public ScrollChangeReason Reason { get; }
+    /// <summary>The common reason, or Layout if the two axes changed for different reasons.</summary>
+    public ScrollChangeReason Reason => (HorizontalReason, VerticalReason) switch
+    {
+        ({ } x, { } y) when x != y => ScrollChangeReason.Layout,
+        _ => HorizontalReason ?? VerticalReason ?? ScrollChangeReason.Layout
+    };
+    public ScrollChangeReason? HorizontalReason { get; }
+    public ScrollChangeReason? VerticalReason { get; }
 }

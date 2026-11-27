@@ -368,6 +368,61 @@ public sealed class ScrollLifecycleTests
         Assert.AreEqual(0, box.Viewport.Options.PaddingTop);
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ReentrantVerticalChangeSupersedesOnlyVerticalNotification(bool fail)
+    {
+        using RenderContext scene = new(20, 10);
+        var box = Create(scene);
+        scene.Render();
+        List<string> order = [];
+        var error = new InvalidOperationException("vertical listener");
+        box.ScrollChanged += (_, args) =>
+        {
+            order.Add($"box {args.Position.X},{args.Position.Y}");
+            if (args.Position.Y == 3) box.ScrollTop = 4;
+        };
+        box.VerticalScrollBar.PositionChanged += (_, args) =>
+        {
+            order.Add($"vertical {args.PreviousPosition}->{args.Position}");
+            if (fail) throw error;
+        };
+        box.HorizontalScrollBar.PositionChanged += (_, args) => order.Add($"horizontal {args.PreviousPosition}->{args.Position}");
+        if (fail) Assert.AreSame(error, Assert.ThrowsExactly<InvalidOperationException>(() => box.ScrollTo(3, 3)));
+        else box.ScrollTo(3, 3);
+        scene.Render();
+        CollectionAssert.AreEqual(new[] { "box 3,3", "box 3,4", "vertical 3->4", "horizontal 0->3" }, order);
+        Assert.AreEqual(new CellPoint(3, 4), new(box.ScrollLeft, box.ScrollTop));
+    }
+
+    [TestMethod]
+    public void StickyMovementAndOrthogonalClampPublishDifferentAxisReasons()
+    {
+        using RenderContext scene = new(20, 10);
+        var box = Create(scene);
+        box.StickyScroll = true;
+        box.StickyStart = StickyEdge.Bottom;
+        scene.Render();
+        box.ScrollLeft = 10;
+        scene.Render();
+        List<ScrollChangedEventArgs> offsets = [];
+        List<ScrollPositionChangedEventArgs> horizontal = [], vertical = [];
+        box.ScrollChanged += (_, args) => offsets.Add(args);
+        box.HorizontalScrollBar.PositionChanged += (_, args) => horizontal.Add(args);
+        box.VerticalScrollBar.PositionChanged += (_, args) => vertical.Add(args);
+        box.Children[0].Layout = new() { Width = 2, Height = 30 };
+        scene.Render();
+        var both = offsets.Single();
+        Assert.AreEqual(new CellPoint(10, 16), both.PreviousPosition);
+        Assert.AreEqual(new CellPoint(0, 25), both.Position);
+        Assert.AreEqual(ScrollChangeReason.Layout, both.Reason);
+        Assert.AreEqual(ScrollChangeReason.Layout, both.HorizontalReason);
+        Assert.AreEqual(ScrollChangeReason.Sticky, both.VerticalReason);
+        Assert.AreEqual(ScrollChangeReason.Layout, horizontal.Single().Reason);
+        Assert.AreEqual(ScrollChangeReason.Sticky, vertical.Single().Reason);
+    }
+
     private sealed class MeasuredChild : Renderable
     {
         internal bool Fail { get; set; }
