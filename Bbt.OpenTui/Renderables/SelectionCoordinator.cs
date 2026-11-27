@@ -163,16 +163,20 @@ public sealed class SelectionCoordinator
         if (applying || dispatchingStart) throw new InvalidOperationException("A selection hook is already running.");
     }
 
-    internal void CheckLocalSelectionWrite(TextFlowRenderable node)
-    {
-        if (touched.ContainsKey(node)) CheckMutation();
-    }
+    internal void CheckLocalSelectionWrite() => CheckMutation();
 
     internal void LocalSelectionWritten(TextFlowRenderable node)
     {
         // The caller successfully wrote its own selection into this view. Release the
         // shared scope while leaving that independent local selection in place.
         if (touched.Remove(node)) Reset();
+    }
+
+    internal void BoundSelectionWritten(TextFlowRenderable node)
+    {
+        // Occupancy changes the native projection without replacing its ownership.
+        // Other direct writes advance the ownership revision and Reconcile drops it.
+        if (touched.ContainsKey(node)) Reconcile();
     }
 
     private void Validate(SelectionEndpoint endpoint)
@@ -490,38 +494,47 @@ public sealed class SelectionCoordinator
         if (fromPointer && context.CapturedCore is not null) return false;
         if (!Eligible(target) || !context.SelectionGeometryPresented || !ReferenceEquals(context.HitTest(position), target)) return false;
         var stillCurrent = target.CapturePointerVisibility();
+        long eligibility = target.SelectionEligibilityRevision;
         CellPoint local = Local(target, position);
+        long geometry = context.SelectionGeometryRevision;
         long before = version;
         bool accepted;
         dispatchingStart = true;
         try { accepted = target.ShouldStartSelection(local); }
         finally { dispatchingStart = false; }
-        if (!accepted) return false;
-        if (interrupted() || !stillCurrent() || !Eligible(target) || before != version) return false;
+        if (!accepted || !StartTargetCurrent() || before != version) return false;
         if (target is EditBufferRenderable editor)
         {
             if (!editor.IsFocusEligible) return false;
             editor.Focus();
-            if (interrupted() || !stillCurrent() || !Eligible(editor) || !ReferenceEquals(context.Focused, editor) || before != version) return false;
+            if (!StartTargetCurrent() || !ReferenceEquals(context.Focused, editor) || before != version) return false;
         }
-        if (!context.SelectionGeometryPresented || !ReferenceEquals(context.HitTest(position), target)) return false;
+        if (!StartHitCurrent()) return false;
 
-        var start = new SelectionGesture(target, local, target, local, behavior ?? NextClick(target, position), true);
         long startingGesture = gestureVersion + 1;
         // A new gesture always establishes a new native anchor, even on the last participant.
         Apply(() =>
         {
-            DiscardGesture();
             anchor = extent = null;
-            gesture = start;
-            pointer = position;
-            mappedGeometry = context.SelectionGeometryRevision;
+            DiscardGesture();
             DropExcept([]);
+            // Old participants and capture-loss handlers may change content, placement or
+            // focus. Don't publish a new gesture from the earlier hit in that case.
+            if (gestureVersion != startingGesture || !StartTargetCurrent() || !StartHitCurrent() ||
+                (fromPointer && context.CapturedCore is not null) ||
+                (target is EditBufferRenderable candidate && (!candidate.IsFocusEligible || !ReferenceEquals(context.Focused, candidate))))
+            {
+                click = null;
+                return;
+            }
+            gesture = new(target, local, target, local, behavior ?? NextClick(target, position), true);
+            pointer = position;
+            mappedGeometry = geometry;
         });
         if (gestureVersion != startingGesture || gesture is not { } active || !ReferenceEquals(active.AnchorTarget, target)) return false;
         // A subscriber may extend or finish this gesture during initial delivery.
         if (!fromPointer || !active.IsDragging) return true;
-        if (!stillCurrent() || interrupted() || !Eligible(target) || context.CapturedCore is not null)
+        if (!StartTargetCurrent() || context.CapturedCore is not null)
         {
             Finish();
             return false;
@@ -531,6 +544,11 @@ public sealed class SelectionCoordinator
         if (ReferenceEquals(context.CapturedCore, target)) UpdateAutoScroll();
         else Finish();
         return true;
+
+        bool StartTargetCurrent() => !interrupted() && context.Session.AcceptsSceneOperations &&
+            eligibility == target.SelectionEligibilityRevision && stillCurrent() && Eligible(target);
+        bool StartHitCurrent() => geometry == context.SelectionGeometryRevision && context.SelectionGeometryPresented &&
+            ReferenceEquals(context.HitTest(position), target);
     }
 
     private SelectionBehavior NextClick(Renderable target, CellPoint position)

@@ -128,7 +128,6 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
             if (BoundView is { } view) view.SelectionOccupancy = value;
             else if (value != SelectionOccupancy.Cell)
                 throw new NotSupportedException("The scene Text ABI does not expose boundary occupancy.");
-            Context.Selection.Reconcile();
             Context.Invalidate();
         });
     }
@@ -146,7 +145,7 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
     private bool ChangeSelection(uint operation, int ax, int ay, int fx, int fy, SelectionBehavior behavior) => Mutate(() =>
     {
         if (!Enum.IsDefined(behavior)) throw new ArgumentOutOfRangeException(nameof(behavior));
-        Context.Selection.CheckLocalSelectionWrite(this);
+        Context.Selection.CheckLocalSelectionWrite();
         bool changed = WriteSelection(operation, new(ax, ay), new(fx, fy), behavior);
         Context.Invalidate();
         ForgetSelectionProjection();

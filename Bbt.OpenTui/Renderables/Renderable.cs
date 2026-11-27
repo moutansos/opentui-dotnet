@@ -410,12 +410,14 @@ public partial class Renderable : BaseRenderable
         {
             if (SelectableCore == value) return;
             selectable = value;
+            SelectionEligibilityRevision++;
             Context.Selection.EligibilityChanged();
         });
     }
 
     private protected virtual bool SelectableByDefault => false;
     internal bool SelectableCore => selectable ?? SelectableByDefault;
+    internal long SelectionEligibilityRevision { get; private set; }
 
     /// <summary>Accept or reject a gesture starting at a local cell. Pointer starts also require a presented native hit.</summary>
     public virtual bool ShouldStartSelection(CellPoint position) => true;

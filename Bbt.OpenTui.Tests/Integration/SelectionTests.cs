@@ -1204,6 +1204,140 @@ public sealed class SelectionTests
     }
 
     [TestMethod]
+    [DataRow("edit")]
+    [DataRow("reattach")]
+    [DataRow("disable")]
+    [DataRow("restyle")]
+    public void ReplacementGestureRevalidatesAfterClearingThePreviousParticipant(string action)
+    {
+        using RenderContext scene = new(20, 10);
+        Participant custom = new(scene);
+        TextareaRenderable editor = new(scene) { Text = "old", Layout = new() { Width = 14, Height = 2 } };
+        scene.Root.Add(custom);
+        scene.Root.Add(editor);
+        var frame = Paint(scene);
+        var point = new CellPoint(1, editor.Bounds.Y);
+        Assert.AreEqual("l", frame[point.X, point.Y].Text);
+        Assert.IsTrue(scene.Selection.Start(custom, new(1, 0)));
+        scene.Selection.Update(new(2, 0), finishDragging: true);
+        var previous = scene.Selection.GetSelection();
+        Assert.AreEqual("custom", previous?.SelectedText);
+        custom.Changed = selection =>
+        {
+            if (selection is not null) return;
+            // Old hooks run before any new checked editor projection.
+            Assert.IsNull(editor.View.Selection);
+            switch (action)
+            {
+                case "edit": editor.Buffer.Text = "replacement"; break;
+                case "reattach": scene.Root.Remove(editor); scene.Root.Add(editor); break;
+                case "disable": editor.Selectable = false; editor.Selectable = true; break;
+                case "restyle": editor.Foreground = Color.Rgb(50, 100, 150); break;
+            }
+        };
+
+        bool canReusePresentation = action == "restyle";
+        Assert.AreEqual(canReusePresentation, scene.Selection.Start(editor, point, SelectionBehavior.Word));
+        Assert.AreEqual(1, custom.Clears);
+        Assert.AreEqual("custom", previous?.SelectedText);
+        Assert.AreEqual(canReusePresentation ? "old" : "", editor.GetSelectedText());
+        Assert.IsNull(scene.Captured);
+        if (!canReusePresentation)
+        {
+            Assert.IsNull(scene.Selection.GetSelection());
+            Paint(scene);
+            Assert.IsTrue(scene.Selection.Start(editor, point, SelectionBehavior.Word));
+            Assert.AreEqual(action == "edit" ? "replacement" : "old", scene.Selection.GetSelectedText());
+            Assert.AreEqual(1, custom.Clears);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DirectBorrowedOccupancyAdoptsTheNativeRangeWithoutRetiringTheGesture(bool finish)
+    {
+        await using HostedRuntimeDriver driver = new(20, 5, sceneMode: SceneTestMode.Retained);
+        var host = driver.Host;
+        using TextBuffer doc = new(host.Context.ResourceContext) { Text = "abcdef" };
+        using TextBufferView view = doc.CreateView();
+        TextBufferRenderable bound = new(host.Context, view);
+        host.Root.Add(bound);
+        await driver.StartAsync();
+        await driver.DispatchAsync(() =>
+        {
+            Assert.IsTrue(host.StartSelection(bound, new(1, 0)));
+            host.UpdateSelection(new(3, 0), finishDragging: finish);
+        });
+        await driver.RunUntilIdleAsync();
+        Assert.IsTrue((await driver.StateAsync()).IsIdle);
+        List<SelectionChangedEventArgs> changes = [];
+        host.Selection += (_, change) => changes.Add(change);
+        await driver.DispatchAsync(() =>
+        {
+            var original = host.GetSelection();
+            Assert.AreEqual("bcd", original?.SelectedText);
+            long revision = view.SelectionRevision;
+            Assert.ThrowsExactly<NativeException>(() => view.SelectionOccupancy = (SelectionOccupancy)255);
+            Assert.AreSame(original, host.GetSelection());
+            Assert.HasCount(0, changes);
+            Assert.IsFalse(host.Context.IsDirty);
+
+            view.SelectionOccupancy = SelectionOccupancy.Boundary;
+            Assert.AreEqual(revision, view.SelectionRevision, "Occupancy preserves projection ownership.");
+            Assert.HasCount(1, changes);
+            var updated = host.GetSelection();
+            Assert.AreSame(updated, changes[0]);
+            Assert.AreEqual(original?.Gesture, updated?.Gesture);
+            Assert.AreEqual("bc", view.GetSelectedText());
+            Assert.AreEqual("bc", updated?.SelectedText);
+            Assert.AreEqual(new SelectedTextRange(bound, 1, 3), updated!.Ranges.Single());
+            Assert.IsTrue(host.Context.IsDirty);
+            host.UpdateSelection(new(4, 0), finishDragging: true);
+            Assert.AreEqual(finish ? "bc" : "bcd", host.GetSelection()?.SelectedText);
+            Assert.IsFalse(host.Context.Selection.IsDragging);
+        });
+    }
+
+    [TestMethod]
+    public void DirectBorrowedSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks()
+    {
+        using RenderContext scene = new(20, 10);
+        using TextBuffer doc = new(scene.ResourceContext) { Text = "abcdef" };
+        using TextBufferView view = doc.CreateView();
+        TextBufferRenderable bound = new(scene, view);
+        Participant custom = new(scene);
+        scene.Root.Add(bound);
+        scene.Root.Add(custom);
+        Paint(scene);
+        Assert.IsTrue(scene.Selection.Start(bound, new(1, bound.Bounds.Y)));
+        scene.Selection.Update(new(3, bound.Bounds.Y));
+        var previous = scene.Selection.GetSelection();
+        bool rejectedInHook = false;
+        custom.Changed = selection =>
+        {
+            if (selection is not { IsDragging: true }) return;
+            var nativeText = view.GetSelectedText();
+            long revision = view.SelectionRevision;
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.Select(2, 5));
+            Assert.ThrowsExactly<InvalidOperationException>(view.ClearLocalSelection);
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.SelectionOccupancy = SelectionOccupancy.Boundary);
+            Assert.AreEqual(revision, view.SelectionRevision);
+            Assert.AreEqual(SelectionOccupancy.Cell, view.SelectionOccupancy);
+            Assert.AreEqual(nativeText, view.GetSelectedText());
+            Assert.AreSame(previous, scene.Selection.GetSelection());
+            rejectedInHook = true;
+        };
+
+        scene.Selection.Update(new(1, custom.Bounds.Y), finishDragging: true);
+        Assert.IsTrue(rejectedInHook);
+        Assert.AreEqual("bcdef\ncustom", scene.Selection.GetSelectedText());
+        view.Select(2, 5);
+        Assert.AreEqual("cde", view.GetSelectedText());
+        Assert.IsNull(scene.Selection.GetSelection(), "The same direct write is allowed outside hooks.");
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void LocalTextSelectionWritesRelinquishTheSharedGestureImmediately(bool bound)

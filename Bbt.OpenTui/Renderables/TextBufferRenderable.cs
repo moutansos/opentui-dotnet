@@ -10,7 +10,7 @@ public class TextBufferRenderable : TextFlowRenderable
 {
     private TextBufferView? view;
     private TextBuffer? ownedDocument;
-    private Action? documentMappingChanged, viewSelectionWritten;
+    private Action? documentMappingChanged, viewSelectionWriting, viewSelectionWritten;
 
     /// <summary>Binds a view from this Context without taking ownership of it or its document.</summary>
     public TextBufferRenderable(RenderContext context, TextBufferView view, string? id = null)
@@ -52,11 +52,17 @@ public class TextBufferRenderable : TextFlowRenderable
             if (observer.TryGetTarget(out var target)) target.OnDocumentMappingChanged();
         };
         view.Document.DocumentMappingChanged += documentMappingChanged;
+        viewSelectionWriting = () =>
+        {
+            if (observer.TryGetTarget(out var target) && target.HasNativeNode)
+                target.Context.Selection.CheckLocalSelectionWrite();
+        };
         viewSelectionWritten = () =>
         {
-            if (observer.TryGetTarget(out var target) && target.ProjectionOverwritten)
-                target.Context.Selection.Reconcile();
+            if (observer.TryGetTarget(out var target) && target.HasNativeNode)
+                target.Context.Selection.BoundSelectionWritten(target);
         };
+        view.SelectionWriting += viewSelectionWriting;
         view.SelectionWritten += viewSelectionWritten;
     }
 
@@ -192,9 +198,10 @@ public class TextBufferRenderable : TextFlowRenderable
         if (view is not null)
         {
             view.Document.DocumentMappingChanged -= documentMappingChanged;
+            view.SelectionWriting -= viewSelectionWriting;
             view.SelectionWritten -= viewSelectionWritten;
         }
-        documentMappingChanged = viewSelectionWritten = null;
+        documentMappingChanged = viewSelectionWriting = viewSelectionWritten = null;
         ResetBoundSelectionProjection();
         ownedDocument?.Dispose();
         ownedDocument = null;

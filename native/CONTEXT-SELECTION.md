@@ -31,7 +31,9 @@ feed the same selection snapshot without rewriting colors on adoption.
   final programmatic update waits until its own coordinate resolves; a newer
   request supersedes it even if both coordinates are equal. Standalone contexts
   resolve deferred final updates on the next selection observation after
-  presentation. A press is not replayed after pending output.
+  presentation. Replacing a gesture clears the old participants first, then
+  checks that the hit and its presented mapping still authorize the new start.
+  A press is not replayed after pending output.
 - **Granularity:** normal presses begin Cell. Repeated taps on the same target
   within 500 ms and within one cell on both axes select Word then Line, using
   the host's clock. As in the pinned `text-buffer-view.zig`, a stationary cell
@@ -85,8 +87,9 @@ Custom renderables opt in with `Selectable` and can implement
 `GetSelectedText`. A local portion has cell or document-edge points. A touched
 live participant receives `null` when removed from the scope. Hooks run on the
 owner outside native callbacks; they can change the tree, but nested selection
-commands from a hook are rejected. Hiding, detaching, disposing, or disabling
-an endpoint cancels its gesture even if it is restored in the same callback.
+commands from a hook are rejected, including writes through a bound text view.
+Hiding, detaching, disposing, or disabling an endpoint cancels its gesture even
+if it is restored in the same callback.
 Custom contributors provide copied text without a native document range.
 
 Explicit text-leaf `SetLocalSelection`, `UpdateLocalSelection` and `ClearSelection`
@@ -97,8 +100,8 @@ selection write. Direct writes to a participating borrowed view also relinquish
 the shared selection in the accepting owner turn, even when idle and even at
 identical offsets. They retain their native local result, and previously returned
 copy snapshots stay immutable. Reading the hosted selection does not reconcile
-or write native ranges. Editor occupancy changes instead preserve the shared
-gesture and adopt the range/caret transformation already performed by native.
+or write native ranges. Bound text and editor occupancy changes preserve the
+shared gesture and adopt the updated range or caret already computed by native.
 
 Selection uses the shared pointer capture to route drag/release defaults, while
 keeping its owner in the native hit grid so overlapping selectable nodes remain
