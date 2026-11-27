@@ -56,7 +56,8 @@ public partial class Renderable : BaseRenderable
     protected Renderable(RenderContext context, bool recordSelf, string? id = null)
         : this(context, id, OT_SCENE_CUSTOM, recordSelf ? OT_SCENE_HOOK_RENDER_SELF : 0) { }
 
-    internal unsafe Renderable(RenderContext context, string? id, uint kind, uint initialHooks = 0) : base(id)
+    internal unsafe Renderable(RenderContext context, string? id, uint kind, uint initialHooks = 0,
+        Action<Renderable, NativeRegistration>? initialize = null, Action<Renderable>? abortInitialization = null) : base(id)
     {
         ArgumentNullException.ThrowIfNull(context);
         Context = context;
@@ -65,15 +66,23 @@ public partial class Renderable : BaseRenderable
         context.Session.WithScene((owner, session, root) =>
         {
             context.CheckMutable();
-            void Publish(ot_handle node)
+            void Publish(ot_handle node, NativeRegistration? fresh = null)
             {
                 context.Session.SceneProperties.AddRange(SceneStyle.Encode(node, NativeNumber, layout));
                 try
                 {
                     if (initialHooks != 0) PublishHooks(owner, node, initialHooks);
+                    // Built-in setup must finish before the scene can reach this object, including
+                    // during disposal. The only rollback here is native registration + private state.
+                    if (fresh is not null) initialize?.Invoke(this, fresh);
                     context.Register(this);
                 }
-                catch { context.Session.SceneProperties.Discard(node); throw; }
+                catch (Exception primary)
+                {
+                    try { context.Session.SceneProperties.Discard(node); }
+                    catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+                    throw;
+                }
             }
             if (isRoot)
             {
@@ -83,12 +92,23 @@ public partial class Renderable : BaseRenderable
             }
             else
             {
-                registration = context.ResourceContext.Native.CreateResource(NativeResourceKind.SceneNode,
-                    (pointer, output) =>
-                    {
-                        ot_handle ownSession = session;
-                        return Native.ot_scene_create_node(pointer, &ownSession, kind, NativeNumber, output);
-                    }, native => { Publish(native.GetHandle(owner)); return native; }, owningSession: session, retirement: measurement);
+                try
+                {
+                    registration = context.ResourceContext.Native.CreateResource(NativeResourceKind.SceneNode,
+                        (pointer, output) =>
+                        {
+                            ot_handle ownSession = session;
+                            return Native.ot_scene_create_node(pointer, &ownSession, kind, NativeNumber, output);
+                        }, native => { Publish(native.GetHandle(owner), native); return native; }, owningSession: session, retirement: measurement);
+                }
+                catch (Exception primary)
+                {
+                    // CreateResource already attempted to retire the unpublished node. Independently
+                    // release any resources acquired by built-in initialization, even on release failure.
+                    try { abortInitialization?.Invoke(this); }
+                    catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+                    throw;
+                }
             }
             return 0;
         });

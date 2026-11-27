@@ -5,7 +5,6 @@
   </PropertyGroup>
   <Import Project="../SceneVerifier/ProductionSources.props" />
   <ItemGroup>
-    <Compile Include="../../Bbt.OpenTui/Text/*.cs" Exclude="../../Bbt.OpenTui/Text/TextCoordinates.cs;../../Bbt.OpenTui/Text/StyledText.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Harness/BufferHarness.cs;../../Bbt.OpenTui.Tests/Harness/SceneHarness.cs" Link="Harness/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Text/*.cs" Link="Cases/%(Filename)%(Extension)" />
   </ItemGroup>

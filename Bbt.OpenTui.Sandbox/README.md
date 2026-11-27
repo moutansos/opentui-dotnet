@@ -37,7 +37,9 @@ host's persistent tree: the widget owns rows, scrolling and navigation; the menu
 using immutable typed chunks that wrap as one flow. Space updates values; T toggles native middle
 truncation. `text-nodes` ports nested composition and dynamic mutations with inherited colors and
 accumulated attributes, Unicode and tab markers. Space changes a leaf, C changes its ancestor color,
-and W switches wrapping. Both use the public tree APIs and script the same mutations headlessly.
+and W switches wrapping. Both use the public tree APIs and script their initial updates headlessly.
+The [native text slice](../native/CONTEXT-TEXT-NODES.md) checks both demos via the hosted headless
+driver and explains the pinned two-cell tab in `text-nodes`.
 
 `text-selection` spans wrapped Unicode paragraphs, a scrollable viewport and a multiline editor.
 Drag across read-only nodes, hold outside the viewport for bounded autoscroll, or click the editor

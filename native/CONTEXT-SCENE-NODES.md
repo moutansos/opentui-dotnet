@@ -48,7 +48,8 @@ composition if needed. There is no legacy `Paint(OptimizedBuffer)` traversal.
   focus, and eligibility cleanup run on that owner with the accepted logical
   state visible. Focus and input handler state remain C# policy; see
   [#92](CONTEXT-INTERACTION.md) for hosted routing, native focus mirroring and link
-  queries. Selection integration is still deferred. `HitTest` uses the **presented** native token, then rejects
+  queries. [#97](CONTEXT-TEXT-NODES.md) adds explicit native text-local selection; cross-widget
+  selection remains deferred. `HitTest` uses the **presented** native token, then rejects
   detached/disposed/ineligible identities; it does not speculate about another
   target behind a stale native hit.
 - `Layout` is an immutable **requested** complete replacement. Absent values
@@ -188,13 +189,14 @@ and are included in this verifier.
 layout facade. Their checked 0.8 bridge migration, raw/standalone coverage versus
 public `LayoutMutationTests`, and preservation of styled roots/computed padding/
 fractional borders remain separate work. This slice does not add aspect ratio
-or list layout. Geometry/resize/update notifications, hosted frame phases and
-pacing, recording, terminal host/input, text-view/editor/selection and remaining
-widgets are deferred. `TextRenderable` no longer extends `TextBufferRenderable`;
-the plain/inline native body, basic text styles, wrapping/truncation and tab
-indicators do not expose a standalone document/view, custom tab width, or the
-old standalone line/measurement/selection facade. Old widgets and host sources
-still need migration; their tests and sandbox have not been made to compile by
+or list layout. This original #89 slice deferred geometry notifications, hosted frames,
+pacing, recording, terminal host/input and view-backed widgets. See the follow-up
+guides for current status: [frames](CONTEXT-FRAMES.md), [hooks](CONTEXT-PAINT-HOOKS.md),
+[input](CONTEXT-INPUT.md), and [scene text](CONTEXT-TEXT-NODES.md). `TextRenderable`
+and `TextBufferRenderable` share `TextFlowRenderable` but only the bound native view
+exposes a standalone document/view, custom tab width or arbitrary-width measurement.
+Unmigrated widgets
+still need migration; their tests and full sandbox have not been made to compile by
 introducing no-op/throwing compatibility APIs. Full `--ci` and [#104](https://github.com/moutansos/opentui-dotnet/issues/104)
 remain the cutover gate. This document is not demo, package, full-test or full
 build success evidence.

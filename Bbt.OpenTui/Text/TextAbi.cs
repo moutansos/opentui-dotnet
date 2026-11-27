@@ -10,6 +10,7 @@ internal static unsafe class TextAbi
     internal delegate int CopyBytes(byte* bytes, uint capacity, uint* count);
     internal delegate int CopyHighlights(ot_context* context, ot_handle* document, uint line, ot_edit_highlight* values, uint capacity, uint* count);
     internal delegate int CopyLines(ot_scene_text_line* lines, uint capacity, ot_editor_measure* info);
+    internal delegate int CopyLineWindow(uint first, ot_scene_text_line* lines, uint capacity, uint* total);
 
     internal static string ReadUtf8(NativeOwnerState state, string operation, ot_handle? handle, CopyBytes copy)
     {
@@ -38,6 +39,19 @@ internal static unsafe class TextAbi
         if (info.line_count == 0) return Array.Empty<TextLineInfo>();
         ot_scene_text_line[] raw = new ot_scene_text_line[checked((int)info.line_count)];
         fixed (ot_scene_text_line* data = raw) state.Check(copy(data, info.line_count, &info), operation, handle);
+        return Array.AsReadOnly(Array.ConvertAll(raw, static line => new TextLineInfo(line.start_cols, line.width_cols, line.source_line, line.wrap_index)));
+    }
+
+    internal static IReadOnlyList<TextLineInfo> ReadLines(NativeOwnerState state, ot_handle handle, string operation,
+        int start, int count, CopyLineWindow copy)
+    {
+        if (count == 0) return Array.Empty<TextLineInfo>();
+        uint total;
+        state.Check(copy((uint)start, null, 0, &total), operation, handle);
+        if (total <= (uint)start) return Array.Empty<TextLineInfo>();
+        ot_scene_text_line[] raw = new ot_scene_text_line[Math.Min((uint)count, total - (uint)start)];
+        fixed (ot_scene_text_line* data = raw)
+            state.Check(copy((uint)start, data, (uint)raw.Length, &total), operation, handle);
         return Array.AsReadOnly(Array.ConvertAll(raw, static line => new TextLineInfo(line.start_cols, line.width_cols, line.source_line, line.wrap_index)));
     }
 
@@ -86,7 +100,7 @@ internal static unsafe class TextAbi
     internal static (uint Start, uint End)? SelectionRange(ot_editor_view_info info) =>
         info.selection_present == 0 ? null : (info.selection_start, info.selection_end);
 
-    internal static void BindView(ResourceContext owner, Func<NativeOwnerState, ot_handle> nodeHandle, NativeResource? view, bool editor)
+    internal static void BindEditorView(ResourceContext owner, Func<NativeOwnerState, ot_handle> nodeHandle, EditorView? view)
     {
         if (view is not null && !ReferenceEquals(owner, view.ResourceContext))
             throw owner.Native.State.Error(OT_WRONG_CONTEXT, "managed view binding Context check", query: false);
@@ -96,8 +110,7 @@ internal static unsafe class TextAbi
             void SetView(ot_handle* id)
             {
                 ot_handle sceneNode = node;
-                if (editor) state.Check(Native.ot_scene_set_editor_view(state.Pointer, &sceneNode, id), "ot_scene_set_editor_view", sceneNode);
-                else state.Check(Native.ot_scene_set_text_view(state.Pointer, &sceneNode, id), "ot_scene_set_text_view", sceneNode);
+                state.Check(Native.ot_scene_set_editor_view(state.Pointer, &sceneNode, id), "ot_scene_set_editor_view", sceneNode);
             }
             if (view is null) SetView(null);
             else view.Use(NativeOperation.Mutation, (_, id) => { SetView(&id); return 0; });
@@ -108,9 +121,14 @@ internal static unsafe class TextAbi
     internal static (byte[] Bytes, ot_styled_text_chunk[] Chunks, byte[] Urls) EncodeStyled(StyledText value, bool allowLinks)
     {
         ArgumentNullException.ThrowIfNull(value);
+        return EncodeStyled(value.Chunks, allowLinks);
+    }
+
+    internal static (byte[] Bytes, ot_styled_text_chunk[] Chunks, byte[] Urls) EncodeStyled(IReadOnlyList<StyledChunk> chunks, bool allowLinks)
+    {
         using MemoryStream bytes = new(), urls = new();
-        List<ot_styled_text_chunk> records = new(value.Chunks.Count);
-        foreach (StyledChunk chunk in value.Chunks)
+        List<ot_styled_text_chunk> records = new(chunks.Count);
+        foreach (StyledChunk chunk in chunks)
         {
             if (chunk.Text.Length == 0) continue;
             byte[] part = TextCoordinates.Utf8.GetBytes(chunk.Text);
@@ -122,7 +140,7 @@ internal static unsafe class TextAbi
             if (chunk.Style.Background is { } bg) { record.flags |= OT_SCENE_TEXT_BACKGROUND; OptimizedBuffer.Pack(record.background, bg); }
             if (chunk.Style.Link is { Length: > 0 } link)
             {
-                if (!allowLinks) throw new ArgumentException("The native editor placeholder does not support hyperlinks.", nameof(value));
+                if (!allowLinks) throw new ArgumentException("The native editor placeholder does not support hyperlinks.", nameof(chunks));
                 if (TextCoordinates.Utf8.GetByteCount(link) <= 512)
                 {
                     byte[] url = TextCoordinates.Utf8.GetBytes(link);

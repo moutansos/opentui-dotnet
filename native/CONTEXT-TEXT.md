@@ -2,7 +2,8 @@
 
 Integration slice only. This uses the checked ABI 2 from OpenTUI 0.8.4,
 `d4a2af24ba50636da5f222367f91746a1bf89644`. See [ADR004](../plans/004-native-scene-architecture.md)
-and [Context ownership](CONTEXT-OWNERSHIP.md). Text/edit widgets, scene-level selection policy,
+and [Context ownership](CONTEXT-OWNERSHIP.md). Native scene text and view binding are covered
+in [#97](CONTEXT-TEXT-NODES.md). Editor widgets, cross-widget selection policy,
 the complete sandbox and package/consumer cutover still require their own migration.
 
 ```csharp
@@ -42,8 +43,11 @@ VisualCursor cursor = editor.VisualCursor;       // may lay out and scroll
   second native destroy. Native bindings to destroyed views are cleared without destroying scene
   nodes. Destroying the Session or a node only unbinds; it does not destroy the view/document.
   Native, not a C# binding registry, rejects binding the same view to two nodes. The internal
-  bind/unbind seam is for the upcoming widget migration; callers supply the checked node on its
+  bind/unbind seam is used by scene text and available for editor migration; callers supply the checked node on its
   owner's turn. Standalone `Draw` is a checked native draw, not scene-geometry emulation.
+  For scene text only, the accepted node/view identity lets the public view apply the
+  [bound horizontal-offset rule](CONTEXT-TEXT-NODES.md#ownership-options-and-observations).
+  It does not take ownership or add a binding authority; standalone view options are unchanged.
 - `EditBuffer.Changed` replaces `NativeEventSink` and its old name/byte payloads. One static Cdecl
   observer is installed per Context. The callback only copies the event selector for the exact
   active edit handle (including generation), inside the native callback phase. No delegates,

@@ -33,7 +33,8 @@ public sealed class TextNode : IDisposable
     }
 
     public bool IsDisposed => disposed || context.IsDisposed;
-    public bool IsDirty => context.Read(() => { Check(); return cached is null; });
+    /// <summary>Whether a detached tree needs its chunks gathered. Attached edits upload synchronously.</summary>
+    public bool IsDirty => context.Read(() => { Check(); return FindRoot().owner is null && cached is null; });
     public TextNode? Parent => context.Read(() => { Check(); return parent; });
     public IReadOnlyList<TextNode> Children => context.Read(() => { Check(); return Array.AsReadOnly(children.ToArray()); });
 

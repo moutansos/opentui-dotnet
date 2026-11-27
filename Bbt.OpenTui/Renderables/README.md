@@ -226,13 +226,15 @@ Focus uses the same eligibility rule but its own transition queue; see the
 
 ## Styled text and inline nodes
 
-`TextRenderable` derives from the shared `TextBufferRenderable` foundation. Existing `Content`,
-`Foreground`, `Background`, `Attributes` and `WrapMode` usage still works. The native buffer/view
-own measurement, wrapping, truncation and drawing; the renderable is one Yoga leaf regardless of
-the number of styles. No managed string-width estimator participates in layout.
+`TextRenderable` and `TextBufferRenderable` share `TextFlowRenderable`. The former is an owned
+native text node; the latter can bind an explicit same-Context public `TextBufferView`. The native
+scene owns measurement, wrapping, truncation and drawing; each renderable is one Yoga leaf.
+See [the scene text guide](../../native/CONTEXT-TEXT-NODES.md) for ownership, line/scroll coordinates,
+selection, and migration differences from the legacy implementation.
 
 ```csharp
 using Bbt.OpenTui.Text;
+using static Bbt.OpenTui.Text.StyledText;
 
 var flow = new TextRenderable(context) { Attributes = TextAttributes.Bold };
 var sentence = flow.Add("Inherited blue ", new TextStyle(Color.Rgb(80, 150, 255)));
@@ -242,24 +244,21 @@ panel.Add(flow);
 emphasis.Text = "changed incrementally";
 
 // Or replace the same authoritative inline tree with an immutable chunk snapshot:
-flow.StyledContent = new StyledText(
-    new StyledChunk("Normal "),
-    new StyledChunk("link", new TextStyle(Color.Rgb(80, 150, 255),
-        Attributes: TextAttributes.Underline, Link: "https://opentui.com")));
+flow.StyledContent = Compose($"Normal {Link("https://opentui.com", Fg("brightBlue", "link"))}");
 ```
 
 - `TextNode.Text` precedes its ordered `Children`. `Add(string, style)` returns a new node;
   `Add(node, index?)`, `InsertBefore`, `Remove` and `Clear` support identity-preserving mutation.
   Colors/links inherit when null; attributes combine with bitwise OR. There is no attribute-unset
   or explicit link-reset sentinel. Chunk boundaries may divide graphemes, but not surrogate pairs;
-  native lays out the concatenation and assigns a cluster the style at its start.
+  native lays out the concatenation. Style ranges use native independently measured chunk widths.
 - `TextNode` is context-bound inline content, deliberately **not** `BaseRenderable`/`Renderable`:
   no Yoga node, independent hit target, focus, bounds or global renderable lookup. `TextNode` on the
   flow exposes its owned root; its typed `Children` is the authoritative content tree. Unlike
   upstream's string/node union, every inline child is a typed node, optionally containing text.
-- Mutations invalidate cached chunks along the ancestor path; inherited-style changes refresh
-  affected descendant caches. The host coalesces changes and uploads a dirty flow once before
-  layout, not once per run. Native replacement still rebuilds the complete flow, not a rope diff.
+- Attached mutations flush earlier staged scene properties and upload immediately. The managed
+  tree is published only after checked native acceptance. Native replacement still rebuilds the
+  complete flow, not a rope diff; style-only identical-byte changes do not dirty Yoga.
 - Attached inline nodes are recursively disposed with their owning flow. `Remove`, `Clear`,
   `Content = ...` and `StyledContent = ...` **detach**, not dispose, previous inline children;
   dispose retained detached nodes yourself before disposing the context. Inline roots cannot
@@ -269,9 +268,10 @@ flow.StyledContent = new StyledText(
   `Content` reads concatenated text and assignment replaces it; `StyledContent` reads a resolved
   immutable snapshot and assignment replaces it. Later `Add` always appends to that tree.
 - `Truncate` enables native middle truncation (`...`, not U+2026); use `WrapMode.None` for a
-  single-line preview. `TabWidth` follows native clamping to even values in [2,254]; `TabIndicator`
-  is a nullable Unicode scalar and `TabIndicatorColor` styles it. Tab-width changes also rebuild
-  flow highlights. Width/height/padding changes update the content viewport before drawing.
+  single-line preview. `TabIndicator` is a nullable Unicode scalar and `TabIndicatorColor` styles it.
+  Owned scene text has a fixed two-cell tab; use a bound view for custom `TabWidth` or arbitrary-width
+  `MeasureText`. Native preparation sets text viewport size from the border box; use a padded parent
+  to inset text. Line observations use display columns and virtual rows, not UTF-16 indices.
 - `MeasureText` uses native dimensions (width zero means intrinsic). `GetLineInfo` copies
   viewport-visible visual lines; `GetLogicalLineInfo` copies **all visual lines**, despite upstream's
   name. Each snapshot contains the document-global start offset, width, logical source line and
@@ -555,6 +555,9 @@ clock, including clipped child hits and native cursor visibility (`Renderer.Curs
 
 ## Text selection
 
+The following describes the legacy selection coordinator, **not** the current 0.8 integration.
+[#97](../../native/CONTEXT-TEXT-NODES.md) covers explicit native viewport-local selection only.
+
 `RenderContext.Selection` (#53) owns one directed anchor/extent pair. Native text/editor views
 project its half-open display-column ranges; they do not maintain another managed range model.
 Use the same public coordinator in a synchronous context or on the hosted UI dispatcher:
@@ -741,7 +744,7 @@ undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
 | Edges/layout | Relative/absolute positions, physical insets, padding, margins, all/row/column gaps | No logical start/end edges, RTL, aspect ratio, or configurable box sizing |
 | Overflow | Visible and hidden clipping, including descendants and zero-size bounds | `scroll` omitted until scrolling/input behavior is implemented; hidden clips self as well as children |
 | `BoxRenderable` | Transparent default background, optional fill, single/double/rounded/heavy borders, individual sides, border/title colors, top/bottom titles and alignment | No custom border character arrays or focus-dependent border color |
-| `TextRenderable` / `TextBufferRenderable` / `TextNode` | Mutable plain/styled text, inherited inline composition, native wrapping/measurement/truncation/tab indicators, copied line snapshots, wide/grapheme text, coordinated selection | One Yoga leaf; no per-inline layout/input/events; truncated selection deferred; see the explicit inline/coordinate differences above |
+| `TextRenderable` / `TextBufferRenderable` / `TextNode` | Mutable plain/styled text, inherited inline composition, native wrapping/measurement/truncation/tab indicators, copied line snapshots, native viewport-local selection | One Yoga leaf; no per-inline layout/input/events; see the [scene text guide](../../native/CONTEXT-TEXT-NODES.md) for ABI limits |
 | Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
 | Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
 | `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, coordinated pointer selection, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax or cursor styles |

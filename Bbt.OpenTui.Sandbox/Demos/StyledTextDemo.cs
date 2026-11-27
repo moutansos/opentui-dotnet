@@ -8,7 +8,9 @@ public sealed class StyledTextDemo : IDemo
 {
     public string Title => "Styled text";
     public string Description => "Typed styled chunks wrap together. Space updates the dashboard; T toggles native truncation.";
-    public void Run(DemoHost host) => host.RunTree(session =>
+    public void Run(DemoHost host) => host.RunTree(Build);
+
+    internal void Build(TreeSession session)
     {
         session.Screen.Layout = session.Screen.Layout with { Padding = new(1), Gap = 1 };
         TextStyle blue = new(Color.Rgb(80, 150, 255));
@@ -52,5 +54,5 @@ public sealed class StyledTextDemo : IDemo
         };
         if (!session.IsInteractive) counter = 7;
         Update();
-    });
+    }
 }

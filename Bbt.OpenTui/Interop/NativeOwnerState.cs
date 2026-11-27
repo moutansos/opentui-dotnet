@@ -265,6 +265,14 @@ internal sealed class NativeOwnerState
         ledger.TryGetValue(IdentityOf(handle), out NativeReleaseRecord? record) &&
         record.Retirement is { } weak && weak.TryGetTarget(out NativeRetirementState? state) ? state as T : null;
 
+    internal NativeReleaseRecord SceneNodeRecord(ot_handle handle)
+    {
+        VerifyOwner();
+        if (ledger.TryGetValue(IdentityOf(handle), out var record) && record.Kind == NativeResourceKind.SceneNode)
+            return record;
+        throw new InvalidOperationException("Scene view binding requires a registered scene node.");
+    }
+
     internal void FlushSceneProperties()
     {
         VerifyOperation(NativeOperation.Measurement);

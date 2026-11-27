@@ -10,6 +10,7 @@ public sealed unsafe class TextBuffer : NativeResource
 {
     private readonly WidthMethod widthMethod;
     private readonly TextResourceState lifetime;
+    internal TextStyle AcceptedDefaults { get; private set; }
 
     public TextBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode)
         : this(owner, widthMethod, new()) { }
@@ -219,11 +220,16 @@ public sealed unsafe class TextBuffer : NativeResource
     public void SetStyle(Color foreground, Color background, TextAttributes attributes = TextAttributes.None) =>
         SetDefaults(foreground, background, attributes);
 
-    public void SetDefaults(Color? foreground, Color? background, TextAttributes? attributes) =>
+    public void SetDefaults(Color? foreground, Color? background, TextAttributes? attributes) => SetDefaults(7, foreground, background, attributes);
+
+    internal void SetDefaults(uint mask, Color? foreground, Color? background, TextAttributes? attributes) =>
         Use(NativeOperation.Mutation, (state, handle) =>
         {
             var style = TextAbi.Style(foreground, background, attributes);
-            state.Check(Native.ot_text_buffer_set_defaults(state.Pointer, &handle, 7, &style), "ot_text_buffer_set_defaults", handle);
+            state.Check(Native.ot_text_buffer_set_defaults(state.Pointer, &handle, mask, &style), "ot_text_buffer_set_defaults", handle);
+            AcceptedDefaults = new((mask & OT_EDITOR_STYLE_FOREGROUND) != 0 ? foreground : AcceptedDefaults.Foreground,
+                (mask & OT_EDITOR_STYLE_BACKGROUND) != 0 ? background : AcceptedDefaults.Background,
+                (mask & OT_EDITOR_STYLE_ATTRIBUTES) != 0 ? attributes.GetValueOrDefault() : AcceptedDefaults.Attributes);
             return 0;
         });
 

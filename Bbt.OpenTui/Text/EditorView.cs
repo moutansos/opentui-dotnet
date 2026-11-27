@@ -268,5 +268,5 @@ public sealed unsafe class EditorView : NativeResource
     }
 
     internal static void Bind(ResourceContext owner, Func<NativeOwnerState, ot_handle> nodeHandle, EditorView? view) =>
-        TextAbi.BindView(owner, nodeHandle, view, editor: true);
+        TextAbi.BindEditorView(owner, nodeHandle, view);
 }
