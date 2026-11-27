@@ -109,6 +109,9 @@ internal sealed class NativeReleaseRecord(ot_handle handle, NativeResourceKind k
     internal readonly NativeResourceKind Kind = kind;
     // Only scene nodes have this native ownership edge. Never a managed Session/wrapper reference.
     internal readonly NativeResourceIdentity? OwningSession = owningSession;
+    // Accepted scene text-view binding, for the viewport option guard only. Not an
+    // ownership edge; native still admits or rejects and retires the actual binding.
+    internal ot_handle? BoundTextView { get; set; }
     // Owner-thread-only links between ledger records, never managed resource wrappers.
     internal NativeReleaseRecord? Document, FirstView, PreviousView, NextView;
     internal WeakReference<NativeRetirementState>? Retirement;

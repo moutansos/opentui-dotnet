@@ -13,10 +13,14 @@ public class TextBufferRenderable : TextFlowRenderable
 
     /// <summary>Binds a view from this Context without taking ownership of it or its document.</summary>
     public TextBufferRenderable(RenderContext context, TextBufferView view, string? id = null)
-        : base(ValidateContext(context, view), id, OT_SCENE_TEXT_VIEW) => Initialize(view);
+        : base(ValidateContext(context, view), id, OT_SCENE_TEXT_VIEW,
+            (node, fresh) => ((TextBufferRenderable)node).Initialize(fresh, view)) { }
 
     /// <summary>Creates and owns a document and view for a derived renderable.</summary>
-    protected TextBufferRenderable(RenderContext context, string? id = null) : base(context, id, OT_SCENE_TEXT_VIEW) => Initialize(null);
+    protected TextBufferRenderable(RenderContext context, string? id = null)
+        : base(context, id, OT_SCENE_TEXT_VIEW,
+            static (node, fresh) => ((TextBufferRenderable)node).Initialize(fresh, null),
+            static node => ((TextBufferRenderable)node).ReleaseTextResources()) { }
 
     private static RenderContext ValidateContext(RenderContext context, TextBufferView view)
     {
@@ -27,29 +31,18 @@ public class TextBufferRenderable : TextFlowRenderable
         return context;
     }
 
-    private void Initialize(TextBufferView? borrowed) => Mutate(() =>
+    private void Initialize(NativeRegistration fresh, TextBufferView? borrowed)
     {
-        try
+        if (borrowed is null)
         {
-            var source = borrowed;
-            if (source is null)
-            {
-                ownedDocument = new(Context.ResourceContext, Context.Session.WidthMethod);
-                source = ownedDocument.CreateView();
-                source.SetWrapMode(WrapMode.Word);
-            }
-            FlushTextProperties();
-            TextBufferView.Bind(Context.ResourceContext, NodeHandle, source);
-            view = source;
-            Context.Invalidate();
+            ownedDocument = new(Context.ResourceContext, Context.Session.WidthMethod);
+            borrowed = ownedDocument.CreateView();
+            borrowed.SetWrapMode(WrapMode.Word);
         }
-        catch (Exception primary)
-        {
-            try { DisposeFromContext(); }
-            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
-            throw;
-        }
-    });
+        FlushTextProperties();
+        TextBufferView.Bind(Context.ResourceContext, fresh.GetHandle, borrowed);
+        view = borrowed;
+    }
 
     protected TextBuffer TextBuffer => View.Document;
     protected TextBufferView TextView => View;
@@ -64,19 +57,22 @@ public class TextBufferRenderable : TextFlowRenderable
         if (EqualityComparer<T>.Default.Equals(ReadView(read), value)) return;
         FlushTextProperties();
         TextBufferView source = view!;
-        bool reset = resetHorizontal && source.AcceptedOffset.X != 0;
-        var (width, height) = reset ? ViewportSize() : default;
-        apply(source, value);
+        bool changed = false;
         try
         {
-            if (reset)
+            if (resetHorizontal && source.AcceptedOffset.X != 0)
             {
-                // ABI 2 has separate view commands and a full viewport record, with no offset-only
-                // update. This is one owner turn; keep the other coordinate in the ABI's bounds.
-                source.SetBoundOffset(0, Math.Min(source.AcceptedOffset.Y, int.MaxValue - height), width, height);
+                // Reset first. ABI 2 has no atomic mode+offset call. If the viewport
+                // record is rejected, neither option changed; if a later command fails,
+                // the preceding accepted offset still leaves a coherent view.
+                var (width, height) = ViewportSize();
+                source.SetBoundOffset(0, source.AcceptedOffset.Y, width, height);
+                changed = true;
             }
+            apply(source, value);
+            changed = true;
         }
-        finally { Context.Invalidate(); } // The checked command has been accepted.
+        finally { if (changed) Context.Invalidate(); }
     });
 
     public override TextAlign TextAlign
@@ -88,7 +84,11 @@ public class TextBufferRenderable : TextFlowRenderable
     public override WrapMode WrapMode
     {
         get => ReadView(static v => v.AcceptedWrap);
-        set => SetViewOption(static v => v.AcceptedWrap, static (v, value) => v.SetWrapMode(value), value, value != WrapMode.None);
+        set
+        {
+            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+            SetViewOption(static v => v.AcceptedWrap, static (v, value) => v.SetWrapMode(value), value, value != WrapMode.None);
+        }
     }
 
     public override bool Truncate
@@ -152,11 +152,16 @@ public class TextBufferRenderable : TextFlowRenderable
 
     protected override void DisposeResources()
     {
+        ReleaseTextResources();
+        base.DisposeResources();
+    }
+
+    private void ReleaseTextResources()
+    {
         // Node retirement already unbound the view. Document-first retirement also
         // retires its owned view through the checked ledger, including after Session close.
         ownedDocument?.Dispose();
         ownedDocument = null;
         view = null;
-        base.DisposeResources();
     }
 }

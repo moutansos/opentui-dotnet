@@ -31,6 +31,8 @@ public sealed unsafe class TextBufferView : NativeResource
     internal Rune? AcceptedTabIndicator { get; private set; }
     internal Color? AcceptedTabColor { get; private set; }
     internal (double X, double Y) AcceptedOffset { get; private set; }
+    // Observe the exact checked binding without retaining the node/Session wrapper.
+    private NativeReleaseRecord? boundNode;
 
     private TextBufferView(TextBuffer document, NativeRegistration registration) : base(document.ResourceContext, registration) => Document = document;
 
@@ -73,14 +75,40 @@ public sealed unsafe class TextBufferView : NativeResource
             return Native.ot_text_buffer_view_get_lines(state.Pointer, &id, all ? 1u : 0, 0, lines, capacity, info);
         }));
 
-    public void SetTruncate(bool value) => Command(OT_TEXT_VIEW_TRUNCATE, value ? 1u : 0, () => AcceptedTruncate = value);
+    public void SetTruncate(bool value) => SetHorizontalMode(truncate: value);
     public void SetFirstLineOffset(uint columns) => Command(OT_TEXT_VIEW_FIRST_LINE_OFFSET, columns);
     public void SetTextAlign(TextAlign alignment) => Command(OT_TEXT_VIEW_TEXT_ALIGN, (uint)alignment, () => AcceptedAlign = alignment);
     public void SetWrapWidth(uint? width) => Command(OT_TEXT_VIEW_WRAP_WIDTH, width ?? 0);
     public void SetWrapMode(WrapMode mode)
     {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
-        Command(OT_TEXT_VIEW_WRAP_MODE, (uint)mode, () => AcceptedWrap = mode);
+        SetHorizontalMode(wrap: mode);
+    }
+
+    private void SetHorizontalMode(WrapMode? wrap = null, bool? truncate = null) =>
+        Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            var nextWrap = wrap ?? AcceptedWrap;
+            var nextTruncate = truncate ?? AcceptedTruncate;
+            if (IsSceneBound(handle))
+            {
+                CheckHorizontalOffset(AcceptedOffset.X, nextWrap, nextTruncate);
+                // Native invalidates measurement even for a repeated wrap-mode command.
+                if (nextWrap == AcceptedWrap && nextTruncate == AcceptedTruncate) return 0;
+            }
+            if (wrap.HasValue) ApplyCommand(state, handle, OT_TEXT_VIEW_WRAP_MODE, (uint)nextWrap);
+            else ApplyCommand(state, handle, OT_TEXT_VIEW_TRUNCATE, nextTruncate ? 1u : 0u);
+            AcceptedWrap = nextWrap;
+            AcceptedTruncate = nextTruncate;
+            return 0;
+        });
+
+    private bool IsSceneBound(ot_handle view) => boundNode is { Retired: false, BoundTextView: { } bound } && bound.Equals(view);
+
+    private static void CheckHorizontalOffset(double x, WrapMode wrap, bool truncate)
+    {
+        if (x != 0 && (wrap != WrapMode.None || truncate))
+            throw new InvalidOperationException("A scene-bound text view requires zero horizontal offset when wrapping or truncating. Reset the offset before changing mode or binding.");
     }
 
     /// <summary>Sets a native tab marker (one Unicode scalar), or null to hide it.</summary>
@@ -102,10 +130,13 @@ public sealed unsafe class TextBufferView : NativeResource
 
     private void Command(uint command, uint argument, Action? accept = null) => Use(NativeOperation.Mutation, (state, handle) =>
     {
-        state.Check(Native.ot_text_buffer_view_command(state.Pointer, &handle, command, argument), "ot_text_buffer_view_command", handle);
+        ApplyCommand(state, handle, command, argument);
         accept?.Invoke();
         return 0;
     });
+
+    private static void ApplyCommand(NativeOwnerState state, ot_handle handle, uint command, uint argument) =>
+        state.Check(Native.ot_text_buffer_view_command(state.Pointer, &handle, command, argument), "ot_text_buffer_view_command", handle);
 
     /// <summary>Native measurement without changing the viewport. Width zero requests intrinsic size.</summary>
     public TextMeasurement Measure(int width, int height)
@@ -128,6 +159,7 @@ public sealed unsafe class TextBufferView : NativeResource
 
     private void SetViewport(ot_editor_viewport viewport, (double X, double Y)? offset) => Use(NativeOperation.Mutation, (state, handle) =>
     {
+        if (offset is { } next && IsSceneBound(handle)) CheckHorizontalOffset(next.X, AcceptedWrap, AcceptedTruncate);
         var options = viewport;
         state.Check(Native.ot_text_buffer_view_set_viewport(state.Pointer, &handle, &options, offset.HasValue ? 0u : 1u),
             "ot_text_buffer_view_set_viewport", handle);
@@ -189,7 +221,31 @@ public sealed unsafe class TextBufferView : NativeResource
         }));
     }
 
-    // Native enforces a single binding and clears it on either destroy.
-    internal static void Bind(ResourceContext owner, Func<NativeOwnerState, ot_handle> nodeHandle, TextBufferView? view) =>
-        TextAbi.BindView(owner, nodeHandle, view, editor: false);
+    // Native enforces a single binding and clears it on either destroy. The record
+    // stores only the accepted identity needed to apply the option guard.
+    internal static void Bind(ResourceContext owner, Func<NativeOwnerState, ot_handle> nodeHandle, TextBufferView? view)
+    {
+        if (view is not null && !ReferenceEquals(owner, view.ResourceContext))
+            throw owner.Native.State.Error(OT_WRONG_CONTEXT, "managed view binding Context check", query: false);
+        owner.Native.Invoke(NativeOperation.Mutation, state =>
+        {
+            var node = nodeHandle(state);
+            var record = state.SceneNodeRecord(node);
+            void SetView(ot_handle* handle)
+            {
+                ot_handle id = node;
+                state.Check(Native.ot_scene_set_text_view(state.Pointer, &id, handle), "ot_scene_set_text_view", id);
+                record.BoundTextView = handle is null ? null : *handle;
+            }
+            if (view is null) SetView(null);
+            else view.Use(NativeOperation.Mutation, (_, handle) =>
+            {
+                CheckHorizontalOffset(view.AcceptedOffset.X, view.AcceptedWrap, view.AcceptedTruncate);
+                SetView(&handle);
+                view.boundNode = record;
+                return 0;
+            });
+            return 0;
+        });
+    }
 }

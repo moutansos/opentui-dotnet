@@ -10,7 +10,9 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
 {
     private Color? selectionBackground = Color.Rgb(0x26, 0x4f, 0x78), selectionForeground = Color.White;
 
-    private protected TextFlowRenderable(RenderContext context, string? id, uint kind) : base(context, id, kind) { }
+    private protected TextFlowRenderable(RenderContext context, string? id, uint kind,
+        Action<Renderable, NativeRegistration>? initialize = null, Action<Renderable>? abortInitialization = null)
+        : base(context, id, kind, initialize: initialize, abortInitialization: abortInitialization) { }
     protected override bool CanHaveChildren => false;
     private protected abstract TextBufferView? BoundView { get; }
     private protected abstract (double X, double Y) ReadScroll();
@@ -79,9 +81,9 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
         return (checked((int)layout.Width), checked((int)layout.Height));
     }
 
-    /// <summary>Paint color for the next local selection operation; null requests the native default.</summary>
+    /// <summary>Background for the next local selection. Null selects native reverse colors and ignores <see cref="SelectionForeground"/>.</summary>
     public Color? SelectionBackground { get => Read(() => selectionBackground); set => Mutate(() => selectionBackground = value); }
-    /// <inheritdoc cref="SelectionBackground"/>
+    /// <summary>Foreground for the next local selection; used only when <see cref="SelectionBackground"/> is set.</summary>
     public Color? SelectionForeground { get => Read(() => selectionForeground); set => Mutate(() => selectionForeground = value); }
 
     /// <summary>Half-open native display-column offsets; each logical newline counts as one position.</summary>

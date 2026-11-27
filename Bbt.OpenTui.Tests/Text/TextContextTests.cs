@@ -322,6 +322,18 @@ public sealed unsafe class TextContextTests
         Assert.AreEqual("text", SceneHarness.Present(second, 10, 2).GetText(0, 0, 4));
         Assert.AreEqual("edit", second.Session.CaptureFrame().GetText(0, 1, 4));
 
+        tv.SetWrapMode(WrapMode.Character);
+        Assert.ThrowsExactly<InvalidOperationException>(() => tv.SetViewport(2, 0, 4, 2));
+        TextBufferView.Bind(owner, b.NodeHandle, null);
+        tv.SetViewport(2, 0, 4, 2); // Explicit unbind removed the scene's policy.
+        Assert.ThrowsExactly<InvalidOperationException>(() => TextBufferView.Bind(owner, b.NodeHandle, tv));
+        tv.SetViewport(0, 0, 4, 2);
+        TextBufferView.Bind(owner, b.NodeHandle, tv);
+        TextBufferView.Bind(owner, b.NodeHandle, tv2);
+        tv.SetViewport(2, 0, 4, 2); // Replacing a view also removes its old binding policy.
+        tv.SetViewport(0, 0, 4, 2);
+        TextBufferView.Bind(owner, b.NodeHandle, tv);
+
         ot_handle[] handles = [Handle(tv), Handle(tv2), Handle(ev), Handle(ev2)];
         text.Dispose(); edit.Dispose();
         Assert.ThrowsExactly<ObjectDisposedException>(() => _ = tv.VirtualLineCount);
@@ -345,8 +357,11 @@ public sealed unsafe class TextContextTests
         Assert.AreEqual("    ", cleared.GetText(0, 0, 4));
         Assert.AreEqual("    ", cleared.GetText(0, 1, 4));
         TextBufferView.Bind(owner, b.NodeHandle, other);
+        other.SetWrapMode(WrapMode.Character);
+        Assert.ThrowsExactly<InvalidOperationException>(() => other.SetViewport(2, 0, 4, 2));
         Assert.AreEqual("keep", SceneHarness.Present(second, 10, 2).GetText(0, 0, 4));
         second.Dispose();
+        other.SetViewport(2, 0, 4, 2);
         Assert.AreEqual(1, other.VirtualLineCount, "Session destruction only unbinds");
     }
 

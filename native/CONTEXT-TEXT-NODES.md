@@ -28,14 +28,18 @@ IReadOnlyList<uint> sources = gutterSource.GetLineSources(0, 8);
 
 - `TextRenderable` uses `OT_SCENE_TEXT`: one native Yoga leaf, document and view.
   `TextBufferRenderable` uses `OT_SCENE_TEXT_VIEW`: the public constructor borrows
-  the supplied `TextBufferView` from the exact Context. Binding does not reset it.
+  the supplied `TextBufferView` from the exact Context. Binding does not reset compatible options.
   Native rejects multiple bindings, including across Sessions. The protected
   constructor for subclasses creates/owns a document and view, and starts with word
   wrap. Deleting a bound node or its Session unbinds but does not dispose a borrowed
   view; disposing the view or document also unbinds the node and retires the view's
   registration as applicable. Explicit reads requiring a retired view reject;
   the surviving node has no text body. Node teardown releases an owned document's
-  view through its checked owning edge. No finalizer calls native.
+  view through its checked owning edge. Binding and private resource setup finish
+  before publishing the node to the scene. A rejected constructor retires the fresh
+  node and releases resources acquired for it, without calling subclass cleanup.
+  The original error is preserved; independent cleanup failures are reported with it.
+  No finalizer calls native.
 - `TextFlowRenderable` is the common scene-text surface. `TextAlign`, `WrapMode`,
   `Truncate`, tab markers and styling all use checked native operations. The bound
   facade reflects the accepted public document/view options, including direct writes
@@ -86,13 +90,24 @@ IReadOnlyList<uint> sources = gutterSource.GetLineSources(0, 8);
   to clamp both axes again. For a bound
   view, ABI 2 has no offset-only command: the wrapper sends the current copied
   `PAINT` dimensions along with offsets and native remains responsible for sizing
-  on scene preparation. Bound wrap/truncate and their optional horizontal reset
-  use separate checked commands without yielding to application code; each accepted
-  command remains applied. There is no cached geometry or viewport-resize loop.
+  on scene preparation. At this pin, native paint applies `viewport.x` even when
+  wrapping, while wrapped local selection ignores it. A scene-bound view therefore
+  requires `X = 0` when wrapped or truncated. Direct `SetWrapMode`, `SetTruncate`,
+  `SetViewport`, and initial binding reject incompatible combinations with
+  `InvalidOperationException` before submitting a native mutation; reset X first.
+  Standalone view behavior is unchanged. This policy follows the accepted binding's
+  exact checked identity, including unbind, replacement and node/Session retirement.
+  Compatible repeated bound mode writes are no-ops, including direct writes.
+  The facade clears X **before** enabling wrap or truncation, on one owner turn.
+  ABI 2 requires separate calls: a rejected offset record does not change the mode;
+  an accepted offset remains applied if a later command fails. There is no cached
+  geometry or viewport-resize loop.
 - `SelectionBackground`/`SelectionForeground` are typed nullable colors for
-  the next explicit local set/update; `null` uses the native color default, not
-  `Color.Transparent`. Changing those values alone does not remap/recolor an
-  active range. ABI 2 has no color-only operation for owned text, and replaying
+  the next explicit local set/update. A null background selects native reverse
+  colors and ignores `SelectionForeground` on both paths; `Color.Transparent`
+  is an explicit background, not this reverse-color request. Changing those values
+  alone does not remap/recolor an active range. ABI 2 has no color-only operation
+  for owned text, and replaying
   local coordinates after scrolling could move the focus endpoint. Coordinates
   to `SetLocalSelection` / `UpdateLocalSelection` are viewport-local cell columns
   and virtual rows; native handles alignment, wrap and scroll. Cell occupancy
@@ -184,3 +199,23 @@ compilation at the pre-existing `YogaDimension`/`NativeEventSink` types and unmi
 editor/scroll/select/slider overrides (`full-Tests.log`, `full-Sandbox.log`). The full
 test assembly, full sandbox/interactive text-demo PTY, `--ci`, package and consumer
 gates were not run; #104 remains unchanged. This focused gate does not substitute for them.
+
+### PR #154 ownership review follow-up
+
+Four added FrameVerifier regressions reproduce against `f8fcfbe`: incompatible
+preconfigured offsets were accepted, an invalid offset reset still changed the mode,
+and both duplicate borrowed binding and owned setup failure invoked subclass cleanup.
+The fixed tests use native paint/selection, a real checked viewport rejection, a real
+duplicate `OT_CONTEXT_BUSY` bind and a staged-property rejection. They also verify
+retained zero Yoga work for repeated valid modes and compare native reverse-color cells
+on both text kinds. The TextVerifier binding case covers restriction removal on
+explicit unbind, replacement, and Session retirement. No allocator or cleanup fault
+injection is claimed.
+
+JIT, trimmed self-contained JIT, and NativeAOT each passed **279** FrameVerifier,
+**48** SceneVerifier, and **38** TextVerifier cases on the locked pin. The final
+matrix passed all applicable TTY/PTY checks; one earlier NativeAOT host protocol
+PTY run failed and passed on retry with the same binary. Session (**177**), Owner
+(**169**), and Buffer (**589**) assertions per mode, the ABI gate, and offline
+native CI (**155** acquisition assertions, zero fixture HTTP requests) also passed.
+Logs: `/tmp/opencode/issue97-review-fix/`.

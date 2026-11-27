@@ -100,7 +100,7 @@ internal static unsafe class TextAbi
     internal static (uint Start, uint End)? SelectionRange(ot_editor_view_info info) =>
         info.selection_present == 0 ? null : (info.selection_start, info.selection_end);
 
-    internal static void BindView(ResourceContext owner, Func<NativeOwnerState, ot_handle> nodeHandle, NativeResource? view, bool editor)
+    internal static void BindEditorView(ResourceContext owner, Func<NativeOwnerState, ot_handle> nodeHandle, EditorView? view)
     {
         if (view is not null && !ReferenceEquals(owner, view.ResourceContext))
             throw owner.Native.State.Error(OT_WRONG_CONTEXT, "managed view binding Context check", query: false);
@@ -110,8 +110,7 @@ internal static unsafe class TextAbi
             void SetView(ot_handle* id)
             {
                 ot_handle sceneNode = node;
-                if (editor) state.Check(Native.ot_scene_set_editor_view(state.Pointer, &sceneNode, id), "ot_scene_set_editor_view", sceneNode);
-                else state.Check(Native.ot_scene_set_text_view(state.Pointer, &sceneNode, id), "ot_scene_set_text_view", sceneNode);
+                state.Check(Native.ot_scene_set_editor_view(state.Pointer, &sceneNode, id), "ot_scene_set_editor_view", sceneNode);
             }
             if (view is null) SetView(null);
             else view.Use(NativeOperation.Mutation, (_, id) => { SetView(&id); return 0; });

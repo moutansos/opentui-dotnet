@@ -45,6 +45,9 @@ VisualCursor cursor = editor.VisualCursor;       // may lay out and scroll
   Native, not a C# binding registry, rejects binding the same view to two nodes. The internal
   bind/unbind seam is used by scene text and available for editor migration; callers supply the checked node on its
   owner's turn. Standalone `Draw` is a checked native draw, not scene-geometry emulation.
+  For scene text only, the accepted node/view identity lets the public view apply the
+  [bound horizontal-offset rule](CONTEXT-TEXT-NODES.md#ownership-options-and-observations).
+  It does not take ownership or add a binding authority; standalone view options are unchanged.
 - `EditBuffer.Changed` replaces `NativeEventSink` and its old name/byte payloads. One static Cdecl
   observer is installed per Context. The callback only copies the event selector for the exact
   active edit handle (including generation), inside the native callback phase. No delegates,

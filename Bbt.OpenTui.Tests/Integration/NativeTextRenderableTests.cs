@@ -78,6 +78,16 @@ public sealed class NativeTextRenderableTests
             Assert.IsTrue(selected[4, 1].IsContinuation);
             await driver.DispatchAsync(() =>
             {
+                flow.SelectionBackground = null;
+                flow.SelectionForeground = ink;
+                flow.SetLocalSelection(3, 1, 5, 1);
+            });
+            await driver.RunUntilIdleAsync();
+            var reversed = await driver.CaptureAsync();
+            Assert.AreEqual(Color.White, reversed[3, 1].Background);
+            Assert.AreEqual(Color.Black, reversed[3, 1].Foreground, "No background selects native reverse, ignoring the explicit foreground");
+            await driver.DispatchAsync(() =>
+            {
                 flow.ScrollY = 99;
                 Assert.AreEqual(2d, flow.ScrollY);
                 flow.UpdateLocalSelection(0, 0, 5, 1);
@@ -169,6 +179,200 @@ public sealed class NativeTextRenderableTests
     }
 
     private sealed class OwnedView(RenderContext scene) : TextBufferRenderable(scene);
+
+    [TestMethod]
+    public async Task BoundHorizontalOffsetsKeepNativePaintAndSelectionInAgreement()
+    {
+        await using HostedRuntimeDriver driver = new(4, 4);
+        var scene = driver.Host.Context;
+        using TextBuffer doc = new(scene.ResourceContext) { Text = "abcdefgh" };
+        using TextBufferView view = doc.CreateView();
+        using OptimizedBuffer offscreen = new(scene.ResourceContext, 4, 2);
+
+        // Standalone cropped wrapped paint is still legal. Binding must reject it without
+        // adopting/resetting the caller's viewport or changing standalone drawing.
+        view.SetWrapMode(WrapMode.Character);
+        view.SetViewport(2, 0, 4, 2);
+        Assert.ThrowsExactly<InvalidOperationException>(() => new TextBufferRenderable(scene, view));
+        offscreen.Clear(Color.Black);
+        view.Draw(offscreen);
+        Assert.AreEqual("cd  ", offscreen.Capture().GetText(0, 0, 4));
+        Assert.AreEqual("gh  ", offscreen.Capture().GetText(0, 1, 4));
+
+        view.SetWrapMode(WrapMode.None);
+        view.SetTruncate(true);
+        Assert.ThrowsExactly<InvalidOperationException>(() => new TextBufferRenderable(scene, view));
+        view.SetTruncate(false);
+        TextBufferRenderable flow = new(scene, view) { Layout = new() { Height = 2 } };
+        scene.Root.Add(flow);
+        await driver.StartAsync();
+        Assert.AreEqual(2d, flow.ScrollX, "Compatible preconfigured viewport is retained");
+        Assert.AreEqual("cdef", (await driver.CaptureAsync()).GetText(0, 0, 4));
+
+        var before = scene.Session.GetSceneStats();
+        await driver.DispatchAsync(() =>
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.SetWrapMode(WrapMode.Character));
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.SetTruncate(true));
+            Assert.AreEqual(WrapMode.None, flow.WrapMode);
+            Assert.IsFalse(flow.Truncate);
+            Assert.AreEqual(2d, flow.ScrollX);
+            flow.WrapMode = WrapMode.None;
+            view.SetWrapMode(WrapMode.None);
+            flow.Truncate = false;
+            view.SetTruncate(false);
+            Assert.IsFalse(scene.IsDirty);
+        });
+        Assert.AreEqual(0, await driver.RunUntilIdleAsync());
+        Assert.AreEqual(before.work_frame_id, scene.Session.GetSceneStats().work_frame_id);
+        // Sending a native frame anyway also checks that the rejected/no-op calls did not
+        // dirty native Yoga or paint, separately from managed scheduling.
+        await driver.DispatchAsync(flow.RequestRender);
+        await driver.RunUntilIdleAsync();
+        var noOp = scene.Session.GetSceneStats();
+        Assert.IsTrue(noOp.work_frame_id > before.work_frame_id);
+        Assert.AreEqual(0ul, noOp.yoga_solves);
+        Assert.AreEqual(0u, noOp.damage_rows);
+        Assert.AreEqual(0u, noOp.full_path_reasons);
+
+        await driver.DispatchAsync(() => flow.WrapMode = WrapMode.Character);
+        await driver.RunUntilIdleAsync();
+        var wrapped = await driver.CaptureAsync();
+        Assert.AreEqual("abcd", wrapped.GetText(0, 0, 4));
+        Assert.AreEqual("efgh", wrapped.GetText(0, 1, 4));
+        Assert.AreEqual(0d, flow.ScrollX);
+        Assert.AreEqual(0d, flow.MaxScrollX);
+        await driver.DispatchAsync(() =>
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.SetViewport(2, 0, 4, 2));
+            flow.WrapMode = WrapMode.Character;
+            view.SetWrapMode(WrapMode.Character);
+            Assert.IsFalse(scene.IsDirty);
+            flow.SetLocalSelection(0, 0, 1, 0);
+            Assert.AreEqual(wrapped.GetText(0, 0, 2), flow.GetSelectedText());
+        });
+
+        await driver.DispatchAsync(() =>
+        {
+            flow.ClearSelection();
+            view.SetWrapMode(WrapMode.None); // Direct mode change is valid at X = 0.
+            flow.ScrollX = 2;
+            flow.Truncate = true;
+            Assert.AreEqual(0d, flow.ScrollX);
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.SetViewport(2, 0, 4, 2));
+            flow.Truncate = true;
+        });
+        await driver.RunUntilIdleAsync();
+        StringAssert.Contains((await driver.CaptureAsync()).GetText(0, 0, 4), "...");
+
+        await driver.DispatchAsync(() =>
+        {
+            flow.Dispose();
+            view.SetViewport(2, 0, 4, 2); // Node retirement releases only the scene restriction.
+            view.SetWrapMode(WrapMode.Character);
+            Assert.AreEqual("abcdefgh", doc.Text);
+        });
+    }
+
+    [TestMethod]
+    public async Task RejectedBoundOffsetResetDoesNotPublishTheNewMode()
+    {
+        await using HostedRuntimeDriver driver = new(4, 4);
+        var scene = driver.Host.Context;
+        using TextBuffer doc = new(scene.ResourceContext) { Text = "abcdefgh" };
+        using TextBufferView view = doc.CreateView();
+        TextBufferRenderable flow = new(scene, view) { Layout = new() { Height = 2 } };
+        scene.Root.Add(flow);
+        await driver.StartAsync();
+        await driver.DispatchAsync(() =>
+        {
+            // Valid standalone-shaped record, but this Y plus the actual two-row scene
+            // height exceeds INT32_MAX. The checked horizontal reset must reject first.
+            view.SetViewport(2, int.MaxValue - 1, 4, 1);
+            foreach (Action edit in new Action[] { () => flow.WrapMode = WrapMode.Character, () => flow.Truncate = true })
+            {
+                var error = Assert.ThrowsExactly<NativeException>(edit);
+                Assert.AreEqual(OT_INVALID_ARGUMENT, error.Error.Status);
+                Assert.AreEqual("ot_text_buffer_view_set_viewport", error.Error.Operation);
+                Assert.AreEqual(WrapMode.None, flow.WrapMode);
+                Assert.IsFalse(flow.Truncate);
+                Assert.AreEqual(2d, flow.ScrollX);
+                Assert.AreEqual((double)int.MaxValue - 1, flow.ScrollY);
+                Assert.IsFalse(scene.IsDirty);
+            }
+            view.SetViewport(2, 0, 4, 2);
+            flow.WrapMode = WrapMode.Character;
+        });
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual("abcd", (await driver.CaptureAsync()).GetText(0, 0, 4));
+    }
+
+    private sealed class CleanupProbe : TextBufferRenderable
+    {
+        private readonly Action cleanup;
+        internal CleanupProbe(RenderContext scene, TextBufferView view, Action cleanup) : base(scene, view) => this.cleanup = cleanup;
+        internal CleanupProbe(RenderContext scene, Action cleanup) : base(scene) => this.cleanup = cleanup;
+        protected override void DisposeResources() { cleanup(); base.DisposeResources(); }
+    }
+
+    [TestMethod]
+    public async Task RejectedBoundConstructorDoesNotRunSubclassCleanupOrDisturbTheOriginalBinding()
+    {
+        await using HostedRuntimeDriver driver = new(8, 4);
+        var scene = driver.Host.Context;
+        using TextBuffer doc = new(scene.ResourceContext) { Text = "original" };
+        using TextBufferView view = doc.CreateView();
+        int cleanups = 0;
+        CleanupProbe first = new(scene, view, () => cleanups++);
+        scene.Root.Add(first);
+        await driver.StartAsync();
+        await driver.DispatchAsync(() =>
+        {
+            var error = Assert.ThrowsExactly<NativeContextBusyException>(() => new CleanupProbe(scene, view, () => cleanups++));
+            Assert.AreEqual(OT_CONTEXT_BUSY, error.Error.Status);
+            Assert.AreEqual("ot_scene_set_text_view", error.Error.Operation);
+            Assert.AreSame(view, first.View);
+            Assert.AreEqual(0, cleanups);
+            Assert.IsFalse(scene.IsDirty);
+            doc.Text = "still on";
+            first.RequestRender();
+        });
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual("still on", (await driver.CaptureAsync()).GetText(0, 0, 8));
+        await driver.DispatchAsync(() =>
+        {
+            first.Dispose();
+            Assert.AreEqual(1, cleanups);
+            var replacement = new CleanupProbe(scene, view, () => cleanups++);
+            scene.Root.Add(replacement);
+        });
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual("still on", (await driver.CaptureAsync()).GetText(0, 0, 8));
+        await driver.DisposeAsync();
+        Assert.AreEqual(2, cleanups, "Only the two successfully initialized renderables run application cleanup");
+    }
+
+    [TestMethod]
+    public async Task RejectedOwnedConstructorCleansUpWithoutCallingSubclass()
+    {
+        await using HostedRuntimeDriver driver = new(8, 4);
+        var scene = driver.Host.Context;
+        BoxRenderable box = new(scene) { BackgroundColor = new Color(0x8000, 0, 0, 255), Layout = new() { Height = 1 } };
+        scene.Root.Add(box);
+        int cleanups = 0;
+        var error = Assert.ThrowsExactly<ScenePropertyException>(() => new CleanupProbe(scene, () => cleanups++));
+        Assert.AreEqual(OT_INVALID_ARGUMENT, error.Error.Status);
+        Assert.AreEqual(nameof(BoxRenderable.BackgroundColor), error.Property);
+        Assert.IsTrue(error.Discarded);
+        box.BackgroundColor = Color.Transparent;
+        CleanupProbe owned = new(scene, () => cleanups++);
+        owned.View.Document.Text = "owned";
+        scene.Root.Add(owned);
+        await driver.StartAsync();
+        Assert.AreEqual("owned", (await driver.CaptureAsync()).GetText(0, 1, 5));
+        await driver.DisposeAsync();
+        Assert.AreEqual(1, cleanups);
+    }
 
     [TestMethod]
     public async Task BoundViewOwnershipAndNativeTabWidth()
