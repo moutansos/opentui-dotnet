@@ -752,8 +752,8 @@ public sealed class FocusDispatchTests
         return cursor;
     });
 
-    // Fixture only: the managed editor widget has not been migrated. Bind a real production
-    // EditorView to the native node and exercise ordinary Renderable focus (no test focus setter).
+    // Raw binding fixture, independent of the managed widget policy. Use a real production
+    // EditorView and ordinary Renderable focus (no test focus setter).
     private sealed class NativeEditor : Renderable
     {
         internal unsafe NativeEditor(RenderContext scene, EditorView view, int left, int top) : base(scene, null, OT_SCENE_EDITOR)

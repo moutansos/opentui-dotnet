@@ -522,7 +522,7 @@ logBox.ScrollChanged += (_, change) => Console.Error.WriteLine($"{change.Positio
 | Track / thumb | A track press pages half a viewport. A thumb press preserves the grab offset and captures through the existing pointer router, even when the first motion is outside the bar. Release, hide, detach or disposal ends the drag. |
 | `ScrollChanged`, bar `PositionChanged` | Typed effective changes after storing state and requesting a render. Reasons distinguish programmatic, wheel, keyboard, thumb, track, layout clamp and sticky following. `IsFollowing` / `HasManualScroll` reflect the new pin state in the callback. Handlers may dispose the widget; the operation and later notifications then stop. |
 | `StickyScroll`, `StickyStart` | The optional Top/Bottom/Left/Right start edge is applied initially or when changed/enabled. Only a pinned relevant edge follows growth/resize; explicit manual or programmatic movement away cancels following, including an offset assigned before first layout. Returning to the edge re-engages it. Content that fits still pins the configured edge for later growth. Without `StickyStart`, each axis retains its pinned start/end edge. |
-| `ScrollChildIntoView(id)` | Uses the descendant's translated bounds to reveal it by the nearest scroll delta without changing focus. Call after layout. Clipping does not blur a focused editor; `PlaceCursor(renderer)` hides its terminal cursor outside the viewport. |
+| `ScrollChildIntoView(id)` | Uses the descendant's translated bounds to reveal it by the nearest scroll delta without changing focus. Call after layout. For the pinned editor cursor and native culling rules see [#98](../../native/CONTEXT-EDITORS.md). |
 
 The default acceleration is `LinearScrollAcceleration(1)`: one cell per terminal wheel report,
 no time-based acceleration, timers or continuous frames. `MouseEventArgs.ScrollDelta` is a
@@ -618,13 +618,10 @@ keyboard/native-view integration, both scroll axes, bounded timing, idle shutdow
 
 ## Edit buffer
 
-> The widget behavior below describes the legacy renderable pending #98. For the migrated
-> low-level `EditBuffer` / `EditorView` APIs, see the [Context text guide](../../native/CONTEXT-TEXT.md).
-
-`EditBufferRenderable` (#45) is the shared editing foundation. It owns one native `EditBuffer` and one
-`EditorView`, participates in Yoga layout and focus, and scrolls its own viewport. Single-line and multiline
-editors reuse it; keyboard editing defaults, grapheme length limits and value commit/submit belong to those
-editors (#46/#47), not to this base.
+`EditBufferRenderable` is a native editor leaf, owning one checked `EditBuffer` and one bound `EditorView`.
+Native owns measurement, viewport size, drawing, scrolling and caret placement. The base does not handle
+keyboard editing; `TextareaRenderable` and `InputRenderable` own their keymaps, and Input owns its
+grapheme limit and value/commit policy. See [#98](../../native/CONTEXT-EDITORS.md) for pin details.
 
 ```csharp
 EditBufferRenderable editor = new(host.Context, "editor")
@@ -632,26 +629,27 @@ EditBufferRenderable editor = new(host.Context, "editor")
     Text = "Wide clusters such as 界 and wrapped words stay in one edit buffer.",
     WrapMode = WrapMode.Word,          // None, Character or Word. Word is the default.
     ScrollMargin = 0.2f,               // Fraction of the viewport kept clear around the caret. Native clamps to 0–0.5.
-    Foreground = Color.White,
+    CursorStyle = new(EditorCursorShape.Line), CursorColor = Color.White,
     Layout = new() { Width = LayoutValue.Percent(100), Height = 8 }
 };
 host.Root.Add(editor);
-editor.Changed += (_, change) => { /* Content or Cursor, after the native event is drained. */ };
+editor.Changed += (_, change) => { /* Content or Cursor, after the completed edit. */ };
 editor.Focus();
 editor.InsertText("more");             // Public editing. A focused descendant calls these; there is no key default here.
 ```
 
 | Operation | Observable result |
 | --- | --- |
-| Layout | The content box (border box minus padding, like `TextRenderable`) becomes the native viewport during geometry synchronization. A collapsed box keeps the previous viewport. |
-| `Text`, `InsertText`, `NewLine`, `Backspace`, `Delete` | Edit the native document. A selection is deleted before an insertion or a backspace/delete. |
+| Layout | Native uses the border box for viewport size and paint origin. Use a padded parent to inset the body. |
+| `Text`, `ReplaceText`, `InsertText`, `NewLine`, `Backspace`, `Delete` | Edit the native document; `Text` resets history, while `ReplaceText` preserves an undo point. Insertion/deletion acts on the native selection. |
 | `MoveLeft`, `MoveRight` | One grapheme. `界` is one step and two columns. |
 | `MoveUp`, `MoveDown`, `MoveToLineStart`, `MoveToLineEnd` | One wrapped visual line, or an edge of the current wrapped line. The viewport scrolls to keep the caret inside `ScrollMargin`. |
-| `LogicalCursor` | Zero-based logical row, native display column and flattened display-column offset. |
+| `LogicalCursor`, `CursorOffset`, `LineCount`, `GotoLine`, `GetTextRangeByCoords` | Zero-based logical rows, display columns and flattened offsets. None needs view layout. |
 | `VisualCursor` | Viewport-relative visual row and column (row 0 is the first visible line), plus the logical position and offset. Reading it also scrolls the caret into view. |
-| `Changed` | Raised on the UI thread after drained native `eb_content-changed` / `eb_cursor-changed` events. An attached, visible editor drains during the pre-layout pass. A hidden or detached editor notifies from the edit itself, and that notification is not repeated when it is next shown. The payload names the kind; read `Text` and `VisualCursor` for the values. |
-| `PlaceCursor(renderer)` | While focused, effectively visible and inside the viewport and every clipping ancestor, places the terminal cursor on the caret. The renderer converts that zero-based cell to a one-based terminal position. Blur, hide, clip and `ShowCursor = false` hide it. Call it after painting. |
-| Disposal | Disconnects the native event sink and releases the view and the buffer exactly once. Either disposal makes the other throw `ObjectDisposedException`. |
+| `Changed` | Post-native signal on the owner, coalesced per widget operation (content wins); no lifecycle drain. Direct `Buffer` edits notify too. `Buffer.Changed` supplies the raw resource order. |
+| `ShowCursor`, `CursorStyle`, `CursorColor` | Checked native editor options. Blur and hide release native cursor ownership. Plain overflow clips editor cells but does not guarantee a hidden caret at this pin. `PlaceCursor(renderer)` is a compatibility no-op. |
+| `SyntaxStyle`, highlights, `TabIndicator`, `TabIndicatorColor`, `SelectionOccupancy` | Checked text/edit resource options. `ScrollY` observes the native viewport. `ScrollSpeed` adjusts wheel sensitivity. |
+| Disposal | Unbinds via node retirement, then releases the owned editor document and dependent view. |
 
 `Buffer` and `View` expose the same native editor for operations this layer does not wrap. The viewport size is
 owned by layout: set `WrapMode` and `ScrollMargin` on the renderable. A definite width measures as that width, so a
@@ -662,23 +660,17 @@ Offsets are native display columns in the buffer's flattened text, never UTF-16 
 `EditBuffer.TryOffsetToPosition` returns false past the buffer; `PositionToOffset` returns 0 for a position that is
 not in it. `EditorView.Selection` is the half-open display-column range, or null when there is none.
 
-Deliberate differences from upstream `EditBufferRenderable.ts` at the #35 reference:
-
-- One C# `Changed` event with a `Content`/`Cursor` kind, drained on the UI thread before layout, instead of an
-  EventEmitter and constructor callbacks. The payload does not snapshot the text.
-- No keyboard editing defaults, word movement or value commit. Those are the textarea and input
-  editors. Tab traversal stays an application policy.
-- No syntax style, highlights, placeholders, tab indicators or cursor styles. The terminal cursor is placed explicitly
-  through `PlaceCursor` because the renderer has no cursor-style operation. `ShowCursor` only controls that placement.
-- Direct native drawing into the content box replaces upstream's private frame buffer. The editor is a leaf.
-- Native reports a content change for some caret-only moves. `Changed` forwards that classification.
+Textarea's `StyledPlaceholder` accepts immutable chunks; plain `Placeholder` continues to use
+`PlaceholderColor`. Both use the same native editor view and share its wrap mode. `Traits.Suspend`
+disables default key actions without blocking explicit edits or paste. Textarea adds Meta+Backspace
+and Linefeed; legacy Alt bindings stay for terminals reporting Alt instead of Kitty Meta. Keyboard
+selection is local to the editor; pointer-to-caret and cross-widget selection remain #102 work.
 
 ## Single-line input
 
 `InputRenderable` (#47) specializes `TextareaRenderable`: the same native edit buffer/view, editing actions,
 selection, undo/redo, key map and focus pipeline, with one-row layout, no wrapping and no inserted newlines.
-Behavioral reference: [`Input.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/Input.ts).
-The native pin is unchanged.
+Behavioral reference: [`Input.ts` at the 0.8.4 pin](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Input.ts).
 
 ```csharp
 InputRenderable name = new(host.Context, "name", new()
@@ -705,7 +697,7 @@ name.Focus();
 | Enter / Linefeed / keypad Enter / `Submit()` | Below minimum returns false with no commit or activation. Otherwise a changed value emits `ValueCommitted`, then every activation emits `EnterPressed`, then inherited `Submitted`. Enter does not insert a newline. |
 | Focus / blur | Focus records the current value as the session's baseline. Switching fields, explicit blur, hiding or detaching commits a changed value before `LostFocus`, even below minimum. No duplicate commit after Enter. Disposal and becoming unfocusable do not commit. Calling Blur while unfocused does nothing. |
 | Events | `InputChanged`, `ValueCommitted`, `EnterPressed` carry immutable value snapshots and run synchronously on the UI thread. Effective delete/undo/redo edits notify; caret movement and no-ops do not. Reentrant handlers may edit again; each payload keeps its original value. `InputChanged` runs after caret/selection/constraint updates and before inherited `Changed`, including when hidden/detached. Disposal stops later handlers/activation. Inherited `Changed` is still the coalesced, drained native signal and may classify caret-only movement as content. |
-| Layout / styling | Height/min/max height fixed to one; vertical padding and flex grow/shrink disabled. Width, horizontal padding, positioning and margins remain configurable. Wrapping stays None even through base references. Placeholder uses the shared textarea renderer, clipping and opacity; focus colors follow actual context transitions. |
+| Layout / styling | Height/min/max height fixed to one; vertical padding and flex grow/shrink disabled. Width, positioning and margins remain configurable; use a padded parent to inset painting. Wrapping stays None even through base references. Plain placeholder and opacity are native; focus colors follow context transitions. |
 
 `KeyBindings` and `KeyAliasMap` use `TextareaAction` and retain input Enter defaults when replaced. An application
 can override Enter or bind Submit elsewhere; a binding to Newline is a no-op. `NewLine()` also does nothing through
@@ -722,15 +714,13 @@ Length calculation checks the complete native insertion result so zero-column fo
 omitted or reconstructed at guessed boundaries. Rejected paste candidate checks are bounded by available grapheme
 capacity plus the two splice boundaries, not the configured maximum. The low-level `Buffer`/`View` escape hatches bypass widget constraints
 and synchronous typed input notifications: use widget operations for constrained input. They expose the same native
-editor, not a second engine. Mouse selection uses the shared [selection coordinator](#text-selection).
-Custom validation, secret masking and cursor-style options are not added here.
-`PlaceCursor` remains the explicit terminal-cursor operation inherited from the editor.
+editor, not a second engine. Custom validation and secret masking remain application policy.
 
 `InputRenderableTests` covers raw and normalized input through `HostedRuntimeDriver`, multi-field focus/application
 validation, placeholder/focus frames, resize/horizontal scrolling, programmatic replacement, event order/no-ops,
 native range/history wrappers and Unicode boundaries. It also checks shared textarea multiline editing/selection/paste/
-undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
-`dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive`.
+undo/redo/submit behavior. On the integration branch run `python3 native/FrameVerifier/verify.py`
+for the source-linked suites and real headless Input demo. The full test/sandbox build remains blocked (#104).
 
 ## Upstream parity
 
@@ -747,7 +737,7 @@ undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
 | `TextRenderable` / `TextBufferRenderable` / `TextNode` | Mutable plain/styled text, inherited inline composition, native wrapping/measurement/truncation/tab indicators, copied line snapshots, native viewport-local selection | One Yoga leaf; no per-inline layout/input/events; see the [scene text guide](../../native/CONTEXT-TEXT-NODES.md) for ABI limits |
 | Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
 | Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
-| `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, coordinated pointer selection, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax or cursor styles |
+| `EditBufferRenderable` | Bound native editor leaf, wrapping, viewport/caret, logical and visual positions, syntax/highlights, local selection and checked cursor options | See [Edit buffer](#edit-buffer); default keyboard editing belongs to Textarea/Input |
 | `InputRenderable` | Single-line textarea specialization, Value/Placeholder, grapheme limits, typed input/commit/Enter events, shared editing and keybindings | See [Single-line input](#single-line-input); validation and Tab traversal are application policy, no secret masking |
 | `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
 | `TabSelectRenderable` | Horizontal typed options, shared selection/replacement/events, focus styles, underline, description, scroll arrows, wrap, shared keybindings, centred resize-aware window and native cell-width truncation | See [Tab select](#tab-select); panels and content switching are application-owned |

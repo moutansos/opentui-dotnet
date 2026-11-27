@@ -10,6 +10,8 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Input/TerminalInputParserTests.cs;../../Bbt.OpenTui.Tests/Input/TerminalProtocolParserTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/FrameSchedulingTests.cs;../../Bbt.OpenTui.Tests/Rendering/LifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HeadlessDriverTests.cs" Link="Cases/HeadlessDriverTests.cs" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/EditBufferRenderable.cs;../../Bbt.OpenTui/Renderables/TextareaRenderable.cs;../../Bbt.OpenTui/Renderables/InputRenderable.cs;../../Bbt.OpenTui/Input/KeyBindings.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/EditBufferRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/InputRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/GoldenTests.cs;../../Bbt.OpenTui.Tests/Integration/NativeBoxTests.cs;../../Bbt.OpenTui.Tests/Integration/StyledTextRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/NativeTextRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <None Include="../../Bbt.OpenTui.Tests/Snapshots/unicode.json" Link="Snapshots/unicode.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
@@ -19,5 +21,6 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Rendering/RecordedPaintTests.cs" Link="Cases/RecordedPaintTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs;../../Bbt.OpenTui.Sandbox/DemoHost.cs;../../Bbt.OpenTui.Sandbox/Demo.cs;../../Bbt.OpenTui.Sandbox/Palette.cs;../../Bbt.OpenTui.Sandbox/TreeSession.cs;../../Bbt.OpenTui.Sandbox/Ui.cs;../../Bbt.OpenTui.Sandbox/Demos/DragDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/RenderablesDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/StyledTextDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextNodesDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/InputDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

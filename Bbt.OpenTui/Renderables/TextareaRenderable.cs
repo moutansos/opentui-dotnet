@@ -1,6 +1,5 @@
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Layout;
-using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Text;
 
 namespace Bbt.OpenTui.Renderables;
@@ -62,6 +61,7 @@ public class TextareaRenderable : EditBufferRenderable
         public Color? FocusedBackgroundColor { get; set; }
         public Color? FocusedTextColor { get; set; }
         public string? Placeholder { get; set; }
+        public StyledText? StyledPlaceholder { get; set; }
         public Color? PlaceholderColor { get; set; }
         public IReadOnlyList<KeyBinding<TextareaAction>>? KeyBindings { get; set; }
         public IReadOnlyDictionary<string, string>? KeyAliasMap { get; set; }
@@ -98,6 +98,7 @@ public class TextareaRenderable : EditBufferRenderable
         new("b", KeyModifiers.Control, TextareaAction.MoveLeft),
         new("w", KeyModifiers.Control, TextareaAction.DeleteWordBackward),
         new("backspace", KeyModifiers.Control, TextareaAction.DeleteWordBackward),
+        new("backspace", KeyModifiers.Meta, TextareaAction.DeleteWordBackward),
         new("d", KeyModifiers.Meta, TextareaAction.DeleteWordForward),
         new("delete", KeyModifiers.Meta, TextareaAction.DeleteWordForward),
         new("delete", KeyModifiers.Control, TextareaAction.DeleteWordForward),
@@ -110,6 +111,7 @@ public class TextareaRenderable : EditBufferRenderable
         new("delete", TextareaAction.Delete),
         new("delete", KeyModifiers.Shift, TextareaAction.Delete),
         new("enter", TextareaAction.Newline),
+        new("linefeed", TextareaAction.Newline),
         new("enter", KeyModifiers.Meta, TextareaAction.Submit),
         new("-", KeyModifiers.Control, TextareaAction.Undo),
         new(".", KeyModifiers.Control, TextareaAction.Redo),
@@ -142,17 +144,17 @@ public class TextareaRenderable : EditBufferRenderable
     private Color unfocusedBackground;
     private Color focusedForeground;
     private Color focusedBackground;
+    private bool editorFocused;
     private string? placeholder;
     private Color placeholderColor;
     private bool initialValueSet;
     private EventHandler<TextareaSubmitEventArgs>? submitHandlers;
-    private TextBuffer? placeholderBuffer;
-    private TextBufferView? placeholderView;
+    private StyledText? styledPlaceholder;
 
-    private readonly Dictionary<TextareaAction, Func<bool>> actionHandlers;
+    private Dictionary<TextareaAction, Func<bool>> actionHandlers = null!;
     private IReadOnlyList<KeyBinding<TextareaAction>> keyBindings = Array.Empty<KeyBinding<TextareaAction>>();
     private IReadOnlyDictionary<string, string> keyAliasMap = new Dictionary<string, string>();
-    private KeyBindingMap<TextareaAction> keyMap;
+    private KeyBindingMap<TextareaAction> keyMap = null!;
 
     public TextareaRenderable(RenderContext context, string? id = null)
         : this(context, id, null) { }
@@ -161,24 +163,37 @@ public class TextareaRenderable : EditBufferRenderable
         : this(context, null, options) { }
 
     public TextareaRenderable(RenderContext context, string? id, TextareaOptions? options)
-        : base(context, id)
+        : this(context, id, options, DefaultKeyBindings) { }
+
+    private protected TextareaRenderable(RenderContext context, string? id, TextareaOptions? options,
+        IReadOnlyList<KeyBinding<TextareaAction>> defaults, Action<TextareaRenderable>? initialize = null,
+        LayoutOptions? layout = null, WrapMode wrap = WrapMode.Word)
+        : base(context, id, node => ((TextareaRenderable)node).Initialize(options, defaults, initialize), layout, wrap) { }
+
+    private void Initialize(TextareaOptions? options, IReadOnlyList<KeyBinding<TextareaAction>> defaults, Action<TextareaRenderable>? initialize)
     {
         Color text = options?.TextColor ?? Color.White;
         Color back = options?.BackgroundColor ?? Color.Transparent;
+        text.ValidatePacked(nameof(TextareaOptions.TextColor));
+        back.ValidatePacked(nameof(TextareaOptions.BackgroundColor));
+        Color focusedText = options?.FocusedTextColor ?? text;
+        Color focusedBack = options?.FocusedBackgroundColor ?? back;
+        focusedText.ValidatePacked(nameof(TextareaOptions.FocusedTextColor));
+        focusedBack.ValidatePacked(nameof(TextareaOptions.FocusedBackgroundColor));
         unfocusedForeground = text;
         unfocusedBackground = back;
-        focusedForeground = options?.FocusedTextColor ?? text;
-        focusedBackground = options?.FocusedBackgroundColor ?? back;
-        placeholder = options?.Placeholder;
+        focusedForeground = focusedText;
+        focusedBackground = focusedBack;
+        styledPlaceholder = options?.StyledPlaceholder;
+        placeholder = styledPlaceholder?.ToString() ?? options?.Placeholder;
         placeholderColor = options?.PlaceholderColor ?? Color.Rgb(0x66, 0x66, 0x66);
-        UpdatePlaceholder();
+        ApplyPlaceholder(placeholder, styledPlaceholder, placeholderColor);
 
-        base.Foreground = text;
-        base.Background = back;
+        SetStyle(text, back, TextAttributes.None, invalidate: false);
 
-        keyAliasMap = new Dictionary<string, string>(options?.KeyAliasMap ?? new Dictionary<string, string>(), StringComparer.Ordinal);
-        keyBindings = options?.KeyBindings is null ? Array.Empty<KeyBinding<TextareaAction>>() : [.. options.KeyBindings];
-        keyMap = new KeyBindingMap<TextareaAction>(DefaultKeyBindings, keyBindings, keyAliasMap);
+        keyAliasMap = new Dictionary<string, string>(options?.KeyAliasMap ?? new Dictionary<string, string>(), StringComparer.Ordinal).AsReadOnly();
+        keyBindings = options?.KeyBindings is null ? Array.Empty<KeyBinding<TextareaAction>>() : Array.AsReadOnly(options.KeyBindings.ToArray());
+        keyMap = BuildKeyMap(defaults, keyBindings, keyAliasMap);
 
         actionHandlers = new Dictionary<TextareaAction, Func<bool>>
         {
@@ -207,7 +222,7 @@ public class TextareaRenderable : EditBufferRenderable
             [TextareaAction.DeleteToLineStart] = () => DeleteToLineStart(),
             [TextareaAction.Backspace] = () => Backspace(),
             [TextareaAction.Delete] = () => Delete(),
-            [TextareaAction.Newline] = () => { NewLine(); return true; },
+            [TextareaAction.Newline] = NewLine,
             [TextareaAction.Undo] = () => Undo(),
             [TextareaAction.Redo] = () => Redo(),
             [TextareaAction.WordForward] = () => MoveWordForward(false),
@@ -227,119 +242,129 @@ public class TextareaRenderable : EditBufferRenderable
 
         if (options?.InitialValue is { } value)
         {
-            Text = value;
+            ResetText(value);
             initialValueSet = true;
         }
 
-        UpdateColors();
-        GotFocus += (_, _) => UpdateColors();
-        LostFocus += (_, _) => UpdateColors();
+        initialize?.Invoke(this);
     }
 
     // ---------- colors ----------
-    private void UpdateColors()
+    internal override void ApplyAcceptedFocus(bool value)
     {
-        if (IsDisposed) return;
-        base.Background = Focused ? focusedBackground : unfocusedBackground;
-        base.Foreground = Focused ? focusedForeground : unfocusedForeground;
+        if (editorFocused == value) return;
+        editorFocused = value;
+        if (!EditorDocument.IsLive || !Context.Session.AcceptsSceneOperations) return;
+        SetStyle(value ? focusedForeground : unfocusedForeground, value ? focusedBackground : unfocusedBackground,
+            Attributes, invalidate: false);
     }
 
     // shadow properties for unfocused colors
     public new Color Foreground
     {
-        get { Check(); return unfocusedForeground; }
-        set
+        get => Read(() => unfocusedForeground);
+        set => Mutate(() =>
         {
-            CheckMutable();
-            if (unfocusedForeground == value) return;
+            value.ValidatePacked(nameof(value));
+            if (!editorFocused) SetStyle(value, unfocusedBackground, Attributes);
             unfocusedForeground = value;
-            UpdateColors();
-        }
+        });
     }
 
     public new Color Background
     {
-        get { Check(); return unfocusedBackground; }
-        set
+        get => Read(() => unfocusedBackground);
+        set => Mutate(() =>
         {
-            CheckMutable();
-            if (unfocusedBackground == value) return;
+            value.ValidatePacked(nameof(value));
+            if (!editorFocused) SetStyle(unfocusedForeground, value, Attributes);
             unfocusedBackground = value;
-            UpdateColors();
-        }
+        });
     }
 
     public Color TextColor
     {
-        get { Check(); return Foreground; }
+        get => Foreground;
         set { Foreground = value; }
     }
 
     public Color BackgroundColor
     {
-        get { Check(); return Background; }
+        get => Background;
         set { Background = value; }
     }
 
     public Color FocusedForeground
     {
-        get { Check(); return focusedForeground; }
-        set
+        get => Read(() => focusedForeground);
+        set => Mutate(() =>
         {
-            CheckMutable();
-            if (focusedForeground == value) return;
+            value.ValidatePacked(nameof(value));
+            if (editorFocused) SetStyle(value, focusedBackground, Attributes);
             focusedForeground = value;
-            UpdateColors();
-        }
+        });
     }
 
     public Color FocusedBackground
     {
-        get { Check(); return focusedBackground; }
-        set
+        get => Read(() => focusedBackground);
+        set => Mutate(() =>
         {
-            CheckMutable();
-            if (focusedBackground == value) return;
+            value.ValidatePacked(nameof(value));
+            if (editorFocused) SetStyle(focusedForeground, value, Attributes);
             focusedBackground = value;
-            UpdateColors();
-        }
+        });
     }
 
     public Color FocusedForegroundColor
     {
-        get { Check(); return FocusedForeground; }
+        get => FocusedForeground;
         set { FocusedForeground = value; }
     }
 
     public Color FocusedBackgroundColor
     {
-        get { Check(); return FocusedBackground; }
+        get => FocusedBackground;
         set { FocusedBackground = value; }
     }
 
     public virtual string? Placeholder
     {
-        get { Check(); return placeholder; }
-        set
+        get => Read(() => placeholder);
+        set => Mutate(() =>
         {
-            CheckMutable();
-            if (placeholder == value) return;
+            if (styledPlaceholder is null && placeholder == value) return;
+            ApplyPlaceholder(value, null, placeholderColor);
+            styledPlaceholder = null;
             placeholder = value;
-            UpdatePlaceholder();
-            RequestRender();
-        }
+            Context.Invalidate();
+        });
+    }
+
+    /// <summary>Explicit styles go to the native placeholder. Null clears it; assigning Placeholder switches to plain text.</summary>
+    public virtual StyledText? StyledPlaceholder
+    {
+        get => Read(() => styledPlaceholder);
+        set => Mutate(() =>
+        {
+            string? plain = value?.ToString();
+            ApplyPlaceholder(plain, value, placeholderColor);
+            styledPlaceholder = value;
+            placeholder = plain;
+            Context.Invalidate();
+        });
     }
 
     public Color PlaceholderColor
     {
-        get { Check(); return placeholderColor; }
-        set
+        get => Read(() => placeholderColor);
+        set => Mutate(() =>
         {
-            CheckMutable();
             if (placeholderColor == value) return;
+            if (styledPlaceholder is null) ApplyPlaceholder(placeholder, null, value);
             placeholderColor = value;
-            RequestRender();
-        }
+            Context.Invalidate();
+        });
     }
 
     // ---------- key bindings ----------
@@ -349,50 +374,59 @@ public class TextareaRenderable : EditBufferRenderable
 
     public IReadOnlyList<KeyBinding<TextareaAction>> KeyBindings
     {
-        get { Check(); return keyBindings; }
-        set
+        get => Read(() => keyBindings);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             KeyBinding<TextareaAction>[] copy = [.. value];
-            keyMap = new(EditingDefaults, copy, keyAliasMap);
+            keyMap = BuildKeyMap(EditingDefaults, copy, keyAliasMap);
             keyBindings = Array.AsReadOnly(copy);
-        }
+        });
     }
 
     public IReadOnlyDictionary<string, string> KeyAliasMap
     {
-        get { Check(); return keyAliasMap; }
-        set
+        get => Read(() => keyAliasMap);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             Dictionary<string, string> copy = new(value, StringComparer.Ordinal);
-            keyMap = new(EditingDefaults, keyBindings, copy);
+            keyMap = BuildKeyMap(EditingDefaults, keyBindings, copy);
             keyAliasMap = copy.AsReadOnly();
-        }
+        });
     }
 
-    public KeyBindingMap<TextareaAction> KeyMap { get { Check(); return keyMap; } }
+    public KeyBindingMap<TextareaAction> KeyMap => Read(() => keyMap);
+
+    private static KeyBindingMap<TextareaAction> BuildKeyMap(IReadOnlyList<KeyBinding<TextareaAction>> defaults,
+        IReadOnlyList<KeyBinding<TextareaAction>> bindings, IReadOnlyDictionary<string, string> aliases)
+    {
+        var map = new KeyBindingMap<TextareaAction>(defaults, bindings, aliases);
+        foreach (var binding in map.Bindings)
+            if (!Enum.IsDefined(binding.Action)) throw new ArgumentOutOfRangeException(nameof(bindings));
+        return map;
+    }
 
     public virtual string? InitialValue
     {
         get => Text;
-        set
+        set => Edit(() =>
         {
             if (!initialValueSet && value is not null)
             {
-                Text = value;
+                // Reserve the one-shot assignment before delivering a reentrant native notification.
+                ResetText(value);
                 initialValueSet = true;
+                Publish(EditorChangeKind.Content);
             }
-        }
+        });
     }
 
     // ---------- events ----------
     public event EventHandler<TextareaSubmitEventArgs> Submitted
     {
-        add { Check(); submitHandlers += value; }
-        remove { Check(); submitHandlers -= value; }
+        add => Mutate(() => submitHandlers += value);
+        remove => Mutate(() => submitHandlers -= value);
     }
 
     // ---------- editing helpers ----------
@@ -403,8 +437,7 @@ public class TextareaRenderable : EditBufferRenderable
         if (sel is { } selection && selection.End > selection.Start)
         {
             Buffer.SetCursorByOffset(toStart ? selection.Start : selection.End);
-            View.ClearSelection();
-            RequestRender();
+            ClearEditorSelection();
             return true;
         }
         return false;
@@ -413,252 +446,207 @@ public class TextareaRenderable : EditBufferRenderable
     private void UpdateSelection(uint anchor, uint current, bool selecting)
     {
         if (!selecting) return;
-        Context.Selection.ExtendEditor(this, anchor, current);
-        RequestRender();
+        ExtendEditorSelection(anchor, current);
     }
 
     private bool PublishCursor() { Publish(EditorChangeKind.Cursor); return true; }
     private bool PublishContent() { Publish(EditorChangeKind.Content); return true; }
 
     // ---------- movements ----------
-    public bool MoveLeft(bool select = false)
+    public bool MoveLeft(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(true)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         Buffer.MoveLeft();
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
     public void MoveCursorLeft(bool select = false) => MoveLeft(select);
 
-    public bool MoveRight(bool select = false)
+    public bool MoveRight(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(false)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         Buffer.MoveRight();
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
     public void MoveCursorRight(bool select = false) => MoveRight(select);
 
-    public bool MoveUp(bool select = false)
+    public bool MoveUp(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         View.MoveUpVisual();
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
     public void MoveCursorUp(bool select = false) => MoveUp(select);
 
-    public bool MoveDown(bool select = false)
+    public bool MoveDown(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         View.MoveDownVisual();
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
     public void MoveCursorDown(bool select = false) => MoveDown(select);
 
-    public bool MoveWordForward(bool select = false)
+    public bool MoveWordForward(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(false)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         LogicalCursor next = Buffer.NextWordBoundary();
         Buffer.SetCursorByOffset(next.Offset);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
-    public bool MoveWordBackward(bool select = false)
+    public bool MoveWordBackward(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(true)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         LogicalCursor previous = Buffer.PrevWordBoundary();
         Buffer.SetCursorByOffset(previous.Offset);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
-    public bool GotoLineHome(bool select = false)
+    public bool GotoLineHome(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(true)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        VisualCursor caret = View.VisualCursor;
-        if (caret.VisualColumn == 0 && caret.LogicalRow > 0)
+        LogicalCursor caret = LogicalCursor;
+        uint anchor = caret.Offset;
+        if (caret.Column == 0 && caret.Row > 0)
         {
-            Buffer.Cursor = (caret.LogicalRow - 1, 0);
+            Buffer.Cursor = (caret.Row - 1, 0);
             LogicalCursor eol = Buffer.EndOfLine;
             Buffer.Cursor = (eol.Row, eol.Column);
         }
         else
         {
-            Buffer.Cursor = (caret.LogicalRow, 0);
+            Buffer.Cursor = (caret.Row, 0);
         }
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
-    public bool GotoLineEnd(bool select = false)
+    public bool GotoLineEnd(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(false)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        VisualCursor caret = View.VisualCursor;
+        LogicalCursor caret = LogicalCursor;
+        uint anchor = caret.Offset;
         LogicalCursor eol = Buffer.EndOfLine;
-        // approximate upstream logical line end behavior
+        if (caret.Column == eol.Column && caret.Row + 1 < LineCount)
+        {
+            Buffer.Cursor = (caret.Row + 1, 0);
+            eol = Buffer.EndOfLine;
+        }
         Buffer.Cursor = (eol.Row, eol.Column);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
-    public bool GotoVisualLineHome(bool select = false)
+    public bool GotoVisualLineHome(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(true)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         VisualCursor sol = View.VisualLineStart;
         Buffer.Cursor = (sol.LogicalRow, sol.LogicalColumn);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
-    public bool GotoVisualLineEnd(bool select = false)
+    public bool GotoVisualLineEnd(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(false)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         View.GotoVisualLineEnd();
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
-    public bool GotoBufferHome(bool select = false)
+    public bool GotoBufferHome(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(true)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         Buffer.Cursor = (0, 0);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
-    public bool GotoBufferEnd(bool select = false)
+    public bool GotoBufferEnd(bool select = false) => Edit(() =>
     {
-        CheckMutable();
         if (!select && CollapseSelection(false)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         Buffer.GotoLine(uint.MaxValue);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else View.ClearSelection();
+        else ClearEditorSelection();
         return PublishCursor();
-    }
+    });
 
-    public bool SelectAll()
+    public bool SelectAll() => Edit(() =>
     {
-        CheckMutable();
-        View.ClearSelection();
+        ClearEditorSelection();
         Buffer.Cursor = (0, 0);
         return GotoBufferEnd(true);
-    }
+    });
 
     // move cursor helpers used by action map names
-    public new bool MoveToLineStart()
-    {
-        CheckMutable();
-        VisualCursor start = View.VisualLineStart;
-        Buffer.Cursor = (start.LogicalRow, start.LogicalColumn);
-        return PublishCursor();
-    }
-    public new bool MoveToLineEnd()
-    {
-        CheckMutable();
-        View.GotoVisualLineEnd();
-        return PublishCursor();
-    }
+    public new bool MoveToLineStart() { base.MoveToLineStart(); return true; }
+    public new bool MoveToLineEnd() { base.MoveToLineEnd(); return true; }
 
     // ---------- deletions ----------
-    public bool DeleteLine()
+    public bool DeleteLine() => Edit(() =>
     {
-        CheckMutable();
-        View.ClearSelection();
+        ClearEditorSelection();
         Buffer.DeleteLine();
         return PublishContent();
-    }
+    });
 
-    public bool DeleteToLineEnd()
+    public bool DeleteToLineEnd() => Edit(() =>
     {
-        CheckMutable();
-        viewCheck();
         LogicalCursor cursor = Buffer.CursorPosition;
         LogicalCursor eol = Buffer.EndOfLine;
         if (eol.Column > cursor.Column || eol.Row > cursor.Row)
         {
-            Buffer.DeleteRange(cursor.Row, cursor.Column, eol.Row, eol.Column);
+            DeleteDocumentRange(cursor, eol);
         }
-        View.ClearSelection();
+        ClearEditorSelection();
         return PublishContent();
-    }
+    });
 
-    public bool DeleteToLineStart()
+    public bool DeleteToLineStart() => Edit(() =>
     {
-        CheckMutable();
         LogicalCursor cursor = Buffer.CursorPosition;
         if (cursor.Column > 0)
         {
-            Buffer.DeleteRange(cursor.Row, 0, cursor.Row, cursor.Column);
+            DeleteDocumentRange(new(cursor.Row, 0, Buffer.GetLineStartOffset(cursor.Row)), cursor);
         }
         else if (cursor.Row > 0)
         {
             Buffer.Backspace();
         }
-        View.ClearSelection();
+        ClearEditorSelection();
         return PublishContent();
-    }
+    });
 
-    public new bool Backspace()
-    {
-        CheckMutable();
-        if (!DeleteSelection()) Buffer.Backspace();
-        return PublishContent();
-    }
-
-    public new bool Delete()
-    {
-        CheckMutable();
-        if (!DeleteSelection()) Buffer.Delete();
-        return PublishContent();
-    }
-
-    private bool DeleteSelection()
-    {
-        (uint Start, uint End)? selection = View.Selection;
-        if (selection is null || selection.Value.End <= selection.Value.Start) return false;
-        View.DeleteSelection();
-        View.ClearSelection();
-        return true;
-    }
+    public new bool Backspace() { base.Backspace(); return true; }
+    public new bool Delete() { base.Delete(); return true; }
 
     public new bool InsertText(string text)
     {
@@ -666,63 +654,55 @@ public class TextareaRenderable : EditBufferRenderable
         return true;
     }
 
-    public new bool NewLine()
+    public new bool NewLine() => Edit(() =>
     {
-        CheckMutable();
         if (!AllowsNewLine) return false;
-        DeleteSelection();
         base.NewLine();
-        View.ClearSelection();
         return true;
-    }
+    });
 
-    public bool DeleteWordForward()
+    public bool DeleteWordForward() => Edit(() =>
     {
-        CheckMutable();
-        if (DeleteSelection()) return PublishContent();
+        if (DeleteEditorSelection()) return PublishContent();
         LogicalCursor current = Buffer.CursorPosition;
         LogicalCursor next = Buffer.NextWordBoundary();
         if (next.Offset > current.Offset)
         {
-            Buffer.DeleteRange(current.Row, current.Column, next.Row, next.Column);
+            DeleteDocumentRange(current, next);
         }
-        View.ClearSelection();
+        ClearEditorSelection();
         return PublishContent();
-    }
+    });
 
-    public bool DeleteWordBackward()
+    public bool DeleteWordBackward() => Edit(() =>
     {
-        CheckMutable();
-        if (DeleteSelection()) return PublishContent();
+        if (DeleteEditorSelection()) return PublishContent();
         LogicalCursor current = Buffer.CursorPosition;
         LogicalCursor previous = Buffer.PrevWordBoundary();
         if (previous.Offset < current.Offset)
         {
-            Buffer.DeleteRange(previous.Row, previous.Column, current.Row, current.Column);
+            DeleteDocumentRange(previous, current);
         }
-        View.ClearSelection();
+        ClearEditorSelection();
         return PublishContent();
-    }
+    });
 
-    public virtual bool Undo()
+    public virtual bool Undo() => Edit(() =>
     {
-        CheckMutable();
-        View.ClearSelection();
+        ClearEditorSelection();
         Buffer.Undo();
         return PublishContent();
-    }
+    });
 
-    public virtual bool Redo()
+    public virtual bool Redo() => Edit(() =>
     {
-        CheckMutable();
-        View.ClearSelection();
+        ClearEditorSelection();
         Buffer.Redo();
         return PublishContent();
-    }
+    });
 
-    public virtual bool Submit()
+    public virtual bool Submit() => Mutate(() =>
     {
-        CheckMutable();
         if (submitHandlers is not null)
         {
             TextareaSubmitEventArgs args = new();
@@ -733,17 +713,12 @@ public class TextareaRenderable : EditBufferRenderable
             }
         }
         return true;
-    }
-
-    private void viewCheck()
-    {
-        // no-op placeholder
-    }
+    });
 
     // ---------- input ----------
     protected override void OnKeyDown(KeyEventArgs key)
     {
-        if (key.Kind == KeyEventKind.Release) return;
+        if (key.Kind == KeyEventKind.Release || Traits.Suspend) return;
         if (keyMap.TryGetAction(key, out TextareaAction action))
         {
             Func<bool> handler = actionHandlers[action];
@@ -759,14 +734,7 @@ public class TextareaRenderable : EditBufferRenderable
                 return;
             }
 
-            if (key.Text is { Length: > 0 })
-            {
-                int first = key.Text[0];
-                if (first >= 32 && first != 127)
-                {
-                    InsertText(key.Text);
-                }
-            }
+            if (key.Text is { Length: > 0 } text && !text.Any(char.IsControl)) InsertText(text);
         }
     }
 
@@ -775,36 +743,11 @@ public class TextareaRenderable : EditBufferRenderable
         InsertText(paste.Text);
     }
 
-    private void UpdatePlaceholder()
-    {
-        if (placeholderBuffer is null && !string.IsNullOrEmpty(placeholder))
-        {
-            placeholderBuffer = new();
-            placeholderView = placeholderBuffer.CreateView();
-            placeholderView.SetWrapMode(WrapMode.None);
-        }
-        if (placeholderBuffer is not null) placeholderBuffer.Text = placeholder ?? "";
-    }
-
-    protected override void RenderSelf(OptimizedBuffer buffer)
-    {
-        base.RenderSelf(buffer);
-        if (Text.Length != 0 || placeholderView is null || string.IsNullOrEmpty(placeholder)) return;
-        ContentBox(Bounds, out int x, out int y, out int width, out int height);
-        if (width <= 0 || height <= 0) return;
-        // The editor has already painted the background. Repainting it here would blend it twice
-        // under inherited opacity, making placeholder cells darker/more opaque than adjacent cells.
-        placeholderBuffer!.SetStyle(placeholderColor, Color.Transparent);
-        placeholderView.SetViewport(0, 0, width, height);
-        buffer.PushClip(x, y, width, height);
-        try { placeholderView.Draw(buffer, x, y); }
-        finally { buffer.PopClip(); }
-    }
+    private void ApplyPlaceholder(string? text, StyledText? styled, Color color) => EditorTextView.SetPlaceholder(styled ??
+        (string.IsNullOrEmpty(text) ? new StyledText() : new StyledText([StyledText.Fg(color, text)])));
 
     protected override void DisposeResources()
     {
-        placeholderView?.Dispose();
-        placeholderBuffer?.Dispose();
         submitHandlers = null;
         base.DisposeResources();
     }

@@ -75,7 +75,7 @@ public sealed class InputDemo : IDemo
                 Update();
             };
             fields[i].GotFocus += (_, _) => Update();
-            fields[i].LostFocus += (_, _) => Update();
+            fields[i].LostFocus += (_, change) => { if (change.Reason != FocusChangeReason.Disposed) Update(); };
         }
 
         session.KeyDown += (_, key) =>

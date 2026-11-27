@@ -1,481 +1,417 @@
+using System.Text;
+using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Text;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
-/// <summary>Why an editor reported a change. Content and cursor notifications are separate, matching the native events.</summary>
-public enum EditorChangeKind
-{
-    /// <summary>The document text changed. The caret may have moved as part of the same edit.</summary>
-    Content,
-    /// <summary>Only the caret moved. The document text is unchanged.</summary>
-    Cursor
-}
+public enum EditorChangeKind { Content, Cursor }
 
-/// <summary>An editor change observed after the native event was drained. Read <see cref="EditBufferRenderable.Text"/>
-/// and <see cref="EditBufferRenderable.VisualCursor"/> for the current values; this payload does not snapshot them.</summary>
+/// <summary>A completed editor invalidation, not a snapshot of the text or caret.</summary>
 public sealed class EditorChangedEventArgs : EventArgs
 {
     internal EditorChangedEventArgs(EditorChangeKind kind) => Kind = kind;
-
     public EditorChangeKind Kind { get; }
 }
 
-/// <summary>A focusable, resizable editor that owns one native edit buffer and one native editor view.
-/// Yoga layout sets the viewport; the view scrolls to keep the caret visible. Single-line and multiline
-/// editors share this edit state and specialize movement and submission themselves.
-/// Keyboard editing defaults are not applied here: a focused descendant receives keys and calls the movement
-/// and editing operations. Use on the UI thread.</summary>
+public enum EditorCursorShape : uint { Block, Line, Underline, Default }
+
+/// <summary>The terminal caret shape and blink flag. Color is set separately.</summary>
+public readonly record struct EditorCursorStyle(EditorCursorShape Shape, bool Blinking = true);
+
+[Flags]
+public enum EditorCapture { None = 0, Escape = 1, Navigate = 2, Submit = 4, Tab = 8 }
+
+/// <summary>Application routing/status metadata. Suspend disables default textarea key editing, not paste or explicit edits.</summary>
+public readonly record struct EditorTraits(EditorCapture Capture = EditorCapture.None, bool Suspend = false, string? Status = null);
+
+/// <summary>A focusable native editor leaf owning one document and view. The scene owns measurement,
+/// viewport size, paint and terminal cursor placement. Keyboard defaults are supplied by subclasses.</summary>
 public class EditBufferRenderable : Renderable
 {
-    private const int MeasureWidth = 80;
-    private const int MeasureHeight = 24;
-
-    private readonly NativeEventSink events;
-    private readonly EditBuffer edit;
-    private readonly EditorView view;
-    private Color foreground = Color.White, background = Color.Transparent;
+    private EditBuffer edit = null!;
+    private EditorView view = null!;
+    private Color foreground = Color.White, background = Color.Transparent, cursorColor = Color.White;
     private TextAttributes attributes;
     private WrapMode wrapMode = WrapMode.Word;
     private float scrollMargin = 0.2f;
+    private double scrollSpeed = 16;
     private bool showCursor = true;
-    private bool cursorVisible;
-    private int viewportWidth, viewportHeight;
+    private EditorCursorStyle cursorStyle = new(EditorCursorShape.Block);
+    private Rune? tabIndicator;
+    private Color? tabIndicatorColor;
+    private EditorTraits traits;
     private EventHandler<EditorChangedEventArgs>? changed;
+    private uint? selectionAnchor, selectionExtent;
 
-    public EditBufferRenderable(RenderContext context, string? id = null) : base(context, id)
+    public EditBufferRenderable(RenderContext context, string? id = null) : this(context, id, null) { }
+
+    private protected EditBufferRenderable(RenderContext context, string? id, Action<EditBufferRenderable>? initialize,
+        LayoutOptions? layout = null, WrapMode wrap = WrapMode.Word)
+        : base(context, id, OT_SCENE_EDITOR,
+            initialize: (node, fresh) => ((EditBufferRenderable)node).Initialize(fresh, wrap, initialize),
+            abortInitialization: static node => ((EditBufferRenderable)node).ReleaseEditor(),
+            initialLayout: layout, initiallyFocusable: true) { }
+
+    private void Initialize(NativeRegistration fresh, WrapMode wrap, Action<EditBufferRenderable>? initialize)
     {
-        try
-        {
-            events = new();
-            edit = new(events);
-            view = edit.CreateView(MeasureWidth, MeasureHeight);
-            view.SelectionChanged += () => Context.Selection.EditorSelectionChanged(this, force: true);
-            view.SetWrapMode(wrapMode);
-            view.SetScrollMargin(scrollMargin);
-            ApplyStyle();
-            LayoutNode.SetMeasureFunc(Measure);
-            Focusable = true;
-            RegisterLifecycle();
-        }
-        catch
-        {
-            Dispose();
-            throw;
-        }
+        edit = new(Context.ResourceContext, Context.Session.WidthMethod);
+        view = edit.CreateView(80, 24);
+        wrapMode = wrap;
+        view.SetWrapMode(wrap);
+        view.SetScrollMargin(scrollMargin);
+        edit.SetStyle(foreground, background, attributes);
+        initialize?.Invoke(this);
+        Context.Session.SceneProperties.Flush();
+        EditorView.Bind(Context.ResourceContext, fresh.GetHandle, view);
+        SetCursorOptions(fresh.GetHandle(Context.ResourceContext.Native.State), showCursor, cursorStyle, cursorColor);
+        edit.OperationChanged = OnEditOperation;
     }
 
     protected override bool CanHaveChildren => false;
 
-    internal override bool SupportsSelection => true;
-    internal override uint SelectionLength => edit.DocumentLength;
-    internal override CellRect SelectionBounds
-    {
-        get { ContentBox(Bounds, out int x, out int y, out int width, out int height); return new(x, y, Math.Max(0, width), Math.Max(0, height)); }
-    }
-    internal override uint SelectionOffsetAt(CellPoint point)
-    {
-        EditorViewport viewport = view.Viewport ?? default;
-        return TextSelectionGeometry.OffsetAt(view.GetLogicalLineInfo(), new(
-            point.X - SelectionBounds.X + (wrapMode == WrapMode.None ? viewport.X : 0),
-            point.Y - SelectionBounds.Y + viewport.Y), SelectionLength);
-    }
-    internal override string ExtractSelection(uint start, uint end) => edit.GetTextRange(start, end);
-    internal override void ProjectSelection(SelectedTextRange? range)
-    {
-        if (range is { } value) view.Select(value.Start, value.End, view.SelectionBackground, view.SelectionForeground);
-        else view.ClearSelection();
-    }
+    /// <summary>The owned native document. Direct edits also invalidate the scene; direct style or view writes
+    /// require RequestRender to schedule a hosted frame. Dispose the renderable, not its owned resources.</summary>
+    public EditBuffer Buffer => Read(() => edit);
+    public EditorView View => Read(() => view);
 
-    /// <summary>The native document. Editing operations on it update this renderable once its events are drained,
-    /// which happens before layout and before <see cref="Changed"/> is raised. The renderable owns this buffer
-    /// and its view: disposing the buffer separately frees the view natively, so dispose the renderable instead.</summary>
-    public EditBuffer Buffer { get { Check(); return edit; } }
+    // Built-in setup uses nonvirtual initialization before the checked node is published.
+    private protected EditBuffer EditorDocument => edit;
+    private protected EditorView EditorTextView => view;
 
-    /// <summary>The native view. Its viewport is owned by layout: set <see cref="WrapMode"/> and <see cref="ScrollMargin"/>
-    /// here rather than resizing the view directly.</summary>
-    public EditorView View { get { Check(); return view; } }
-
-    /// <summary>Document text. Assignment replaces the native document and resets its undo history.</summary>
+    /// <summary>Replaces the document and clears undo/redo. <see cref="ReplaceText"/> instead saves an undo point.</summary>
     public virtual string Text
     {
-        get { Check(); return edit.Text; }
-        set
+        get => Read(() => edit.Text);
+        set => Edit(() =>
         {
-            CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             if (edit.Text == value) return;
-            ReplaceText(value);
+            ResetText(value);
             Publish(EditorChangeKind.Content);
-        }
+        });
     }
 
-    public Color Foreground
+    public virtual void ReplaceText(string text) => Edit(() =>
     {
-        get { Check(); return foreground; }
-        set
-        {
-            Set(ref foreground, value);
-            ApplyStyle();
-        }
-    }
+        edit.ReplaceText(text);
+        ClearEditorSelection();
+        Publish(EditorChangeKind.Content);
+    });
 
-    public Color Background
+    private protected void ResetText(string text)
     {
-        get { Check(); return background; }
-        set
-        {
-            Set(ref background, value);
-            ApplyStyle();
-        }
+        edit.Text = text;
+        ClearEditorSelection();
     }
 
-    public TextAttributes Attributes
+    public Color Foreground { get => Read(() => foreground); set => Mutate(() => SetStyle(value, background, attributes)); }
+    public Color Background { get => Read(() => background); set => Mutate(() => SetStyle(foreground, value, attributes)); }
+    public TextAttributes Attributes { get => Read(() => attributes); set => Mutate(() => SetStyle(foreground, background, value)); }
+
+    private protected void SetStyle(Color fg, Color bg, TextAttributes flags, bool invalidate = true)
     {
-        get { Check(); return attributes; }
-        set
-        {
-            Set(ref attributes, value);
-            ApplyStyle();
-        }
+        if ((foreground, background, attributes) == (fg, bg, flags)) return;
+        edit.SetStyle(fg, bg, flags);
+        (foreground, background, attributes) = (fg, bg, flags);
+        if (invalidate) Context.Invalidate();
     }
 
-    /// <summary>How logical lines become visual lines. Changing it remeasures and repositions the caret.</summary>
     public virtual WrapMode WrapMode
     {
-        get { Check(); return wrapMode; }
-        set
+        get => Read(() => wrapMode);
+        set => Mutate(() =>
         {
-            CheckMutable();
-            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
             if (wrapMode == value) return;
             view.SetWrapMode(value);
             wrapMode = value;
-            LayoutNode.MarkDirty();
-            RequestRender();
-        }
+            Context.Invalidate();
+        });
     }
 
-    /// <summary>Fraction of the viewport, from 0 to 0.5, kept clear around the caret while it scrolls.
-    /// Nonfinite values throw; native clamps the rest.</summary>
+    /// <summary>Fraction of the viewport kept clear around the caret, clamped to [0, 0.5].</summary>
     public float ScrollMargin
     {
-        get { Check(); return scrollMargin; }
-        set
+        get => Read(() => scrollMargin);
+        set => Mutate(() =>
         {
-            CheckMutable();
             if (!float.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            if (scrollMargin == value) return;
-            view.SetScrollMargin(value);
-            scrollMargin = value;
-            RequestRender();
-        }
+            float next = Math.Clamp(value, 0, 0.5f);
+            if (scrollMargin == next) return;
+            view.SetScrollMargin(next);
+            scrollMargin = next;
+            Context.Invalidate();
+        });
     }
 
-    /// <summary>Whether a focused editor places the terminal cursor on its caret. Unfocused editors never do.</summary>
-    public bool ShowCursor
+    /// <summary>Wheel sensitivity: 16 preserves the reported delta; zero disables default editor wheel scrolling.</summary>
+    public double ScrollSpeed
     {
-        get { Check(); return showCursor; }
-        set
+        get => Read(() => scrollSpeed);
+        set => Mutate(() =>
         {
-            CheckMutable();
-            if (showCursor == value) return;
-            showCursor = value;
-            if (!value) cursorVisible = false;
-            RequestRender();
-        }
+            if (!double.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
+            scrollSpeed = Math.Max(0, value);
+        });
     }
 
-    /// <summary>Zero-based logical caret. A wrapped visual row is <see cref="VisualCursor"/>.</summary>
-    public LogicalCursor LogicalCursor { get { Check(); return edit.CursorPosition; } }
+    /// <summary>Native viewport row offset; reading settles any pending caret scroll.</summary>
+    public int ScrollY => Read(() => view.Viewport?.Y ?? 0);
 
-    /// <summary>Viewport-relative visual caret. Reading it scrolls the view so the caret stays inside <see cref="ScrollMargin"/>.</summary>
-    public VisualCursor VisualCursor { get { Check(); return view.VisualCursor; } }
+    public bool ShowCursor { get => Read(() => showCursor); set => Mutate(() => ChangeCursor(value, cursorStyle, cursorColor)); }
+    public EditorCursorStyle CursorStyle { get => Read(() => cursorStyle); set => Mutate(() => ChangeCursor(showCursor, value, cursorColor)); }
+    public Color CursorColor { get => Read(() => cursorColor); set => Mutate(() => ChangeCursor(showCursor, cursorStyle, value)); }
 
-    /// <summary>Flattened native display-column offset of the caret. Not a UTF-16 index or a cell coordinate.</summary>
-    public uint CursorOffset => VisualCursor.Offset;
+    private void ChangeCursor(bool show, EditorCursorStyle style, Color color)
+    {
+        if ((showCursor, cursorStyle, cursorColor) == (show, style, color)) return;
+        var owner = Context.ResourceContext.Native.State;
+        Context.Session.SceneProperties.Flush();
+        SetCursorOptions(NodeHandle(owner), show, style, color);
+        (showCursor, cursorStyle, cursorColor) = (show, style, color);
+        Context.Invalidate();
+    }
 
-    /// <summary>Raised on the UI thread after a drained native content or cursor event, once the change is stored.
-    /// A programmatic <see cref="Text"/> assignment raises <see cref="EditorChangeKind.Content"/> directly.
-    /// Handlers may edit again; those edits are drained and notified before the next layout.</summary>
+    private unsafe void SetCursorOptions(ot_handle node, bool show, EditorCursorStyle style, Color color)
+    {
+        if (!Enum.IsDefined(style.Shape)) throw new ArgumentOutOfRangeException(nameof(style));
+        var owner = Context.ResourceContext.Native.State;
+        var options = ot_scene_editor_options.Init();
+        options.show_cursor = show ? 1u : 0u;
+        options.style = (uint)style.Shape;
+        options.blinking = style.Blinking ? 1u : 0u;
+        options.mouse_pointer = OT_MOUSE_POINTER_TEXT;
+        OptimizedBuffer.Pack(options.color, color);
+        owner.Check(Native.ot_scene_set_editor_options(owner.Pointer, &node, &options), "ot_scene_set_editor_options", node);
+    }
+
+    public SyntaxStyle? SyntaxStyle
+    {
+        get => Read(() => edit.AttachedSyntaxStyle);
+        set => PaintOption(() => edit.SetSyntaxStyle(value));
+    }
+
+    public void AddHighlight(uint start, uint end, TextHighlightStyle style, byte priority = 2, ushort reference = 0) =>
+        PaintOption(() => edit.AddHighlight(start, end, style, priority, reference));
+    public void AddLineHighlight(uint line, uint start, uint end, TextHighlightStyle style, byte priority = 2, ushort reference = 0) =>
+        PaintOption(() => edit.AddLineHighlight(line, start, end, style, priority, reference));
+    public void RemoveHighlights(ushort reference) => PaintOption(() => edit.RemoveHighlights(reference));
+    public void ClearLineHighlights(uint line) => PaintOption(() => edit.ClearLineHighlights(line));
+    public void ClearHighlights() => PaintOption(() => edit.ClearHighlights());
+    public IReadOnlyList<TextHighlight> GetLineHighlights(uint line) => Read(() => edit.GetLineHighlights(line));
+
+    public SelectionOccupancy SelectionOccupancy
+    {
+        get => Read(() => view.SelectionOccupancy);
+        set => PaintOption(() =>
+        {
+            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+            if (view.SelectionOccupancy != value) view.SelectionOccupancy = value;
+        });
+    }
+
+    public Rune? TabIndicator
+    {
+        get => Read(() => tabIndicator);
+        set => PaintOption(() =>
+        {
+            view.SetTabIndicator(value);
+            tabIndicator = value is { Value: 0 } ? null : value;
+        });
+    }
+
+    public Color? TabIndicatorColor
+    {
+        get => Read(() => tabIndicatorColor);
+        set => PaintOption(() => { view.SetTabIndicatorColor(value); tabIndicatorColor = value; });
+    }
+
+    public EditorTraits Traits
+    {
+        get => Read(() => traits);
+        set => Mutate(() =>
+        {
+            if (traits == value) return;
+            traits = value;
+            TraitsChanged?.Invoke(this, EventArgs.Empty);
+        });
+    }
+
+    public event EventHandler? TraitsChanged;
+
+    public uint LineCount => Read(() => edit.LineCount);
+    public LogicalCursor LogicalCursor => Read(() => edit.CursorPosition);
+    public VisualCursor VisualCursor => Read(() => view.VisualCursor);
+    /// <summary>Logical display-column offset, without preparing the view or following the caret.</summary>
+    public uint CursorOffset => LogicalCursor.Offset;
+    public string GetTextRangeByCoords(uint startRow, uint startColumn, uint endRow, uint endColumn) =>
+        Read(() => edit.GetTextRangeByCoords(startRow, startColumn, endRow, endColumn));
+    public void GotoLine(uint line) => Edit(() => { ClearEditorSelection(); edit.GotoLine(line); Publish(EditorChangeKind.Cursor); });
+
+    /// <summary>Delivered on the owner after a completed logical edit, independent of visibility. Content
+    /// takes precedence over cursor signals in an operation. Subscribe to Buffer.Changed for raw native order.</summary>
     public event EventHandler<EditorChangedEventArgs> Changed
     {
-        add { Check(); changed += value; }
-        remove { Check(); changed -= value; }
+        add => Mutate(() => changed += value);
+        remove => Mutate(() => changed -= value);
     }
 
-    /// <summary>Inserts text at the caret, replacing a selection first when one is active.</summary>
-    public void InsertText(string text)
+    private void OnEditOperation(EditChangeKind kind)
     {
-        CheckMutable();
+        if (IsDisposed || !Context.Session.AcceptsSceneOperations) return;
+        Context.Invalidate();
+        if (changed is not { } handlers) return;
+        EditorChangedEventArgs args = new(kind == EditChangeKind.ContentChanged ? EditorChangeKind.Content : EditorChangeKind.Cursor);
+        foreach (EventHandler<EditorChangedEventArgs> handler in handlers.GetInvocationList())
+        {
+            if (IsDisposed) return;
+            handler(this, args);
+        }
+    }
+
+    protected void Edit(Action action) => Edit(() => { action(); return 0; });
+    protected T Edit<T>(Func<T> action) => Mutate(() => edit.BatchNotifications(action));
+    private void PaintOption(Action apply) => Mutate(() => { apply(); Context.Invalidate(); });
+
+    public void InsertText(string text) => Edit(() =>
+    {
         ArgumentNullException.ThrowIfNull(text);
         text = PrepareInsertion(text);
         if (text.Length == 0) return;
         InsertPreparedText(text);
         Publish(EditorChangeKind.Content);
-    }
+    });
 
-    /// <summary>Inserts a line break at the caret. Single-line editors disable it with AllowsNewLine.</summary>
-    public virtual void NewLine()
+    public virtual void NewLine() => Edit(() =>
     {
-        CheckMutable();
         if (!AllowsNewLine) return;
-        DeleteSelection();
+        DeleteEditorSelection();
         edit.NewLine();
         Publish(EditorChangeKind.Content);
-    }
+    });
 
-    /// <summary>Deletes the selection, or the grapheme before the caret when there is none.</summary>
-    public void Backspace()
-    {
-        CheckMutable();
-        if (!DeleteSelection()) edit.Backspace();
-        Publish(EditorChangeKind.Content);
-    }
+    public void Backspace() => Edit(() => { if (!DeleteEditorSelection()) BackspaceAtCaret(); Publish(EditorChangeKind.Content); });
+    public void Delete() => Edit(() => { if (!DeleteEditorSelection()) DeleteAtCaret(); Publish(EditorChangeKind.Content); });
+    public void MoveLeft() => MoveCaret(edit.MoveLeft);
+    public void MoveRight() => MoveCaret(edit.MoveRight);
+    public void MoveUp() => MoveCaret(view.MoveUpVisual);
+    public void MoveDown() => MoveCaret(view.MoveDownVisual);
+    public void MoveToLineStart() => MoveCaret(() => { var start = view.VisualLineStart; edit.Cursor = (start.LogicalRow, start.LogicalColumn); });
+    public void MoveToLineEnd() => MoveCaret(view.GotoVisualLineEnd);
 
-    /// <summary>Deletes the selection, or the grapheme after the caret when there is none.</summary>
-    public void Delete()
-    {
-        CheckMutable();
-        if (!DeleteSelection()) edit.Delete();
-        Publish(EditorChangeKind.Content);
-    }
+    private void MoveCaret(Action move) => Edit(() => { move(); Publish(EditorChangeKind.Cursor); });
 
-    /// <summary>Moves one grapheme left. Wide clusters are one step.</summary>
-    public void MoveLeft()
+    /// <summary>Selects a half-open native display-column range.</summary>
+    public void Select(uint start, uint end, Color background, Color foreground) => Edit(() =>
     {
-        CheckMutable();
-        edit.MoveLeft();
-        Publish(EditorChangeKind.Cursor);
-    }
-
-    /// <summary>Moves one grapheme right. Wide clusters are one step.</summary>
-    public void MoveRight()
-    {
-        CheckMutable();
-        edit.MoveRight();
-        Publish(EditorChangeKind.Cursor);
-    }
-
-    /// <summary>Moves one wrapped visual line up, keeping the display column.</summary>
-    public void MoveUp()
-    {
-        CheckMutable();
-        view.MoveUpVisual();
-        Publish(EditorChangeKind.Cursor);
-    }
-
-    /// <summary>Moves one wrapped visual line down, keeping the display column.</summary>
-    public void MoveDown()
-    {
-        CheckMutable();
-        view.MoveDownVisual();
-        Publish(EditorChangeKind.Cursor);
-    }
-
-    /// <summary>Moves to the start of the current wrapped visual line.</summary>
-    public void MoveToLineStart()
-    {
-        CheckMutable();
-        VisualCursor start = view.VisualLineStart;
-        edit.Cursor = (start.LogicalRow, start.LogicalColumn);
-        Publish(EditorChangeKind.Cursor);
-    }
-
-    /// <summary>Moves to the end of the current wrapped visual line.</summary>
-    public void MoveToLineEnd()
-    {
-        CheckMutable();
-        view.GotoVisualLineEnd();
-        Publish(EditorChangeKind.Cursor);
-    }
-
-    /// <summary>Selects a half-open range of native display-column offsets.</summary>
-    public void Select(uint start, uint end, Color background, Color foreground)
-    {
-        CheckMutable();
         view.Select(start, end, background, foreground);
-        RequestRender();
-    }
+        selectionAnchor = selectionExtent = null;
+        Context.Invalidate();
+    });
 
-    /// <summary>Clears the selection without changing the document.</summary>
-    public void ClearSelection()
+    public void ClearSelection() => Edit(() => { ClearEditorSelection(); Context.Invalidate(); });
+
+    private protected void ClearEditorSelection()
     {
-        CheckMutable();
         view.ClearSelection();
-        RequestRender();
+        selectionAnchor = selectionExtent = null;
     }
 
-    /// <summary>Places the terminal cursor for a focused editor, or hides one this editor was showing.
-    /// The renderer converts the zero-based cell to a one-based terminal position. Call after painting,
-    /// once layout and scrolling are current. Clipping and focus hide the cursor; the caret cell itself is
-    /// still drawn by the view.</summary>
-    public void PlaceCursor(Renderer renderer)
+    private protected void ExtendEditorSelection(uint before, uint current)
     {
-        Check();
-        ArgumentNullException.ThrowIfNull(renderer);
-        if (!cursorVisible && !(showCursor && Focused && IsEffectivelyVisible)) return;
-
-        ContentBox(Bounds, out int x, out int y, out int width, out int height);
-        VisualCursor caret = view.VisualCursor;
-        bool visible = showCursor && Focused && IsEffectivelyVisible
-            && width > 0 && height > 0
-            && caret.VisualColumn < (uint)width && caret.VisualRow < (uint)height
-            && !Clipped(x + (int)caret.VisualColumn, y + (int)caret.VisualRow);
-        renderer.SetCursor(
-            checked(x + (int)caret.VisualColumn + 1),
-            checked(y + (int)caret.VisualRow + 1),
-            visible);
-        cursorVisible = visible;
+        var selection = view.Selection;
+        uint anchor = selectionAnchor is { } start && selectionExtent == before &&
+            (selection == (Math.Min(start, before), Math.Max(start, before)) || (start == before && selection is null))
+            ? start : selection is { } range ? (before == range.Start ? range.End : range.Start) : before;
+        view.Select(Math.Min(anchor, current), Math.Max(anchor, current), view.SelectionBackground, view.SelectionForeground);
+        selectionAnchor = anchor;
+        selectionExtent = current;
+        Context.Invalidate();
     }
 
-    private void ApplyStyle() => edit.SetStyle(foreground, background, attributes);
+    /// <summary>Compatibility only. Native places the cursor during the scene frame, not at this call.</summary>
+    public void PlaceCursor(Renderer renderer) => Read(() => { ArgumentNullException.ThrowIfNull(renderer); return 0; });
 
-    /// <summary>Replaces the native text and restores style without publishing callbacks, so a specialization
-    /// can finish its caret/selection/constraint changes before notifying observers.</summary>
-    protected void ReplaceText(string value)
+    private protected bool DeleteEditorSelection()
     {
-        edit.Text = value;
-        ApplyStyle();
-    }
-
-    private bool DeleteSelection()
-    {
-        // A selection occupies at least one display column. Deleting an empty range is not an edit.
-        if (view.Selection is not { } selection || selection.End <= selection.Start) return false;
-        view.DeleteSelection();
+        if (view.Selection is not { } selection) return false;
+        if (selection.End <= edit.DocumentLength) DeleteSelectedText(selection.Start, selection.End);
+        ClearEditorSelection();
         return true;
     }
 
-    /// <summary>Specializations may normalize or reject inserted text before a selection is deleted.</summary>
-    protected virtual string PrepareInsertion(string text) => text;
+    private protected virtual void DeleteSelectedText(uint start, uint end) => view.DeleteSelection();
 
-    /// <summary>Applies a prepared insertion through this editor's authoritative native state.</summary>
+    private protected virtual void BackspaceAtCaret() => edit.Backspace();
+    private protected virtual void DeleteAtCaret() => edit.Delete();
+
+    private protected virtual void DeleteDocumentRange(LogicalCursor start, LogicalCursor end) =>
+        edit.DeleteRange(start.Row, start.Column, end.Row, end.Column);
+
+    protected virtual string PrepareInsertion(string text) => text;
     protected virtual void InsertPreparedText(string text)
     {
-        DeleteSelection();
-        edit.Insert(text);
+        // With zero display extent (even if the document has bytes), a placeholder's
+        // selection is outside the document. Native inserts but leaves that range alive.
+        bool outsideDocument = view.Selection is { } selection && selection.End > edit.DocumentLength;
+        view.ReplaceSelection(text);
+        if (outsideDocument) ClearEditorSelection();
     }
-
     protected virtual bool AllowsNewLine => true;
+    protected virtual void Publish(EditorChangeKind kind) => Context.Invalidate();
 
-    protected virtual void Publish(EditorChangeKind kind)
+    protected override void OnPointer(PointerEventArgs pointer)
     {
-        LayoutNode.MarkDirty();
-        RequestRender();
-        // An edit made while the node cannot run its lifecycle pass must still notify now.
-        // The pass drains the same sink again, so this notification is not repeated there.
-        if (!IsEffectivelyVisible) Drain(kind);
-    }
-
-    /// <summary>Drains native events before measurement and painting can observe the document.
-    /// A hidden or detached editor has nothing to measure, so it notifies from the edit instead.</summary>
-    protected override void OnLifecyclePass() => Drain(kind: null);
-
-    private void Drain(EditorChangeKind? kind)
-    {
-        foreach (NativeEvent native in events.Drain())
+        base.OnPointer(pointer);
+        if (pointer.Kind != PointerEventKind.Scroll || pointer.DefaultPrevented || scrollSpeed == 0 ||
+            view.Viewport is not { Width: > 0, Height: > 0 } viewport) return;
+        ScrollDirection direction = pointer.Scroll;
+        if ((pointer.Modifiers & KeyModifiers.Shift) != 0)
+            direction = direction switch { ScrollDirection.Up => ScrollDirection.Left, ScrollDirection.Down => ScrollDirection.Right, _ => direction };
+        int delta = (int)Math.Min(int.MaxValue, Math.Round(pointer.ScrollDelta * (scrollSpeed / 16), MidpointRounding.AwayFromZero));
+        if (delta <= 0) return;
+        int x = viewport.X, y = viewport.Y;
+        bool horizontal = direction is ScrollDirection.Left or ScrollDirection.Right;
+        if (direction == ScrollDirection.Up) y = Math.Max(0, y - delta);
+        if (direction == ScrollDirection.Down)
+            y = (int)Math.Min((long)y + delta, Math.Max(y, view.TotalVirtualLineCount - viewport.Height));
+        if (wrapMode == WrapMode.None)
         {
-            if (native.Name == "eb_content-changed") kind = EditorChangeKind.Content;
-            else if (native.Name == "eb_cursor-changed" && kind is null) kind = EditorChangeKind.Cursor;
+            if (direction == ScrollDirection.Left) x = Math.Max(0, x - delta);
+            if (direction == ScrollDirection.Right)
+                x = (int)Math.Min((long)x + delta, Math.Max(x, (long)view.Measure(0, 0).MaximumWidth - viewport.Width));
         }
-        Context.Selection.EditorSelectionChanged(this);
-        if (kind is { } change) Raise(new(change));
-    }
-
-    private void Raise(EditorChangedEventArgs change)
-    {
-        if (changed is null) return;
-        foreach (EventHandler<EditorChangedEventArgs> handler in changed.GetInvocationList().Cast<EventHandler<EditorChangedEventArgs>>())
+        if ((x, y) == (viewport.X, viewport.Y)) return;
+        view.SetViewport(x, y, viewport.Width, viewport.Height, moveCursor: !horizontal);
+        if (horizontal)
         {
-            if (IsDisposed) return;
-            handler(this, change);
+            // The pinned move_cursor flag only moves the caret vertically. Horizontal
+            // paint preparation can clamp this offset back to the caret, so let native
+            // settle it now and consume the wheel only if that axis actually moved.
+            view.PrepareForRender();
+            if (view.Viewport?.X == viewport.X) return;
         }
-    }
-
-    private LayoutSize Measure(float width, MeasureMode widthMode, float height, MeasureMode heightMode)
-    {
-        // The constraint is the content box. Reporting the longest wrapped line would let a
-        // percent-sized editor grow back to its intrinsic width, so a definite width is kept.
-        int available = widthMode == MeasureMode.Undefined ? 0 : Math.Max(0, checked((int)MathF.Floor(width)));
-        TextMeasurement result = view.Measure(available, 0);
-        float measuredWidth = widthMode == MeasureMode.Undefined ? result.MaximumWidth : width;
-        float measuredHeight = heightMode switch
-        {
-            MeasureMode.Exactly => height,
-            MeasureMode.AtMost => Math.Min(result.LineCount, height),
-            _ => result.LineCount
-        };
-        return new(measuredWidth, measuredHeight);
-    }
-
-    protected override void OnGeometryChanged(GeometryChangedEventArgs change)
-        => SynchronizeViewport(change.Bounds);
-
-    internal override void SynchronizeBounds(int x, int y)
-    {
-        base.SynchronizeBounds(x, y);
-        SynchronizeViewport(Bounds);
-    }
-
-    private void SynchronizeViewport(CellRect bounds)
-    {
-        ContentBox(bounds, out int _, out int _, out int width, out int height);
-        width = Math.Max(0, width);
-        height = Math.Max(0, height);
-        if (width == viewportWidth && height == viewportHeight) return;
-        viewportWidth = width;
-        viewportHeight = height;
-        // A collapsed box keeps the last native viewport: a zero size would drop every virtual line,
-        // and the next real size replaces it before anything is drawn.
-        if (width > 0 && height > 0) view.SetViewportSize(width, height);
-    }
-
-    protected override void RenderSelf(OptimizedBuffer buffer)
-    {
-        ContentBox(Bounds, out int x, out int y, out int width, out int height);
-        if (width <= 0 || height <= 0) return;
-
-        buffer.PushClip(x, y, width, height);
-        try
-        {
-            view.Draw(buffer, x, y);
-        }
-        finally
-        {
-            buffer.PopClip();
-        }
-    }
-
-    private bool Clipped(int x, int y)
-    {
-        for (Renderable? node = this; node is not null; node = node.Parent as Renderable)
-        {
-            if (node.Layout.Overflow == Overflow.Visible) continue;
-            if (!node.Bounds.Contains(new(x, y))) return true;
-        }
-        return false;
-    }
-
-    protected void ContentBox(CellRect bounds, out int x, out int y, out int width, out int height)
-    {
-        int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
-        int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
-        width = bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right));
-        height = bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom));
-        x = checked(bounds.X + left);
-        y = checked(bounds.Y + top);
+        Context.Invalidate();
+        pointer.PreventDefault();
     }
 
     protected override void DisposeResources()
     {
-        // Drop the measure callback before the view it reads. The view is a native child of the
-        // buffer, so it is released first and exactly once.
-        LayoutNode.SetMeasureFunc(null);
-        view?.Dispose();
-        edit?.Dispose();
-        events?.Dispose();
+        ReleaseEditor();
+        base.DisposeResources();
+    }
+
+    private void ReleaseEditor()
+    {
+        if (edit is not null)
+        {
+            edit.OperationChanged = null;
+            edit.Dispose(); // checked owning edge also retires the view, after the node unbinds
+        }
         changed = null;
+        TraitsChanged = null;
     }
 }
