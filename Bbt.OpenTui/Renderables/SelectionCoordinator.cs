@@ -49,6 +49,7 @@ public sealed class SelectionCoordinator
     private EventHandler<SelectionChangedEventArgs>? changed;
     private Renderable? pointerOwner;
     private CellPoint pointer;
+    private bool finishAfterPresentation;
     private bool applying, reconcileAgain, dispatchingStart;
     private long version;
     private long gestureVersion;
@@ -61,10 +62,10 @@ public sealed class SelectionCoordinator
 
     // The scene ABI doesn't report unexpanded gesture offsets. Gesture targets/cells are available
     // separately, even on a stationary press. Editor caret and explicit offsets are observable.
-    public SelectionEndpoint? Anchor => context.Read(() => current?.Anchor);
-    public SelectionEndpoint? Extent => context.Read(() => current?.Extent);
-    public bool IsDragging => context.Read(() => current?.Gesture?.IsDragging == true);
-    public IReadOnlyList<SelectedTextRange> Ranges => context.Read(() => current?.Ranges ?? []);
+    public SelectionEndpoint? Anchor => GetSelection()?.Anchor;
+    public SelectionEndpoint? Extent => GetSelection()?.Extent;
+    public bool IsDragging => GetSelection()?.Gesture?.IsDragging == true;
+    public IReadOnlyList<SelectedTextRange> Ranges => GetSelection()?.Ranges ?? [];
 
     public event EventHandler<SelectionChangedEventArgs>? Changed
     {
@@ -75,7 +76,14 @@ public sealed class SelectionCoordinator
     internal void RemoveHostSubscriber(EventHandler<SelectionChangedEventArgs> handler) => changed -= handler;
 
     /// <summary>Returns the current immutable selection snapshot, or null if there is no selection.</summary>
-    public SelectionChangedEventArgs? GetSelection() => context.Read(() => current);
+    public SelectionChangedEventArgs? GetSelection() => context.Read(() =>
+    {
+        var owner = context.ResourceContext.Native.State;
+        if (finishAfterPresentation && !context.Session.Hosted && !applying && !dispatchingStart &&
+            !owner.InMeasurementCallback && !owner.InRecording && context.SelectionGeometryPresented)
+            Presented();
+        return current;
+    });
 
     /// <summary>Copies selected participant text in structural tree order, separated by LF.</summary>
     public string GetSelectedText() => GetSelection()?.SelectedText ?? "";
@@ -89,9 +97,21 @@ public sealed class SelectionCoordinator
         Validate(extent);
         if (!ReferenceEquals(anchor.Target, extent.Target) && (anchor.Target is EditBufferRenderable || extent.Target is EditBufferRenderable))
             throw new ArgumentException("Editor selections must stay within one editor.");
+        Dictionary<TextFlowRenderable, DocumentSelectionProjection>? plans = null;
+        if (anchor.Target is not EditBufferRenderable)
+        {
+            var nodes = Between(anchor.Target, extent.Target, nativeOnly: true).ToArray();
+            plans = PlanDocument(anchor, extent, nodes, force: true) ??
+                throw new NotSupportedException("The pinned scene Text ABI cannot express this half-open range. Use a cell gesture or a bound TextBufferView.");
+        }
+        long plannedGeometry = context.SelectionGeometryRevision;
         Apply(() =>
         {
             DiscardGesture();
+            // Independent writes already ended our ownership of those views. Leave unrelated
+            // writes intact and let this explicit request acquire its own participants.
+            foreach (TextFlowRenderable lost in touched.Keys.OfType<TextFlowRenderable>().Where(node => node.ProjectionOverwritten).ToArray())
+                touched.Remove(lost);
             click = null;
             this.anchor = anchor;
             this.extent = extent;
@@ -100,7 +120,7 @@ public sealed class SelectionCoordinator
                 Track(editor);
                 editor.SetDirectedSelection(anchor.Offset, extent.Offset);
             }
-        }, requireDocumentRange: true);
+        }, documentPlans: plans, plannedGeometry: plannedGeometry);
     });
 
     public void Clear() => context.Mutate(() => { CheckMutation(); Reset(); });
@@ -120,14 +140,30 @@ public sealed class SelectionCoordinator
     public void Update(CellPoint position, bool finishDragging = false) => context.Mutate(() =>
     {
         CheckMutation();
+        if (gesture is not { IsDragging: true }) return;
+        finishAfterPresentation = false;
         long startingGesture = gestureVersion;
-        Move(position);
-        if (finishDragging && startingGesture == gestureVersion) Finish();
+        bool resolved = Move(position);
+        if (!finishDragging || startingGesture != gestureVersion || gesture is not { IsDragging: true }) return;
+        if (resolved) Finish();
+        else finishAfterPresentation = true;
     });
 
     private void CheckMutation()
     {
         if (applying || dispatchingStart) throw new InvalidOperationException("A selection hook is already running.");
+    }
+
+    internal void CheckLocalSelectionWrite(TextFlowRenderable node)
+    {
+        if (touched.ContainsKey(node)) CheckMutation();
+    }
+
+    internal void LocalSelectionWritten(TextFlowRenderable node)
+    {
+        // The caller successfully wrote its own selection into this view. Release the
+        // shared scope while leaving that independent local selection in place.
+        if (touched.Remove(node)) Reset();
     }
 
     private void Validate(SelectionEndpoint endpoint)
@@ -178,6 +214,7 @@ public sealed class SelectionCoordinator
     private void DiscardGesture()
     {
         gesture = null;
+        finishAfterPresentation = false;
         gestureVersion++;
         ReleasePointer();
     }
@@ -191,6 +228,7 @@ public sealed class SelectionCoordinator
             // Invalidate the gesture at acceptance, even if the same callback reattaches/reveals
             // the endpoint before we can finish delivering the current selection pass.
             gesture = null;
+            finishAfterPresentation = false;
             gestureVersion++;
             anchor = extent = null;
         }
@@ -205,9 +243,13 @@ public sealed class SelectionCoordinator
         Apply(static () => { });
     }
 
+    private bool ProjectionInvalidated() => touched.Keys.Any(node => node is TextFlowRenderable text &&
+        (text.ProjectionOverwritten || gesture is not null && text.GestureDocumentChanged));
+
     // Application hooks run only on the owner, outside native callbacks. Tree changes during hooks
     // invalidate the pass, then reconcile before publishing any observable snapshot.
-    private void Apply(Action initialize, bool requireDocumentRange = false, bool remapFocus = false)
+    private void Apply(Action initialize, bool remapFocus = false,
+        Dictionary<TextFlowRenderable, DocumentSelectionProjection>? documentPlans = null, long plannedGeometry = -1)
     {
         SelectedTextRange[] ranges = [];
         string text = "";
@@ -220,7 +262,8 @@ public sealed class SelectionCoordinator
             {
                 reconcileAgain = false;
                 Renderable[] nodes = [];
-                if (gesture is { } selection && Eligible(selection.AnchorTarget) && Eligible(selection.ExtentTarget))
+                if (ProjectionInvalidated()) ClearProjection();
+                else if (gesture is { } selection && Eligible(selection.AnchorTarget) && Eligible(selection.ExtentTarget))
                 {
                     nodes = Between(selection.AnchorTarget, selection.ExtentTarget).ToArray();
                     ProjectGesture(selection, nodes, remapFocus);
@@ -228,12 +271,12 @@ public sealed class SelectionCoordinator
                 else if (gesture is null && anchor is { } first && extent is { } last && Eligible(first.Target) && Eligible(last.Target))
                 {
                     nodes = Between(first.Target, last.Target, nativeOnly: true).ToArray();
-                    if (!ProjectDocument(first, last, nodes))
+                    if (!ProjectDocument(first, last, nodes, plannedGeometry == context.SelectionGeometryRevision ? documentPlans : null))
                     {
-                        if (requireDocumentRange) throw new NotSupportedException("The pinned scene Text ABI cannot express this half-open range. Use a cell gesture or a bound TextBufferView.");
                         ClearProjection();
                         nodes = [];
                     }
+                    documentPlans = null;
                 }
                 else ClearProjection();
                 if (!reconcileAgain) (ranges, text) = Observe(nodes);
@@ -257,12 +300,29 @@ public sealed class SelectionCoordinator
         }
     }
 
-    private bool ProjectDocument(SelectionEndpoint first, SelectionEndpoint last, Renderable[] nodes)
+    private bool ProjectDocument(SelectionEndpoint first, SelectionEndpoint last, Renderable[] nodes,
+        Dictionary<TextFlowRenderable, DocumentSelectionProjection>? plans)
     {
+        long geometry = context.SelectionGeometryRevision;
         DropExcept(nodes);
         if (reconcileAgain || first.Target is EditBufferRenderable) return true;
         anchor = first = first with { Offset = Math.Min(first.Offset, Length(first.Target)) };
         extent = last = last with { Offset = Math.Min(last.Offset, Length(last.Target)) };
+        if (plans is null || geometry != context.SelectionGeometryRevision)
+            plans = PlanDocument(first, last, nodes, force: false);
+        if (plans is null) return false;
+        foreach (var (node, projection) in plans)
+        {
+            Track(node);
+            node.ApplyDocumentProjection(projection);
+        }
+        return true;
+    }
+
+    private Dictionary<TextFlowRenderable, DocumentSelectionProjection>? PlanDocument(SelectionEndpoint first, SelectionEndpoint last,
+        Renderable[] nodes, bool force)
+    {
+        var plans = new Dictionary<TextFlowRenderable, DocumentSelectionProjection>(ReferenceEqualityComparer.Instance);
         if (!ReferenceEquals(nodes[0], first.Target)) (first, last) = (last, first);
         foreach (TextFlowRenderable node in nodes.Cast<TextFlowRenderable>())
         {
@@ -270,11 +330,11 @@ public sealed class SelectionCoordinator
             uint end = ReferenceEquals(node, last.Target) ? last.Offset : node.SelectionLength;
             if (ReferenceEquals(first.Target, last.Target) && end < start) (start, end) = (end, start);
             bool owned = touched.TryGetValue(node, out var old) && old is null;
-            Track(node);
-            (uint Start, uint End)? expected = start == end ? null : (start, end);
-            if ((!owned || node.Selection != expected) && !node.TrySelectDocumentRange(start, end)) return false;
+            if (!force && owned && node.HasDocumentProjection(start, end)) continue;
+            if (node.PlanDocumentProjection(start, end) is not { } projection) return null;
+            plans.Add(node, projection);
         }
-        return true;
+        return plans;
     }
 
     private void ProjectGesture(SelectionGesture selection, Renderable[] nodes, bool remapFocus)
@@ -310,11 +370,16 @@ public sealed class SelectionCoordinator
     {
         editor.ApplyLocalSelection(local, update);
         if (!Eligible(editor)) return;
+        ObserveEditorGesture(editor, local.Behavior, preserveAnchor: update);
+    }
+
+    private void ObserveEditorGesture(EditBufferRenderable editor, SelectionBehavior behavior, bool preserveAnchor)
+    {
         uint caret = editor.Buffer.CursorPosition.Offset;
-        uint start = update ? anchor?.Offset ?? caret : caret;
+        uint start = preserveAnchor ? anchor?.Offset ?? caret : caret;
         // Word/line expansion owns the full native range; a later Shift action can infer its
         // opposite edge from that range rather than re-expanding a stale word/line anchor.
-        if (editor.SelectionOccupancy == SelectionOccupancy.Boundary && local.Behavior == SelectionBehavior.Cell)
+        if (editor.SelectionOccupancy == SelectionOccupancy.Boundary && behavior == SelectionBehavior.Cell)
             editor.RememberSelectionDirection(start, caret);
         anchor = new(editor, start);
         extent = new(editor, caret);
@@ -331,9 +396,9 @@ public sealed class SelectionCoordinator
         {
             if (retained.Contains(node)) continue;
             touched.Remove(node);
-            if (!node.HasNativeNode || node.IsDisposed) continue;
             if (node is TextFlowRenderable text) RenderContext.TryCleanup(text.ResetSelectionProjection, failures);
-            else if (node is EditBufferRenderable editor) RenderContext.TryCleanup(editor.ResetSelectionProjection, failures);
+            else if (node is EditBufferRenderable editor && node.HasNativeNode && !node.IsDisposed)
+                RenderContext.TryCleanup(editor.ResetSelectionProjection, failures);
             if (!node.IsDisposed && node.HasNativeNode) RenderContext.TryCleanup(() => node.OnSelectionChanged(null), failures);
         }
         RenderContext.ThrowCleanup(failures);
@@ -377,9 +442,16 @@ public sealed class SelectionCoordinator
         }
     }
 
-    internal void EditorChanged(EditBufferRenderable editor, bool reset = false)
+    internal void EditorChanged(EditBufferRenderable editor, bool reset = false, bool occupancyChanged = false)
     {
         if (applying || !Eligible(editor) || !context.Session.AcceptsSceneOperations) return;
+        if (!reset && occupancyChanged && gesture is { } active && ReferenceEquals(active.AnchorTarget, editor))
+        {
+            // Native occupancy updates keep the local endpoints and may move the caret.
+            // Adopt the result without replacing the gesture or writing selection again.
+            Apply(() => ObserveEditorGesture(editor, active.Behavior, preserveAnchor: true));
+            return;
+        }
         var range = editor.View.Selection;
         var directed = editor.ObserveSelectionDirection(range);
         if (!reset && gesture is { AnchorTarget: var target } && ReferenceEquals(target, editor) &&
@@ -437,8 +509,9 @@ public sealed class SelectionCoordinator
             mappedGeometry = context.SelectionGeometryRevision;
             DropExcept([]);
         });
-        if (gestureVersion != startingGesture || gesture != start) return false;
-        if (!fromPointer) return true;
+        if (gestureVersion != startingGesture || gesture is not { } active || !ReferenceEquals(active.AnchorTarget, target)) return false;
+        // A subscriber may extend or finish this gesture during initial delivery.
+        if (!fromPointer || !active.IsDragging) return true;
         if (!stillCurrent() || interrupted() || !Eligible(target) || context.CapturedCore is not null)
         {
             Finish();
@@ -446,7 +519,8 @@ public sealed class SelectionCoordinator
         }
         pointerOwner = target;
         context.SetCaptured(target);
-        if (!ReferenceEquals(context.CapturedCore, target)) Finish();
+        if (ReferenceEquals(context.CapturedCore, target)) UpdateAutoScroll();
+        else Finish();
         return true;
     }
 
@@ -474,12 +548,13 @@ public sealed class SelectionCoordinator
         if (startingGesture == gestureVersion) Finish(releaseCapture: false);
     }
 
-    private void Move(CellPoint position)
+    private bool Move(CellPoint position)
     {
-        if (gesture is not { IsDragging: true } active) return;
+        if (gesture is not { IsDragging: true } active) return false;
+        if (ProjectionInvalidated()) { Reset(); return false; }
         if (pointer != position) click = null;
         pointer = position;
-        if (!context.SelectionGeometryPresented) return;
+        if (!context.SelectionGeometryPresented) return false;
         Renderable? hit = context.HitTest(position);
         if (active.AnchorTarget is EditBufferRenderable editor)
         {
@@ -507,6 +582,7 @@ public sealed class SelectionCoordinator
             Apply(static () => { }, remapFocus: remap);
         }
         UpdateAutoScroll();
+        return true;
     }
 
     private static CellPoint Local(Renderable node, CellPoint point)
@@ -523,8 +599,23 @@ public sealed class SelectionCoordinator
         var path = active.AnchorTarget is EditBufferRenderable ? active.AnchorTarget.AncestorChain()
             : (hit?.AncestorChain() ?? []).Concat(active.ExtentTarget.AncestorChain()).Concat(active.AnchorTarget.AncestorChain());
         foreach (Renderable node in path.Distinct<Renderable>(ReferenceEqualityComparer.Instance))
-            if (node.IsPointerEligible && node.GetSelectionScroller() is { Viewport: { Width: > 0, Height: > 0 } } scroll)
-                yield return (node, scroll);
+        {
+            if (!node.IsPointerEligible || node.GetSelectionScroller() is not { } scroll) continue;
+            CellRect viewport = scroll.Viewport;
+            // A nested scroller can extend past its ancestor's viewport. Use the visible
+            // scroll edge for direction and sampling; only the native hit can name a target.
+            for (Renderable? parent = node.StructuralParent; parent is not null; parent = parent.StructuralParent)
+                if (parent.GetSelectionScroller() is { } outer) viewport = IntersectViewports(viewport, outer.Viewport);
+            if (viewport is { Width: > 0, Height: > 0 }) yield return (node, scroll with { Viewport = viewport });
+        }
+    }
+
+    private static CellRect IntersectViewports(CellRect inner, CellRect outer)
+    {
+        int x = Math.Max(inner.X, outer.X), y = Math.Max(inner.Y, outer.Y);
+        long right = Math.Min((long)inner.X + inner.Width, (long)outer.X + outer.Width);
+        long bottom = Math.Min((long)inner.Y + inner.Height, (long)outer.Y + outer.Height);
+        return new(x, y, (int)Math.Max(0, right - x), (int)Math.Max(0, bottom - y));
     }
 
     private (SelectionScroller Scroll, int X, int Y)? ScrollTarget()
@@ -557,7 +648,8 @@ public sealed class SelectionCoordinator
 
     internal void Presented()
     {
-        if (pointerOwner is not null) Move(pointer);
+        long startingGesture = gestureVersion;
+        if (Move(pointer) && startingGesture == gestureVersion && finishAfterPresentation) Finish();
     }
 
     internal void EditorScrolled(EditBufferRenderable editor)
@@ -585,6 +677,7 @@ public sealed class SelectionCoordinator
 
     internal void Finish(bool releaseCapture = true)
     {
+        finishAfterPresentation = false;
         if (gesture is { IsDragging: true } active) gesture = active with { IsDragging = false };
         if (releaseCapture) ReleasePointer();
         Reconcile();
@@ -595,6 +688,7 @@ public sealed class SelectionCoordinator
         if (previous is not null && ReferenceEquals(previous, pointerOwner))
         {
             pointerOwner = null;
+            finishAfterPresentation = false;
             StopAutoScroll();
             if (gesture is { } active) gesture = active with { IsDragging = false };
             Reconcile();
@@ -604,6 +698,7 @@ public sealed class SelectionCoordinator
     internal void Retire()
     {
         pointerOwner = null;
+        finishAfterPresentation = false;
         StopAutoScroll();
         anchor = extent = null;
         gesture = null;
@@ -611,6 +706,10 @@ public sealed class SelectionCoordinator
         lastNotification = null;
         click = null;
         changed = null;
+        List<Exception> failures = [];
+        foreach (TextFlowRenderable text in touched.Keys.OfType<TextFlowRenderable>())
+            RenderContext.TryCleanup(text.ResetBoundSelectionProjection, failures);
         touched.Clear();
+        RenderContext.ThrowCleanup(failures);
     }
 }

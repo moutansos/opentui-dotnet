@@ -10,11 +10,13 @@ public class TextBufferRenderable : TextFlowRenderable
 {
     private TextBufferView? view;
     private TextBuffer? ownedDocument;
+    private Action? documentMappingChanged;
 
     /// <summary>Binds a view from this Context without taking ownership of it or its document.</summary>
     public TextBufferRenderable(RenderContext context, TextBufferView view, string? id = null)
         : base(ValidateContext(context, view), id, OT_SCENE_TEXT_VIEW,
-            (node, fresh) => ((TextBufferRenderable)node).Initialize(fresh, view)) { }
+            (node, fresh) => ((TextBufferRenderable)node).Initialize(fresh, view),
+            static node => ((TextBufferRenderable)node).ReleaseTextResources()) { }
 
     /// <summary>Creates and owns a document and view for a derived renderable.</summary>
     protected TextBufferRenderable(RenderContext context, string? id = null)
@@ -42,6 +44,20 @@ public class TextBufferRenderable : TextFlowRenderable
         FlushTextProperties();
         TextBufferView.Bind(Context.ResourceContext, fresh.GetHandle, borrowed);
         view = borrowed;
+        // A borrowed document can outlive the entire scene. Its mutation observer must
+        // not root a dropped widget or a Session through that independent resource.
+        WeakReference<TextBufferRenderable> observer = new(this);
+        documentMappingChanged = () =>
+        {
+            if (observer.TryGetTarget(out var target)) target.OnDocumentMappingChanged();
+        };
+        view.Document.DocumentMappingChanged += documentMappingChanged;
+    }
+
+    private void OnDocumentMappingChanged()
+    {
+        MarkDocumentMappingChanged();
+        if (IsPointerEligible && Context.Session.AcceptsSceneOperations) Context.Invalidate();
     }
 
     protected TextBuffer TextBuffer => View.Document;
@@ -122,7 +138,7 @@ public class TextBufferRenderable : TextFlowRenderable
     public byte TabWidth
     {
         get => ReadView(static v => v.Document.TabWidth);
-        set => SetViewOption(static v => v.Document.TabWidth, static (v, value) => v.Document.TabWidth = value, value, selectionGeometry: true);
+        set => SetViewOption(static v => v.Document.TabWidth, static (v, value) => v.Document.TabWidth = value, value);
     }
 
     public Color Foreground
@@ -167,6 +183,9 @@ public class TextBufferRenderable : TextFlowRenderable
     {
         // Node retirement already unbound the view. Document-first retirement also
         // retires its owned view through the checked ledger, including after Session close.
+        if (view is not null) view.Document.DocumentMappingChanged -= documentMappingChanged;
+        documentMappingChanged = null;
+        ResetBoundSelectionProjection();
         ownedDocument?.Dispose();
         ownedDocument = null;
         view = null;

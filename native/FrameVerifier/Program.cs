@@ -100,11 +100,25 @@ var selection = new SelectionTests();
     ($"Selection/{nameof(selection.DirectEditorViewResetClearsEvenAStationaryClick)}", selection.DirectEditorViewResetClearsEvenAStationaryClick),
     ($"Selection/{nameof(selection.HostAndContextShareSnapshotsAndNotifyCustomContributorsOnce)}", selection.HostAndContextShareSnapshotsAndNotifyCustomContributorsOnce),
     ($"Selection/{nameof(selection.ReentrantHostNotificationSuppressesSupersededDeliveryAndCapture)}", selection.ReentrantHostNotificationSuppressesSupersededDeliveryAndCapture),
+    .. new[] { "extend", "finish", "replace" }.Select(action =>
+        ($"Selection/{nameof(selection.ReentrantSelectionStartCapturesOnlyTheOriginalActiveGesture)}/{action}", (Func<Task>)(() => selection.ReentrantSelectionStartCapturesOnlyTheOriginalActiveGesture(action)))),
+    ($"Selection/{nameof(selection.NestedAutoscrollUsesTheVisibleNativeViewportEdge)}", selection.NestedAutoscrollUsesTheVisibleNativeViewportEdge),
     .. new[] { "hide", "detach", "dispose" }.Select(action =>
         ($"Selection/{nameof(selection.CustomHooksCanRetireTheGestureWithoutResurrectingCapture)}/{action}", (Func<Task>)(() => selection.CustomHooksCanRetireTheGestureWithoutResurrectingCapture(action)))),
     ($"Selection/{nameof(selection.CustomGestureContinuesOnPresentedGeometryAfterResize)}", selection.CustomGestureContinuesOnPresentedGeometryAfterResize),
     ($"Selection/{nameof(selection.ShouldStartAndRecordingCallbacksCannotStartObsoleteGestures)}", selection.ShouldStartAndRecordingCallbacksCannotStartObsoleteGestures),
     ($"Selection/{nameof(selection.PendingDraftDoesNotUseUnpresentedSelectionGeometry)}", selection.PendingDraftDoesNotUseUnpresentedSelectionGeometry),
+    .. new[] { false, true }.Select(finish =>
+        ($"Selection/{nameof(selection.ProgrammaticSelectionReplaysTheLatestPendingUpdateAfterPresentation)}/{finish}", (Func<Task>)(() => selection.ProgrammaticSelectionReplaysTheLatestPendingUpdateAfterPresentation(finish)))),
+    Test($"Selection/{nameof(selection.StandaloneSelectionAppliesAFinalUpdateAfterTheNewFrame)}", selection.StandaloneSelectionAppliesAFinalUpdateAfterTheNewFrame),
+    ($"Selection/{nameof(selection.EditorWheelRemapsAnActiveSelectionAtTheSameFocusCell)}", selection.EditorWheelRemapsAnActiveSelectionAtTheSameFocusCell),
+    Test($"Selection/{nameof(selection.WrappedDocumentProjectionRejectsGapsAtomicallyAndAllowsNativeGraphemeSnapping)}", selection.WrappedDocumentProjectionRejectsGapsAtomicallyAndAllowsNativeGraphemeSnapping),
+    .. from scene in new[] { false, true } from independent in new[] { false, true }
+        select Test($"Selection/{nameof(selection.BorrowedViewRetirementClearsOnlyTheSceneProjection)}/{scene}/{independent}", () => selection.BorrowedViewRetirementClearsOnlyTheSceneProjection(scene, independent)),
+    .. new[] { false, true }.Select(bound =>
+        ($"Selection/{nameof(selection.AcceptedTextChangesFenceSelectionUntilTheNewCellsPresent)}/{bound}", (Func<Task>)(() => selection.AcceptedTextChangesFenceSelectionUntilTheNewCellsPresent(bound)))),
+    .. new[] { false, true }.Select(bound => Test($"Selection/{nameof(selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately)}/{bound}", () => selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately(bound))),
+    ($"Selection/{nameof(selection.EditorOccupancyChangesKeepTheActiveNativeGesture)}", selection.EditorOccupancyChangesKeepTheActiveNativeGesture),
     ($"Selection/{nameof(selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll)}", selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll),
     Test("Selection/Sandbox/custom-badge", () =>
     {

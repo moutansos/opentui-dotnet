@@ -5,10 +5,15 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
+internal readonly record struct DocumentSelectionProjection(uint Start, uint End, LocalSelection? Local);
+
 /// <summary>Shared observations and viewport-local selection for a native text leaf.</summary>
 public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
 {
     private Color? selectionBackground = Color.Rgb(0x26, 0x4f, 0x78), selectionForeground = Color.White;
+    private long? boundProjectionRevision;
+    private long documentMapping, projectedMapping;
+    private (uint Start, uint End, (uint Start, uint End)? NativeRange, long Mapping)? documentProjection;
 
     private protected TextFlowRenderable(RenderContext context, string? id, uint kind,
         Action<Renderable, NativeRegistration>? initialize = null, Action<Renderable>? abortInitialization = null)
@@ -20,6 +25,14 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
     private protected override bool SelectableByDefault => true;
     internal uint SelectionLength => checked(TextLength + Math.Max(1u, LineCount) - 1);
     internal bool HasSelectionView => BoundView?.IsLive != false;
+    internal bool ProjectionOverwritten => BoundView is { } view && boundProjectionRevision is { } revision && view.SelectionRevision != revision;
+    internal bool GestureDocumentChanged => documentMapping != projectedMapping;
+
+    internal void MarkDocumentMappingChanged()
+    {
+        documentMapping++;
+        if (IsPointerEligible && SelectableCore) Context.MarkSelectionGeometryChanged();
+    }
 
     public abstract TextAlign TextAlign { get; set; }
     public abstract WrapMode WrapMode { get; set; }
@@ -133,8 +146,11 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
     private bool ChangeSelection(uint operation, int ax, int ay, int fx, int fy, SelectionBehavior behavior) => Mutate(() =>
     {
         if (!Enum.IsDefined(behavior)) throw new ArgumentOutOfRangeException(nameof(behavior));
+        Context.Selection.CheckLocalSelectionWrite(this);
         bool changed = WriteSelection(operation, new(ax, ay), new(fx, fy), behavior);
         Context.Invalidate();
+        ForgetSelectionProjection();
+        Context.Selection.LocalSelectionWritten(this);
         return changed;
     });
 
@@ -171,12 +187,33 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
 
     internal void ResetSelectionProjection()
     {
-        if (HasSelectionView) WriteSelection(OT_SCENE_TEXT_SELECTION_RESET, default, default, SelectionBehavior.Cell);
+        if (BoundView is not null) ResetBoundSelectionProjection();
+        else if (HasNativeNode && !IsDisposed) WriteSelection(OT_SCENE_TEXT_SELECTION_RESET, default, default, SelectionBehavior.Cell);
+        ForgetSelectionProjection();
     }
 
-    internal void ApplyLocalSelection(LocalSelection selection, bool preserveAnchor) =>
+    // The checked view may outlive the node/Session. Use only its independent handle, and
+    // release the projection only if a later application write hasn't taken it over.
+    internal void ResetBoundSelectionProjection()
+    {
+        if (BoundView is { IsLive: true } view && boundProjectionRevision == view.SelectionRevision) view.ClearLocalSelection();
+        boundProjectionRevision = null;
+    }
+
+    private void ForgetSelectionProjection()
+    {
+        boundProjectionRevision = null;
+        documentProjection = null;
+    }
+
+    internal void ApplyLocalSelection(LocalSelection selection, bool preserveAnchor)
+    {
         WriteSelection(preserveAnchor ? OT_SCENE_TEXT_SELECTION_UPDATE : OT_SCENE_TEXT_SELECTION_SET,
             Resolve(selection.Anchor), Resolve(selection.Focus), selection.Behavior);
+        boundProjectionRevision = BoundView?.SelectionRevision;
+        projectedMapping = documentMapping;
+        documentProjection = null;
+    }
 
     private CellPoint Resolve(SelectionPoint point) => point.Edge switch
     {
@@ -185,41 +222,63 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
         _ => point.Position
     };
 
-    internal bool TrySelectDocumentRange(uint start, uint end)
-    {
-        if (start == end) { ResetSelectionProjection(); return true; }
-        if (BoundView is { } view) { view.Select(start, end, selectionBackground, selectionForeground); return true; }
+    internal bool HasDocumentProjection(uint start, uint end) => documentProjection is { } previous &&
+        previous.Start == start && previous.End == end && previous.NativeRange == Selection &&
+        previous.Mapping == documentMapping && !ProjectionOverwritten;
 
-        uint length = SelectionLength;
-        CellPoint first = new(-1, -1), last = new(0, VirtualLineCount);
-        if (start != 0 || end != length)
+    internal void ApplyDocumentProjection(DocumentSelectionProjection plan)
+    {
+        if (plan.Local is { } local) ApplyLocalSelection(local, preserveAnchor: false);
+        else if (BoundView is { } view)
         {
-            if (TextAlign != TextAlign.Left || Truncate) return false;
-            var lines = GetLogicalLineInfo();
-            if (start != 0)
-            {
-                if (DocumentCell(lines, start) is not { } cell) return false;
-                first = cell;
-            }
-            if (end != length)
-            {
-                if (DocumentCell(lines, end - 1) is not { } cell) return false;
-                last = cell;
-            }
+            if (plan.Start == plan.End) view.ClearLocalSelection();
+            else view.Select(plan.Start, plan.End, selectionBackground, selectionForeground);
+            boundProjectionRevision = view.SelectionRevision;
         }
-        if (first != last)
+        else ResetSelectionProjection();
+        documentProjection = (plan.Start, plan.End, Selection, documentMapping);
+    }
+
+    internal DocumentSelectionProjection? PlanDocumentProjection(uint start, uint end)
+    {
+        if (start == end) return new(start, end, null);
+        selectionBackground?.ValidatePacked(nameof(SelectionBackground));
+        selectionForeground?.ValidatePacked(nameof(SelectionForeground));
+        if (BoundView is not null) return new(start, end, null);
+        if (start == 0 && end == SelectionLength)
+            return new(start, end, new(new(default, SelectionEdge.Start), new(default, SelectionEdge.End), SelectionBehavior.Cell, false));
+        if (TextAlign != TextAlign.Left || Truncate) return null;
+
+        // The scene setter accepts cells only. Use a detached checked view to ask native
+        // both what the exact document range snaps to and what the candidate cells select.
+        // This preflight doesn't touch the live scene or its stored directed anchor.
+        var lines = GetLogicalLineInfo();
+        using TextBuffer document = new(Context.ResourceContext, Context.Session.WidthMethod);
+        ((TextRenderable)this).CopySelectionDocument(document);
+        using TextBufferView reference = document.CreateView();
+        reference.Select(start, end);
+        if (reference.Selection is not { } expected) return null;
+        reference.SetWrapMode(WrapMode);
+        var (width, height) = ViewportSize();
+        var (scrollX, scrollY) = ReadScroll();
+        reference.SetViewport((int)scrollX, (int)scrollY, width, height);
+        if (!lines.SequenceEqual(reference.GetLogicalLineInfo())) return null;
+
+        CellPoint? first = expected.Start == 0 ? new(-1, -1) : DocumentCell(lines, expected.Start);
+        CellPoint? last = expected.End == SelectionLength ? new(0, lines.Count) : DocumentCell(lines, expected.End - 1);
+        if (first is { } a && last is { } b && a != b)
         {
-            WriteSelection(OT_SCENE_TEXT_SELECTION_SET, first, last, SelectionBehavior.Cell);
-            if (Selection is { } range && range.Start <= start && range.End >= end) return true;
+            reference.SetLocalSelection(a.X, a.Y, b.X, b.Y);
+            if (reference.Selection == expected) return new(start, end, new(new(a), new(b), SelectionBehavior.Cell, false));
         }
         // Cell occupancy cannot select one interior one-cell glyph via two identical endpoints.
         // A native word selection can express this range if the glyph constitutes a whole word.
-        if (end - start == 1 && DocumentCell(GetLogicalLineInfo(), start) is { } word)
+        if (expected.End - expected.Start == 1 && DocumentCell(lines, expected.Start) is { } word)
         {
-            WriteSelection(OT_SCENE_TEXT_SELECTION_SET, word, word, SelectionBehavior.Word);
-            if (Selection == (start, end)) return true;
+            reference.SetLocalSelection(word.X, word.Y, word.X, word.Y, behavior: SelectionBehavior.Word);
+            if (reference.Selection == expected) return new(start, end, new(new(word), new(word), SelectionBehavior.Word, false));
         }
-        return false;
+        return null;
     }
 
     // This translates the legacy document API using copied native row starts. Gesture mapping

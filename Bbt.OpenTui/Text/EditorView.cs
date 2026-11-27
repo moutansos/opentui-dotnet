@@ -18,6 +18,7 @@ public sealed unsafe class EditorView : NativeResource
     internal Color SelectionBackground { get; private set; } = Color.Rgb(0x26, 0x4f, 0x78);
     internal Color SelectionForeground { get; private set; } = Color.White;
     internal long SelectionResetRevision { get; private set; }
+    internal long SelectionOccupancyRevision { get; private set; }
 
     private EditorView(EditBuffer document, NativeRegistration registration, TextResourceState<Action> lifetime)
         : base(document.ResourceContext, registration)
@@ -210,6 +211,7 @@ public sealed unsafe class EditorView : NativeResource
         uint changed;
         state.Check(Native.ot_editor_view_select(state.Pointer, &handle, &options, &changed), "ot_editor_view_select", handle);
         if (options.operation is OT_SELECT_DOCUMENT_RESET or OT_SELECT_VIEWPORT_RESET) SelectionResetRevision++;
+        if (options.operation == OT_EDITOR_SELECT_OCCUPANCY) SelectionOccupancyRevision++;
         if (background is { } bg) SelectionBackground = bg;
         if (foreground is { } fg) SelectionForeground = fg;
         return changed != 0;

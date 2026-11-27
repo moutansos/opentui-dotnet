@@ -24,8 +24,12 @@ feed the same selection snapshot without rewriting colors on adoption.
 - **Gesture coordinates:** the coordinator uses the presented native hit and
   local paint origin. Only a new, fully presented frame makes newly prepared
   geometry usable. Ordinary pointer handlers still see the old presented hit
-  while delivery is pending. An active drag re-evaluates its last pointer after
-  a later presentation. A press is not replayed after pending output.
+  while delivery is pending. Accepted text changes also invalidate the mapping
+  until presentation; a recolor alone leaves it valid. An active gesture replays
+  its latest coordinate after hosted presentation. A final programmatic update
+  waits for that coordinate to be resolved before it finishes; standalone
+  contexts resolve the deferred final update when the selection is next observed
+  after presentation. A press is not replayed after pending output.
 - **Granularity:** normal presses begin Cell. Repeated taps on the same target
   within 500 ms and within one cell on both axes select Word then Line, using
   the host's clock. As in the pinned `text-buffer-view.zig`, a stationary cell
@@ -43,14 +47,19 @@ feed the same selection snapshot without rewriting colors on adoption.
   API for explicit `Set` and editor caret endpoints. `Set` uses the checked
   document-offset API for bound text and editors. For owned Text it can project
   full-document and representable partial ranges using native virtual-row
-  observations. The coordinate-only setter cannot encode every half-open range
-  (e.g. one interior one-cell letter of a word), and some offsets are hidden by
-  wrap, scroll, alignment or truncation. A failed explicit projection clears
-  the selection and throws `NotSupportedException`; use a cell gesture or an
-  explicit bound text view in those cases. Content edits clamp explicit endpoints
-  or clear the selection if it can no longer be expressed. Pointer gestures use
-  the native view's alignment, truncation and reflow mapping. On this pin, owned
-  text paints from the native node origin despite Yoga padding.
+  observations. Before publishing a partial range, a temporary checked text view
+  verifies that the candidate cells reproduce the document-offset range after
+  native grapheme snapping. The coordinate-only setter cannot encode every
+  half-open range (e.g. an interior one-cell letter of a word or whitespace
+  skipped by word wrapping). Partial ranges are also limited by scroll,
+  alignment or truncation. An unrepresentable explicit request throws
+  `NotSupportedException` with the prior selection and native anchor intact.
+  Use a cell gesture or an explicit bound text view in those cases. When an
+  existing document selection's contents change, offsets are clamped and
+  rechecked; a range that no longer projects is cleared. Replacing a gesture
+  participant's document invalidates its stored native anchor. Pointer gestures
+  use the native view's alignment, truncation and reflow mapping. On this pin,
+  owned text paints from the native node origin despite Yoga padding.
 
 ## Scope, order and lifecycle
 
@@ -64,9 +73,10 @@ same screen row, independently of drag direction, scroll or Z order. Native
 bytes preserve logical newlines and do not include soft-wrap separators. Editors
 are exclusive. A read-only drag off a selectable hit retains its last eligible
 endpoint; beside an associated scroll viewport, it can sample the viewport edge
-through native hit testing. The ABI exposes neither an effective per-node clip
-rect nor a global text-selection query, so arbitrary blank positions do not pick
-the nearest widget by reconstructing hit regions in managed code.
+through native hit testing. For nested scrollboxes the sampling and autoscroll
+edges use the intersection of the relevant native scroll viewports. The ABI
+exposes neither an effective per-node clip rect nor a global text-selection
+query, so arbitrary blank positions do not pick the nearest widget.
 
 Custom renderables opt in with `Selectable` and can implement
 `ShouldStartSelection`, `OnSelectionChanged`, `HasSelection` and
@@ -76,6 +86,14 @@ owner outside native callbacks; they can change the tree, but nested selection
 commands from a hook are rejected. Hiding, detaching, disposing, or disabling
 an endpoint cancels its gesture even if it is restored in the same callback.
 Custom contributors provide copied text without a native document range.
+
+Explicit text-leaf `SetLocalSelection`, `UpdateLocalSelection` and `ClearSelection`
+are local operations. An accepted local write to a participating leaf ends the
+shared selection and leaves the caller's local result intact. Retiring a widget
+or Session clears its borrowed view projection only if it still owns the last
+selection write. An independent write at the same offsets can take ownership
+without being cleared. Editor occupancy changes instead preserve the shared
+gesture and adopt the range/caret transformation already performed by native.
 
 Selection uses the shared pointer capture to route drag/release defaults, while
 keeping its owner in the native hit grid so overlapping selectable nodes remain

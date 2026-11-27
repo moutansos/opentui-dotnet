@@ -31,6 +31,7 @@ public sealed unsafe class TextBufferView : NativeResource
     internal Rune? AcceptedTabIndicator { get; private set; }
     internal Color? AcceptedTabColor { get; private set; }
     internal (double X, double Y) AcceptedOffset { get; private set; }
+    internal long SelectionRevision { get; private set; }
     // Observe the exact checked binding without retaining the node/Session wrapper.
     private NativeReleaseRecord? boundNode;
 
@@ -207,6 +208,9 @@ public sealed unsafe class TextBufferView : NativeResource
         var options = selection;
         uint changed;
         state.Check(Native.ot_text_buffer_view_select(state.Pointer, &handle, &options, &changed), "ot_text_buffer_view_select", handle);
+        // Occupancy transforms the current selection. The other operations take ownership
+        // of its range/anchor, even if the resulting packed offsets happen to be equal.
+        if (options.operation != OT_EDITOR_SELECT_OCCUPANCY) SelectionRevision++;
         return changed != 0;
     });
 

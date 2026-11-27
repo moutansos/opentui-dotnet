@@ -46,7 +46,7 @@ public class EditBufferRenderable : Renderable
     private EditorTraits traits;
     private EventHandler<EditorChangedEventArgs>? changed;
     private uint? selectionAnchor, selectionExtent;
-    private long directionResetRevision, observedResetRevision;
+    private long directionResetRevision, observedResetRevision, observedOccupancyRevision;
 
     public EditBufferRenderable(RenderContext context, string? id = null) : this(context, id, null) { }
 
@@ -62,6 +62,7 @@ public class EditBufferRenderable : Renderable
         edit = new(Context.ResourceContext, Context.Session.WidthMethod);
         view = edit.CreateView(80, 24);
         view.SelectionOccupancy = SelectionOccupancy.Boundary;
+        observedOccupancyRevision = view.SelectionOccupancyRevision;
         wrapMode = wrap;
         view.SetWrapMode(wrap);
         view.SetScrollMargin(scrollMargin);
@@ -287,7 +288,10 @@ public class EditBufferRenderable : Renderable
         long revision = view.SelectionResetRevision;
         bool reset = observedResetRevision != revision;
         observedResetRevision = revision;
-        Context.Selection.EditorChanged(this, reset);
+        long occupancy = view.SelectionOccupancyRevision;
+        bool occupancyChanged = observedOccupancyRevision != occupancy;
+        observedOccupancyRevision = occupancy;
+        Context.Selection.EditorChanged(this, reset, occupancyChanged);
     }
 
     protected void Edit(Action action) => Edit(() => { action(); return 0; });
@@ -456,8 +460,9 @@ public class EditBufferRenderable : Renderable
             // paint preparation can clamp this offset back to the caret, so let native
             // settle it now and consume the wheel only if that axis actually moved.
             view.PrepareForRender();
-            if (view.Viewport?.X == viewport.X) return;
         }
+        if (view.Viewport is not { } accepted || (accepted.X, accepted.Y) == (viewport.X, viewport.Y)) return;
+        Context.MarkSelectionGeometryChanged();
         Context.Invalidate();
         pointer.PreventDefault();
     }
