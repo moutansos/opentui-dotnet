@@ -29,6 +29,7 @@ public partial class Renderable : BaseRenderable
     private bool attached;
     private bool eligibilityArmed;
     private long eligibilityEpoch, attachmentRevision, visibilityRevision;
+    private long focusableRevision;
     private bool focusable, focused, hasFocusedDescendant;
     private int zIndex;
     private float opacity = 1;
@@ -58,12 +59,13 @@ public partial class Renderable : BaseRenderable
 
     internal unsafe Renderable(RenderContext context, string? id, uint kind, uint initialHooks = 0,
         Action<Renderable, NativeRegistration>? initialize = null, Action<Renderable>? abortInitialization = null,
-        LayoutOptions? initialLayout = null, bool initiallyFocusable = false) : base(id)
+        LayoutOptions? initialLayout = null, bool initiallyFocusable = false, bool initiallyVisible = true) : base(id)
     {
         ArgumentNullException.ThrowIfNull(context);
         Context = context;
         layout = initialLayout ?? layout;
         focusable = initiallyFocusable;
+        visible = initiallyVisible;
         bool isRoot = kind == OT_SCENE_ROOT;
         NativeNumber = isRoot ? 1u : checked((uint)Num + 1);
         context.Session.WithScene((owner, session, root) =>
@@ -77,10 +79,15 @@ public partial class Renderable : BaseRenderable
                     if (initiallyFocusable)
                         context.Session.SceneProperties.Add(ScenePropertyStream.Record.Paint(node, NativeNumber,
                             nameof(Focusable), OT_SCENE_PROPERTY_FOCUSABLE, 1u));
+                    if (!initiallyVisible) context.Session.SceneProperties.Add(DisplayRecord(node, false));
                     if (initialHooks != 0) PublishHooks(owner, node, initialHooks);
                     // Built-in setup must finish before the scene can reach this object, including
                     // during disposal. The only rollback here is native registration + private state.
-                    if (fresh is not null) initialize?.Invoke(this, fresh);
+                    if (fresh is not null)
+                    {
+                        registration = fresh;
+                        initialize?.Invoke(this, fresh);
+                    }
                     context.Register(this);
                 }
                 catch (Exception primary)
@@ -138,6 +145,8 @@ public partial class Renderable : BaseRenderable
         return registration is null ? rootHandle : registration.GetHandle(owner);
     }
 
+    internal bool HasNativeNode => registration?.Record.Retired != true;
+
     public SceneLayout GetLayout(LayoutObservation observation = LayoutObservation.Public) => Context.Read<SceneLayout>(() =>
     {
         if (!Enum.IsDefined(observation)) throw new ArgumentOutOfRangeException(nameof(observation));
@@ -145,7 +154,7 @@ public partial class Renderable : BaseRenderable
         return new(new(value.left, value.top, value.right, value.bottom, value.width, value.height), value.screen_x, value.screen_y);
     });
 
-    private unsafe ot_scene_layout ReadNativeLayout(LayoutObservation observation, bool flush)
+    internal unsafe ot_scene_layout ReadNativeLayout(LayoutObservation observation, bool flush)
     {
         NativeOwnerState owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner);
@@ -240,8 +249,18 @@ public partial class Renderable : BaseRenderable
             if (focusable == value) return;
             StagePaint(nameof(Focusable), OT_SCENE_PROPERTY_FOCUSABLE, value ? 1u : 0u);
             focusable = value;
-            if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable);
-            Context.Invalidate();
+            focusableRevision++;
+            List<Exception> failures = [];
+            if (!value && CaptureRequiresFocusable && ReferenceEquals(Context.CapturedCore, this))
+                RenderContext.TryCleanup(() => Context.ReconcileIneligibleFocus(this, checkpoint =>
+                {
+                    Context.SetCaptured(null);
+                    checkpoint?.Invoke(this);
+                }), failures);
+            else if (!value && focused)
+                RenderContext.TryCleanup(() => Context.ReleaseFocus(this, FocusChangeReason.Unfocusable), failures);
+            RenderContext.TryCleanup(Context.Invalidate, failures);
+            RenderContext.ThrowCleanup(failures);
         });
     }
 
@@ -377,6 +396,8 @@ public partial class Renderable : BaseRenderable
     /// Clear gesture state here; this is cleanup, not a cancellable pointer event or a successful drag completion.</summary>
     protected virtual void OnPointerCaptureLost() { }
 
+    internal virtual bool CaptureRequiresFocusable => false;
+
     internal void NotifyPointerCaptureLost()
     {
         if (!disposed) OnPointerCaptureLost();
@@ -449,6 +470,8 @@ public partial class Renderable : BaseRenderable
     {
         if (!IsCurrentTarget(input)) return;
         input.CurrentTarget = this;
+        Func<bool>? pressCurrent = CaptureRequiresFocusable && input is PointerEventArgs { Kind: PointerEventKind.Down, Button: MouseButton.Left }
+            ? CapturePressEligibility() : null;
         if (handlers is not null)
         {
             foreach (Delegate handler in handlers)
@@ -470,7 +493,7 @@ public partial class Renderable : BaseRenderable
                 if (input.PropagationStopped) break;
             }
         }
-        if (!IsCurrentTarget(input) || input.DefaultPrevented || interrupted()) return;
+        if (!IsCurrentTarget(input) || input.DefaultPrevented || interrupted() || pressCurrent?.Invoke() == false) return;
         switch (input)
         {
             case KeyEventArgs key when key.Kind != KeyEventKind.Release: OnKeyDown(key); break;
@@ -516,6 +539,16 @@ public partial class Renderable : BaseRenderable
 
     internal bool IsEffectivelyVisibleCore => !disposed && attached && visible && (ReferenceEquals(this, Context.Root) || parent?.IsEffectivelyVisibleCore == true);
     internal bool IsPointerEligible => !disposing && !IsDisposed && IsEffectivelyVisibleCore;
+    internal virtual Renderable? PointerIdentity => this;
+    internal virtual bool TryScrollKey(KeyEventArgs key) => false;
+    internal virtual long PointerPartsRevision => 0;
+
+    private protected Func<bool> CapturePressEligibility()
+    {
+        var path = CaptureVisibilityPath();
+        long focus = focusableRevision, parts = PointerPartsRevision;
+        return () => IsFocusEligible && focusableRevision == focus && PointerPartsRevision == parts && path.All(stamp => stamp.VisibilityIsCurrent);
+    }
 
     /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
     public IDisposable RequestLive() => Mutate(() => Context.RegisterLive(this, null));
@@ -545,9 +578,7 @@ public partial class Renderable : BaseRenderable
         set => Mutate(() =>
         {
             if (visible == value) return;
-            var record = ScenePropertyStream.Record.Style(NodeHandle(Context.ResourceContext.Native.State), NativeNumber,
-                nameof(Visible), OT_STYLE_ENUM, OT_STYLE_ENUM_DISPLAY, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value ? OT_DISPLAY_FLEX : OT_DISPLAY_NONE);
-            Context.Session.SceneProperties.Add(record);
+            Context.Session.SceneProperties.Add(DisplayRecord(NodeHandle(Context.ResourceContext.Native.State), value));
             visible = value;
             visibilityRevision++;
             Context.MarkPlacementChanged();
@@ -562,6 +593,9 @@ public partial class Renderable : BaseRenderable
             RenderContext.ThrowCleanup(failures);
         });
     }
+
+    internal ScenePropertyStream.Record DisplayRecord(ot_handle node, bool value) => ScenePropertyStream.Record.Style(node, NativeNumber,
+        nameof(Visible), OT_STYLE_ENUM, OT_STYLE_ENUM_DISPLAY, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value ? OT_DISPLAY_FLEX : OT_DISPLAY_NONE);
 
     private List<AttachmentStamp> CaptureVisibilityPath()
     {
@@ -699,6 +733,12 @@ public partial class Renderable : BaseRenderable
     {
         ArgumentNullException.ThrowIfNull(child);
         if (!CanHaveChildren) throw new InvalidOperationException("This renderable is a leaf.");
+        return AddStructuralChild(child, index);
+    });
+
+    // Owned pieces of a composite participate in the real scene even when its public API is a leaf.
+    private protected int AddStructuralChild(Renderable child, int? index = null)
+    {
         if (measurement.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
         child.CheckMutable();
@@ -743,7 +783,7 @@ public partial class Renderable : BaseRenderable
         RenderContext.ThrowCleanup(failures);
 
         return inserted;
-    });
+    }
 
     public override int InsertBefore(Renderable child, Renderable? anchor = null) => Mutate(() =>
     {
@@ -803,7 +843,16 @@ public partial class Renderable : BaseRenderable
         foreach (Renderable child in children) child.SetAttached(value);
     }
 
-    private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, ApplyEligibilityCore);
+    private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, settleFocus =>
+    {
+        List<Exception> failures = [];
+        // A held control leaves capture at the accepted hide/detach. An ancestor's cleanup
+        // may immediately reveal or reattach it before the eligibility walk reaches it.
+        if (Context.CapturedCore is { CaptureRequiresFocusable: true, IsPointerEligible: false } held && held.AncestorChain().Contains(this))
+            RenderContext.TryCleanup(() => Context.SetCaptured(null), failures);
+        RenderContext.TryCleanup(() => ApplyEligibilityCore(settleFocus), failures);
+        RenderContext.ThrowCleanup(failures);
+    });
 
     private void ApplyEligibilityCore(Action<Renderable>? settleFocus)
     {
@@ -918,6 +967,7 @@ public partial class Renderable : BaseRenderable
 
         foreach (Renderable child in children)
         {
+            if (!ReferenceEquals(child.PointerIdentity, child)) continue; // Private parts are not application lookups.
             if (child.Id == id) return child;
             if (child.FindDescendant(id) is { } found) return found;
         }

@@ -5,7 +5,8 @@ namespace Bbt.OpenTui.Runtime;
 
 /// <summary>Routes one host's mouse reports against presented native hits. This is input policy,
 /// not a hit list or a second scene.</summary>
-internal sealed class PointerRouter(RenderContext context, Func<bool> interrupted)
+internal sealed class PointerRouter(RenderContext context, Func<bool> interrupted,
+    Func<TimeSpan, Action, ITimer> scheduleHold)
 {
     private Renderable? hovered;
     private bool hasPointer;
@@ -23,7 +24,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         pointer = position;
         hasPointer = true;
         modifiers = mouse.Modifiers;
-        Renderable? hit = Hit(position);
+        var (hit, part) = context.GetPointerHit(position);
 
         if (mouse.Kind == MouseEventKind.Scroll)
         {
@@ -47,7 +48,9 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
             // Chorded buttons still get their ordinary Up, but only the initiating button ends capture.
             // X10 cannot identify the released button, so its None release ends the current gesture.
             if (mouse.Kind == MouseEventKind.Up && (mouse.Button == context.CapturedButton || mouse.Button == MouseButton.None))
-                Release(owner, hit, position, mouse);
+                // The ABI can exclude only one native node number. Private parts of the
+                // capture owner may still be returned; they cannot be a drop onto another widget.
+                Release(owner, ReferenceEquals(hit, owner) && !ReferenceEquals(part, owner) ? null : hit, position, mouse);
             else Bubble(Pointer(Kind(mouse), position, mouse, owner));
             NotifyHost(publisher, hostHandlers, mouse);
             return;
@@ -60,7 +63,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
             return;
         }
 
-        PointerEventArgs delivered = Pointer(Kind(mouse), position, mouse, hit);
+        PointerEventArgs delivered = Pointer(Kind(mouse), position, mouse, hit, part: part);
         Bubble(delivered);
         // Capture starts on the first left drag, not the press: a click that never moves
         // must not omit the node from the next hit list. Later motion stays on the owner,
@@ -139,6 +142,8 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     private void Bubble(PointerEventArgs pointer)
     {
         if (pointer.Target is not { IsPointerEligible: true } target) return;
+        pointer.Interrupted = Interrupted;
+        pointer.ScheduleHold = scheduleHold;
         // The chain is snapshotted. A handler that removes a later ancestor drops that ancestor;
         // a node inserted during delivery does not join this event.
         try
@@ -152,7 +157,12 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
                 node.DeliverInput(pointer, handlers, Interrupted);
             }
         }
-        finally { pointer.CurrentTarget = null; }
+        finally
+        {
+            pointer.CurrentTarget = null;
+            pointer.Interrupted = null;
+            pointer.ScheduleHold = null;
+        }
     }
 
     private Renderable? Hit(CellPoint position) => context.HitTest(position);
@@ -174,8 +184,8 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     }
 
     private static PointerEventArgs Pointer(PointerEventKind kind, CellPoint position, MouseEventArgs mouse,
-        Renderable target, Renderable? source = null) =>
-        new(kind, position, mouse.Button, mouse.Modifiers, mouse.Scroll, source, mouse) { Target = target };
+        Renderable target, Renderable? source = null, Renderable? part = null) =>
+        new(kind, position, mouse.Button, mouse.Modifiers, mouse.Scroll, source, mouse) { Target = target, HitPart = part };
 
     /// <summary>A derived phase (drag-end, release, drop) with its own cancellation flags.
     /// Sharing the terminal report would let one phase's stop suppress the next.</summary>

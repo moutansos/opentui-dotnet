@@ -773,11 +773,15 @@ public sealed partial class RenderContext : IDisposable
 
     /// <summary>Return the top presented native hit, or null outside the viewport or if its managed
     /// target is no longer eligible. Does not solve, paint, or search behind a stale hit.</summary>
-    public unsafe Renderable? HitTest(CellPoint point) => Session.WithScene((owner, session, _) =>
+    public Renderable? HitTest(CellPoint point) => GetPointerHit(point).Target;
+
+    internal unsafe (Renderable? Target, Renderable? Part) GetPointerHit(CellPoint point) => Session.WithScene((owner, session, _) =>
     {
         uint number = 0;
         owner.Check(Native.ot_scene_hit_test(owner.Pointer, &session, point.X, point.Y, &number), "ot_scene_hit_test", session);
-        return nodes.TryGetValue(number, out Renderable? target) && target.IsPointerEligible ? target : null;
+        if (nodes.TryGetValue(number, out Renderable? node) && node.IsPointerEligible &&
+            node.PointerIdentity is { IsPointerEligible: true } target) return (target, node);
+        return ((Renderable?)null, (Renderable?)null);
     }, NativeOperation.Read);
 
     /// <summary>Read a Context-local hyperlink ID from the native encoder's current cells, or zero

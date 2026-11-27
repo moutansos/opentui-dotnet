@@ -44,8 +44,67 @@ var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
 var editor = new EditBufferRenderableTests();
 var field = new InputRenderableTests();
+var slider = new SliderRenderableTests();
+var bar = new ScrollBarRenderableTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    Test($"Slider/{nameof(slider.DefaultsValidationAndLeafOwnership)}", slider.DefaultsValidationAndLeafOwnership),
+    Test($"Slider/{nameof(slider.ValuesSnapRelativeToMinWithHigherTiesAndAssignableEndpoints)}", slider.ValuesSnapRelativeToMinWithHigherTiesAndAssignableEndpoints),
+    Test($"Slider/{nameof(slider.RuntimeRangeAndStepUpdatesResnapOnceAndAllowCollapsedRanges)}", slider.RuntimeRangeAndStepUpdatesResnapOnceAndAllowCollapsedRanges),
+    Test($"Slider/{nameof(slider.IntegralIndicesAroundTwoToThe52RemainExactAndCanMoveInEitherDirection)}", slider.IntegralIndicesAroundTwoToThe52RemainExactAndCanMoveInEitherDirection),
+    Test($"Slider/{nameof(slider.ReentrantNotificationsKeepSnapshotsAndDisposalStopsLaterListeners)}", slider.ReentrantNotificationsKeepSnapshotsAndDisposalStopsLaterListeners),
+    ($"Slider/{nameof(slider.FocusedRawKeysUseStepsPagesEndpointsAliasesAndExactModifiers)}/horizontal", () => slider.FocusedRawKeysUseStepsPagesEndpointsAliasesAndExactModifiers(SliderOrientation.Horizontal)),
+    ($"Slider/{nameof(slider.FocusedRawKeysUseStepsPagesEndpointsAliasesAndExactModifiers)}/vertical", () => slider.FocusedRawKeysUseStepsPagesEndpointsAliasesAndExactModifiers(SliderOrientation.Vertical)),
+    ($"Slider/{nameof(slider.KeyInterceptionOverridesAndOwnedAliasCopiesUseTheSharedPipeline)}", slider.KeyInterceptionOverridesAndOwnedAliasCopiesUseTheSharedPipeline),
+    ($"Slider/{nameof(slider.TrackClicksReachBothEndpointsAndCompleteOnceWithoutDuplicateChanges)}", slider.TrackClicksReachBothEndpointsAndCompleteOnceWithoutDuplicateChanges),
+    ($"Slider/{nameof(slider.ThumbGrabOffsetAndOutsideDragReleaseUseSharedCapture)}/horizontal", () => slider.ThumbGrabOffsetAndOutsideDragReleaseUseSharedCapture(SliderOrientation.Horizontal)),
+    ($"Slider/{nameof(slider.ThumbGrabOffsetAndOutsideDragReleaseUseSharedCapture)}/vertical", () => slider.ThumbGrabOffsetAndOutsideDragReleaseUseSharedCapture(SliderOrientation.Vertical)),
+    ($"Slider/{nameof(slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures)}/hide", () => slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures("hide")),
+    ($"Slider/{nameof(slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures)}/detach", () => slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures("detach")),
+    ($"Slider/{nameof(slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures)}/dispose", () => slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures("dispose")),
+    ($"Slider/{nameof(slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures)}/unfocusable", () => slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures("unfocusable")),
+    ($"Slider/{nameof(slider.PointerAndFocusCallbacksCannotRestoreCancelledCaptureOrNotifyAfterDisposal)}", slider.PointerAndFocusCallbacksCannotRestoreCancelledCaptureOrNotifyAfterDisposal),
+    ($"Slider/{nameof(slider.PreventedReleaseCancelsTheGestureEvenWhenTheRouterLaterRecapturesThisSlider)}", slider.PreventedReleaseCancelsTheGestureEvenWhenTheRouterLaterRecapturesThisSlider),
+    ($"Slider/{nameof(slider.ChordedButtonsDoNotMoveOrCompleteTheLeftDragAndX10ReleaseStillWorks)}", slider.ChordedButtonsDoNotMoveOrCompleteTheLeftDragAndX10ReleaseStillWorks),
+    ($"Slider/{nameof(slider.NativeThumbAndTrackColorsHonorInheritedOpacity)}/horizontal", () => slider.NativeThumbAndTrackColorsHonorInheritedOpacity(SliderOrientation.Horizontal)),
+    ($"Slider/{nameof(slider.NativeThumbAndTrackColorsHonorInheritedOpacity)}/vertical", () => slider.NativeThumbAndTrackColorsHonorInheritedOpacity(SliderOrientation.Vertical)),
+    ($"Slider/{nameof(slider.HalfCellRenderingFocusAndTinyTracksUseProductionBuffers)}/horizontal", () => slider.HalfCellRenderingFocusAndTinyTracksUseProductionBuffers(SliderOrientation.Horizontal, "▌", "▐")),
+    ($"Slider/{nameof(slider.HalfCellRenderingFocusAndTinyTracksUseProductionBuffers)}/vertical", () => slider.HalfCellRenderingFocusAndTinyTracksUseProductionBuffers(SliderOrientation.Vertical, "▀", "▄")),
+    ($"Slider/{nameof(slider.ResizeRangeAndViewportChangesDuringCaptureStayClampedWithoutLayoutNotifications)}", slider.ResizeRangeAndViewportChangesDuringCaptureStayClampedWithoutLayoutNotifications),
+    ($"Slider/{nameof(slider.PaddingClippingOpacityAndOffscreenThumbsStayInsideTheNativeFrame)}", slider.PaddingClippingOpacityAndOffscreenThumbsStayInsideTheNativeFrame),
+    ($"Slider/{nameof(slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays)}/horizontal-thin", () => slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays(SliderOrientation.Horizontal, 0, 50, .5, 25, 1, 1)),
+    ($"Slider/{nameof(slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays)}/horizontal-thick", () => slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays(SliderOrientation.Horizontal, 0, 200, 5, 100, 50, 3)),
+    ($"Slider/{nameof(slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays)}/vertical-thin", () => slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays(SliderOrientation.Vertical, -10, 10, 1, 0, 1, 1)),
+    ($"Slider/{nameof(slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays)}/vertical-thick", () => slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays(SliderOrientation.Vertical, -50, 50, 2, 0, 5, 3)),
+    ($"Slider/{nameof(slider.RejectedNativeOptionsPreserveRangeValueAndPresentedCells)}", slider.RejectedNativeOptionsPreserveRangeValueAndPresentedCells),
+    ($"Slider/{nameof(slider.StopDuringFinalValueChangeCancelsCompletion)}", slider.StopDuringFinalValueChangeCancelsCompletion),
+    ($"Slider/{nameof(slider.MeasureOnlyLayoutDoesNotInventANativeThumbObservation)}", slider.MeasureOnlyLayoutDoesNotInventANativeThumbObservation),
+    Test("Slider/Sandbox/slider", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new SliderDemo().Run(host);
+        var cells = host.Capture();
+        string screen = string.Join('\n', Enumerable.Range(0, cells.Height).Select(y => cells.GetText(0, y, cells.Width)));
+        StringAssert.Contains(screen, "H1: 25.5 | H2: 50 | V1: 1 | V2: -2");
+        StringAssert.Contains(screen, "vertical-2: Programmatic -> -2");
+        Assert.IsTrue(screen.Contains('▌') || screen.Contains('▐'));
+        Assert.IsTrue(screen.Contains('▀') || screen.Contains('▄'));
+        Assert.IsTrue(Enumerable.Range(0, cells.Height).Any(y => cells.GetText(1, y, 78) is ['◀', .., '▶']));
+    }),
+    ($"ScrollBar/{nameof(bar.NativeTrackAndArrowsPaintHitAndReset)}/vertical", () => bar.NativeTrackAndArrowsPaintHitAndReset(ScrollOrientation.Vertical)),
+    ($"ScrollBar/{nameof(bar.NativeTrackAndArrowsPaintHitAndReset)}/horizontal", () => bar.NativeTrackAndArrowsPaintHitAndReset(ScrollOrientation.Horizontal)),
+    ($"ScrollBar/{nameof(bar.HeldArrowUsesHostClockAndLatestPositionAndStep)}", bar.HeldArrowUsesHostClockAndLatestPositionAndStep),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/hide", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("hide")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/detach", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("detach")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/disable", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("disable")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/dispose", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("dispose")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/arrows", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("arrows")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/repeat", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("repeat")),
+    ($"ScrollBar/{nameof(bar.StopDuringRepeatCancelsTimerAndCapture)}", bar.StopDuringRepeatCancelsTimerAndCapture),
+    ($"ScrollBar/{nameof(bar.BorrowedSceneRestartsWithOnlyTheNewHostClock)}", bar.BorrowedSceneRestartsWithOnlyTheNewHostClock),
+    ($"ScrollBar/{nameof(bar.NativeThumbCapturesAndUsesHalfCellTravelWithoutStartingARepeat)}", bar.NativeThumbCapturesAndUsesHalfCellTravelWithoutStartingARepeat),
+    ($"ScrollBar/{nameof(bar.ReentrantRevealDoesNotKeepAnAcceptedHiddenHold)}", bar.ReentrantRevealDoesNotKeepAnAcceptedHiddenHold),
+    ($"ScrollBar/{nameof(bar.ReentrantVisibilityListenerSeesAcceptedMetricsWithoutAStaleClampEvent)}", bar.ReentrantVisibilityListenerSeesAcceptedMetricsWithoutAStaleClampEvent),
     Test($"Editor/{nameof(editor.LayoutResizeAndFocusShareOneNativeEditor)}", editor.LayoutResizeAndFocusShareOneNativeEditor),
     Test($"Editor/{nameof(editor.TerminalCursorFollowsFocusAndClipping)}", editor.TerminalCursorFollowsFocusAndClipping),
     Test($"Editor/{nameof(editor.ContentChangesDrainNativeEventsAndDisposalReleasesOnce)}", editor.ContentChangesDrainNativeEventsAndDisposalReleasesOnce),

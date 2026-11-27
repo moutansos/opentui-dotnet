@@ -389,7 +389,7 @@ public class ScrollBoxRenderable : BoxRenderable
             if (ancestor.TryScrollKey(key)) return;
     }
 
-    internal bool TryScrollKey(KeyEventArgs key)
+    internal override bool TryScrollKey(KeyEventArgs key)
     {
         bool changed = (scrollY && VerticalScrollBar.TryScrollKey(key)) || (scrollX && HorizontalScrollBar.TryScrollKey(key));
         if (changed && !IsDisposed) ResetWheel();

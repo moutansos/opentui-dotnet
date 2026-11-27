@@ -34,13 +34,17 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
 
     /// <param name="terminal">Runs native terminal setup against memory output, so startup queries and
     /// protocol negotiation follow the terminal path without touching a real terminal.</param>
+    /// <param name="borrowedScene">Optional reusable memory scene; the new host supplies its own clock and input.</param>
     internal HostedRuntimeDriver(int width = 20, int height = 3, bool terminal = false, TerminalInputOptions? input = null,
         SessionOutput? output = null, SessionOptions? sessionOptions = null, CliRendererOptions? options = null, bool alternateScreen = true,
-        SceneTestMode sceneMode = SceneTestMode.Verify)
+        SceneTestMode sceneMode = SceneTestMode.Verify, RenderContext? borrowedScene = null)
     {
         if (!Enum.IsDefined(sceneMode)) throw new ArgumentOutOfRangeException(nameof(sceneMode));
+        if (borrowedScene is not null && (terminal || output is not null || sessionOptions is not null))
+            throw new ArgumentException("Supply a borrowed memory scene or select Session creation options.", nameof(borrowedScene));
         options = (options ?? new()) with { TimeProvider = Clock, TargetFps = 10, Input = input ?? options?.Input ?? new() };
-        Host = terminal
+        Host = borrowedScene is not null ? new(borrowedScene, null, false, options, () => source)
+            : terminal
             ? CliRenderer.CreateTerminal(output ?? SessionOutput.MemoryOutput(), () => source, alternateScreen, options,
                 width: width, height: height, sessionOptions: sessionOptions)
             : new(new RenderContext(new NativeSession(width, height, output, sessionOptions, timeProvider: Clock)),

@@ -81,6 +81,8 @@ composition if needed. There is no legacy `Paint(OptimizedBuffer)` traversal.
   output has `hello` at `(0,0)` and `world` at `(0,1)`. Use a native padded
   `BoxRenderable` parent to inset the painted text and get the old 4→3 total
   height on resize. No C# padding subtraction or viewport repositioning is added.
+- [Native sliders and scrollbars (#99)](CONTEXT-SLIDERS.md) use the native slider
+  and arrow bodies, with checked options and the host's capture and repeat policy.
 
 ### Native boxes (#96)
 

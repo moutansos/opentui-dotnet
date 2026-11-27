@@ -789,7 +789,7 @@ public sealed class CliRenderer : IAsyncDisposable
         decoder = new(Context.Session, options.Input, options.TimeProvider,
             action => Deliver(() => { if (scheduler!.CanDispatchInput()) action(); }), DispatchInput,
             () => stopping.IsCancellationRequested, inputShadow);
-        pointers = new(Context, () => stopping.IsCancellationRequested);
+        pointers = new(Context, () => stopping.IsCancellationRequested, SchedulePointerHold);
         Context.HoverReleased += pointers.HoverEnded;
         scheduler = new(Context, this, options, Deliver, frame => FrameAttempted?.Invoke(this, frame), frame =>
         {
@@ -831,6 +831,12 @@ public sealed class CliRenderer : IAsyncDisposable
         StartReader(); // The native query pump is already queued, and raw mode precedes all terminal output.
         OnOutputProgress();
     }
+
+    private ITimer SchedulePointerHold(TimeSpan due, Action callback) =>
+        options.TimeProvider.CreateTimer(_ => Deliver(() =>
+        {
+            if (!inputPaused && scheduler!.CanDispatchInput()) callback();
+        }), null, due, Timeout.InfiniteTimeSpan);
 
     private void HandleSignal(PosixSignalContext signal)
     {

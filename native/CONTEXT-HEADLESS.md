@@ -96,6 +96,10 @@ full sandbox suite. Full project builds still reach the known unmigrated
 `YogaDimension` and renderable override errors; the full test/sandbox/package
 gate remains #104, unchanged.
 
+The [#99 control fixtures](CONTEXT-SLIDERS.md) source-link the slider and scrollbar
+tests and sandbox slider demo into the same `FrameVerifier`; filter `Slider/` or
+`ScrollBar/` for a focused JIT run.
+
 ## Observed on Linux x64/glibc, .NET SDK 10.0.114
 
 - The unchanged FrameVerifier gate passed **250 cases per mode**, including

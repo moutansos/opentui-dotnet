@@ -11,7 +11,7 @@ public sealed record CliRendererOptions
     /// <summary>Maximum scheduled frame attempts per second (1–1000), including skipped commits.</summary>
     public int TargetFps { get; init; } = 30;
 
-    /// <summary>Monotonic timestamps and one-shot timers used for frame scheduling.</summary>
+    /// <summary>Monotonic timestamps and timers used for hosted pacing, input and held scrollbar arrows.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     public TerminalInputOptions Input { get; init; } = new();
