@@ -83,10 +83,14 @@ Context ABI 2. The public API and migration examples are in the
   without a pre-existing gutter can retain that gutter. This also affects
   wrapped text. Overlay bars avoid this feedback, or set visibility explicitly.
 - `ot_scene_scroll_request` handles anchors, reveal and layout requests. The
-  target must be a descendant in the same scene. Native holds anchors across
-  solves, including a newly laid-out target, and releases them when a solve
-  finds the target gone or an end request supersedes them. A release action for an older
-  anchor cannot release a replacement. Reveal uses the requested nearest/start/end
+  target must be a descendant in the same scene. Native holds anchor geometry
+  across solves, including for a newly laid-out target. The checked report has
+  no anchor-active bit. The wrapper releases its token and issues a checked
+  null anchor request when an accepted move takes the target out of the subtree,
+  or when a forward programmatic request reaches a laid-out end in the returned
+  native offset and range. This covers relative end requests without tracking
+  native pending offsets, and makes a departure before reattachment decisive.
+  A release action for an older anchor cannot release a replacement. Reveal uses the requested nearest/start/end
   alignment and inset. The pin can drop an unchanged stuck reveal, or consume
   its frame window while the target is hidden. The wrapper retains the latest
   accepted intent through a visible `LAYOUT` ticket and reissues the checked
@@ -139,12 +143,15 @@ Full test and sandbox builds still stop at the outstanding standalone Yoga,
 Select and TabSelect compilation errors. Full library/test/sandbox, packaging
 and release validation remain [#104](https://github.com/moutansos/opentui-dotnet/issues/104).
 
-Observed on Linux x64/glibc with .NET SDK 10.0.114: `FrameVerifier` ran **442**
-cases per mode, including **57** scroll cases (two source-linked demos), in JIT,
+Observed on Linux x64/glibc with .NET SDK 10.0.114: `FrameVerifier` ran **447**
+cases per mode, including **62** scroll cases (two source-linked demos), in JIT,
 trimmed self-contained JIT and NativeAOT, with the real TTY/PTY suite in all
 three modes. `SceneVerifier` ran **48** cases and its real TTY test per mode.
 Offline native CI passed **155** acquisition assertions and the locked ABI 2
 smoke check. The Session (**177** assertions), owner (**169**), buffer (**589**),
 text (**38** cases) and ABI verifiers passed their respective three-mode gates.
-Follow-up logs: `/tmp/opencode/issue100-review-fixes/`. Initial and other prior
-gate results: `/tmp/opencode/issue100/`.
+Anchor re-review: four tests-only cases against `1ea862f` reproduced both release
+paths with hidden and same-turn visible reveals; the still-held replacement
+control passed there and on the fix. Logs: `/tmp/opencode/issue100-anchor-fix/`.
+Earlier follow-up logs: `/tmp/opencode/issue100-review-fixes/`. Initial and other
+prior gate results: `/tmp/opencode/issue100/`.

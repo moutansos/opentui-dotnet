@@ -331,16 +331,19 @@ public partial class ScrollBoxRenderable : BoxRenderable
         // The pinned move cancels its reveal. Retire our matching retry only after acceptance.
         bool cancelledReveal = pendingReveal is not null;
         pendingReveal = null;
-        if ((flags & OT_SCENE_SCROLL_REAPPLY) != 0 &&
-            (RequestsEnd(x, 0, OT_SCENE_SCROLL_RELATIVE_X) || RequestsEnd(y, 1, OT_SCENE_SCROLL_RELATIVE_Y))) anchor = null;
         var previous = Position(before);
         var current = Position(after);
-        if (previous != current || (flags & OT_SCENE_SCROLL_REAPPLY) != 0) Context.Invalidate();
-        if (cancelledReveal) RefreshLayoutTracking();
-        NotifyPosition(previous, current, reason);
+        bool reapply = (flags & OT_SCENE_SCROLL_REAPPLY) != 0;
+        List<Exception> failures = [];
+        if (anchor is not null && reapply && (ReachedEnd(after, x, current.X, 0) || ReachedEnd(after, y, current.Y, 1)))
+            RenderContext.TryCleanup(ReleaseAnchor, failures);
+        if (previous != current || reapply) RenderContext.TryCleanup(Context.Invalidate, failures);
+        if (cancelledReveal) RenderContext.TryCleanup(RefreshLayoutTracking, failures);
+        RenderContext.TryCleanup(() => NotifyPosition(previous, current, reason), failures);
+        RenderContext.ThrowCleanup(failures);
 
-        bool RequestsEnd(double value, int axis, uint relativeFlag) => double.IsPositiveInfinity(value) ||
-            ((flags & relativeFlag) == 0 && value > 0 && value >= Maximum(before, axis) && Extent(before, axis) > 0);
+        static bool ReachedEnd(ot_scene_scroll_state state, double value, int position, int axis) => double.IsPositiveInfinity(value) ||
+            (value > 0 && Extent(state, axis) > 0 && position == Maximum(state, axis));
     }
 
     public event EventHandler<ScrollChangedEventArgs> ScrollChanged
@@ -410,7 +413,8 @@ public partial class ScrollBoxRenderable : BoxRenderable
     }
 
     /// <summary>Keep a descendant at its viewport position across layout. The returned action releases
-    /// this anchor if it is still current. Removing the descendant or scrolling to the end releases it natively.</summary>
+    /// this anchor if it is still current. The anchor ends if the descendant leaves or a programmatic
+    /// scroll requests and reaches the end.</summary>
     public Action Anchor(Renderable node) => Mutate<Action>(() =>
     {
         ValidateDescendant(node);
@@ -424,12 +428,25 @@ public partial class ScrollBoxRenderable : BoxRenderable
             Mutate(() =>
             {
                 if (!ReferenceEquals(anchor, token)) return;
-                Request(OT_SCENE_SCROLL_REQUEST_ANCHOR);
-                anchor = null;
+                ReleaseAnchor();
                 Context.Invalidate();
             });
         };
     });
+
+    internal override void ReconcileNativeScrollAnchor()
+    {
+        if (anchor?.TryGetTarget(out var target) == true && !IsDescendant(target)) ReleaseAnchor();
+    }
+
+    private void ReleaseAnchor()
+    {
+        // The scroll report doesn't expose anchor activity. The same checked null request
+        // retires our release token and any native anchor still held (e.g. a fractional end).
+        // Releasing has no geometry dependency, so it need not flush queued styles.
+        Request(OT_SCENE_SCROLL_REQUEST_ANCHOR, flush: false);
+        anchor = null;
+    }
 
     /// <summary>Runs once on the owner after a later visible frame's native layout and before paint.
     /// Work scheduled from preparation waits for another attempt; disposing the box drops pending callbacks.</summary>
@@ -548,11 +565,11 @@ public partial class ScrollBoxRenderable : BoxRenderable
     private bool IsDescendant(Renderable child) => !child.IsDisposed && ReferenceEquals(child.Context, Context) &&
         child.AncestorChain().Skip(1).Contains(this);
 
-    private unsafe ot_scene_scroll_state Request(uint kind, Renderable? target = null, uint align = 0, uint inset = 0)
+    private unsafe ot_scene_scroll_state Request(uint kind, Renderable? target = null, uint align = 0, uint inset = 0, bool flush = true)
     {
         ot_handle node = NodeHandle(Owner), child = target?.NodeHandle(Owner) ?? default;
         var result = ot_scene_scroll_state.Init();
-        Context.Session.SceneProperties.Flush();
+        if (flush) Context.Session.SceneProperties.Flush();
         Owner.Check(Native.ot_scene_scroll_request(Owner.Pointer, &node, kind, target is null ? null : &child, align, inset, &result),
             "ot_scene_scroll_request", node);
         return result;

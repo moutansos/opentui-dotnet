@@ -677,6 +677,103 @@ public sealed class ScrollBoxRenderableTests
     }
 
     [TestMethod]
+    [DataRow(true, true)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(false, false)]
+    public void AReleasedAnchorDoesNotSuppressTheNextReveal(bool relativeEnd, bool hidden)
+    {
+        using RenderContext scene = new(20, 10);
+        var box = CreateAnchorFixture(scene);
+        var oldTarget = box.Children[^1];
+        box.Anchor(oldTarget);
+        if (relativeEnd)
+        {
+            box.ScrollBy(100);
+            scene.Render();
+            Assert.AreEqual(10, box.ScrollTop);
+            box.ScrollTo(0);
+            scene.Render();
+        }
+        else
+        {
+            Assert.IsTrue(box.Remove(oldTarget));
+            scene.Render();
+            box.Add(oldTarget);
+            scene.Render();
+        }
+
+        Assert.AreEqual(0, box.ScrollTop);
+        Renderable target;
+        if (hidden)
+        {
+            box.Visible = false;
+            target = new TextRenderable(scene) { Content = "new target", Layout = new() { Height = 1 } };
+            box.Add(target);
+            box.ScrollChildIntoView(target);
+            scene.Render();
+            box.Visible = true;
+        }
+        else
+        {
+            target = box.Children[2];
+            box.Add(new BoxRenderable(scene) { Layout = new() { Height = 8 } }, 0);
+            box.ScrollChildIntoView(target);
+            Assert.AreEqual(0, box.ScrollTop, "It was visible in the previous settled layout");
+        }
+
+        int expected = hidden ? 11 : 6;
+        int callbackOffset = -1;
+        box.AfterLayout(() => callbackOffset = box.ScrollTop);
+        var presented = scene.Render().Presentation.GetAwaiter().GetResult()!;
+        Assert.AreEqual(expected, callbackOffset);
+        Assert.AreEqual(expected, box.ScrollTop);
+        Assert.AreEqual(hidden ? "new target" : "row 02", presented.GetText(0, 4, hidden ? 10 : 6));
+        Assert.AreSame(target, scene.HitTest(new(0, 4)));
+    }
+
+    [TestMethod]
+    public void AStillHeldReplacementAnchorWinsOverReplayUntilReleased()
+    {
+        using RenderContext scene = new(20, 10);
+        var box = CreateAnchorFixture(scene);
+        var target = box.Children[2];
+        var staleRelease = box.Anchor(box.Children[0]);
+        var currentRelease = box.Anchor(box.Children[1]);
+        staleRelease();
+        box.ScrollBy(1);
+        box.ScrollBy(-1); // An interior movement must leave the anchor held.
+        box.Add(new BoxRenderable(scene) { Layout = new() { Height = 8 } }, 2);
+        box.ScrollChildIntoView(target);
+        int offsetInLayout = -1;
+        box.AfterLayout(() => offsetInLayout = box.ScrollTop);
+        scene.Render();
+        Assert.AreEqual(0, offsetInLayout);
+        Assert.AreEqual(0, box.ScrollTop);
+        Assert.AreEqual(10, target.Bounds.Y);
+
+        currentRelease();
+        scene.Render();
+        Assert.AreEqual(0, box.ScrollTop, "Releasing does not revive the older reveal");
+        box.ScrollChildIntoView(target);
+        var presented = scene.Render().Presentation.GetAwaiter().GetResult()!;
+        Assert.AreEqual(6, box.ScrollTop);
+        Assert.AreEqual("row 02", presented.GetText(0, 4, 6));
+    }
+
+    private static ScrollBoxRenderable CreateAnchorFixture(RenderContext scene)
+    {
+        var box = new ScrollBoxRenderable(scene)
+        {
+            Layout = new() { Width = 12, Height = 5 }, StickyScroll = true, StickyStart = StickyEdge.Top
+        };
+        scene.Root.Add(box);
+        for (int i = 0; i < 15; i++) box.Add(new TextRenderable(scene) { Content = $"row {i:00}", Layout = new() { Height = 1 } });
+        scene.Render();
+        return box;
+    }
+
+    [TestMethod]
     public void ReparentingKeepsTheOldNativeBoundsUntilTheOrdinaryParentPaints()
     {
         using RenderContext scene = new(20, 10);

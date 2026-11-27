@@ -559,6 +559,7 @@ public partial class Renderable : BaseRenderable
         throw new InvalidDataException("Native scroll request did not name a scroll box.");
     internal virtual void RearmNativeScrollLayout() =>
         throw new InvalidOperationException("Only a scroll box can schedule native after-layout callbacks.");
+    internal virtual void ReconcileNativeScrollAnchor() { }
     internal virtual long PointerPartsRevision => 0;
 
     private protected Func<bool> CapturePressEligibility()
@@ -802,6 +803,7 @@ public partial class Renderable : BaseRenderable
         long revision = ++child.attachmentRevision;
         Context.ReconcileFocusedAncestors();
         List<Exception> failures = [];
+        ReconcilePreviousScrollAnchors(previousParent, failures);
         RenderContext.TryCleanup(child.ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.Invalidate, failures);
         if (child.IsCurrentAttachment(revision) && (childWasAttached || attached))
@@ -868,11 +870,20 @@ public partial class Renderable : BaseRenderable
         long revision = ++attachmentRevision;
         List<Exception> failures = [];
         Context.ReconcileFocusedAncestors();
+        if (reason != AttachmentReason.Disposed) ReconcilePreviousScrollAnchors(previous, failures);
         RenderContext.TryCleanup(ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.Invalidate, failures);
         if (wasAttached && IsCurrentAttachment(revision))
             RenderContext.TryCleanup(() => NotifyAttachment(previous, null, reason, effectivelyVisible: false), failures);
         RenderContext.ThrowCleanup(failures);
+    }
+
+    private static void ReconcilePreviousScrollAnchors(Renderable? previous, List<Exception> failures)
+    {
+        // Check only scroll ancestors losing potentially anchored descendants. Membership is
+        // already accepted, and no attachment/focus subscriber can reattach the target yet.
+        for (Renderable? node = previous; node is { scrollDescendant: true } or { nativeScroll: true }; node = node.parent)
+            if (node.nativeScroll) RenderContext.TryCleanup(node.ReconcileNativeScrollAnchor, failures);
     }
 
     private void SetAttached(bool value)
