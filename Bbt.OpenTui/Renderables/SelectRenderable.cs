@@ -269,7 +269,10 @@ public class SelectRenderable<TValue> : Renderable
     protected override void RenderSelf(RecordingSurface surface)
     {
         (int x, int y, int width, int height) = surface.Bounds;
-        if (width == 0 || height == 0) return;
+        CellRect clip = surface.Clip;
+        long top = Math.Max(y, clip.Y);
+        long bottom = Math.Min((long)y + height, (long)clip.Y + clip.Height);
+        if (top >= bottom || !surface.TextIntersectsClip(x, (int)top, width)) return;
         bool focused = Focused;
         Color background = focused ? focusedBackgroundColor : backgroundColor;
         int optionRows = showDescription ? 2 : 1;
@@ -301,7 +304,11 @@ public class SelectRenderable<TValue> : Renderable
 
         int gutter = showSelectionIndicator ? 2 : 0;
         Color baseText = focused ? focusedTextColor : textColor;
-        for (int row = 0; row < visible && row < count - offset; row++)
+        // The native viewport limits recording work, not the logical selection window.
+        int firstRow = (int)((top - y) / itemRows);
+        int endRow = (int)((bottom - 1 - y) / itemRows) + 1;
+        int stop = Math.Min(endRow, Math.Min(visible, count - offset));
+        for (int row = firstRow; row < stop; row++)
         {
             int index = offset + row;
             SelectOption<TValue> option = selection.Options[index];
@@ -310,11 +317,12 @@ public class SelectRenderable<TValue> : Renderable
             if (selected) surface.FillRect(x, y + line, width, highlightedRows, selectedBackgroundColor);
             string indicator = gutter == 0 ? "" : selected ? "▶ " : "  ";
             int nameWidth = width - 1 - (line == thumb ? 1 : 0);
-            surface.DrawTextFit(indicator + option.Name, x + 1, y + line, nameWidth, selected ? selectedTextColor : baseText);
+            OptionLabel.Draw(surface, option.Name, x + 1, y + line, nameWidth,
+                selected ? selectedTextColor : baseText, prefix: indicator);
             if (showDescription && line + 1 < height)
             {
                 int descriptionWidth = width - 1 - gutter - (line + 1 == thumb ? 1 : 0);
-                surface.DrawTextFit(option.Description, x + 1 + gutter, y + line + 1, descriptionWidth,
+                OptionLabel.Draw(surface, option.Description, x + 1 + gutter, y + line + 1, descriptionWidth,
                     selected ? selectedDescriptionColor : descriptionColor);
             }
         }

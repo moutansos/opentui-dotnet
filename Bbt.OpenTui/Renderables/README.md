@@ -427,8 +427,12 @@ Deliberate managed differences: one shared typed option/event model instead of `
 effective-change notifications and notifying replacements as for Select; first-line and single-space tab policy;
 native intrinsic measurement that respects explicit application layout constraints instead of forcing height;
 no public `handleKeyPress`, mouse navigation or automatic content ownership. Both widgets marshal programmatic
-changes and synchronous events to the Context owner. Recorded commands remain subject to the native text limit
-of 65,536 UTF-8 bytes per draw.
+changes and synchronous events to the Context owner. Labels wholly outside the native recording clip cost no
+text encoding; partially visible labels retain their full slot width and origin for native fitting. If a label
+exceeds the native 65,536 UTF-8 byte limit, only its paint representation is shortened at a .NET extended
+grapheme boundary. TabSelect reserves space for an ellipsis in that bounded prefix; Select clips without a
+marker. Glyphs beyond the byte budget are not displayed even if earlier zero-width clusters leave room in the
+slot. Options and events retain the entire original strings.
 
 The `tab-select` sandbox demo ports upstream's F/U/P/S/W controls and keyboard strip, adding an
 application-owned content panel updated on `SelectionChanged` and independent activation status.

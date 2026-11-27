@@ -14,7 +14,7 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SliderRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/ScrollBarRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Renderables/ScrollBox*.cs;../../Bbt.OpenTui/Input/ScrollAcceleration.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/ScrollBoxRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/ScrollLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
-    <Compile Include="../../Bbt.OpenTui/Renderables/OptionSelection.cs;../../Bbt.OpenTui/Renderables/SelectRenderable.cs;../../Bbt.OpenTui/Renderables/TabSelectRenderable.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/OptionLabel.cs;../../Bbt.OpenTui/Renderables/OptionSelection.cs;../../Bbt.OpenTui/Renderables/SelectRenderable.cs;../../Bbt.OpenTui/Renderables/TabSelectRenderable.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SelectRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/TabSelectRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Renderables/EditBufferRenderable.cs;../../Bbt.OpenTui/Renderables/TextareaRenderable.cs;../../Bbt.OpenTui/Renderables/InputRenderable.cs;../../Bbt.OpenTui/Input/KeyBindings.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/EditBufferRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/InputRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />

@@ -235,12 +235,14 @@ public class TabSelectRenderable<TValue> : Renderable
                 surface.FillRect(x + tabOffset, y, actualWidth, selectedRows, selectedBackgroundColor);
                 if (selectedRows == 2) DrawUnderline(surface, x + tabOffset, y + 1, actualWidth, nameColor);
             }
-            DrawLabel(surface, selection.Options[index].Name, x + tabOffset + 1, y, actualWidth - 2, nameColor);
+            OptionLabel.Draw(surface, selection.Options[index].Name, x + tabOffset + 1, y, actualWidth - 2,
+                nameColor, tabLabel: true);
         }
 
         int descriptionRow = showUnderline ? 2 : 1;
         if (showDescription && height > descriptionRow && selection.Current is { } option)
-            DrawLabel(surface, option.Description, x + 1, y + descriptionRow, width - 2, selectedDescriptionColor);
+            OptionLabel.Draw(surface, option.Description, x + 1, y + descriptionRow, width - 2,
+                selectedDescriptionColor, tabLabel: true);
         if (showScrollArrows)
         {
             if (offset > 0) surface.DrawTextFit("‹", x, y, 1, ScrollArrowColor);
@@ -263,15 +265,6 @@ public class TabSelectRenderable<TValue> : Renderable
             surface.DrawTextFit(new string('▬', length), column, y, length, color);
             column += length;
         }
-    }
-
-    private static void DrawLabel(RecordingSurface surface, string value, int x, int y, int width, Color color)
-    {
-        if (width <= 0) return;
-        // Keep the C# label's first-line and single-space tab policy. Native performs all fitting.
-        int lineEnd = value.AsSpan().IndexOfAny("\r\n\v\f\u0085\u2028\u2029");
-        if (lineEnd >= 0) value = value[..lineEnd];
-        surface.DrawTextFit(value.Replace('\t', ' '), x, y, width, color, ellipsis: true);
     }
 
     protected override void DisposeResources()

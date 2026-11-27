@@ -425,6 +425,66 @@ public sealed class TabSelectRenderableTests
     }
 
     [TestMethod]
+    public async Task OversizedVisibleTabLabelsPaintWithoutChangingTheOriginalOption()
+    {
+        await using HostedRuntimeDriver driver = new(width: 8, height: 4);
+        string ascii = new('A', 65_537);
+        string unicode = "界e\u0301👩‍💻" + ascii;
+        TabSelectRenderable<int> tabs = Attach(driver, count: 1);
+        tabs.Options = [new(ascii, unicode, 1)];
+        await driver.StartAsync();
+        FrameSnapshot frame = await driver.CaptureAsync();
+        Assert.AreEqual(" AAAAA…", Row(frame, 0));
+        Assert.AreEqual(" 界e\u0301👩‍💻…", Row(frame, 2));
+        Assert.IsTrue(frame[2, 2].IsContinuation);
+        Assert.IsTrue(frame[5, 2].IsContinuation);
+        Assert.AreSame(ascii, tabs.SelectedOption!.Name);
+        Assert.AreSame(unicode, tabs.SelectedOption.Description);
+
+        // The base of é fits the remaining byte budget, but the complete grapheme does not.
+        string cut = new string('\u200B', 21_844) + "e\u0301XY";
+        await driver.DispatchAsync(() => tabs.Options = [new(cut, "short\n" + ascii, 2)]);
+        frame = await SettleAsync(driver);
+        Assert.AreEqual(" …", Row(frame, 0));
+        Assert.AreEqual(" short", Row(frame, 2));
+        Assert.AreSame(cut, tabs.SelectedOption!.Name);
+    }
+
+    [TestMethod]
+    public async Task WhollyClippedTabLabelDoesNotChangeTheRecordingUntilRevealed()
+    {
+        await using HostedRuntimeDriver driver = new(width: 24, height: 5);
+        RenderContext scene = driver.Host.Context;
+        BoxRenderable clip = new(scene) { Layout = new() { Width = 12, Height = 4, Overflow = Overflow.Hidden } };
+        TabSelectRenderable<int> tabs = new(scene)
+        {
+            TabWidth = 8, Layout = new() { Width = 24 }, ShowDescription = false,
+            Options = [new("First", "", 0), new("Second", "", 1), new("Third", "", 2)]
+        };
+        clip.Add(tabs);
+        scene.Root.Add(clip);
+        await driver.StartAsync();
+        FrameSnapshot first = await driver.CaptureAsync();
+        Assert.AreEqual(" First   Sec", Row(first, 0));
+        var before = scene.Session.GetSceneStats();
+
+        string label = new('Z', 65_537);
+        await driver.DispatchAsync(() => tabs.Options = [tabs.Options[0], tabs.Options[1], new(label, "", 2)]);
+        FrameSnapshot unchanged = await SettleAsync(driver);
+        var retained = scene.Session.GetSceneStats();
+        Assert.AreEqual(first.ToPlainText(), unchanged.ToPlainText());
+        Assert.IsTrue(retained.work_frame_id > before.work_frame_id);
+        Assert.AreEqual(0u, retained.full_path_reasons);
+        Assert.AreEqual(0u, retained.damage_rows);
+        Assert.IsNull(scene.HitTest(new CellPoint(17, 0)));
+
+        await driver.DispatchAsync(() => clip.Layout = clip.Layout with { Width = 24 });
+        Assert.AreEqual(" First   Second  ZZZZZ…", Row(await SettleAsync(driver), 0));
+        Assert.AreSame(tabs, scene.HitTest(new CellPoint(17, 0)));
+        Assert.AreSame(label, tabs.Options[2].Name);
+    }
+
+    [TestMethod]
     [DataRow("ab\u200Bcdef", "abcdef")]
     [DataRow("ab\u2060cdef", "abcdef")]
     [DataRow("\u0301abcdef", "abcdef")]

@@ -413,6 +413,43 @@ public sealed class SelectRenderableTests
     }
 
     [TestMethod]
+    public async Task TallClippedSelectRecordsOnlyThePreparedViewportRows()
+    {
+        await using HostedRuntimeDriver driver = new(width: 12, height: 5);
+        RenderContext scene = driver.Host.Context;
+        BoxRenderable clip = new(scene) { Layout = new() { Width = 12, Height = 5, Overflow = Overflow.Hidden } };
+        const int count = 1050;
+        string label = new('A', 65_536);
+        SelectRenderable<int> list = new(scene)
+        {
+            Layout = new() { Width = 12, Height = count, FlexShrink = 0, Position = PositionType.Absolute, Inset = new() { Top = -44 } },
+            ShowDescription = false, ShowSelectionIndicator = false,
+            Options = Enumerable.Range(0, count).Select(index => new SelectOption<int>(label, "", index)).ToArray()
+        };
+        list.SelectedIndex = 44;
+        clip.Add(list);
+        scene.Root.Add(clip);
+        await driver.StartAsync();
+        FrameSnapshot first = await driver.CaptureAsync();
+        Assert.AreEqual(" AAAAAAAAAAA", Row(first, 0));
+        Assert.AreEqual(" AAAAAAAAAAA", Row(first, 4));
+        Assert.AreEqual(list.SelectedBackgroundColor, first[0, 0].Background);
+        Assert.AreSame(list, scene.HitTest(new CellPoint(3, 4)));
+        Assert.AreEqual(44, list.SelectedIndex);
+
+        await driver.DispatchAsync(() =>
+        {
+            var replacement = list.Options.ToArray();
+            replacement[^1] = new(new string('B', 65_537), "", count - 1);
+            list.Options = replacement;
+        });
+        FrameSnapshot unchanged = await SettleAsync(driver);
+        Assert.AreEqual(first.ToPlainText(), unchanged.ToPlainText());
+        Assert.AreEqual(0u, scene.Session.GetSceneStats().damage_rows);
+        Assert.AreEqual(65_537, list.Options[^1].Name.Length);
+    }
+
+    [TestMethod]
     [DataRow(0, 1)]
     [DataRow(2, 1)]
     [DataRow(7, 2)]
