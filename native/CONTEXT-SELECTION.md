@@ -24,12 +24,14 @@ feed the same selection snapshot without rewriting colors on adoption.
 - **Gesture coordinates:** the coordinator uses the presented native hit and
   local paint origin. Only a new, fully presented frame makes newly prepared
   geometry usable. Ordinary pointer handlers still see the old presented hit
-  while delivery is pending. Accepted text changes also invalidate the mapping
-  until presentation; a recolor alone leaves it valid. An active gesture replays
-  its latest coordinate after hosted presentation. A final programmatic update
-  waits for that coordinate to be resolved before it finishes; standalone
-  contexts resolve the deferred final update when the selection is next observed
-  after presentation. A press is not replayed after pending output.
+  while delivery is pending. Accepted content changes invalidate the mapping
+  until presentation, including direct edits to an editor's document. This fence
+  takes effect before edit subscribers run. A recolor alone leaves mapping valid.
+  An active gesture replays its latest coordinate after hosted presentation. A
+  final programmatic update waits until its own coordinate resolves; a newer
+  request supersedes it even if both coordinates are equal. Standalone contexts
+  resolve deferred final updates on the next selection observation after
+  presentation. A press is not replayed after pending output.
 - **Granularity:** normal presses begin Cell. Repeated taps on the same target
   within 500 ms and within one cell on both axes select Word then Line, using
   the host's clock. As in the pinned `text-buffer-view.zig`, a stationary cell
@@ -91,8 +93,11 @@ Explicit text-leaf `SetLocalSelection`, `UpdateLocalSelection` and `ClearSelecti
 are local operations. An accepted local write to a participating leaf ends the
 shared selection and leaves the caller's local result intact. Retiring a widget
 or Session clears its borrowed view projection only if it still owns the last
-selection write. An independent write at the same offsets can take ownership
-without being cleared. Editor occupancy changes instead preserve the shared
+selection write. Direct writes to a participating borrowed view also relinquish
+the shared selection in the accepting owner turn, even when idle and even at
+identical offsets. They retain their native local result, and previously returned
+copy snapshots stay immutable. Reading the hosted selection does not reconcile
+or write native ranges. Editor occupancy changes instead preserve the shared
 gesture and adopt the range/caret transformation already performed by native.
 
 Selection uses the shared pointer capture to route drag/release defaults, while

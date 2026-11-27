@@ -72,6 +72,7 @@ public class EditBufferRenderable : Renderable
         EditorView.Bind(Context.ResourceContext, fresh.GetHandle, view);
         SetCursorOptions(fresh.GetHandle(Context.ResourceContext.Native.State), showCursor, cursorStyle, cursorColor);
         edit.OperationChanged = OnEditOperation;
+        edit.SceneContentChanged = OnSceneContentChanged;
         view.SelectionChanged += OnViewSelectionChanged;
     }
 
@@ -283,6 +284,11 @@ public class EditBufferRenderable : Renderable
         }
     }
 
+    private void OnSceneContentChanged()
+    {
+        if (IsPointerEligible && SelectableCore) Context.MarkSelectionGeometryChanged();
+    }
+
     private void OnViewSelectionChanged()
     {
         long revision = view.SelectionResetRevision;
@@ -478,6 +484,7 @@ public class EditBufferRenderable : Renderable
         if (edit is not null)
         {
             edit.OperationChanged = null;
+            edit.SceneContentChanged = null;
             edit.Dispose(); // checked owning edge also retires the view, after the node unbinds
         }
         changed = null;

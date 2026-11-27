@@ -49,10 +49,10 @@ public sealed class SelectionCoordinator
     private EventHandler<SelectionChangedEventArgs>? changed;
     private Renderable? pointerOwner;
     private CellPoint pointer;
-    private bool finishAfterPresentation;
-    private bool applying, reconcileAgain, dispatchingStart;
+    private long? pendingFinishUpdate;
+    private bool applying, reconcileAgain, dispatchingStart, resolvingPresentation;
     private long version;
-    private long gestureVersion;
+    private long gestureVersion, updateVersion;
     private long mappedGeometry;
     private (Renderable Target, CellPoint Point, long Timestamp, SelectionBehavior Behavior)? click;
     private IDisposable? autoScroll;
@@ -79,7 +79,7 @@ public sealed class SelectionCoordinator
     public SelectionChangedEventArgs? GetSelection() => context.Read(() =>
     {
         var owner = context.ResourceContext.Native.State;
-        if (finishAfterPresentation && !context.Session.Hosted && !applying && !dispatchingStart &&
+        if (pendingFinishUpdate is not null && !context.Session.Hosted && !applying && !dispatchingStart &&
             !owner.InMeasurementCallback && !owner.InRecording && context.SelectionGeometryPresented)
             Presented();
         return current;
@@ -140,14 +140,23 @@ public sealed class SelectionCoordinator
     public void Update(CellPoint position, bool finishDragging = false) => context.Mutate(() =>
     {
         CheckMutation();
-        if (gesture is not { IsDragging: true }) return;
-        finishAfterPresentation = false;
-        long startingGesture = gestureVersion;
-        bool resolved = Move(position);
-        if (!finishDragging || startingGesture != gestureVersion || gesture is not { IsDragging: true }) return;
-        if (resolved) Finish();
-        else finishAfterPresentation = true;
+        RequestMove(position, finishDragging);
     });
+
+    private void RequestMove(CellPoint position, bool finishDragging)
+    {
+        if (gesture is not { IsDragging: true }) return;
+        long startingGesture = gestureVersion;
+        long update = ++updateVersion;
+        pendingFinishUpdate = null;
+        bool resolved = Move(position);
+        if (!finishDragging || !IsCurrentUpdate(startingGesture, update)) return;
+        if (resolved) Finish();
+        else pendingFinishUpdate = update;
+    }
+
+    private bool IsCurrentUpdate(long startingGesture, long update) =>
+        startingGesture == gestureVersion && update == updateVersion && gesture is { IsDragging: true };
 
     private void CheckMutation()
     {
@@ -214,7 +223,7 @@ public sealed class SelectionCoordinator
     private void DiscardGesture()
     {
         gesture = null;
-        finishAfterPresentation = false;
+        pendingFinishUpdate = null;
         gestureVersion++;
         ReleasePointer();
     }
@@ -228,7 +237,7 @@ public sealed class SelectionCoordinator
             // Invalidate the gesture at acceptance, even if the same callback reattaches/reveals
             // the endpoint before we can finish delivering the current selection pass.
             gesture = null;
-            finishAfterPresentation = false;
+            pendingFinishUpdate = null;
             gestureVersion++;
             anchor = extent = null;
         }
@@ -538,7 +547,7 @@ public sealed class SelectionCoordinator
 
     internal bool OwnsPointer(Renderable target) => ReferenceEquals(pointerOwner, target);
 
-    internal void Drag(CellPoint position) { if (!applying && !dispatchingStart) Move(position); }
+    internal void Drag(CellPoint position) { if (!applying && !dispatchingStart) RequestMove(position, finishDragging: false); }
 
     internal void Release(CellPoint position, bool extend)
     {
@@ -648,8 +657,18 @@ public sealed class SelectionCoordinator
 
     internal void Presented()
     {
+        if (resolvingPresentation) return;
         long startingGesture = gestureVersion;
-        if (Move(pointer) && startingGesture == gestureVersion && finishAfterPresentation) Finish();
+        long update = updateVersion;
+        bool finish = pendingFinishUpdate == update;
+        // Move publishes changes synchronously. A listener can request another update
+        // at the same cell or against a later frame, and that request owns its finish.
+        resolvingPresentation = true;
+        try
+        {
+            if (Move(pointer) && finish && IsCurrentUpdate(startingGesture, update)) Finish();
+        }
+        finally { resolvingPresentation = false; }
     }
 
     internal void EditorScrolled(EditBufferRenderable editor)
@@ -677,7 +696,7 @@ public sealed class SelectionCoordinator
 
     internal void Finish(bool releaseCapture = true)
     {
-        finishAfterPresentation = false;
+        pendingFinishUpdate = null;
         if (gesture is { IsDragging: true } active) gesture = active with { IsDragging = false };
         if (releaseCapture) ReleasePointer();
         Reconcile();
@@ -688,7 +707,7 @@ public sealed class SelectionCoordinator
         if (previous is not null && ReferenceEquals(previous, pointerOwner))
         {
             pointerOwner = null;
-            finishAfterPresentation = false;
+            pendingFinishUpdate = null;
             StopAutoScroll();
             if (gesture is { } active) gesture = active with { IsDragging = false };
             Reconcile();
@@ -698,7 +717,7 @@ public sealed class SelectionCoordinator
     internal void Retire()
     {
         pointerOwner = null;
-        finishAfterPresentation = false;
+        pendingFinishUpdate = null;
         StopAutoScroll();
         anchor = extent = null;
         gesture = null;

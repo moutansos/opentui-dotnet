@@ -110,13 +110,21 @@ var selection = new SelectionTests();
     ($"Selection/{nameof(selection.PendingDraftDoesNotUseUnpresentedSelectionGeometry)}", selection.PendingDraftDoesNotUseUnpresentedSelectionGeometry),
     .. new[] { false, true }.Select(finish =>
         ($"Selection/{nameof(selection.ProgrammaticSelectionReplaysTheLatestPendingUpdateAfterPresentation)}/{finish}", (Func<Task>)(() => selection.ProgrammaticSelectionReplaysTheLatestPendingUpdateAfterPresentation(finish)))),
+    .. new (bool First, bool Latest)[] { (false, true), (true, true), (true, false) }.Select(finish =>
+        ($"Selection/{nameof(selection.ReentrantPresentationCompletesOnlyTheLatestResolvedUpdate)}/{finish.First}/{finish.Latest}", (Func<Task>)(() => selection.ReentrantPresentationCompletesOnlyTheLatestResolvedUpdate(finish.First, finish.Latest)))),
+    Test($"Selection/{nameof(selection.ReentrantSameCellUpdateCanSupersedeAnImmediateFinish)}", selection.ReentrantSameCellUpdateCanSupersedeAnImmediateFinish),
     Test($"Selection/{nameof(selection.StandaloneSelectionAppliesAFinalUpdateAfterTheNewFrame)}", selection.StandaloneSelectionAppliesAFinalUpdateAfterTheNewFrame),
+    Test($"Selection/{nameof(selection.RejectedNativeMoveDoesNotFinishThePendingUpdateOrTheNextGesture)}", selection.RejectedNativeMoveDoesNotFinishThePendingUpdateOrTheNextGesture),
     ($"Selection/{nameof(selection.EditorWheelRemapsAnActiveSelectionAtTheSameFocusCell)}", selection.EditorWheelRemapsAnActiveSelectionAtTheSameFocusCell),
     Test($"Selection/{nameof(selection.WrappedDocumentProjectionRejectsGapsAtomicallyAndAllowsNativeGraphemeSnapping)}", selection.WrappedDocumentProjectionRejectsGapsAtomicallyAndAllowsNativeGraphemeSnapping),
     .. from scene in new[] { false, true } from independent in new[] { false, true }
         select Test($"Selection/{nameof(selection.BorrowedViewRetirementClearsOnlyTheSceneProjection)}/{scene}/{independent}", () => selection.BorrowedViewRetirementClearsOnlyTheSceneProjection(scene, independent)),
     .. new[] { false, true }.Select(bound =>
         ($"Selection/{nameof(selection.AcceptedTextChangesFenceSelectionUntilTheNewCellsPresent)}/{bound}", (Func<Task>)(() => selection.AcceptedTextChangesFenceSelectionUntilTheNewCellsPresent(bound)))),
+    .. new[] { false, true }.Select(direct =>
+        ($"Selection/{nameof(selection.AcceptedEditorEditsFenceOldHitsBeforeAnyEditSubscriberCanSelect)}/{direct}", (Func<Task>)(() => selection.AcceptedEditorEditsFenceOldHitsBeforeAnyEditSubscriberCanSelect(direct)))),
+    .. new[] { false, true }.Select(replace =>
+        ($"Selection/{nameof(selection.DirectBorrowedViewWritesRetireTheIdleSharedSnapshotImmediately)}/{replace}", (Func<Task>)(() => selection.DirectBorrowedViewWritesRetireTheIdleSharedSnapshotImmediately(replace)))),
     .. new[] { false, true }.Select(bound => Test($"Selection/{nameof(selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately)}/{bound}", () => selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately(bound))),
     ($"Selection/{nameof(selection.EditorOccupancyChangesKeepTheActiveNativeGesture)}", selection.EditorOccupancyChangesKeepTheActiveNativeGesture),
     ($"Selection/{nameof(selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll)}", selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll),

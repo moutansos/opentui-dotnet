@@ -160,10 +160,10 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
         bool changed;
         if (BoundView is { } view)
         {
-            if (operation == OT_SCENE_TEXT_SELECTION_RESET) { view.ClearLocalSelection(); changed = false; }
-            else if (operation == OT_SCENE_TEXT_SELECTION_UPDATE)
-                changed = view.UpdateLocalSelection(anchor.X, anchor.Y, focus.X, focus.Y, selectionBackground, selectionForeground, behavior);
-            else changed = view.SetLocalSelection(anchor.X, anchor.Y, focus.X, focus.Y, selectionBackground, selectionForeground, behavior);
+            var options = operation == OT_SCENE_TEXT_SELECTION_RESET ? TextAbi.Selection(OT_SELECT_VIEWPORT_RESET) :
+                TextAbi.LocalSelection(operation == OT_SCENE_TEXT_SELECTION_UPDATE, anchor.X, anchor.Y, focus.X, focus.Y,
+                    selectionBackground, selectionForeground, behavior);
+            changed = view.SelectForScene(options);
         }
         else
         {
@@ -196,7 +196,8 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
     // release the projection only if a later application write hasn't taken it over.
     internal void ResetBoundSelectionProjection()
     {
-        if (BoundView is { IsLive: true } view && boundProjectionRevision == view.SelectionRevision) view.ClearLocalSelection();
+        if (BoundView is { IsLive: true } view && boundProjectionRevision == view.SelectionRevision)
+            view.SelectForScene(TextAbi.Selection(OT_SELECT_VIEWPORT_RESET));
         boundProjectionRevision = null;
     }
 
@@ -231,8 +232,14 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
         if (plan.Local is { } local) ApplyLocalSelection(local, preserveAnchor: false);
         else if (BoundView is { } view)
         {
-            if (plan.Start == plan.End) view.ClearLocalSelection();
-            else view.Select(plan.Start, plan.End, selectionBackground, selectionForeground);
+            if (plan.Start == plan.End) view.SelectForScene(TextAbi.Selection(OT_SELECT_VIEWPORT_RESET));
+            else
+            {
+                var options = TextAbi.Selection(OT_SELECT_DOCUMENT_SET, selectionBackground, selectionForeground);
+                options.start = plan.Start;
+                options.end = plan.End;
+                view.SelectForScene(options);
+            }
             boundProjectionRevision = view.SelectionRevision;
         }
         else ResetSelectionProjection();

@@ -10,7 +10,7 @@ public class TextBufferRenderable : TextFlowRenderable
 {
     private TextBufferView? view;
     private TextBuffer? ownedDocument;
-    private Action? documentMappingChanged;
+    private Action? documentMappingChanged, viewSelectionWritten;
 
     /// <summary>Binds a view from this Context without taking ownership of it or its document.</summary>
     public TextBufferRenderable(RenderContext context, TextBufferView view, string? id = null)
@@ -52,6 +52,12 @@ public class TextBufferRenderable : TextFlowRenderable
             if (observer.TryGetTarget(out var target)) target.OnDocumentMappingChanged();
         };
         view.Document.DocumentMappingChanged += documentMappingChanged;
+        viewSelectionWritten = () =>
+        {
+            if (observer.TryGetTarget(out var target) && target.ProjectionOverwritten)
+                target.Context.Selection.Reconcile();
+        };
+        view.SelectionWritten += viewSelectionWritten;
     }
 
     private void OnDocumentMappingChanged()
@@ -183,8 +189,12 @@ public class TextBufferRenderable : TextFlowRenderable
     {
         // Node retirement already unbound the view. Document-first retirement also
         // retires its owned view through the checked ledger, including after Session close.
-        if (view is not null) view.Document.DocumentMappingChanged -= documentMappingChanged;
-        documentMappingChanged = null;
+        if (view is not null)
+        {
+            view.Document.DocumentMappingChanged -= documentMappingChanged;
+            view.SelectionWritten -= viewSelectionWritten;
+        }
+        documentMappingChanged = viewSelectionWritten = null;
         ResetBoundSelectionProjection();
         ownedDocument?.Dispose();
         ownedDocument = null;

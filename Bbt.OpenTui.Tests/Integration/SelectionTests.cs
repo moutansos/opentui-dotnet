@@ -876,6 +876,79 @@ public sealed class SelectionTests
     }
 
     [TestMethod]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    [DataRow(true, false)]
+    public async Task ReentrantPresentationCompletesOnlyTheLatestResolvedUpdate(bool firstFinish, bool latestFinish)
+    {
+        bool writable = true;
+        await using HostedRuntimeDriver driver = new(30, 4, output: SessionOutput.ToWriter(bytes => writable ? bytes.Length : 0),
+            sceneMode: SceneTestMode.Retained);
+        var host = driver.Host;
+        TextRenderable text = Text(host.Context, "abcdef");
+        List<(int Focus, bool Dragging, string Copy)> changes = [];
+        host.Selection += (_, change) =>
+        {
+            if (change.Gesture is not { } gesture) return;
+            changes.Add((gesture.Focus.X, gesture.IsDragging, change.SelectedText));
+            if (gesture is not { Focus.X: 3, IsDragging: true }) return;
+            text.TranslateX = 20;
+            host.UpdateSelection(new(24, 0), finishDragging: latestFinish);
+        };
+
+        await driver.StartAsync();
+        try
+        {
+            await driver.DispatchAsync(() =>
+            {
+                Assert.IsTrue(host.StartSelection(text, new(1, 0)));
+                writable = false;
+                text.TranslateX = 10;
+            });
+            await driver.AdvanceAsync();
+            Assert.AreEqual(FrameStatus.Pending, driver.Attempts[^1].Status);
+            await driver.DispatchAsync(() => host.UpdateSelection(new(13, 0), finishDragging: firstFinish));
+        }
+        finally
+        {
+            await driver.DispatchAsync(() => { writable = true; host.Context.Session.NotifyWritable(); });
+        }
+        await driver.RunUntilIdleAsync();
+        await driver.DispatchAsync(() =>
+        {
+            var selection = host.GetSelection()!;
+            Assert.AreEqual(new CellPoint(4, 0), selection.Gesture?.Focus);
+            Assert.AreEqual("bcde", selection.SelectedText);
+            Assert.AreEqual(!latestFinish, selection.Gesture?.IsDragging);
+            if (!latestFinish) host.UpdateSelection(new(24, 0), finishDragging: true);
+            CollectionAssert.AreEqual(new[] { (1, true, ""), (3, true, "bcd"), (4, true, "bcde"), (4, false, "bcde") }, changes);
+        });
+    }
+
+    [TestMethod]
+    public void ReentrantSameCellUpdateCanSupersedeAnImmediateFinish()
+    {
+        using RenderContext scene = new(20, 5);
+        TextRenderable text = Text(scene, "abcdef");
+        Paint(scene);
+        Assert.IsTrue(scene.Selection.Start(text, new(1, 0)));
+        int notifications = 0;
+        scene.Selection.Changed += (_, change) =>
+        {
+            notifications++;
+            if (change.Gesture is { Focus.X: 3, IsDragging: true }) scene.Selection.Update(new(3, 0));
+        };
+
+        scene.Selection.Update(new(3, 0), finishDragging: true);
+        Assert.AreEqual(1, notifications, "A same-cell update need not publish a new snapshot to supersede the previous finish request.");
+        Assert.IsTrue(scene.Selection.IsDragging);
+        scene.Selection.Update(new(3, 0), finishDragging: true);
+        Assert.AreEqual(2, notifications);
+        Assert.AreEqual("bcd", scene.Selection.GetSelectedText());
+        Assert.IsFalse(scene.Selection.IsDragging);
+    }
+
+    [TestMethod]
     public void StandaloneSelectionAppliesAFinalUpdateAfterTheNewFrame()
     {
         using RenderContext scene = new(20, 5);
@@ -886,8 +959,43 @@ public sealed class SelectionTests
         scene.Selection.Update(new(13, 0), finishDragging: true);
         Assert.AreEqual("", text.GetSelectedText());
         Paint(scene);
+        bool observed = false;
+        scene.Selection.Changed += (_, change) =>
+        {
+            if (change.Gesture is not { Focus.X: 3, IsDragging: true }) return;
+            Assert.AreSame(change, scene.Selection.GetSelection(), "Reading a published move cannot finish it from inside its own notification.");
+            observed = true;
+        };
         Assert.AreEqual("bcd", scene.Selection.GetSelectedText());
+        Assert.IsTrue(observed);
         Assert.IsFalse(scene.Selection.IsDragging);
+    }
+
+    [TestMethod]
+    public void RejectedNativeMoveDoesNotFinishThePendingUpdateOrTheNextGesture()
+    {
+        using RenderContext scene = new(20, 5);
+        TextRenderable text = Text(scene, "abcdef");
+        Paint(scene);
+        Assert.IsTrue(scene.Selection.Start(text, new(1, 0)));
+        var originalColor = text.SelectionBackground;
+        text.SelectionBackground = new Color(0, 0, 0, 256); // Invalid checked alpha metadata.
+        text.TranslateX = 10;
+        scene.Selection.Update(new(13, 0), finishDragging: true);
+        Paint(scene);
+
+        List<SelectionChangedEventArgs> changes = [];
+        scene.Selection.Changed += (_, change) => changes.Add(change);
+        var error = Assert.ThrowsExactly<NativeException>(() => scene.Selection.GetSelection());
+        Assert.AreEqual("ot_scene_set_text_selection", error.Error.Operation);
+        Assert.HasCount(1, changes);
+        Assert.IsNull(changes[0].Gesture, "A rejected native move cancels instead of publishing a completion.");
+        Assert.IsNull(scene.Selection.GetSelection());
+        text.SelectionBackground = originalColor;
+        Assert.IsTrue(scene.Selection.Start(text, new(11, 0)));
+        scene.Selection.Update(new(13, 0));
+        Assert.IsTrue(scene.Selection.IsDragging);
+        Assert.AreEqual("bcd", scene.Selection.GetSelectedText());
     }
 
     [TestMethod]
@@ -1004,6 +1112,95 @@ public sealed class SelectionTests
             Assert.IsTrue(host.StartSelection(flow, new(1, 0), SelectionBehavior.Word), "Recoloring leaves the presented coordinate mapping valid.");
             Assert.AreEqual("replacement", host.GetSelection()?.SelectedText);
         });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AcceptedEditorEditsFenceOldHitsBeforeAnyEditSubscriberCanSelect(bool direct)
+    {
+        await using HostedRuntimeDriver driver = new(20, 4, sceneMode: SceneTestMode.Retained);
+        var host = driver.Host;
+        TextareaRenderable editor = new(host.Context) { Text = "old", Layout = new() { Width = 16, Height = 2 } };
+        host.Root.Add(editor);
+        int rawContent = 0, widgetContent = 0;
+        editor.Buffer.Changed += (_, kind) =>
+        {
+            if (kind != EditChangeKind.ContentChanged) return;
+            rawContent++;
+            AssertOldHitCannotSelect();
+        };
+        editor.Changed += (_, change) =>
+        {
+            if (change.Kind != EditorChangeKind.Content) return;
+            widgetContent++;
+            AssertOldHitCannotSelect();
+        };
+        await driver.StartAsync();
+        await driver.DispatchAsync(() =>
+        {
+            if (direct) editor.Buffer.Text = "replacement";
+            else editor.Text = "replacement";
+            AssertOldHitCannotSelect();
+            Assert.AreEqual("replacement", editor.Text);
+            Assert.AreEqual(0u, editor.CursorOffset);
+            Assert.AreEqual(1, rawContent);
+            Assert.AreEqual(1, widgetContent);
+        });
+        await driver.RunUntilIdleAsync();
+        await driver.DispatchAsync(() =>
+        {
+            Assert.AreEqual("e", host.CaptureFrame()[1, 0].Text);
+            Assert.IsTrue(host.StartSelection(editor, new(1, 0), SelectionBehavior.Word));
+            Assert.AreEqual("replacement", host.GetSelection()?.SelectedText);
+        });
+
+        void AssertOldHitCannotSelect()
+        {
+            Assert.AreEqual("l", host.CaptureFrame()[1, 0].Text);
+            Assert.AreSame(editor, host.Context.HitTest(new(1, 0)));
+            Assert.IsFalse(host.StartSelection(editor, new(1, 0), SelectionBehavior.Word));
+            Assert.IsNull(host.GetSelection());
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DirectBorrowedViewWritesRetireTheIdleSharedSnapshotImmediately(bool replace)
+    {
+        await using HostedRuntimeDriver driver = new(20, 5, sceneMode: SceneTestMode.Retained);
+        var host = driver.Host;
+        using TextBuffer doc = new(host.Context.ResourceContext) { Text = "abcdef" };
+        using TextBufferView view = doc.CreateView();
+        TextBufferRenderable bound = new(host.Context, view);
+        host.Root.Add(bound);
+        TextRenderable last = Text(host.Context, "xyz");
+        await driver.StartAsync();
+        await driver.DispatchAsync(() => host.Context.Selection.Set(new(bound, 1), new(last, 2)));
+        await driver.RunUntilIdleAsync();
+        Assert.IsTrue((await driver.StateAsync()).IsIdle);
+        var original = await driver.ReadAsync(host.GetSelection);
+        Assert.AreEqual("bcdef\nxy", original?.SelectedText);
+        List<SelectionChangedEventArgs> notifications = [];
+        host.Selection += (_, change) => notifications.Add(change);
+
+        await driver.DispatchAsync(() =>
+        {
+            int frames = driver.Frames.Count;
+            if (replace) view.Select(1, 6, Color.Rgb(200, 10, 10), Color.White); // Same range, independent write.
+            else view.ClearLocalSelection();
+            Assert.HasCount(1, notifications, "The accepted view write publishes the shared clear before a read or frame.");
+            Assert.IsNull(host.GetSelection());
+            Assert.AreEqual("", host.Context.Selection.GetSelectedText());
+            Assert.IsNull(last.Selection);
+            Assert.AreEqual(replace ? "bcdef" : "", view.GetSelectedText());
+            Assert.AreEqual(frames, driver.Frames.Count);
+        });
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual("bcdef\nxy", original?.SelectedText, "Previously returned snapshots remain immutable.");
+        Assert.IsNull(await driver.ReadAsync(host.GetSelection));
+        Assert.AreEqual(replace ? "bcdef" : "", await driver.ReadAsync(view.GetSelectedText));
     }
 
     [TestMethod]

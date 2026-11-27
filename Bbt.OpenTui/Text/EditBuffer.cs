@@ -25,6 +25,9 @@ public sealed unsafe class EditBuffer : NativeResource
     // One owned widget may observe completed logical operations without installing another
     // native callback. Public subscribers still receive the original ordered native signals.
     internal Action<EditChangeKind>? OperationChanged { get; set; }
+    // Mark the scene's presented mapping stale before any editor subscriber can reenter.
+    // This observer only marks accepted native content changes; user notifications keep their order.
+    internal Action? SceneContentChanged { get; set; }
 
     internal T BatchNotifications<T>(Func<T> action)
     {
@@ -92,13 +95,19 @@ public sealed unsafe class EditBuffer : NativeResource
     private void Deliver(List<uint>? events, Action? after)
     {
         if (!IsLive) return;
+        bool contentChanged = false;
         if (events is not null) foreach (uint kind in events)
         {
             notifications.Enqueue((kind, null));
-            if (kind == OT_EDIT_CONTENT_CHANGED) pendingChange = EditChangeKind.ContentChanged;
+            if (kind == OT_EDIT_CONTENT_CHANGED)
+            {
+                contentChanged = true;
+                pendingChange = EditChangeKind.ContentChanged;
+            }
             else if (kind is OT_EDIT_CURSOR_CHANGED or OT_EDIT_HISTORY_CURSOR_CHANGED)
                 pendingChange ??= EditChangeKind.CursorChanged;
         }
+        if (contentChanged) SceneContentChanged?.Invoke();
         if (after is not null) notifications.Enqueue((0, after));
         if (operationDepth == 0) QueueOperationChanged();
         PublishNotifications();
