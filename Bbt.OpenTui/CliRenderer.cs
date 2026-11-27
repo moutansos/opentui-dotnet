@@ -219,7 +219,9 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void DispatchInput(InputEventArgs input)
     {
-        if (!scheduler!.CanDispatchInput(publishDuePresentation: useMouse && input is MouseEventArgs)) return;
+        bool routeMouse = input is MouseEventArgs && useMouse;
+        long mouseEpoch = routeMouse ? pointers!.MouseEpoch : 0;
+        if (!scheduler!.CanDispatchInput(publishDuePresentation: routeMouse)) return;
         if (inputPaused && input is not TerminalReplyEventArgs) return;
         switch (input)
         {
@@ -227,7 +229,7 @@ public sealed class CliRenderer : IAsyncDisposable
                 Stop(); break;
             case KeyEventArgs key: NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key); break;
             case PasteEventArgs paste: NotifyInput(Paste, paste); break;
-            case MouseEventArgs mouse: if (useMouse) pointers?.Dispatch(this, mouse, Mouse); break;
+            case MouseEventArgs mouse: if (routeMouse && useMouse) pointers?.Dispatch(this, mouse, Mouse, mouseEpoch); break;
             case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
             case TerminalReplyEventArgs reply: ProcessReply(reply); break;
         }
@@ -408,7 +410,7 @@ public sealed class CliRenderer : IAsyncDisposable
     }
 
     /// <summary>Requests mouse reporting. Initially <c>options.Input.UseMouse</c>. Set before RunAsync or on the UI thread.
-    /// Disabling also clears the decoder's pressed-button state; reports already in flight are discarded.</summary>
+    /// Disabling cancels pointer capture and clears the decoder's pressed buttons. Reports already in flight are discarded.</summary>
     public bool UseMouse
     {
         get => Volatile.Read(ref useMouse);
@@ -423,8 +425,12 @@ public sealed class CliRenderer : IAsyncDisposable
             VerifyAccess();
             bool changed = useMouse != value;
             useMouse = value;
-            if (changed) decoder?.ResetMouse(); // In-flight reports while disabled cannot seed the next drag.
-            ApplyMouse();
+            if (!changed) { ApplyMouse(); return; }
+            List<Exception> failures = [];
+            RenderContext.TryCleanup(() => decoder?.ResetMouse(), failures);
+            if (!value) RenderContext.TryCleanup(() => pointers?.ResetMouse(), failures);
+            RenderContext.TryCleanup(ApplyMouse, failures);
+            RenderContext.ThrowCleanup(failures);
         }
     }
 
@@ -835,7 +841,7 @@ public sealed class CliRenderer : IAsyncDisposable
     private ITimer SchedulePointerHold(TimeSpan due, Action callback) =>
         options.TimeProvider.CreateTimer(_ => Deliver(() =>
         {
-            if (!inputPaused && scheduler!.CanDispatchInput()) callback();
+            if (useMouse && !inputPaused && scheduler!.CanDispatchInput()) callback();
         }), null, due, Timeout.InfiniteTimeSpan);
 
     private void HandleSignal(PosixSignalContext signal)

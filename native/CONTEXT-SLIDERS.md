@@ -30,6 +30,12 @@ Context ABI 2. See the [public controls guide](../Bbt.OpenTui/Renderables/README
   refreshes it. Queries never run layout. The pin enters the mutation gate for
   this read, so it is unavailable in a native measurement callback. Thumb reads
   are also outside the managed recording callback's admitted query set.
+- Thumb bounds apply native truncation after adding the local cell offset to the
+  fractional paint origin. Drag and track presses translate screen cells back to
+  that local track; ordinary `Bounds` and pointer `LocalPosition` keep their
+  integer box projection. Two local cells can map to screen cell zero at a
+  negative fractional origin. A thumb grab uses the later painted cell if both
+  are in the thumb; a press at the start of the track can still reach Min.
 - Use the standard `BeforeRender`/`AfterRender` recording hooks for decorations.
   A simple slider can opt into `SetRecordedBody(true)` to replace its body with
   `RenderSelf(RecordingSurface)` if it intentionally wants custom drawing. The
@@ -51,7 +57,8 @@ Context ABI 2. See the [public controls guide](../Bbt.OpenTui/Renderables/README
   in `opentui.h`/`context-abi.zig` implement copied UTF-8 despite the earlier generic
   comment about custom strings). The pin does not measure `OT_SCENE_ARROW` nodes
   or clip their body to their own slot. The C# options therefore expose a single
-  printable `Rune`, validated by `ot_unicode_*` against the Session's current
+  `Rune`, rejecting controls and line/paragraph separators and validating its
+  width through `ot_unicode_*` against the Session's current
   width method. Slots request one Yoga cell on the main axis and stretch on the
   other. A terminal capability change can change the effective Unicode width
   after option acceptance. Arrow text uses the ordinary native checked text
@@ -68,7 +75,8 @@ Context ABI 2. See the [public controls guide](../Bbt.OpenTui/Renderables/README
   arm only after the previous callback returns, and don't catch up a burst of
   missed ticks. `ArrowRepeatEnabled = false` cancels the current repeat, while a
   later press still gives the immediate step. Release, hide, detachment, an
-  unfocusable/disabled bar, removing arrows, disposal, and host suspension/stop
+  unfocusable/disabled bar, removing arrows, disposal, disabling host mouse
+  reporting, and host suspension/stop
   retire the hold. A callback already queued cannot adopt a later press. The
   same scene can start a new hold under a later host and its clock. The native
   pin's TypeScript arrows instead use viewport fractions.
@@ -101,3 +109,12 @@ gates also passed their three-mode matrices. Offline native CI passed 155
 acquisition assertions and verified the unchanged ABI 2 assets. Full test and
 sandbox builds stop in the library at six pre-existing errors in standalone Yoga,
 ScrollBox, Select and TabSelect. Logs: `/tmp/opencode/issue99/`.
+
+The PR #157 review fixtures compare real painted cells and pointer grabs in both
+orientations, reject recapture while a control remains unfocusable, and exercise
+mouse reporting changes during a hold, pointer/focus/position callbacks, and a
+raw report that publishes a due native frame before dispatch. The tests-only
+baseline on `a29a081` reproduces the geometry, capture, mouse reporting and glyph
+validation failures. `FrameVerifier` passed 385 cases and its TTY/PTY checks in
+each mode; `SceneVerifier` passed 48 cases and its TTY check in each mode.
+Review logs: `/tmp/opencode/issue99-review-fixes/`.

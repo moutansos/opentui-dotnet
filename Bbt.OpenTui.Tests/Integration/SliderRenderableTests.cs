@@ -691,4 +691,64 @@ public sealed class SliderRenderableTests
         await scene.Render().Presentation;
         Assert.AreEqual(new CellRect(5, 0, 2, 1), slider.ThumbBounds);
     }
+
+    [TestMethod]
+    [DataRow(SliderOrientation.Horizontal)]
+    [DataRow(SliderOrientation.Vertical)]
+    public async Task FractionallyTranslatedThumbUsesThePaintedCellsForBoundsAndDrag(SliderOrientation orientation)
+    {
+        await using HostedRuntimeDriver driver = new(16, 16);
+        SliderRenderable slider = Attach(driver, orientation, length: 10, thickness: 2);
+        slider.ViewportSize = 1;
+        slider.Value = 25;
+        bool horizontal = orientation == SliderOrientation.Horizontal;
+        CellPoint painted = horizontal ? new(1, 0) : new(0, 1);
+        CellPoint next = horizontal ? new(2, 0) : new(0, 2);
+        await driver.StartAsync();
+        CellRect unshiftedTrack = slider.TrackBounds;
+        await driver.DispatchAsync(() => slider.TranslateX = slider.TranslateY = -.5);
+        FrameSnapshot frame = await Settle(driver);
+        Assert.AreEqual(unshiftedTrack, slider.TrackBounds, "The subcell change only moves the painted thumb projection");
+        Assert.AreEqual(horizontal ? "▐" : "▄", frame[painted.X, painted.Y].Text);
+        Assert.AreEqual(" ", frame[next.X, next.Y].Text);
+        Assert.AreEqual(new CellRect(painted.X, painted.Y, 1, 1), slider.ThumbBounds);
+        Assert.AreSame(slider, driver.Host.Context.HitTest(painted));
+
+        await Mouse(driver, MouseEventKind.Down, painted.X, painted.Y);
+        Assert.AreEqual(25d, slider.Value, "A press on the painted thumb must not jump the track");
+        Assert.AreSame(slider, driver.Host.Context.Captured);
+        await Mouse(driver, MouseEventKind.Drag, next.X, next.Y);
+        await Mouse(driver, MouseEventKind.Up, next.X, next.Y);
+        Assert.AreEqual(32d, slider.Value, "Screen cell 2 maps to local cell 3 of the translated track");
+        await Settle(driver);
+        await Mouse(driver, MouseEventKind.Down, 0, 0);
+        await Mouse(driver, MouseEventKind.Up, 0, 0);
+        Assert.AreEqual(0d, slider.Value, "The first displayed track cell can still reach the minimum");
+    }
+
+    [TestMethod]
+    public async Task UnfocusableSliderCannotRecaptureAnOldDrag()
+    {
+        await using HostedRuntimeDriver driver = new(20, 4);
+        SliderRenderable slider = Attach(driver);
+        Renderable panel = new(driver.Host.Context) { Layout = new() { Width = 20, Height = 2 } };
+        driver.Host.Root.Add(panel);
+        await driver.StartAsync();
+        await Mouse(driver, MouseEventKind.Down, 0);
+        Assert.AreSame(slider, driver.Host.Context.Captured);
+        await driver.DispatchAsync(() => slider.Focusable = false);
+        await Settle(driver);
+        Assert.IsNull(driver.Host.Context.Captured);
+        Assert.AreSame(slider, driver.Host.Context.HitTest(new(5, 0)));
+
+        await Mouse(driver, MouseEventKind.Drag, 5);
+        Assert.IsNull(driver.Host.Context.Captured);
+        await Mouse(driver, MouseEventKind.Drag, 5, 1);
+        Assert.IsFalse(panel.Focusable);
+        Assert.AreSame(panel, driver.Host.Context.Captured, "An ordinary nonfocusable node can still capture");
+        await driver.DispatchAsync(() => driver.Host.Context.SetCaptured(slider));
+        Assert.AreSame(panel, driver.Host.Context.Captured, "A rejected capture leaves the current owner intact");
+        await Mouse(driver, MouseEventKind.Up, 5, 1);
+        Assert.IsNull(driver.Host.Context.Captured);
+    }
 }

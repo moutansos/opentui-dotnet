@@ -18,6 +18,14 @@ public readonly record struct CellRect(int X, int Y, int Width, int Height)
 /// the property that carries it says which space it is in.</summary>
 public readonly record struct CellPoint(int X, int Y);
 
+// Copy the prepared native paint box before projecting to public terminal cells. A native
+// body can add a local cell offset before truncating the fractional screen coordinates.
+internal readonly record struct ScenePaintBox(double X, double Y, float Width, float Height)
+{
+    internal ScenePaintBox(ot_scene_layout layout) : this(layout.screen_x, layout.screen_y, layout.width, layout.height) { }
+    internal CellRect Cells => new(checked((int)X), checked((int)Y), checked((int)Width), checked((int)Height));
+}
+
 /// <summary>A Session-owned scene node. Dispose recursively; Remove only detaches.</summary>
 public partial class Renderable : BaseRenderable
 {
@@ -44,7 +52,7 @@ public partial class Renderable : BaseRenderable
     private EventHandler<PointerEventArgs>? pointerDown, pointerUp, pointerMove, pointerDrag, pointerDragEnd, pointerDrop;
     private EventHandler<PointerEventArgs>? pointerOver, pointerOut, pointerScroll;
     private EventHandler<FocusChangedEventArgs>? gotFocus, lostFocus;
-    private CellRect bounds;
+    private ScenePaintBox paintBox;
 
     private NativeRegistration? registration;
     private ot_handle rootHandle;
@@ -136,7 +144,7 @@ public partial class Renderable : BaseRenderable
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
     /// <summary>Absolute paint cells from the last completed native layout, not a fresh solve or a staged transform.</summary>
-    public CellRect Bounds => IsDisposed ? default : Context.Read(() => bounds);
+    public CellRect Bounds => IsDisposed ? default : Context.Read(() => BoundsCore);
     internal LayoutRect ComputedLayout => GetLayout(LayoutObservation.Yoga).Local;
 
     internal ot_handle NodeHandle(NativeOwnerState owner)
@@ -174,20 +182,11 @@ public partial class Renderable : BaseRenderable
         return result;
     });
 
-    internal CellRect ObserveBounds()
-    {
-        if (!attached) return default;
-        ot_scene_layout value = ReadNativeLayout(LayoutObservation.Paint, flush: false);
-        // Native PAINT has already bounded these values. Integer conversion matches Zig's
-        // @intFromFloat for the actual paint coordinates; do not round or compose ancestors here.
-        return ProjectBounds(value);
-    }
+    internal ScenePaintBox ObservePaintBox() => attached ? new(ReadNativeLayout(LayoutObservation.Paint, flush: false)) : default;
 
-    internal static CellRect ProjectBounds(ot_scene_layout value) =>
-        new(checked((int)value.screen_x), checked((int)value.screen_y), checked((int)value.width), checked((int)value.height));
-
-    internal void AcceptBounds(CellRect value) => bounds = value;
-    internal CellRect BoundsCore => bounds;
+    internal void AcceptPaintBox(ScenePaintBox value) => paintBox = value;
+    internal ScenePaintBox PaintBoxCore => paintBox;
+    internal CellRect BoundsCore => paintBox.Cells;
     internal ulong HookGeneration => hookGeneration;
     internal unsafe void SetHook(uint flag, bool enabled)
     {
@@ -204,8 +203,8 @@ public partial class Renderable : BaseRenderable
         ot_scene_hooks hooks = ot_scene_hooks.Init();
         hooks.flags = flags;
         hooks.generation = checked(hookGeneration + 1);
-        hooks.initial_width = bounds.Width;
-        hooks.initial_height = bounds.Height;
+        hooks.initial_width = BoundsCore.Width;
+        hooks.initial_height = BoundsCore.Height;
         owner.Check(Native.ot_scene_set_hooks(owner.Pointer, &node, &hooks), "ot_scene_set_hooks", node);
         hookFlags = flags;
         hookGeneration = hooks.generation;
@@ -232,7 +231,7 @@ public partial class Renderable : BaseRenderable
         GeometryChangedEventArgs args = new(this, previous, current);
         foreach (EventHandler<GeometryChangedEventArgs> handler in handlers.GetInvocationList())
         {
-            if (stopDelivery() || IsDisposed || bounds != current) return;
+            if (stopDelivery() || IsDisposed || BoundsCore != current) return;
             if (geometryChanged?.GetInvocationList().Contains(handler) == true) handler(this, args);
         }
     }
@@ -519,7 +518,11 @@ public partial class Renderable : BaseRenderable
         _ => null
     };
 
-    internal CellPoint Local(CellPoint position) => new(position.X - bounds.X, position.Y - bounds.Y);
+    internal CellPoint Local(CellPoint position)
+    {
+        CellRect bounds = BoundsCore;
+        return new(position.X - bounds.X, position.Y - bounds.Y);
+    }
 
     /// <summary>Walks this node and its ancestors, root last. A node removed during delivery is absent from the next step.</summary>
     internal IEnumerable<Renderable> AncestorChain()
@@ -539,6 +542,7 @@ public partial class Renderable : BaseRenderable
 
     internal bool IsEffectivelyVisibleCore => !disposed && attached && visible && (ReferenceEquals(this, Context.Root) || parent?.IsEffectivelyVisibleCore == true);
     internal bool IsPointerEligible => !disposing && !IsDisposed && IsEffectivelyVisibleCore;
+    internal bool CanCapturePointer => IsPointerEligible && (!CaptureRequiresFocusable || IsFocusEligible);
     internal virtual Renderable? PointerIdentity => this;
     internal virtual bool TryScrollKey(KeyEventArgs key) => false;
     internal virtual long PointerPartsRevision => 0;
@@ -1010,7 +1014,7 @@ public partial class Renderable : BaseRenderable
             RenderContext.TryCleanup(DisposeResources, failures);
             if (this is BufferedRenderable buffered) RenderContext.TryCleanup(buffered.ReleaseSurface, failures);
             disposed = true;
-            bounds = default;
+            paintBox = default;
             RenderContext.TryCleanup(() => Context.Unregister(this), failures);
         }
         finally { disposing = false; }

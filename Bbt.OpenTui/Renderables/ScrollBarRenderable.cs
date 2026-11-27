@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text;
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Interop;
@@ -19,7 +20,7 @@ public sealed record ScrollBarArrowOptions
     public Color ForegroundColor { get; init; } = Color.White;
     public Color BackgroundColor { get; init; } = Color.Transparent;
     public TextAttributes Attributes { get; init; }
-    /// <summary>A printable one-cell scalar in the Session's width method.</summary>
+    /// <summary>A one-cell scalar in the Session's width method. Controls and line/paragraph separators are rejected.</summary>
     public Rune? Glyph { get; init; }
 }
 
@@ -303,7 +304,8 @@ public class ScrollBarRenderable : Renderable
         Span<byte> utf8 = stackalloc byte[4];
         if (options.Glyph is { } glyph)
         {
-            if (Rune.IsControl(glyph)) throw new ArgumentException("Use a printable one-cell arrow glyph.", nameof(options));
+            if (Rune.IsControl(glyph) || Rune.GetUnicodeCategory(glyph) is UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                throw new ArgumentException("Use a printable one-cell arrow glyph.", nameof(options));
             utf8 = utf8[..glyph.EncodeToUtf8(utf8)];
             fixed (byte* text = utf8) ValidateGlyphWidth(text, (uint)utf8.Length);
         }
@@ -454,6 +456,7 @@ public class ScrollBarRenderable : Renderable
             if (thumb.Bounds.Contains(pointer.Position))
             {
                 Context.SetCaptured(this);
+                if (pointer.Interrupted?.Invoke() == true) return;
                 dragging = ReferenceEquals(Context.CapturedCore, this);
                 dragOffset = thumb.GrabOffset(coordinate);
             }
@@ -486,7 +489,7 @@ public class ScrollBarRenderable : Renderable
     private void PressArrow(PointerEventArgs pointer, int direction)
     {
         Context.SetCaptured(this);
-        if (!ReferenceEquals(Context.CapturedCore, this)) return;
+        if (pointer.Interrupted?.Invoke() == true || !ReferenceEquals(Context.CapturedCore, this)) return;
         arrowPressed = true;
         ArrowHold? repeat = arrowRepeatEnabled && pointer.ScheduleHold is { } schedule ? new(direction, schedule, pointer.Interrupted) : null;
         hold = repeat;

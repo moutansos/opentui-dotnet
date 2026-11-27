@@ -315,13 +315,12 @@ public class SliderRenderable : Renderable
             dragInitialValue = currentValue;
             lastDragCoordinate = Coordinate(pointer.Position);
             Context.SetCaptured(this); // Capture on press, including the first motion outside the track.
+            if (pointer.Interrupted?.Invoke() == true) return;
             dragging = ReferenceEquals(Context.CapturedCore, this);
             if (!OwnsDrag(pointer)) return;
             if (!thumb.Bounds.Contains(pointer.Position))
             {
-                double ratio = thumb.TrackLength <= 1 ? 0 :
-                    Math.Clamp(((double)lastDragCoordinate - thumb.TrackStart) / (thumb.TrackLength - 1), 0, 1);
-                ChangeValue(ValueAt(ratio), SliderChangeReason.Pointer);
+                ChangeValue(ValueAt(thumb.TrackFractionAt(lastDragCoordinate)), SliderChangeReason.Pointer);
                 if (!OwnsDrag(pointer)) return;
                 thumb = SceneSlider.GetThumb(this, Orientation);
             }
@@ -380,10 +379,10 @@ internal static class SceneSlider
     {
         var owner = slider.Context.ResourceContext.Native.State;
         owner.VerifyOperation(NativeOperation.Read); // The pin does not admit this query during native measurement.
-        CellRect track = slider.BoundsCore;
+        ScenePaintBox track = slider.PaintBoxCore;
         // Native thumb reports wrapper dimensions (at least 1 after preparation), whereas
         // native painting and hits skip a zero-size box. Do not expose an imaginary cell.
-        if (!slider.IsEffectivelyVisibleCore || track.Width == 0 || track.Height == 0) return default;
+        if (!slider.IsEffectivelyVisibleCore || track.Width < 1 || track.Height < 1) return default;
         var observed = slider.ReadNativeLayout(LayoutObservation.Public, flush: false);
         bool horizontal = orientation == SliderOrientation.Horizontal;
         // A measure-only solve may advance PAINT fallback geometry without updating this
@@ -397,25 +396,63 @@ internal static class SceneSlider
 
     // Project the native half-cell observation into the public cell envelope; pointer math
     // converts a desired native thumb offset to a managed value, never sizes the thumb.
-    internal readonly record struct Thumb(CellRect Track, bool Horizontal, double Start, double Size)
+    internal readonly record struct Thumb(ScenePaintBox Track, bool Horizontal, double Start, double Size)
     {
-        internal int TrackStart => Horizontal ? Track.X : Track.Y;
-        internal int TrackLength => Horizontal ? Track.Width : Track.Height;
-        internal double Travel => TrackLength * 2d - Size;
-        internal double GrabOffset(int coordinate) => Math.Clamp(((double)coordinate - TrackStart) * 2 - Start, 0, Size);
-        internal double FractionAt(int coordinate, double grabOffset) =>
-            Math.Clamp((((double)coordinate - TrackStart) * 2 - Math.Min(grabOffset, Size)) / Travel, 0, 1);
+        private double Origin => Horizontal ? Track.X : Track.Y;
+        private double TrackSize => Horizontal ? Track.Width : Track.Height;
+        internal int TrackLength => (int)TrackSize;
+        internal double Travel => TrackSize * 2 - Size;
+        private int FirstCell => (int)Math.Clamp(Math.Floor(Start / 2), 0, TrackLength);
+        private int LastCell => (int)Math.Min(Math.Ceiling((Start + Size) / 2), TrackLength) - 1;
+
+        internal double TrackFractionAt(int coordinate) => TrackLength <= 1 || AtTrackStart(coordinate) ? 0 :
+            Math.Clamp(LocalCell(coordinate) / (TrackLength - 1), 0, 1);
+
+        internal double GrabOffset(int coordinate)
+        {
+            double local = LocalCell(coordinate);
+            // Two local cells can project to zero. Use the later painted thumb cell,
+            // or the earlier one when the later cell is past the end of the thumb.
+            if (coordinate == 0 && local > LastCell && Math.Truncate(Origin + LastCell) == 0) local = LastCell;
+            return Math.Clamp(local * 2 - Start, 0, Size);
+        }
+
+        internal double FractionAt(int coordinate, double grabOffset) => AtTrackStart(coordinate) ? 0 :
+            Math.Clamp((LocalCell(coordinate) * 2 - Math.Min(grabOffset, Size)) / Travel, 0, 1);
+
+        // If the track's first cell and its neighbor both project to zero, reaching the
+        // visible start still reaches the minimum; a thumb grab identifies the painted cell.
+        private bool AtTrackStart(int coordinate) => coordinate <= Math.Truncate(Origin);
+
+        private double LocalCell(int coordinate)
+        {
+            // Invert native trunc(origin + local), including its asymmetric interval around
+            // zero. Check the result in paint order of arithmetic: subtraction can round
+            // to the other side of an integer boundary even when native addition does not.
+            double delta = coordinate - Origin;
+            double local = coordinate < 0 ? Math.Floor(delta) : Math.Ceiling(delta);
+            double projected = Math.Truncate(Origin + local);
+            return projected < coordinate ? local + 1 : projected > coordinate ? local - 1 : local;
+        }
 
         internal CellRect Bounds
         {
             get
             {
-                if (TrackLength == 0) return default;
-                int first = (int)Math.Clamp(Math.Floor(Start / 2), 0, TrackLength);
-                int end = (int)Math.Clamp(Math.Ceiling((Start + Size) / 2), first, TrackLength);
-                int origin = (int)Math.Clamp((long)TrackStart + first, int.MinValue, int.MaxValue);
-                return Horizontal ? new(origin, Track.Y, end - first, Track.Height) : new(Track.X, origin, Track.Width, end - first);
+                if (TrackLength == 0 || LastCell < FirstCell) return default;
+                var along = ProjectCells(Origin, FirstCell, LastCell);
+                var across = Horizontal ? ProjectCells(Track.Y, 0, Math.Ceiling(Track.Height) - 1)
+                    : ProjectCells(Track.X, 0, Math.Ceiling(Track.Width) - 1);
+                return Horizontal ? new(along.Start, across.Start, along.Count, across.Count)
+                    : new(across.Start, along.Start, across.Count, along.Count);
             }
+        }
+
+        private static (int Start, int Count) ProjectCells(double origin, double first, double last)
+        {
+            int start = checked((int)(origin + first));
+            int end = checked((int)(origin + last));
+            return (start, checked(end - start + 1));
         }
     }
 }

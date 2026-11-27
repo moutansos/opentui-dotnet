@@ -2,6 +2,7 @@ using System.Text;
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
 
 namespace Bbt.OpenTui.Tests.Integration;
@@ -57,6 +58,8 @@ public sealed class ScrollBarRenderableTests
             NativeException error = Assert.ThrowsExactly<NativeException>(() => bar.StartArrowOptions = new() { Attributes = (TextAttributes)256 });
             Assert.AreEqual("ot_scene_set_arrow", error.Error.Operation);
             Assert.ThrowsExactly<ArgumentException>(() => bar.StartArrowOptions = new() { Glyph = new Rune('界') });
+            Assert.ThrowsExactly<ArgumentException>(() => bar.StartArrowOptions = new() { Glyph = new Rune('\u2028') });
+            Assert.ThrowsExactly<ArgumentException>(() => bar.StartArrowOptions = new() { Glyph = new Rune('\u2029') });
             Assert.AreSame(accepted, bar.StartArrowOptions);
             Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => bar.TrackOptions = new() { ViewportSize = double.NaN });
             NativeException trackError = Assert.ThrowsExactly<NativeException>(() => bar.ThumbColor = new(0x100, 0, 0, 255));
@@ -132,6 +135,7 @@ public sealed class ScrollBarRenderableTests
     [DataRow("hide")]
     [DataRow("detach")]
     [DataRow("disable")]
+    [DataRow("unfocusable")]
     [DataRow("dispose")]
     [DataRow("arrows")]
     [DataRow("repeat")]
@@ -153,6 +157,7 @@ public sealed class ScrollBarRenderableTests
                 case "hide": bar.Visible = false; bar.ResetVisibilityControl(); break;
                 case "detach": driver.Host.Root.Remove(bar); driver.Host.Root.Add(bar); break;
                 case "disable": bar.SetAxisEnabled(false); bar.SetAxisEnabled(true); break;
+                case "unfocusable": bar.Focusable = false; break;
                 case "dispose": bar.Dispose(); break;
                 case "arrows": bar.ShowArrows = false; bar.ShowArrows = true; break;
                 case "repeat": bar.ArrowRepeatEnabled = false; bar.ArrowRepeatEnabled = true; break;
@@ -162,6 +167,13 @@ public sealed class ScrollBarRenderableTests
         await driver.RunUntilIdleAsync();
         await driver.AdvanceAsync(TimeSpan.FromSeconds(1));
         Assert.AreEqual(1, changes);
+        if (operation == "unfocusable")
+        {
+            Assert.AreSame(bar, driver.Host.Context.HitTest(new(0, 9)));
+            await Mouse(driver, MouseEventKind.Drag, 0, 9);
+            Assert.IsNull(driver.Host.Context.Captured);
+            await driver.DispatchAsync(() => bar.Focusable = true);
+        }
         await Mouse(driver, MouseEventKind.Up, 11, 11);
         if (operation == "dispose") return;
         await driver.RunUntilIdleAsync();
@@ -211,6 +223,112 @@ public sealed class ScrollBarRenderableTests
     }
 
     [TestMethod]
+    public async Task MouseDisableCancelsTheHeldArrowBeforeAnOutsideRelease()
+    {
+        await using HostedRuntimeDriver driver = new(12, 12);
+        ScrollBarRenderable bar = Attach(driver);
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b[<0;1;10M");
+        Assert.AreSame(bar, driver.Host.Context.Captured);
+        Assert.AreEqual(3, bar.ScrollPosition);
+        await driver.DispatchAsync(() =>
+        {
+            driver.Clock.Advance(TimeSpan.FromMilliseconds(500)); // One owner callback is already queued.
+            driver.Host.UseMouse = false;
+            Assert.IsNull(driver.Host.Context.Captured);
+        });
+        await driver.InputAsync("\x1b[<0;12;12m"); // Physical release outside the bar while reporting is disabled.
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(700));
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual(3, bar.ScrollPosition);
+        await driver.DispatchAsync(() => driver.Host.UseMouse = true);
+        await driver.InputAsync("\x1b[<0;1;10M");
+        Assert.AreEqual(6, bar.ScrollPosition);
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(500));
+        Assert.AreEqual(9, bar.ScrollPosition);
+        await driver.InputAsync("\x1b[<0;12;12m");
+        await driver.RunUntilIdleAsync();
+        Assert.IsNull(driver.Host.Context.Captured);
+    }
+
+    [TestMethod]
+    [DataRow("pointer", false)]
+    [DataRow("pointer", true)]
+    [DataRow("focus", false)]
+    [DataRow("focus", true)]
+    [DataRow("position", true)]
+    public async Task AnInFlightArrowPressCannotOutliveAMouseToggle(string phase, bool reenableInline)
+    {
+        await using HostedRuntimeDriver driver = new(12, 12);
+        ScrollBarRenderable bar = Attach(driver);
+        int toggles = 0;
+        void ToggleOnce()
+        {
+            if (toggles++ != 0) return;
+            driver.Host.UseMouse = false;
+            if (reenableInline) driver.Host.UseMouse = true;
+        }
+
+        if (phase == "pointer") bar.PointerDown += (_, _) => ToggleOnce();
+        else if (phase == "focus") bar.GotFocus += (_, _) => ToggleOnce();
+        else bar.PositionChanged += (_, _) => ToggleOnce();
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b[<0;1;10M");
+        Assert.AreEqual(1, toggles);
+        Assert.IsNull(driver.Host.Context.Captured);
+        int accepted = phase == "position" ? 3 : 0;
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(700));
+        Assert.AreEqual(accepted, bar.ScrollPosition);
+        await driver.DispatchAsync(() => driver.Host.UseMouse = true);
+        await driver.InputAsync("\x1b[<0;12;12m\x1b[<0;1;10M");
+        Assert.AreSame(bar, driver.Host.Context.Captured);
+        Assert.AreEqual(accepted + 3, bar.ScrollPosition);
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(500));
+        Assert.AreEqual(accepted + 6, bar.ScrollPosition);
+        await driver.InputAsync("\x1b[<0;12;12m");
+    }
+
+    [TestMethod]
+    public async Task AFrameCallbackCanInvalidateTheRawPressWaitingForPresentation()
+    {
+        bool writable = true;
+        await using HostedRuntimeDriver driver = new(12, 12, output: SessionOutput.ToWriter(bytes => writable ? bytes.Length : 0));
+        ScrollBarRenderable bar = Attach(driver);
+        CliRenderer host = driver.Host;
+        NativeSession session = host.Context.Session;
+        host.FrameRendered += (_, frame) =>
+        {
+            if (frame.FrameId != 2) return;
+            host.UseMouse = false;
+            host.UseMouse = true;
+        };
+        try
+        {
+            await driver.StartAsync();
+            await driver.DispatchAsync(() => { writable = false; bar.ThumbColor = Color.White; });
+            await driver.AdvanceAsync();
+            await driver.DispatchAsync(() => Assert.AreEqual(FrameStatus.Pending, driver.Attempts[^1].Status));
+            await driver.DispatchAsync(() =>
+            {
+                writable = true;
+                session.NotifyWritable();
+                host.Post(() =>
+                {
+                    Assert.AreEqual(1, driver.Frames.Count, "The native frame is ACKed, but the host callback is still due");
+                    Assert.IsFalse(session.RendererState.FramePending);
+                    host.InjectInput("\x1b[<0;1;10M"u8.ToArray());
+                });
+            });
+            Assert.AreEqual(2, driver.Frames.Count);
+            Assert.AreEqual(0, bar.ScrollPosition);
+            Assert.IsNull(host.Context.Captured);
+            await driver.InputAsync("\x1b[<0;12;12m\x1b[<0;1;10M\x1b[<0;12;12m");
+            Assert.AreEqual(3, bar.ScrollPosition);
+        }
+        finally { await host.Context.ResourceContext.InvokeAsync(() => { writable = true; session.NotifyWritable(); }); }
+    }
+
+    [TestMethod]
     public async Task NativeThumbCapturesAndUsesHalfCellTravelWithoutStartingARepeat()
     {
         await using HostedRuntimeDriver driver = new(12, 12);
@@ -230,6 +348,35 @@ public sealed class ScrollBarRenderableTests
         await Mouse(driver, MouseEventKind.Drag, 11, 11);
         await Mouse(driver, MouseEventKind.Up, 11, 11);
         CollectionAssert.AreEqual(new[] { ScrollChangeReason.Thumb }, changes.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow(ScrollOrientation.Horizontal)]
+    [DataRow(ScrollOrientation.Vertical)]
+    public async Task FractionallyTranslatedTrackCapturesItsPaintedThumb(ScrollOrientation orientation)
+    {
+        await using HostedRuntimeDriver driver = new(16, 16);
+        ScrollBarRenderable bar = Attach(driver, orientation);
+        bar.ShowArrows = false;
+        bar.TrackOptions = new() { ViewportSize = 1 };
+        bar.ScrollPosition = 20;
+        bool horizontal = orientation == ScrollOrientation.Horizontal;
+        if (horizontal) bar.TranslateX = -.5;
+        else bar.TranslateY = -.5;
+        CellPoint painted = horizontal ? new(1, 0) : new(0, 1);
+        CellPoint next = horizontal ? new(2, 0) : new(0, 2);
+        await driver.StartAsync();
+        FrameSnapshot frame = await driver.CaptureAsync();
+        Assert.AreEqual(horizontal ? "▐" : "▄", frame[painted.X, painted.Y].Text);
+        Assert.AreEqual(new CellRect(painted.X, painted.Y, 1, 1), bar.ThumbBounds);
+        Assert.AreSame(bar, driver.Host.Context.HitTest(painted));
+
+        await Mouse(driver, MouseEventKind.Down, painted.X, painted.Y);
+        Assert.AreEqual(20, bar.ScrollPosition, "The painted thumb captures instead of paging the track");
+        Assert.AreSame(bar, driver.Host.Context.Captured);
+        await Mouse(driver, MouseEventKind.Drag, next.X, next.Y);
+        await Mouse(driver, MouseEventKind.Up, next.X, next.Y);
+        Assert.AreEqual(25, bar.ScrollPosition);
     }
 
     [TestMethod]
