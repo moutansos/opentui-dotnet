@@ -42,8 +42,54 @@ var terminal = new HostedTerminalLifecycleTests();
 var parser = new TerminalInputParserTests();
 var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
+var editor = new EditBufferRenderableTests();
+var field = new InputRenderableTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    Test($"Editor/{nameof(editor.LayoutResizeAndFocusShareOneNativeEditor)}", editor.LayoutResizeAndFocusShareOneNativeEditor),
+    Test($"Editor/{nameof(editor.TerminalCursorFollowsFocusAndClipping)}", editor.TerminalCursorFollowsFocusAndClipping),
+    Test($"Editor/{nameof(editor.ContentChangesDrainNativeEventsAndDisposalReleasesOnce)}", editor.ContentChangesDrainNativeEventsAndDisposalReleasesOnce),
+    ($"Editor/{nameof(editor.HostedEditorWrapsScrollsAndPaintsTheCaret)}", editor.HostedEditorWrapsScrollsAndPaintsTheCaret),
+    ($"Editor/{nameof(editor.NativeScrollCullingHidesTheFocusedEditorWithoutMovingFocus)}", editor.NativeScrollCullingHidesTheFocusedEditorWithoutMovingFocus),
+    ($"Editor/{nameof(editor.TenThousandLinesTypeThroughNativeEditorWithoutManagedPreparation)}", editor.TenThousandLinesTypeThroughNativeEditorWithoutManagedPreparation),
+    ($"Editor/{nameof(editor.OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells)}", editor.OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells),
+    Test($"Editor/{nameof(editor.RejectedConstructorReleasesNativeSlotsWithoutCallingSubclassCleanup)}", editor.RejectedConstructorReleasesNativeSlotsWithoutCallingSubclassCleanup),
+    Test("Editor/Sandbox/input", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new InputDemo().Run(host);
+        var cells = host.Capture();
+        string screen = string.Join('\n', Enumerable.Range(0, cells.Height).Select(y => cells.GetText(0, y, cells.Width)));
+        StringAssert.Contains(screen, "Ada 界");
+        StringAssert.Contains(screen, "ada@example.net");
+        StringAssert.Contains(screen, "A multilinepaste 👩‍💻 becomes one line.");
+    }),
+    Test($"Editor/Input/{nameof(field.DefaultsAndConstraintsApplyThroughBaseReferences)}", field.DefaultsAndConstraintsApplyThroughBaseReferences),
+    Test($"Editor/Input/{nameof(field.ValueReplacementPlacesTheNativeCaretAndClearsSelectionAndHistory)}", field.ValueReplacementPlacesTheNativeCaretAndClearsSelectionAndHistory),
+    Test($"Editor/Input/{nameof(field.LimitsCountWholeGraphemesAtInclusiveBoundaries)}", field.LimitsCountWholeGraphemesAtInclusiveBoundaries),
+    Test($"Editor/Input/{nameof(field.InsertionCountsTheSplicedValueAndKeepsSelectionForRejectedText)}", field.InsertionCountsTheSplicedValueAndKeepsSelectionForRejectedText),
+    Test($"Editor/Input/{nameof(field.EverySharedEditingActionReportsOnlyEffectiveInputChanges)}", field.EverySharedEditingActionReportsOnlyEffectiveInputChanges),
+    Test($"Editor/Input/{nameof(field.ReducingMaxLengthCannotBeUndoneEvenWhenTheCurrentValueFits)}", field.ReducingMaxLengthCannotBeUndoneEvenWhenTheCurrentValueFits),
+    ($"Editor/Input/{nameof(field.RawTypingPasteAndEnterUseTheSharedPipelineAndDistinctTypedEvents)}", field.RawTypingPasteAndEnterUseTheSharedPipelineAndDistinctTypedEvents),
+    ($"Editor/Input/{nameof(field.BindingsAliasesRepeatsAndPreventDefaultRemainComposable)}", field.BindingsAliasesRepeatsAndPreventDefaultRemainComposable),
+    ($"Editor/Input/{nameof(field.InputPasteStillStripsAnsiControlStringsAndKeepsMalformedPayload)}", field.InputPasteStillStripsAnsiControlStringsAndKeepsMalformedPayload),
+    ($"Editor/Input/{nameof(field.MultiFieldFormOwnsTabTraversalAndApplicationValidation)}", field.MultiFieldFormOwnsTabTraversalAndApplicationValidation),
+    ($"Editor/Input/{nameof(field.AttachedEditorEditsNotifyIndividuallyBeforeNativeChanges)}", field.AttachedEditorEditsNotifyIndividuallyBeforeNativeChanges),
+    Test($"Editor/Input/{nameof(field.BlurCommitUsesTheContextLifecycleAndDoesNotValidateOrRepeat)}", field.BlurCommitUsesTheContextLifecycleAndDoesNotValidateOrRepeat),
+    Test($"Editor/Input/{nameof(field.ReentrantHandlersReceiveSnapshotsAndDisposalStopsFurtherNotifications)}", field.ReentrantHandlersReceiveSnapshotsAndDisposalStopsFurtherNotifications),
+    ($"Editor/Input/{nameof(field.OneRowRenderingScrollsResizesAndShowsPlaceholderAndFocusColors)}", field.OneRowRenderingScrollsResizesAndShowsPlaceholderAndFocusColors),
+    ($"Editor/Input/{nameof(field.TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit)}", field.TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit),
+    Test($"Editor/Input/{nameof(field.HundredsOfReplacementsReuseNativeStorageAndKeepTheEditorAndViewAlive)}", field.HundredsOfReplacementsReuseNativeStorageAndKeepTheEditorAndViewAlive),
+    Test($"Editor/Input/{nameof(field.ZeroColumnCharactersAreIncludedInLengthChecksWithoutBeingLost)}", field.ZeroColumnCharactersAreIncludedInLengthChecksWithoutBeingLost),
+    Test($"Editor/Input/{nameof(field.SegmentationChangingDeletesAndHistoryCannotExceedMaximum)}", field.SegmentationChangingDeletesAndHistoryCannotExceedMaximum),
+    Test($"Editor/Input/{nameof(field.LargeRejectedPasteAllocationsAreBoundedByAvailableCapacity)}", field.LargeRejectedPasteAllocationsAreBoundedByAvailableCapacity),
+    Test($"Editor/Input/{nameof(field.ReentrantNativeChangedHandlersSeeEveryCompletedInputSnapshotInEveryVisibilityState)}", field.ReentrantNativeChangedHandlersSeeEveryCompletedInputSnapshotInEveryVisibilityState),
+    Test($"Editor/Input/{nameof(field.PlaceholderBackgroundIsCompositedOnlyOnceUnderInheritedOpacity)}", field.PlaceholderBackgroundIsCompositedOnlyOnceUnderInheritedOpacity),
+    Test($"Editor/Input/{nameof(field.SharedEditorReplacementNormalizesMixedNativeLineEndingsWithoutFailingPublication)}", field.SharedEditorReplacementNormalizesMixedNativeLineEndingsWithoutFailingPublication),
+    Test($"Editor/Input/{nameof(field.SeparatelyInsertedTrailingZeroColumnChunksPreserveSuffixesAndSafeHistory)}", field.SeparatelyInsertedTrailingZeroColumnChunksPreserveSuffixesAndSafeHistory),
+    Test($"Editor/Input/{nameof(field.NativeChunkBoundariesDoNotRequireManagedDisplayColumnSpliceGuesses)}", field.NativeChunkBoundariesDoNotRequireManagedDisplayColumnSpliceGuesses),
+    Test($"Editor/Input/{nameof(field.RejectedTrialsDoNotDestroyValidUndoHistoryOrPublishIntermediateValues)}", field.RejectedTrialsDoNotDestroyValidUndoHistoryOrPublishIntermediateValues),
+    Test($"Editor/Input/{nameof(field.CheckedSelectionCannotSplitJoinedGraphemesAndRejectedInsertionHistoryIsSafe)}", field.CheckedSelectionCannotSplitJoinedGraphemesAndRejectedInsertionHistoryIsSafe),
     ($"Text/Styled/{nameof(styled.LaterLifecycleMutationsUploadBeforeLayoutEvenWhenYogaSkipsMeasurement)}", styled.LaterLifecycleMutationsUploadBeforeLayoutEvenWhenYogaSkipsMeasurement),
     ($"Text/Styled/{nameof(styled.InlineInheritanceWrapsAsOneFlowAndMutationsReflowThroughTheHostedRuntime)}", styled.InlineInheritanceWrapsAsOneFlowAndMutationsReflowThroughTheHostedRuntime),
     Test($"Text/Styled/{nameof(styled.InlineTreeMovesDetachesValidatesAndDisposesWithExplicitOwnership)}", styled.InlineTreeMovesDetachesValidatesAndDisposesWithExplicitOwnership),

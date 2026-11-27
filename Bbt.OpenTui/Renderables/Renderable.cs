@@ -57,10 +57,13 @@ public partial class Renderable : BaseRenderable
         : this(context, id, OT_SCENE_CUSTOM, recordSelf ? OT_SCENE_HOOK_RENDER_SELF : 0) { }
 
     internal unsafe Renderable(RenderContext context, string? id, uint kind, uint initialHooks = 0,
-        Action<Renderable, NativeRegistration>? initialize = null, Action<Renderable>? abortInitialization = null) : base(id)
+        Action<Renderable, NativeRegistration>? initialize = null, Action<Renderable>? abortInitialization = null,
+        LayoutOptions? initialLayout = null, bool initiallyFocusable = false) : base(id)
     {
         ArgumentNullException.ThrowIfNull(context);
         Context = context;
+        layout = initialLayout ?? layout;
+        focusable = initiallyFocusable;
         bool isRoot = kind == OT_SCENE_ROOT;
         NativeNumber = isRoot ? 1u : checked((uint)Num + 1);
         context.Session.WithScene((owner, session, root) =>
@@ -71,6 +74,9 @@ public partial class Renderable : BaseRenderable
                 context.Session.SceneProperties.AddRange(SceneStyle.Encode(node, NativeNumber, layout));
                 try
                 {
+                    if (initiallyFocusable)
+                        context.Session.SceneProperties.Add(ScenePropertyStream.Record.Paint(node, NativeNumber,
+                            nameof(Focusable), OT_SCENE_PROPERTY_FOCUSABLE, 1u));
                     if (initialHooks != 0) PublishHooks(owner, node, initialHooks);
                     // Built-in setup must finish before the scene can reach this object, including
                     // during disposal. The only rollback here is native registration + private state.

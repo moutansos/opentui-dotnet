@@ -18,6 +18,26 @@ public sealed unsafe class EditBuffer : NativeResource
     private readonly TextResourceState<EventHandler<EditChangeKind>> lifetime;
     private readonly Queue<(uint Kind, Action? After)> notifications = new();
     private bool delivering;
+    private int notificationDepth;
+    private EditChangeKind? pendingChange;
+
+    // One owned widget may observe completed logical operations without installing another
+    // native callback. Public subscribers still receive the original ordered native signals.
+    internal Action<EditChangeKind>? OperationChanged { get; set; }
+
+    internal T BatchNotifications<T>(Func<T> action)
+    {
+        notificationDepth++;
+        T result = default!;
+        Exception? primary = null;
+        try { result = action(); }
+        catch (Exception error) { primary = error; }
+        finally { notificationDepth--; }
+        try { PublishNotifications(); }
+        catch (Exception delivery) when (primary is not null) { throw new AggregateException(primary, delivery); }
+        if (primary is not null) ExceptionDispatchInfo.Capture(primary).Throw();
+        return result;
+    }
 
     public EditBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode) : this(owner, widthMethod, new()) { }
 
@@ -55,8 +75,23 @@ public sealed unsafe class EditBuffer : NativeResource
     private void Deliver(List<uint>? events, Action? after)
     {
         if (!IsLive) return;
-        if (events is not null) foreach (uint kind in events) notifications.Enqueue((kind, null));
+        if (events is not null) foreach (uint kind in events)
+        {
+            notifications.Enqueue((kind, null));
+            if (kind == OT_EDIT_CONTENT_CHANGED) pendingChange = EditChangeKind.ContentChanged;
+            else if (kind is OT_EDIT_CURSOR_CHANGED or OT_EDIT_HISTORY_CURSOR_CHANGED)
+                pendingChange ??= EditChangeKind.CursorChanged;
+        }
         if (after is not null) notifications.Enqueue((0, after));
+        PublishNotifications();
+    }
+
+    private void PublishNotifications()
+    {
+        if (notificationDepth != 0) return;
+        if (pendingChange is { } kind && OperationChanged is { } operationChanged)
+            notifications.Enqueue((0, () => operationChanged(kind)));
+        pendingChange = null;
         if (delivering) return;
 
         List<Exception>? errors = null;
@@ -268,6 +303,9 @@ public sealed unsafe class EditBuffer : NativeResource
             state.Check(Native.ot_edit_buffer_set_defaults(state.Pointer, &handle, 7, &style), "ot_edit_buffer_set_defaults", handle);
             return 0;
         });
+
+    internal SyntaxStyle? AttachedSyntaxStyle => Use(NativeOperation.MeasurementRead, (_, _) =>
+        lifetime.SyntaxStyle is { IsLive: true } style ? style : null);
 
     /// <summary>Attach a shared table, or detach with null. Existing highlight IDs are not rewritten.</summary>
     public void SetSyntaxStyle(SyntaxStyle? style)

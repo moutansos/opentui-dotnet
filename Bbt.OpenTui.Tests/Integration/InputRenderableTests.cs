@@ -12,13 +12,8 @@ namespace Bbt.OpenTui.Tests.Integration;
 [TestClass]
 public sealed class InputRenderableTests
 {
-    private static CellFrame Paint(RenderContext context, int width = 20, int height = 5)
-    {
-        using OptimizedBuffer buffer = new(width, height);
-        buffer.Clear(Color.Black);
-        context.Paint(buffer);
-        return buffer.Capture();
-    }
+    private static CellFrame Paint(RenderContext context) =>
+        context.Render(Color.Black).Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()!;
 
     private static InputRenderable Attach(HostedRuntimeDriver driver, InputRenderable.InputOptions? options = null)
     {
@@ -30,7 +25,7 @@ public sealed class InputRenderableTests
     [TestMethod]
     public void DefaultsAndConstraintsApplyThroughBaseReferences()
     {
-        using RenderContext context = new();
+        using RenderContext context = new(20, 5);
         InputRenderable input = new(context);
         Assert.AreEqual("", input.Value);
         Assert.AreEqual("", input.Placeholder);
@@ -266,6 +261,18 @@ public sealed class InputRenderableTests
     }
 
     [TestMethod]
+    public async Task InputPasteStillStripsAnsiControlStringsAndKeepsMalformedPayload()
+    {
+        await using HostedRuntimeDriver driver = new();
+        InputRenderable input = Attach(driver);
+        await driver.StartAsync();
+        await driver.DispatchAsync(input.Focus);
+        const string payload = "A\x1b]title\aB\x1bPignored\x1b\\C\u009b31mD\x1b^unterminated\x1b_end\u009b123";
+        await driver.InputAsync(new PasteEventArgs(Encoding.UTF8.GetBytes(payload)));
+        Assert.AreEqual("ABCDunterminatedend\u009b123", input.Value);
+    }
+
+    [TestMethod]
     public async Task MultiFieldFormOwnsTabTraversalAndApplicationValidation()
     {
         await using HostedRuntimeDriver driver = new(width: 24, height: 5);
@@ -296,16 +303,22 @@ public sealed class InputRenderableTests
     }
 
     [TestMethod]
-    public async Task AttachedEditorEditsNotifyIndividuallyBeforeCoalescedNativeChanges()
+    public async Task AttachedEditorEditsNotifyIndividuallyBeforeNativeChanges()
     {
         await using HostedRuntimeDriver driver = new();
         InputRenderable input = Attach(driver);
         List<string> values = [];
-        input.InputChanged += (_, value) => values.Add(value.Value);
+        List<string> ordered = [];
+        input.InputChanged += (_, value) => { values.Add(value.Value); ordered.Add("input:" + value.Value); };
+        input.Changed += (_, change) =>
+        {
+            if (change.Kind == EditorChangeKind.Content) ordered.Add("editor:" + input.Value);
+        };
         await driver.StartAsync();
         await driver.DispatchAsync(input.Focus);
         await driver.InputAsync("ab\x7f");
         CollectionAssert.AreEqual(new[] { "a", "ab", "a" }, values);
+        CollectionAssert.AreEqual(new[] { "input:a", "editor:a", "input:ab", "editor:ab", "input:a", "editor:a" }, ordered);
         await driver.InputAsync(new KeyEventArgs("-", KeyModifiers.Control));
         Assert.AreEqual("ab", await driver.ReadAsync(() => input.Value));
         await driver.InputAsync(new KeyEventArgs(".", KeyModifiers.Control));
@@ -422,7 +435,9 @@ public sealed class InputRenderableTests
         int submits = 0;
         textarea.Submitted += (_, _) => submits++;
         await driver.StartAsync();
-        Assert.AreEqual("Write he", (await driver.CaptureAsync()).GetText(0, 0, 8));
+        FrameSnapshot initial = await driver.CaptureAsync();
+        Assert.AreEqual("Write   ", initial.GetText(0, 0, 8), "The native placeholder shares the editor's word wrap");
+        Assert.AreEqual("here    ", initial.GetText(0, 1, 8));
         await driver.DispatchAsync(textarea.Focus);
         await driver.InputAsync("one\rtwo");
         Assert.AreEqual("one\ntwo", await driver.ReadAsync(() => textarea.Text));
@@ -541,7 +556,7 @@ public sealed class InputRenderableTests
         input.InsertText(paste);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.AreEqual(new string('a', 20_000), input.Value);
-        Assert.IsLessThan(10_000_000L, allocated, $"Rejected paste allocated {allocated} bytes; do not rescan one candidate per MaxLength");
+        Assert.IsTrue(allocated < 10_000_000L, $"Rejected paste allocated {allocated} bytes; do not rescan one candidate per MaxLength");
     }
 
     [TestMethod]
@@ -567,7 +582,7 @@ public sealed class InputRenderableTests
     [TestMethod]
     public void PlaceholderBackgroundIsCompositedOnlyOnceUnderInheritedOpacity()
     {
-        using RenderContext context = new();
+        using RenderContext context = new(20, 5);
         Renderable panel = new(context) { Opacity = 0.5f };
         InputRenderable input = new(context, new InputRenderable.InputOptions
         {
@@ -681,22 +696,24 @@ public sealed class InputRenderableTests
     }
 
     [TestMethod]
-    public void RejectedSelectionReplacementNeverExposesItsTemporaryDeletionThroughRedo()
+    public void CheckedSelectionCannotSplitJoinedGraphemesAndRejectedInsertionHistoryIsSafe()
     {
         using RenderContext context = new();
         InputRenderable input = new(context, new InputRenderable.InputOptions { Value = "👩", MaxLength = 1 });
         input.InsertText("\u200D💻");
+        // The locked rope joins the separately inserted ZWJ continuation into two cells.
+        // The legacy fixture's columns [2,4) are now past the cluster and cannot select it.
+        Assert.AreEqual(2u, input.Buffer.EndOfLine.Offset);
         input.Select(2, 4, Color.Black, Color.White);
+        Assert.AreEqual("", input.View.GetSelectedText());
+        Assert.IsNull(input.View.Selection);
         List<string> values = [];
         input.InputChanged += (_, value) => values.Add(value.Value);
         input.InsertText("X");
         Assert.AreEqual("👩‍💻", input.Value);
-        Assert.AreEqual((2u, 4u), input.View.Selection);
-        Assert.IsFalse(input.Redo());
+        Assert.IsNull(input.View.Selection);
         Assert.IsFalse(((TextareaRenderable)input).Redo());
-        Assert.AreEqual("👩‍💻", input.Value);
-        Assert.AreEqual((2u, 4u), input.View.Selection);
-        Assert.AreEqual(0, values.Count, "Rejected internal deletion/insertion checkpoints never become widget edits");
+        Assert.AreEqual(0, values.Count, "Rejected internal trials never become widget edits");
         input.Undo();
         Assert.AreEqual("👩", input.Value);
         Assert.IsTrue(input.Redo());

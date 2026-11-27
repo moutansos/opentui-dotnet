@@ -3,8 +3,9 @@
 Integration slice only. This uses the checked ABI 2 from OpenTUI 0.8.4,
 `d4a2af24ba50636da5f222367f91746a1bf89644`. See [ADR004](../plans/004-native-scene-architecture.md)
 and [Context ownership](CONTEXT-OWNERSHIP.md). Native scene text and view binding are covered
-in [#97](CONTEXT-TEXT-NODES.md). Editor widgets, cross-widget selection policy,
-the complete sandbox and package/consumer cutover still require their own migration.
+in [#97](CONTEXT-TEXT-NODES.md) and editor widgets in [#98](CONTEXT-EDITORS.md).
+Cross-widget selection policy, the complete sandbox and package/consumer cutover
+still require their own migration.
 
 ```csharp
 using ResourceContext owner = new();

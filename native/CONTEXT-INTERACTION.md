@@ -96,7 +96,9 @@ for a focused editor that participates in paint. It releases the editor-owned
 cursor when no editor owns it; it does not set a default mouse pointer on blur.
 The focused tests bind a real `EditorView` to `OT_SCENE_EDITOR` and observe checked
 cursor state and emitted OSC 22 in memory output. This is not a migrated managed
-editor widget or evidence of terminal-emulator cursor support.
+editor widget or evidence of terminal-emulator cursor support. The subsequent
+[#98 editor migration](CONTEXT-EDITORS.md) tests the widget and documents the
+pinned distinction between body clipping and cursor ownership.
 
 ## Verification
 
