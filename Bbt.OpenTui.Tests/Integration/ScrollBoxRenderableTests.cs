@@ -761,6 +761,94 @@ public sealed class ScrollBoxRenderableTests
         Assert.AreEqual("row 02", presented.GetText(0, 4, 6));
     }
 
+    [TestMethod]
+    [DataRow(false, "orthogonal-absolute")]
+    [DataRow(true, "orthogonal-relative")]
+    [DataRow(false, "zero")]
+    [DataRow(true, "zero")]
+    [DataRow(false, "no-write")]
+    [DataRow(true, "same-relative")]
+    [DataRow(false, "both-absolute")]
+    [DataRow(true, "after-done")]
+    [DataRow(false, "sticky-satisfied")]
+    [DataRow(false, "rounds-to-end")]
+    public void PendingEndCanReleaseAnAnchorOnlyWhileTheNativeTargetIsStillQueued(bool horizontal, string next)
+    {
+        using RenderContext scene = new(30, 20);
+        var box = new ScrollBoxRenderable(scene)
+        {
+            ScrollX = true, StickyScroll = true, StickyStart = horizontal ? StickyEdge.Left : StickyEdge.Top,
+            Layout = new() { Width = 12, Height = 5 }
+        };
+        box.Content.Layout = box.Content.Layout with { FlexDirection = horizontal ? FlexDirection.Row : FlexDirection.Column };
+        box.HorizontalScrollBar.Visible = box.VerticalScrollBar.Visible = false;
+        scene.Root.Add(box);
+        for (int i = 0; i < 15; i++) box.Add(Strip());
+        scene.Render();
+        int startMax = horizontal ? box.HorizontalScrollBar.Maximum : box.VerticalScrollBar.Maximum;
+        var anchor = box.Children[^1];
+        if (next == "sticky-satisfied")
+        {
+            box.StickyStart = StickyEdge.Bottom;
+            SetPosition(startMax); // Native clears a satisfied pending target on the sticky axis.
+            box.Anchor(anchor);
+        }
+        else if (next == "rounds-to-end")
+        {
+            SetPosition(startMax - 1);
+            box.Anchor(anchor);
+            box.VerticalScrollBar.ScrollBy(0.75); // Rounds to max but doesn't request a native end target.
+            Assert.AreEqual(startMax, Position());
+        }
+        else
+        {
+            SetPosition(int.MaxValue);
+            box.Anchor(anchor);
+        }
+        switch (next)
+        {
+            case "orthogonal-absolute": box.ScrollLeft = 2; break;
+            case "orthogonal-relative": box.ScrollBy(0, 2); break;
+            case "zero": box.ScrollBy(0, 0); break;
+            case "sticky-satisfied": box.ScrollBy(0, 0); break;
+            case "same-relative": box.ScrollBy(-1, 0); break;
+            case "both-absolute": box.ScrollTo(2, startMax - 1); break;
+            case "after-done":
+                // DONE consumed the target even though a borrowed draft was never committed.
+                using (scene.Session.BeginFrame()) { }
+                box.ScrollBy(0, 0);
+                break;
+        }
+
+        box.Add(Strip(2));
+        scene.Render();
+        bool released = next is "orthogonal-absolute" or "orthogonal-relative" or "zero";
+        int settled = released ? startMax + 2 : next is "same-relative" or "both-absolute" ? startMax - 1 : startMax;
+        Assert.AreEqual(settled, Position());
+        box.StickyStart = horizontal ? StickyEdge.Left : StickyEdge.Top;
+        box.ScrollTo(0, 0);
+        scene.Render();
+        Assert.AreEqual(0, Position());
+
+        box.Visible = false;
+        var reveal = Strip();
+        box.Add(reveal);
+        box.ScrollChildIntoView(reveal);
+        scene.Render();
+        box.Visible = true;
+        scene.Render();
+        Assert.AreEqual(released ? startMax + 3 : 0, Position());
+        Assert.AreEqual(released ? reveal : box.Children[horizontal ? 11 : 4], scene.HitTest(horizontal ? new(11, 0) : new(0, 4)));
+
+        BoxRenderable Strip(int length = 1) => new(scene) { Layout = new() { Width = horizontal ? length : 20, Height = horizontal ? 8 : length } };
+        int Position() => horizontal ? box.ScrollLeft : box.ScrollTop;
+        void SetPosition(int value)
+        {
+            if (horizontal) box.ScrollLeft = value;
+            else box.ScrollTop = value;
+        }
+    }
+
     private static ScrollBoxRenderable CreateAnchorFixture(RenderContext scene)
     {
         var box = new ScrollBoxRenderable(scene)

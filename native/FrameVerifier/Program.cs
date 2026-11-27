@@ -78,6 +78,11 @@ var scrollLifecycle = new ScrollLifecycleTests();
     Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/relative-visible", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(true, false)),
     Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/removed-visible", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(false, false)),
     Test($"ScrollBox/{nameof(scroll.AStillHeldReplacementAnchorWinsOverReplayUntilReleased)}", scroll.AStillHeldReplacementAnchorWinsOverReplayUntilReleased),
+    .. new (bool Horizontal, string Next)[] { (false, "orthogonal-absolute"), (true, "orthogonal-relative"), (false, "zero"),
+        (true, "zero"), (false, "no-write"), (true, "same-relative"), (false, "both-absolute"), (true, "after-done"),
+        (false, "sticky-satisfied"), (false, "rounds-to-end") }
+        .Select(row => Test($"ScrollBox/{nameof(scroll.PendingEndCanReleaseAnAnchorOnlyWhileTheNativeTargetIsStillQueued)}/{(row.Horizontal ? "horizontal" : "vertical")}/{row.Next}",
+            () => scroll.PendingEndCanReleaseAnAnchorOnlyWhileTheNativeTargetIsStillQueued(row.Horizontal, row.Next))),
     Test($"ScrollBox/{nameof(scroll.ReparentingKeepsTheOldNativeBoundsUntilTheOrdinaryParentPaints)}", scroll.ReparentingKeepsTheOldNativeBoundsUntilTheOrdinaryParentPaints),
     ($"ScrollBox/{nameof(scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange)}/padding", () => scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange(true)),
     ($"ScrollBox/{nameof(scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange)}/layout", () => scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange(false)),

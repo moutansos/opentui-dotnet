@@ -36,8 +36,9 @@ public partial class ScrollBoxRenderable : BoxRenderable
     private bool layoutTicketArmed;
     private CellPoint reportedPosition;
     private long positionRevision, horizontalRevision, verticalRevision;
-    private uint explicitStarts;
-    private long explicitStartsFrame;
+    private readonly record struct PendingScroll(double? X, double? Y, uint ExplicitStarts);
+    private PendingScroll pendingScroll;
+    private ulong pendingScrollAfterFrame;
     private WeakReference<Renderable>? anchor;
 
     public ScrollBoxWrapper Wrapper { get; }
@@ -298,7 +299,7 @@ public partial class ScrollBoxRenderable : BoxRenderable
         // explicitly means the start, even before a far-following view has any laid-out range.
         var state = ReadState();
         uint follow = Follow(configuration);
-        uint starts = explicitStartsFrame == Context.Session.CompletedSceneFrames ? explicitStarts : 0;
+        uint starts = CurrentPendingScroll.ExplicitStarts;
         x = Target(x, OT_SCENE_SCROLL_RELATIVE_X, follow == OT_SCENE_SCROLL_FOLLOW_RIGHT && Position(state).X == 0);
         y = Target(y, OT_SCENE_SCROLL_RELATIVE_Y, follow == OT_SCENE_SCROLL_FOLLOW_BOTTOM && Position(state).Y == 0);
         Move(state, x, y, flags | OT_SCENE_SCROLL_REAPPLY, ScrollChangeReason.Programmatic, starts);
@@ -327,23 +328,58 @@ public partial class ScrollBoxRenderable : BoxRenderable
         ot_handle node = NodeHandle(Owner);
         var after = ot_scene_scroll_state.Init();
         Owner.Check(Native.ot_scene_scroll_to(Owner.Pointer, &node, x, y, flags, &after), "ot_scene_scroll_to", node);
-        (explicitStarts, explicitStartsFrame) = (starts, Context.Session.CompletedSceneFrames);
+        bool reapply = (flags & OT_SCENE_SCROLL_REAPPLY) != 0;
+        if (reapply) AcceptReapply(before, after, x, y, flags, starts);
+        else pendingScroll = default;
         // The pinned move cancels its reveal. Retire our matching retry only after acceptance.
         bool cancelledReveal = pendingReveal is not null;
         pendingReveal = null;
         var previous = Position(before);
         var current = Position(after);
-        bool reapply = (flags & OT_SCENE_SCROLL_REAPPLY) != 0;
         List<Exception> failures = [];
-        if (anchor is not null && reapply && (ReachedEnd(after, x, current.X, 0) || ReachedEnd(after, y, current.Y, 1)))
-            RenderContext.TryCleanup(ReleaseAnchor, failures);
         if (previous != current || reapply) RenderContext.TryCleanup(Context.Invalidate, failures);
         if (cancelledReveal) RenderContext.TryCleanup(RefreshLayoutTracking, failures);
         RenderContext.TryCleanup(() => NotifyPosition(previous, current, reason), failures);
         RenderContext.ThrowCleanup(failures);
+    }
 
-        static bool ReachedEnd(ot_scene_scroll_state state, double value, int position, int axis) => double.IsPositiveInfinity(value) ||
-            (value > 0 && Extent(state, axis) > 0 && position == Maximum(state, axis));
+    private PendingScroll CurrentPendingScroll => pendingScrollAfterFrame == Context.Session.LastSceneDoneFrame ? pendingScroll : default;
+
+    private unsafe void AcceptReapply(ot_scene_scroll_state before, ot_scene_scroll_state after, double x, double y, uint flags, uint starts)
+    {
+        // ABI 2 reports offsets/ranges, not pending command targets or anchor activity.
+        // Track only accepted REAPPLY arguments, in the pin's scrollTo then aim order:
+        // first check both targets (including untouched ends), then drop a satisfied sticky target.
+        var previous = CurrentPendingScroll;
+        var (targetX, atX) = AcceptAxis(before, 0, x, previous.X, (flags & OT_SCENE_SCROLL_RELATIVE_X) != 0);
+        var (targetY, atY) = AcceptAxis(before, 1, y, previous.Y, (flags & OT_SCENE_SCROLL_RELATIVE_Y) != 0);
+        if (targetX == double.PositiveInfinity || targetY == double.PositiveInfinity) anchor = null;
+
+        if (after.stuck != 0)
+        {
+            switch (Follow(configuration))
+            {
+                case OT_SCENE_SCROLL_FOLLOW_LEFT or OT_SCENE_SCROLL_FOLLOW_RIGHT when Round(atX) == after.offset[0]:
+                    targetX = null;
+                    break;
+                case OT_SCENE_SCROLL_FOLLOW_TOP or OT_SCENE_SCROLL_FOLLOW_BOTTOM when Round(atY) == after.offset[1]:
+                    targetY = null;
+                    break;
+            }
+        }
+        pendingScroll = new(targetX, targetY, starts);
+        pendingScrollAfterFrame = Context.Session.LastSceneDoneFrame;
+
+        static (double? Target, double Position) AcceptAxis(ot_scene_scroll_state before, int axis, double value, double? pending, bool relative)
+        {
+            double baseOffset = pending == double.PositiveInfinity ? before.max[axis] : pending ?? before.offset[axis];
+            double position = relative ? baseOffset + value : value;
+            if (relative && value == 0) return (pending, position);
+            bool end = position > 0 && position >= before.max[axis] && before.content[axis + 2] > 0;
+            return (end ? double.PositiveInfinity : Round(position), position);
+        }
+
+        static double Round(double value) => Math.Floor(value + 0.5);
     }
 
     public event EventHandler<ScrollChangedEventArgs> ScrollChanged
@@ -441,8 +477,8 @@ public partial class ScrollBoxRenderable : BoxRenderable
 
     private void ReleaseAnchor()
     {
-        // The scroll report doesn't expose anchor activity. The same checked null request
-        // retires our release token and any native anchor still held (e.g. a fractional end).
+        // The scroll report doesn't expose anchor activity. Clear it explicitly for a release
+        // action or an accepted departure, then retire our matching token.
         // Releasing has no geometry dependency, so it need not flush queued styles.
         Request(OT_SCENE_SCROLL_REQUEST_ANCHOR, flush: false);
         anchor = null;
@@ -507,6 +543,7 @@ public partial class ScrollBoxRenderable : BoxRenderable
         if (!intent.Target.IsEffectivelyVisibleCore) return;
         var previous = Position(ReadState());
         var state = Request(OT_SCENE_SCROLL_REQUEST_INTO_VIEW, intent.Target, (uint)intent.Align, (uint)intent.Inset);
+        pendingScroll = default;
         pendingReveal = null; // Publish before callbacks can replace the intent or dispose the box.
         NotifyPosition(previous, Position(state), ScrollChangeReason.Layout, interrupted);
     }
@@ -542,7 +579,7 @@ public partial class ScrollBoxRenderable : BoxRenderable
             catch (Exception cleanupError) { throw new AggregateException(primary, cleanupError); }
             throw;
         }
-        explicitStarts = 0;
+        pendingScroll = default;
         pendingReveal = intent;
         Context.TrackScrollLayout(this, true);
         Context.RequestRender();
