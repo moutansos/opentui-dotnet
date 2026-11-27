@@ -206,6 +206,41 @@ public sealed class TabSelectRenderableTests
     }
 
     [TestMethod]
+    public async Task RecordedWidgetsRetainUnchangedRowsAndPublishedHits()
+    {
+        await using HostedRuntimeDriver driver = new(width: 16, height: 9);
+        TabSelectRenderable<int> tabs = Attach(driver, count: 2);
+        SelectRenderable<int> list = new(driver.Host.Context)
+        {
+            Options = Items(2), ShowDescription = false, ShowSelectionIndicator = false,
+            Layout = new() { Height = 2 }
+        };
+        driver.Host.Root.Add(list);
+        await driver.StartAsync();
+        var session = driver.Host.Context.Session;
+        var start = session.GetSceneStats();
+
+        await driver.DispatchAsync(() => list.Options = [list.Options[0], new("NEW", "", 1)]);
+        FrameSnapshot updated = await SettleAsync(driver);
+        var band = session.GetSceneStats();
+        Assert.AreEqual(0u, band.full_path_reasons);
+        Assert.AreEqual(2u, band.damage_rows);
+        Assert.IsTrue(band.work_frame_id > start.work_frame_id);
+        Assert.AreEqual(" Tab 0   Tab 1", Row(updated, 0));
+        Assert.AreEqual(" NEW", Row(updated, 4));
+
+        await driver.DispatchAsync(tabs.RequestRender);
+        FrameSnapshot unchanged = await SettleAsync(driver);
+        var skip = session.GetSceneStats();
+        Assert.AreEqual(0u, skip.full_path_reasons);
+        Assert.AreEqual(0u, skip.damage_rows);
+        Assert.IsTrue(skip.work_frame_id > band.work_frame_id);
+        Assert.AreEqual(updated.ToPlainText(), unchanged.ToPlainText());
+        Assert.AreSame(tabs, driver.Host.Context.HitTest(new CellPoint(2, 0)));
+        Assert.AreSame(list, driver.Host.Context.HitTest(new CellPoint(2, 4)));
+    }
+
+    [TestMethod]
     public void ReentrantEventsKeepSnapshotsAndDisposalStopsLaterListeners()
     {
         using RenderContext context = new();
@@ -246,7 +281,7 @@ public sealed class TabSelectRenderableTests
         Assert.AreEqual(selectedText, frame[0, 1].Foreground);
         Assert.AreEqual(description, frame[1, 2].Foreground);
         Assert.AreEqual(background, frame[23, 2].Background);
-        Assert.AreEqual(Color.Transparent, frame[0, 3].Background);
+        Assert.AreEqual(Color.Black, frame[0, 3].Background);
         await driver.DispatchAsync(tabs.Focus);
         frame = await SettleAsync(driver);
         Assert.AreEqual(focused, frame[23, 0].Background);
@@ -371,6 +406,85 @@ public sealed class TabSelectRenderableTests
     }
 
     [TestMethod]
+    [DataRow(WidthMethod.Unicode, " 👩‍💻!")]
+    [DataRow(WidthMethod.WcWidth, " …")]
+    public async Task FittingUsesTheSessionsNativeWidthMethod(WidthMethod method, string expected)
+    {
+        using RenderContext scene = new(new NativeSession(5, 4, renderer: new()
+        {
+            Environment = [new(method == WidthMethod.Unicode ? "OPENTUI_FORCE_UNICODE" : "OPENTUI_FORCE_WCWIDTH", "1")]
+        }));
+        await using HostedRuntimeDriver driver = new(borrowedScene: scene);
+        TabSelectRenderable<int> tabs = Attach(driver, count: 1, tabWidth: 5);
+        tabs.Options = [new("\u200B👩‍💻!", "", 0)];
+        await driver.StartAsync();
+        FrameSnapshot frame = await driver.CaptureAsync();
+        Assert.AreEqual(method, frame.WidthMethod);
+        Assert.AreEqual(expected, Row(frame, 0));
+        Assert.AreEqual(method == WidthMethod.Unicode, frame[2, 0].IsContinuation);
+    }
+
+    [TestMethod]
+    public async Task OversizedVisibleTabLabelsPaintWithoutChangingTheOriginalOption()
+    {
+        await using HostedRuntimeDriver driver = new(width: 8, height: 4);
+        string ascii = new('A', 65_537);
+        string unicode = "界e\u0301👩‍💻" + ascii;
+        TabSelectRenderable<int> tabs = Attach(driver, count: 1);
+        tabs.Options = [new(ascii, unicode, 1)];
+        await driver.StartAsync();
+        FrameSnapshot frame = await driver.CaptureAsync();
+        Assert.AreEqual(" AAAAA…", Row(frame, 0));
+        Assert.AreEqual(" 界e\u0301👩‍💻…", Row(frame, 2));
+        Assert.IsTrue(frame[2, 2].IsContinuation);
+        Assert.IsTrue(frame[5, 2].IsContinuation);
+        Assert.AreSame(ascii, tabs.SelectedOption!.Name);
+        Assert.AreSame(unicode, tabs.SelectedOption.Description);
+
+        // The base of é fits the remaining byte budget, but the complete grapheme does not.
+        string cut = new string('\u200B', 21_844) + "e\u0301XY";
+        await driver.DispatchAsync(() => tabs.Options = [new(cut, "short\n" + ascii, 2)]);
+        frame = await SettleAsync(driver);
+        Assert.AreEqual(" …", Row(frame, 0));
+        Assert.AreEqual(" short", Row(frame, 2));
+        Assert.AreSame(cut, tabs.SelectedOption!.Name);
+    }
+
+    [TestMethod]
+    public async Task WhollyClippedTabLabelDoesNotChangeTheRecordingUntilRevealed()
+    {
+        await using HostedRuntimeDriver driver = new(width: 24, height: 5);
+        RenderContext scene = driver.Host.Context;
+        BoxRenderable clip = new(scene) { Layout = new() { Width = 12, Height = 4, Overflow = Overflow.Hidden } };
+        TabSelectRenderable<int> tabs = new(scene)
+        {
+            TabWidth = 8, Layout = new() { Width = 24 }, ShowDescription = false,
+            Options = [new("First", "", 0), new("Second", "", 1), new("Third", "", 2)]
+        };
+        clip.Add(tabs);
+        scene.Root.Add(clip);
+        await driver.StartAsync();
+        FrameSnapshot first = await driver.CaptureAsync();
+        Assert.AreEqual(" First   Sec", Row(first, 0));
+        var before = scene.Session.GetSceneStats();
+
+        string label = new('Z', 65_537);
+        await driver.DispatchAsync(() => tabs.Options = [tabs.Options[0], tabs.Options[1], new(label, "", 2)]);
+        FrameSnapshot unchanged = await SettleAsync(driver);
+        var retained = scene.Session.GetSceneStats();
+        Assert.AreEqual(first.ToPlainText(), unchanged.ToPlainText());
+        Assert.IsTrue(retained.work_frame_id > before.work_frame_id);
+        Assert.AreEqual(0u, retained.full_path_reasons);
+        Assert.AreEqual(0u, retained.damage_rows);
+        Assert.IsNull(scene.HitTest(new CellPoint(17, 0)));
+
+        await driver.DispatchAsync(() => clip.Layout = clip.Layout with { Width = 24 });
+        Assert.AreEqual(" First   Second  ZZZZZ…", Row(await SettleAsync(driver), 0));
+        Assert.AreSame(tabs, scene.HitTest(new CellPoint(17, 0)));
+        Assert.AreSame(label, tabs.Options[2].Name);
+    }
+
+    [TestMethod]
     [DataRow("ab\u200Bcdef", "abcdef")]
     [DataRow("ab\u2060cdef", "abcdef")]
     [DataRow("\u0301abcdef", "abcdef")]
@@ -394,17 +508,18 @@ public sealed class TabSelectRenderableTests
     }
 
     [TestMethod]
-    public async Task PaddingAncestorClipOpacityAndOffscreenOriginsUseSharedDrawing()
+    public async Task ParentPaddingAncestorClipOpacityAndOffscreenOriginsUseNativeGeometry()
     {
         await using HostedRuntimeDriver driver = new(width: 24, height: 7);
-        Renderable clip = new(driver.Host.Context)
+        BoxRenderable clip = new(driver.Host.Context)
         {
-            Layout = new() { Width = 12, Height = 5, Overflow = Overflow.Hidden }
+            BackgroundColor = Color.Rgb(100, 0, 0),
+            Layout = new() { Width = 12, Height = 5, Overflow = Overflow.Hidden, Padding = new() { Left = 2, Top = 1 } }
         };
         TabSelectRenderable<int> tabs = new(driver.Host.Context)
         {
             Options = Items(4), TabWidth = 8, BackgroundColor = Color.Rgb(100, 0, 0),
-            Layout = new() { Width = 24, Height = 5, Padding = new() { Left = 2, Top = 1 } }
+            Layout = new() { Width = 22, Height = 4 }
         };
         clip.Add(tabs);
         driver.Host.Root.Add(clip);
@@ -413,17 +528,27 @@ public sealed class TabSelectRenderableTests
         Assert.AreEqual("   Tab 0   T", Row(frame, 1));
         Assert.AreEqual("", frame.GetText(12, 1, 12).TrimEnd());
         Assert.AreEqual(Color.Rgb(100, 0, 0), frame[0, 0].Background);
+        Color selected = tabs.SelectedBackgroundColor;
+        Assert.AreEqual(selected, frame[2, 1].Background);
         await driver.DispatchAsync(() => clip.Opacity = 0.5f);
         frame = await SettleAsync(driver);
         Assert.AreNotEqual(Color.Rgb(100, 0, 0), frame[0, 0].Background);
-        Assert.AreNotEqual(Color.Transparent, frame[0, 0].Background);
+        Assert.AreNotEqual(Color.Black, frame[0, 0].Background);
+        Assert.AreNotEqual(selected, frame[2, 1].Background, "Native slot opacity applies to the selected fill");
         await driver.DispatchAsync(() => tabs.Layout = new()
         {
             Position = PositionType.Absolute, Inset = new() { Left = -3, Top = -1 }, Width = 24, Height = 3
         });
         frame = await SettleAsync(driver); // No unsigned-coordinate exception.
         Assert.IsFalse(Row(frame, 0).Contains("Tab 0"));
-        Assert.AreEqual(Color.Transparent, frame[12, 0].Background);
+        Assert.AreEqual(Color.Black, frame[12, 0].Background);
+        await driver.DispatchAsync(() =>
+        {
+            tabs.TabWidth = 100_000_000;
+            tabs.Layout = new() { Width = tabs.TabWidth, Height = 3 };
+        });
+        frame = await SettleAsync(driver);
+        Assert.AreEqual("  ▬▬▬▬▬▬▬▬▬▬", Row(frame, 2), "A huge logical underline records only the native viewport's visible pattern");
         await driver.DispatchAsync(() => tabs.Layout = tabs.Layout with { Width = 0, Height = 0 });
         Assert.IsTrue(string.IsNullOrWhiteSpace((await SettleAsync(driver)).ToPlainText()));
     }

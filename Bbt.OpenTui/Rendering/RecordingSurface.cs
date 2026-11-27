@@ -73,6 +73,31 @@ public sealed unsafe class RecordingSurface
         TextAttributes attributes = TextAttributes.None) => Writer.Draw(
             OptimizedBuffer.TextRecord(x, y, foreground, background, attributes), OptimizedBuffer.Encode(text, nameof(text)));
 
+    internal void DrawTextFit(string text, int x, int y, int width, Color foreground, bool ellipsis = false)
+    {
+        if (!TextIntersectsClip(x, y, width) || text.Length == 0) return;
+        DrawTextFit(OptimizedBuffer.Encode(text, nameof(text)), x, y, width, foreground, ellipsis);
+    }
+
+    // A disjoint fitted row cannot affect playback. Intersect only to reject it;
+    // keep the full origin and width for native fitting of every intersecting row.
+    internal bool TextIntersectsClip(int x, int y, int width)
+    {
+        _ = Writer;
+        return width > 0 && clip.Width > 0 && y >= clip.Y && y < (long)clip.Y + clip.Height
+            && x < (long)clip.X + clip.Width && (long)x + width > clip.X;
+    }
+
+    internal void DrawTextFit(ReadOnlySpan<byte> utf8, int x, int y, int width, Color foreground, bool ellipsis)
+    {
+        var writer = Writer;
+        // An explicit transparent background blends over the cells already painted.
+        var draw = OptimizedBuffer.TextRecord(x, y, foreground, Color.Transparent, TextAttributes.None);
+        draw.max_width = (uint)width;
+        if (ellipsis) draw.header.flags |= OT_BUFFER_DRAW_FIT_ELLIPSIS;
+        writer.Draw(draw, utf8);
+    }
+
     public void DrawBox(int x, int y, int width, int height, Color border, Color background, bool fill = true, string? title = null) =>
         DrawBox(x, y, width, height, new BoxDrawingOptions
         { Border = BorderSides.All, BorderColor = border, BackgroundColor = background, ShouldFill = fill, Title = title });

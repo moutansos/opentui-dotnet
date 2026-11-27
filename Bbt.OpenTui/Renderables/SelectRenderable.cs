@@ -1,18 +1,18 @@
 using System.Collections.ObjectModel;
 using Bbt.OpenTui.Input;
-using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
 /// <summary>One list or tab entry. <see cref="Value"/> is the application's typed payload, returned with selection and activation events.</summary>
 public sealed record SelectOption<TValue>(string Name, string Description, TValue Value)
 {
-    public string Name { get; init => field = value ?? throw new ArgumentNullException(nameof(Name)); }
-        = Name ?? throw new ArgumentNullException(nameof(Name));
+    private readonly string name = Name ?? throw new ArgumentNullException(nameof(Name));
+    private readonly string description = Description ?? throw new ArgumentNullException(nameof(Description));
 
-    public string Description { get; init => field = value ?? throw new ArgumentNullException(nameof(Description)); }
-        = Description ?? throw new ArgumentNullException(nameof(Description));
+    public string Name { get => name; init => name = value ?? throw new ArgumentNullException(nameof(Name)); }
+    public string Description { get => description; init => description = value ?? throw new ArgumentNullException(nameof(Description)); }
 }
 
 /// <summary>Keyboard actions of <see cref="SelectRenderable{TValue}"/>: upstream <c>move-up</c>, <c>move-down</c>,
@@ -73,7 +73,7 @@ public sealed class ItemSelectedEventArgs<TValue> : EventArgs
 
 /// <summary>A focusable list of options with one selected index, a keyboard-driven default and typed events.
 /// Navigation raises <see cref="SelectionChanged"/>; activation raises <see cref="ItemSelected"/>. Options are drawn
-/// with native text into the content box. The select has no intrinsic size: give it a height, as upstream does.</summary>
+/// with native text into its paint bounds. The select has no intrinsic size: give it a height, as upstream does.</summary>
 public class SelectRenderable<TValue> : Renderable
 {
     private static readonly Color ScrollIndicatorColor = Color.Rgb(0x66, 0x66, 0x66);
@@ -96,7 +96,8 @@ public class SelectRenderable<TValue> : Renderable
     private EventHandler<ItemSelectedEventArgs<TValue>>? itemSelected;
 
     /// <summary>Creates a focusable select with no options.</summary>
-    public SelectRenderable(RenderContext context, string? id = null) : base(context, id) => Focusable = true;
+    public SelectRenderable(RenderContext context, string? id = null)
+        : base(context, id, OT_SCENE_CUSTOM, OT_SCENE_HOOK_RENDER_SELF, initiallyFocusable: true) { }
 
     protected override bool CanHaveChildren => false;
 
@@ -105,146 +106,133 @@ public class SelectRenderable<TValue> : Renderable
     /// option; an equal option at the same index raises nothing.</summary>
     public IReadOnlyList<SelectOption<TValue>> Options
     {
-        get { Check(); return selection.Options; }
-        set
+        get => Read(() => selection.Options);
+        set => Mutate(() =>
         {
-            CheckMutable();
             SelectionChangedEventArgs<TValue>? change = selection.Replace(value);
             if (change is null) RequestRender();
             else NotifySelection(change);
-        }
+        });
     }
 
     /// <summary>The selected index, 0 when there are no options. Assignment clamps into range and raises
     /// <see cref="SelectionChanged"/> when the index changes. In an initializer, assign <see cref="Options"/> first.</summary>
     public int SelectedIndex
     {
-        get { Check(); return selection.Index; }
-        set
-        {
-            CheckMutable();
-            NotifySelection(selection.Select(value));
-        }
+        get => Read(() => selection.Index);
+        set => Mutate(() => NotifySelection(selection.Select(value)));
     }
 
     /// <summary>The option at <see cref="SelectedIndex"/>, or null when there are no options.</summary>
-    public SelectOption<TValue>? SelectedOption { get { Check(); return Current; } }
+    public SelectOption<TValue>? SelectedOption => Read(() => selection.Current);
 
     /// <summary>Raised after navigation, assignment or option replacement changes <see cref="SelectedIndex"/> or
     /// <see cref="SelectedOption"/>. Movement that stays on the same index, such as Up on the first option, raises nothing.</summary>
     public event EventHandler<SelectionChangedEventArgs<TValue>> SelectionChanged
     {
-        add { Check(); selectionChanged += value; }
-        remove { Check(); selectionChanged -= value; }
+        add => Mutate(() => { selectionChanged += value; });
+        remove => Mutate(() => { selectionChanged -= value; });
     }
 
     /// <summary>Raised by <see cref="SelectCurrent"/> (Enter by default) when an option exists.</summary>
     public event EventHandler<ItemSelectedEventArgs<TValue>> ItemSelected
     {
-        add { Check(); itemSelected += value; }
-        remove { Check(); itemSelected -= value; }
+        add => Mutate(() => { itemSelected += value; });
+        remove => Mutate(() => { itemSelected -= value; });
     }
 
-    public Color BackgroundColor { get { Check(); return backgroundColor; } set => Set(ref backgroundColor, value); }
-    public Color TextColor { get { Check(); return textColor; } set => Set(ref textColor, value); }
-    public Color FocusedBackgroundColor { get { Check(); return focusedBackgroundColor; } set => Set(ref focusedBackgroundColor, value); }
-    public Color FocusedTextColor { get { Check(); return focusedTextColor; } set => Set(ref focusedTextColor, value); }
-    public Color SelectedBackgroundColor { get { Check(); return selectedBackgroundColor; } set => Set(ref selectedBackgroundColor, value); }
-    public Color SelectedTextColor { get { Check(); return selectedTextColor; } set => Set(ref selectedTextColor, value); }
-    public Color DescriptionColor { get { Check(); return descriptionColor; } set => Set(ref descriptionColor, value); }
-    public Color SelectedDescriptionColor { get { Check(); return selectedDescriptionColor; } set => Set(ref selectedDescriptionColor, value); }
+    public Color BackgroundColor { get => Read(() => backgroundColor); set => Mutate(() => Set(ref backgroundColor, value)); }
+    public Color TextColor { get => Read(() => textColor); set => Mutate(() => Set(ref textColor, value)); }
+    public Color FocusedBackgroundColor { get => Read(() => focusedBackgroundColor); set => Mutate(() => Set(ref focusedBackgroundColor, value)); }
+    public Color FocusedTextColor { get => Read(() => focusedTextColor); set => Mutate(() => Set(ref focusedTextColor, value)); }
+    public Color SelectedBackgroundColor { get => Read(() => selectedBackgroundColor); set => Mutate(() => Set(ref selectedBackgroundColor, value)); }
+    public Color SelectedTextColor { get => Read(() => selectedTextColor); set => Mutate(() => Set(ref selectedTextColor, value)); }
+    public Color DescriptionColor { get => Read(() => descriptionColor); set => Mutate(() => Set(ref descriptionColor, value)); }
+    public Color SelectedDescriptionColor { get => Read(() => selectedDescriptionColor); set => Mutate(() => Set(ref selectedDescriptionColor, value)); }
 
     /// <summary>Draws a one-cell thumb in the last column when the options do not all fit. Defaults to false.</summary>
-    public bool ShowScrollIndicator { get { Check(); return showScrollIndicator; } set => Set(ref showScrollIndicator, value); }
+    public bool ShowScrollIndicator { get => Read(() => showScrollIndicator); set => Mutate(() => Set(ref showScrollIndicator, value)); }
 
     /// <summary>Moving past either end jumps to the other end instead of stopping. Defaults to false.</summary>
-    public bool WrapSelection { get { Check(); return wrapSelection; } set => Set(ref wrapSelection, value); }
+    public bool WrapSelection { get => Read(() => wrapSelection); set => Mutate(() => Set(ref wrapSelection, value)); }
 
     /// <summary>Draws each description on the line below its name. Defaults to true.</summary>
-    public bool ShowDescription { get { Check(); return showDescription; } set => Set(ref showDescription, value); }
+    public bool ShowDescription { get => Read(() => showDescription); set => Mutate(() => Set(ref showDescription, value)); }
 
     /// <summary>Draws <c>▶</c> before the selected name and reserves its two-cell gutter on every row. Defaults to true.</summary>
-    public bool ShowSelectionIndicator { get { Check(); return showSelectionIndicator; } set => Set(ref showSelectionIndicator, value); }
+    public bool ShowSelectionIndicator { get => Read(() => showSelectionIndicator); set => Mutate(() => Set(ref showSelectionIndicator, value)); }
 
     /// <summary>Blank lines after each option. Defaults to 0.</summary>
     public int ItemSpacing
     {
-        get { Check(); return itemSpacing; }
-        set
+        get => Read(() => itemSpacing);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentOutOfRangeException.ThrowIfNegative(value);
             Set(ref itemSpacing, value);
-        }
+        });
     }
 
     /// <summary>Options moved by the fast actions (Shift+Up/Down by default). Defaults to 5.</summary>
     public int FastScrollStep
     {
-        get { Check(); return fastScrollStep; }
-        set
+        get => Read(() => fastScrollStep);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
             fastScrollStep = value;
-        }
+        });
     }
 
     /// <summary>Application bindings merged over <see cref="SelectRenderable.DefaultKeyBindings"/>. A binding for a default
     /// chord replaces it; other defaults stay. Assigning rebuilds the key map.</summary>
     public IReadOnlyList<KeyBinding<SelectAction>> KeyBindings
     {
-        get { Check(); return keyBindings; }
-        set
+        get => Read(() => keyBindings);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             KeyBinding<SelectAction>[] copy = [.. value];
             keyMap = new(SelectRenderable.DefaultKeyBindings, copy, keyAliasMap);
             keyBindings = Array.AsReadOnly(copy);
-        }
+        });
     }
 
     /// <summary>Custom aliases merged over <see cref="KeyAliases.Default"/> for both bindings and incoming keys.</summary>
     public IReadOnlyDictionary<string, string> KeyAliasMap
     {
-        get { Check(); return keyAliasMap; }
-        set
+        get => Read(() => keyAliasMap);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             Dictionary<string, string> copy = new(value, StringComparer.Ordinal);
             keyMap = new(SelectRenderable.DefaultKeyBindings, keyBindings, copy);
             keyAliasMap = copy.AsReadOnly();
-        }
+        });
     }
 
     /// <summary>The effective bindings and aliases this select resolves keys with.</summary>
-    public KeyBindingMap<SelectAction> KeyMap { get { Check(); return keyMap; } }
+    public KeyBindingMap<SelectAction> KeyMap => Read(() => keyMap);
 
     /// <summary>Moves up by <paramref name="steps"/>. Past the start it stops on the first option, or jumps to the last when wrapping.</summary>
-    public void MoveUp(int steps = 1)
+    public void MoveUp(int steps = 1) => Mutate(() =>
     {
-        CheckMutable();
         ArgumentOutOfRangeException.ThrowIfNegative(steps);
         NotifySelection(selection.Move(-(long)steps, wrapSelection));
-    }
+    });
 
     /// <summary>Moves down by <paramref name="steps"/>. Past the end it stops on the last option, or jumps to the first when wrapping.</summary>
-    public void MoveDown(int steps = 1)
+    public void MoveDown(int steps = 1) => Mutate(() =>
     {
-        CheckMutable();
         ArgumentOutOfRangeException.ThrowIfNegative(steps);
         NotifySelection(selection.Move(steps, wrapSelection));
-    }
+    });
 
     /// <summary>Raises <see cref="ItemSelected"/> for the selected option. Does nothing when there are no options.</summary>
-    public void SelectCurrent()
+    public void SelectCurrent() => Mutate(() =>
     {
-        CheckMutable();
-        if (Current is not { } option) return;
-        Raise(itemSelected, new ItemSelectedEventArgs<TValue>(selection.Index, option));
-    }
+        if (selection.Current is { } option) Raise(itemSelected, new ItemSelectedEventArgs<TValue>(selection.Index, option));
+    });
 
     /// <summary>Runs the bound action for a press or repeat that reached this focused select without a prevented default.</summary>
     protected override void OnKeyDown(KeyEventArgs key)
@@ -259,10 +247,6 @@ public class SelectRenderable<TValue> : Renderable
             case SelectAction.SelectCurrent: SelectCurrent(); break;
         }
     }
-
-    private SelectOption<TValue>? Current => selection.Current;
-
-    private int LinesPerItem => (showDescription ? 2 : 1) + itemSpacing;
 
     private void NotifySelection(SelectionChangedEventArgs<TValue>? change)
     {
@@ -282,59 +266,67 @@ public class SelectRenderable<TValue> : Renderable
         }
     }
 
-    protected override void RenderSelf(OptimizedBuffer buffer)
+    protected override void RenderSelf(RecordingSurface surface)
     {
-        CellRect bounds = Bounds;
-        WidgetFrame frame = new(buffer, buffer.Width, buffer.Height);
+        (int x, int y, int width, int height) = surface.Bounds;
+        CellRect clip = surface.Clip;
+        long top = Math.Max(y, clip.Y);
+        long bottom = Math.Min((long)y + height, (long)clip.Y + clip.Height);
+        if (top >= bottom || !surface.TextIntersectsClip(x, (int)top, width)) return;
         bool focused = Focused;
-        frame.Fill(bounds.X, bounds.Y, bounds.Width, bounds.Height, focused ? focusedBackgroundColor : backgroundColor);
-
-        int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
-        int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
-        int width = bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right));
-        int height = bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom));
-        if (width <= 0 || height <= 0 || selection.Options.Count == 0) return;
-        int x = bounds.X + left, y = bounds.Y + top;
-
-        int lines = LinesPerItem;
-        // The window is a function of the selection, the option count and the current content height, so
-        // replacement and resize need no stored scroll state. Upstream centres the selection the same way.
-        int visible = Math.Max(1, height / lines);
+        Color background = focused ? focusedBackgroundColor : backgroundColor;
+        int optionRows = showDescription ? 2 : 1;
+        long itemRows = (long)optionRows + itemSpacing;
+        int visible = Math.Max(1, (int)(height / itemRows));
         int offset = selection.WindowOffset(visible);
+        int count = selection.Options.Count;
+        int highlighted = y + (int)((selection.Index - offset) * itemRows);
+        int highlightedRows = Math.Min(optionRows, y + height - highlighted);
+
+        // Leave opaque selected rows out of the base fill so inherited opacity blends them once.
+        if (count > 0 && selectedBackgroundColor.Alpha == byte.MaxValue)
+        {
+            surface.FillRect(x, y, width, highlighted - y, background);
+            int after = highlighted + highlightedRows;
+            surface.FillRect(x, after, width, y + height - after, background);
+        }
+        else surface.FillRect(x, y, width, height, background);
+
+        int thumb = -1;
+        if (showScrollIndicator && count > visible)
+        {
+            double progress = offset / (double)(count - visible);
+            // Upstream leaves the first track row free; a shorter track splits the rows evenly.
+            thumb = height >= 3
+                ? 1 + (int)Math.Floor(progress * (height - 2))
+                : (int)Math.Round(progress * (height - 1), MidpointRounding.AwayFromZero);
+        }
+
         int gutter = showSelectionIndicator ? 2 : 0;
         Color baseText = focused ? focusedTextColor : textColor;
-
-        buffer.PushClip(x, y, width, height);
-        try
+        // The native viewport limits recording work, not the logical selection window.
+        int firstRow = (int)((top - y) / itemRows);
+        int endRow = (int)((bottom - 1 - y) / itemRows) + 1;
+        int stop = Math.Min(endRow, Math.Min(visible, count - offset));
+        for (int row = firstRow; row < stop; row++)
         {
-            for (int row = 0; row < visible && offset + row < selection.Options.Count; row++)
+            int index = offset + row;
+            SelectOption<TValue> option = selection.Options[index];
+            bool selected = index == selection.Index;
+            int line = (int)(row * itemRows);
+            if (selected) surface.FillRect(x, y + line, width, highlightedRows, selectedBackgroundColor);
+            string indicator = gutter == 0 ? "" : selected ? "▶ " : "  ";
+            int nameWidth = width - 1 - (line == thumb ? 1 : 0);
+            OptionLabel.Draw(surface, option.Name, x + 1, y + line, nameWidth,
+                selected ? selectedTextColor : baseText, prefix: indicator);
+            if (showDescription && line + 1 < height)
             {
-                int index = offset + row;
-                SelectOption<TValue> option = selection.Options[index];
-                bool selected = index == selection.Index;
-                int itemY = y + row * lines;
-                // An option taller than the content box is clipped rather than omitted.
-                if (selected) frame.Fill(x, itemY, width, lines - itemSpacing, selectedBackgroundColor);
-                string indicator = gutter == 0 ? "" : selected ? "▶ " : "  ";
-                frame.Text(indicator + option.Name, x + 1, itemY, selected ? selectedTextColor : baseText);
-                if (showDescription)
-                    frame.Text(option.Description, x + 1 + gutter, itemY + 1, selected ? selectedDescriptionColor : descriptionColor);
-            }
-
-            if (showScrollIndicator && selection.Options.Count > visible)
-            {
-                float progress = offset / (float)(selection.Options.Count - visible);
-                // Upstream's track leaves the first row free; a box too short for that track splits every row evenly.
-                int thumb = height >= 3
-                    ? 1 + (int)MathF.Floor(progress * (height - 2))
-                    : (int)MathF.Round(progress * (height - 1), MidpointRounding.AwayFromZero);
-                frame.Text("█", x + width - 1, y + Math.Clamp(thumb, 0, height - 1), ScrollIndicatorColor);
+                int descriptionWidth = width - 1 - gutter - (line + 1 == thumb ? 1 : 0);
+                OptionLabel.Draw(surface, option.Description, x + 1 + gutter, y + line + 1, descriptionWidth,
+                    selected ? selectedDescriptionColor : descriptionColor);
             }
         }
-        finally
-        {
-            buffer.PopClip();
-        }
+        if (thumb >= 0) surface.DrawTextFit("█", x + width - 1, y + thumb, 1, ScrollIndicatorColor);
     }
 
     protected override void DisposeResources()

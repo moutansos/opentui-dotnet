@@ -126,7 +126,7 @@ public sealed class SelectDemo : IDemo
             });
         };
         select.GotFocus += (_, _) => Update();
-        select.LostFocus += (_, _) => Update();
+        select.LostFocus += (_, change) => { if (change.Reason != FocusChangeReason.Disposed) Update(); };
 
         // Host-level keys run before the focused select, as upstream's global keypress handler does.
         session.KeyDown += (_, key) =>
