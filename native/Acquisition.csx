@@ -274,7 +274,8 @@ static class Acquisition
         string ffmpegScript = Encoding.UTF8.GetString(source["packages/native/scripts/build-ffmpeg.ts"]);
         foreach (var item in new[] {
             new[] { "ffmpeg-9.0.2.tar.xz", "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz", "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e" },
-            new[] { "zlib-1.3.2.tar.gz", "https://zlib.net/fossils/zlib-1.3.2.tar.gz", "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16" },
+            // The fossils URL returned bytes that failed CI checksum checks; the official release asset matches the same pin.
+            new[] { "zlib-1.3.2.tar.gz", "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz", "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16" },
             new[] { "nasm-3.02.tar.xz", "https://www.nasm.us/pub/nasm/releasebuilds/3.02/nasm-3.02.tar.xz", "87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d" } })
         {
             Require(ffmpegScript.Contains(item[2], StringComparison.Ordinal), "Source builder dependency pin mismatch");
