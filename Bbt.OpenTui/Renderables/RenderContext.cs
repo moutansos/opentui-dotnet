@@ -295,7 +295,7 @@ public sealed partial class RenderContext : IDisposable
             // Only the notification is deferred for accepted ineligibility. A callback
             // may reattach/reveal and render before the queue drains. Do not paint the
             // old native focus in that interval. A queued explicit blur remains FIFO.
-            if (reason != FocusChangeReason.Explicit) target.MirrorFocus(false);
+            if (reason != FocusChangeReason.Explicit) ClearNativeFocus(target);
         }
         else RunTransition(FocusRequest.Loss(target, reason));
     }
@@ -323,7 +323,7 @@ public sealed partial class RenderContext : IDisposable
         List<Exception> failures = [];
         bool waiting = true;
         focusDepth++;
-        TryCleanup(() => target.MirrorFocus(false), failures);
+        TryCleanup(() => ClearNativeFocus(target), failures);
         TryCleanup(() => cleanup(node => { if (ReferenceEquals(node, target)) Finish(); }), failures);
         Finish();
         ThrowCleanup(failures);
@@ -393,7 +393,7 @@ public sealed partial class RenderContext : IDisposable
     {
         if (!ReferenceEquals(focused, target)) return;
         List<Exception> failures = [];
-        TryCleanup(() => target.MirrorFocus(false), failures);
+        TryCleanup(() => ClearNativeFocus(target), failures);
         focused = null;
         target.SetFocused(false);
         ReconcileFocusedAncestors();
@@ -419,6 +419,8 @@ public sealed partial class RenderContext : IDisposable
         target.SetFocused(true);
         focused = target;
         ReconcileFocusedAncestors();
+        previous?.ApplyAcceptedFocus(false);
+        target.ApplyAcceptedFocus(true);
         Invalidate();
         FocusChangedEventArgs gained = new(previous, target, reason);
         if (previous is not null)
@@ -428,6 +430,12 @@ public sealed partial class RenderContext : IDisposable
         }
         target.NotifyFocus(gained, gained: true);
         NotifyFocusSubscribers(this, WidgetFocusChanged, gained, gain: target);
+    }
+
+    private static void ClearNativeFocus(Renderable target)
+    {
+        target.MirrorFocus(false);
+        target.ApplyAcceptedFocus(false);
     }
 
     internal void NotifyFocusSubscribers(object sender, EventHandler<FocusChangedEventArgs>? handlers,

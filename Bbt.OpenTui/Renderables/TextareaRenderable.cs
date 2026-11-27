@@ -144,6 +144,7 @@ public class TextareaRenderable : EditBufferRenderable
     private Color unfocusedBackground;
     private Color focusedForeground;
     private Color focusedBackground;
+    private bool editorFocused;
     private string? placeholder;
     private Color placeholderColor;
     private bool initialValueSet;
@@ -173,10 +174,16 @@ public class TextareaRenderable : EditBufferRenderable
     {
         Color text = options?.TextColor ?? Color.White;
         Color back = options?.BackgroundColor ?? Color.Transparent;
+        text.ValidatePacked(nameof(TextareaOptions.TextColor));
+        back.ValidatePacked(nameof(TextareaOptions.BackgroundColor));
+        Color focusedText = options?.FocusedTextColor ?? text;
+        Color focusedBack = options?.FocusedBackgroundColor ?? back;
+        focusedText.ValidatePacked(nameof(TextareaOptions.FocusedTextColor));
+        focusedBack.ValidatePacked(nameof(TextareaOptions.FocusedBackgroundColor));
         unfocusedForeground = text;
         unfocusedBackground = back;
-        focusedForeground = options?.FocusedTextColor ?? text;
-        focusedBackground = options?.FocusedBackgroundColor ?? back;
+        focusedForeground = focusedText;
+        focusedBackground = focusedBack;
         styledPlaceholder = options?.StyledPlaceholder;
         placeholder = styledPlaceholder?.ToString() ?? options?.Placeholder;
         placeholderColor = options?.PlaceholderColor ?? Color.Rgb(0x66, 0x66, 0x66);
@@ -239,29 +246,40 @@ public class TextareaRenderable : EditBufferRenderable
             initialValueSet = true;
         }
 
-        GotFocus += (_, _) => UpdateColors();
-        LostFocus += (_, _) => UpdateColors();
         initialize?.Invoke(this);
     }
 
     // ---------- colors ----------
-    private void UpdateColors()
+    internal override void ApplyAcceptedFocus(bool value)
     {
-        if (IsDisposed || !Context.Session.AcceptsSceneOperations) return;
-        SetStyle(Focused ? focusedForeground : unfocusedForeground, Focused ? focusedBackground : unfocusedBackground, Attributes);
+        if (editorFocused == value) return;
+        editorFocused = value;
+        if (!EditorDocument.IsLive || !Context.Session.AcceptsSceneOperations) return;
+        SetStyle(value ? focusedForeground : unfocusedForeground, value ? focusedBackground : unfocusedBackground,
+            Attributes, invalidate: false);
     }
 
     // shadow properties for unfocused colors
     public new Color Foreground
     {
         get => Read(() => unfocusedForeground);
-        set => Mutate(() => { if (!Focused) SetStyle(value, unfocusedBackground, Attributes); unfocusedForeground = value; });
+        set => Mutate(() =>
+        {
+            value.ValidatePacked(nameof(value));
+            if (!editorFocused) SetStyle(value, unfocusedBackground, Attributes);
+            unfocusedForeground = value;
+        });
     }
 
     public new Color Background
     {
         get => Read(() => unfocusedBackground);
-        set => Mutate(() => { if (!Focused) SetStyle(unfocusedForeground, value, Attributes); unfocusedBackground = value; });
+        set => Mutate(() =>
+        {
+            value.ValidatePacked(nameof(value));
+            if (!editorFocused) SetStyle(unfocusedForeground, value, Attributes);
+            unfocusedBackground = value;
+        });
     }
 
     public Color TextColor
@@ -279,13 +297,23 @@ public class TextareaRenderable : EditBufferRenderable
     public Color FocusedForeground
     {
         get => Read(() => focusedForeground);
-        set => Mutate(() => { if (Focused) SetStyle(value, focusedBackground, Attributes); focusedForeground = value; });
+        set => Mutate(() =>
+        {
+            value.ValidatePacked(nameof(value));
+            if (editorFocused) SetStyle(value, focusedBackground, Attributes);
+            focusedForeground = value;
+        });
     }
 
     public Color FocusedBackground
     {
         get => Read(() => focusedBackground);
-        set => Mutate(() => { if (Focused) SetStyle(focusedForeground, value, Attributes); focusedBackground = value; });
+        set => Mutate(() =>
+        {
+            value.ValidatePacked(nameof(value));
+            if (editorFocused) SetStyle(focusedForeground, value, Attributes);
+            focusedBackground = value;
+        });
     }
 
     public Color FocusedForegroundColor
@@ -596,7 +624,7 @@ public class TextareaRenderable : EditBufferRenderable
         LogicalCursor eol = Buffer.EndOfLine;
         if (eol.Column > cursor.Column || eol.Row > cursor.Row)
         {
-            Buffer.DeleteRange(cursor.Row, cursor.Column, eol.Row, eol.Column);
+            DeleteDocumentRange(cursor, eol);
         }
         ClearEditorSelection();
         return PublishContent();
@@ -607,7 +635,7 @@ public class TextareaRenderable : EditBufferRenderable
         LogicalCursor cursor = Buffer.CursorPosition;
         if (cursor.Column > 0)
         {
-            Buffer.DeleteRange(cursor.Row, 0, cursor.Row, cursor.Column);
+            DeleteDocumentRange(new(cursor.Row, 0, Buffer.GetLineStartOffset(cursor.Row)), cursor);
         }
         else if (cursor.Row > 0)
         {
@@ -640,7 +668,7 @@ public class TextareaRenderable : EditBufferRenderable
         LogicalCursor next = Buffer.NextWordBoundary();
         if (next.Offset > current.Offset)
         {
-            Buffer.DeleteRange(current.Row, current.Column, next.Row, next.Column);
+            DeleteDocumentRange(current, next);
         }
         ClearEditorSelection();
         return PublishContent();
@@ -653,7 +681,7 @@ public class TextareaRenderable : EditBufferRenderable
         LogicalCursor previous = Buffer.PrevWordBoundary();
         if (previous.Offset < current.Offset)
         {
-            Buffer.DeleteRange(previous.Row, previous.Column, current.Row, current.Column);
+            DeleteDocumentRange(previous, current);
         }
         ClearEditorSelection();
         return PublishContent();

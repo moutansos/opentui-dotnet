@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui;
 
@@ -14,6 +15,17 @@ public readonly record struct Color(ushort PackedRed, ushort PackedGreen, ushort
     public static Color Black => Rgb(0, 0, 0);
     public static Color White => Rgb(255, 255, 255);
     public static Color Transparent => Rgb(0, 0, 0, 0);
+
+    // The checked ABI packs slot and intent into the red and green high bytes.
+    // buffer.zig:validateColor accepts exactly canonical metadata; snapshots use
+    // the low bytes and need not match the palette slot's RGB.
+    internal void ValidatePacked(string parameter)
+    {
+        uint intent = (uint)PackedGreen >> (int)OT_COLOR_META_SHIFT;
+        if (((uint)(PackedBlue | PackedAlpha) & ~OT_COLOR_CHANNEL_MASK) != 0 || intent > OT_COLOR_DEFAULT ||
+            (intent != OT_COLOR_INDEXED && ((uint)PackedRed & ~OT_COLOR_CHANNEL_MASK) != 0))
+            throw new ArgumentOutOfRangeException(parameter, "Invalid packed OpenTUI color metadata.");
+    }
 
     /// <summary>Resolves the pinned OpenTUI color names (case-insensitive), including transparent and bright variants.</summary>
     /// <exception cref="FormatException">The name is not in the OpenTUI palette.</exception>

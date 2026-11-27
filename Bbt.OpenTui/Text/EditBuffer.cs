@@ -19,6 +19,7 @@ public sealed unsafe class EditBuffer : NativeResource
     private readonly Queue<(uint Kind, Action? After)> notifications = new();
     private bool delivering;
     private int notificationDepth;
+    private int operationDepth;
     private EditChangeKind? pendingChange;
 
     // One owned widget may observe completed logical operations without installing another
@@ -28,15 +29,31 @@ public sealed unsafe class EditBuffer : NativeResource
     internal T BatchNotifications<T>(Func<T> action)
     {
         notificationDepth++;
+        operationDepth++;
         T result = default!;
         Exception? primary = null;
         try { result = action(); }
         catch (Exception error) { primary = error; }
-        finally { notificationDepth--; }
+        finally
+        {
+            if (--operationDepth == 0) QueueOperationChanged();
+            notificationDepth--;
+        }
         try { PublishNotifications(); }
         catch (Exception delivery) when (primary is not null) { throw new AggregateException(primary, delivery); }
         if (primary is not null) ExceptionDispatchInfo.Capture(primary).Throw();
         return result;
+    }
+
+    // A synchronous widget callback can start a new logical edit while the outer batch
+    // still defers resource delivery. Seal the completed edit before admitting that work.
+    internal void BeforeNotifications(Action callback)
+    {
+        QueueOperationChanged();
+        int previousDepth = operationDepth;
+        operationDepth = 0;
+        try { callback(); }
+        finally { operationDepth = previousDepth; }
     }
 
     public EditBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode) : this(owner, widthMethod, new()) { }
@@ -83,15 +100,20 @@ public sealed unsafe class EditBuffer : NativeResource
                 pendingChange ??= EditChangeKind.CursorChanged;
         }
         if (after is not null) notifications.Enqueue((0, after));
+        if (operationDepth == 0) QueueOperationChanged();
         PublishNotifications();
+    }
+
+    private void QueueOperationChanged()
+    {
+        if (pendingChange is { } kind && OperationChanged is { } operationChanged)
+            notifications.Enqueue((0, () => operationChanged(kind)));
+        pendingChange = null;
     }
 
     private void PublishNotifications()
     {
         if (notificationDepth != 0) return;
-        if (pendingChange is { } kind && OperationChanged is { } operationChanged)
-            notifications.Enqueue((0, () => operationChanged(kind)));
-        pendingChange = null;
         if (delivering) return;
 
         List<Exception>? errors = null;

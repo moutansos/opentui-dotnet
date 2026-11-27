@@ -36,14 +36,21 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
   cross-widget selection, click-to-caret default or drag autoscroll is added here
   (#102). Upstream `ScrollSpeed` controls drag autoscroll; the C# adaptation uses
   it for native viewport wheel motion (16 = reported delta, zero disables it).
-  Wheel movement uses native extents and moves the caret if native requires it;
-  wrapped editors scroll vertically only. `Traits` is immutable application
+  Vertical wheel movement uses native extents and the checked move-caret option.
+  Wrapped editors scroll vertically only. At this pin `makeCursorVisible` only
+  moves the caret between rows; horizontal caret following can undo part or all
+  of a requested offset. The horizontal path uses the same checked follow-caret
+  preparation as paint and consumes the wheel only on an observed change of X;
+  at a boundary or when native cancels the motion, the ancestor default remains
+  available. `Traits` is immutable application
   capture/status metadata with `TraitsChanged`; `Suspend` disables default key
   actions, not paste or explicit editing. Capture flags don't intercept host keys.
 - Textarea plain and immutable styled placeholders use `ot_editor_view_set_placeholder`.
   The pin switches the view to the placeholder at **zero native display extent**,
   not just empty string, and wraps it with the editor's mode. `PlaceholderColor`
-  applies only to plain text. Styled chunks are checked (no links). Input keeps a
+  applies only to plain text. An accepted insertion clears a placeholder-only
+  range so the next edit doesn't replace newly entered text. Styled chunks are
+  checked (no links). Input keeps a
   plain, normalized one-row placeholder. Textarea Enter/Linefeed insert a line,
   Meta+Enter submits, and Meta+Backspace deletes backward by word. The normalized
   `return`/`kpenter` aliases map to `enter`; Input maps unmodified Enter/Linefeed
@@ -61,7 +68,13 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
   first; raw resource notifications are deferred for a multi-call widget edit,
   so subscribers cannot see an oversized trial or temporary selection deletion.
   Raw signals are invalidations, not snapshots or a count of effective edits.
-  Commit/Enter/Submit and reentrant focus retirement stay managed (#92).
+  A reentrant edit from `InputChanged` adds its own facade notification behind
+  the completed outer edit; raw events retain their native order. Accepted focus
+  updates effective document colors and the incoming Input baseline before any
+  public callback, including a previous Input's commit. Commit still precedes
+  `LostFocus`/`GotFocus`; an exception follows the existing focus dispatch
+  boundary without undoing accepted state. Both active and inactive color pairs
+  are validated against canonical packed ABI metadata before publication.
 - Input retains `StringInfo` grapheme limits, line-separator normalization and
   the rejected-history boundary. The checked pin rejoins `👩` + `‍💻` into a
   two-cell cluster; the legacy range `[2,4)` is now empty, not an independently
@@ -69,9 +82,10 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
   zero-column chunks at the terminal boundary, while `replaceByWeight` can
   consume those chunks during a suffix selection delete. For a nonzero start
   and a range ending at document length, Input can use a byte-exact native range
-  prefix plus the unchanged copied tail to retain unselected zero-column bytes
-  and two checked undo checkpoints. For a rejected insertion at the terminal
-  boundary it can likewise try before that proven tail (one checked undo point).
+  prefix plus the unchanged copied tail to retain unselected zero-column bytes.
+  A pure deletion is one checked undo checkpoint; replacement remains two.
+  For a rejected insertion at the terminal boundary it can likewise try before
+  that proven tail (one checked undo point).
   This bounded one-row exception does not guess a UTF-16 splice index from a cell
   offset; other edits still use the native caret/selection and history.
 
@@ -88,11 +102,11 @@ box with enabled culling and at least 16 structural children drops a fully culle
 editor from membership: the gate observes the visible translated caret, then hidden
 cursor and no editor hit outside the scroll clip, with focus and typing retained.
 The header documents that fewer than 16 children bypass ordinary overlap filtering.
-There is no checked per-caret clip control or clip observation in this ABI. Do not
-read or reconstruct a managed clip chain after paint to mimic the legacy behavior;
-plain overflow and small/partially visible scroll cases cannot meet that part of the
-legacy assertion at this pin. `ShowCursor = false` is an explicit unconditional
-cursor option, not an inferred clipping override.
+RECORD paint slots expose an inherited clip for participating hooks, but this pin
+has no general hook-free checked per-caret clipping solution. Plain overflow and
+small/partially visible scroll cases do not meet that part of the original cursor
+acceptance. `ShowCursor = false` is an explicit unconditional cursor option;
+these widgets add neither a recording hook for clipping nor a managed clip chain.
 
 ## Layout evidence and verification
 
@@ -137,3 +151,13 @@ Observed on Linux x64/glibc, SDK 10.0.114, locked release asset:
 Full test and sandbox builds still stop after ABI validation at standalone
 `YogaDimension` and old scroll, slider and select overrides. The focused checks
 do not substitute for full assembly, full sandbox, packaging or #104 cutover.
+
+### PR #155 review regressions
+
+The six follow-up cases failed with the same tests linked against untouched
+`92c2e63`: placeholder selection, unselected terminal bytes on deletion,
+cancelled horizontal wheel defaults, reentrant edit notifications, focus state
+inside a throwing commit and invalid inactive colors. FrameVerifier passed
+**320 cases per mode**, including **41 editor/demo cases**. Scene (**48**), Text
+(**38**) and Session (**177** assertions) also passed JIT, trimmed JIT and
+NativeAOT. Logs: `/tmp/opencode/issue98-review-fixes/`.

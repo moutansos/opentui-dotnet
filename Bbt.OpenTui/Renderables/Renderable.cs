@@ -402,6 +402,9 @@ public partial class Renderable : BaseRenderable
 
     internal void SetFocused(bool value) => focused = value;
 
+    // Built-in state only. Scene focus uses this before publishing any callbacks.
+    internal virtual void ApplyAcceptedFocus(bool value) { }
+
     internal void SetFocusedDescendant(bool value)
     {
         if (hasFocusedDescendant == value || disposed) return;

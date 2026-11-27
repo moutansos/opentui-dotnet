@@ -337,14 +337,26 @@ public class EditBufferRenderable : Renderable
 
     private protected bool DeleteEditorSelection()
     {
-        if (!view.HasSelection) return false;
-        view.DeleteSelection();
-        selectionAnchor = selectionExtent = null;
+        if (view.Selection is not { } selection) return false;
+        if (selection.End <= edit.DocumentLength) DeleteSelectedText(selection.Start, selection.End);
+        ClearEditorSelection();
         return true;
     }
 
+    private protected virtual void DeleteSelectedText(uint start, uint end) => view.DeleteSelection();
+
+    private protected virtual void DeleteDocumentRange(LogicalCursor start, LogicalCursor end) =>
+        edit.DeleteRange(start.Row, start.Column, end.Row, end.Column);
+
     protected virtual string PrepareInsertion(string text) => text;
-    protected virtual void InsertPreparedText(string text) => view.ReplaceSelection(text);
+    protected virtual void InsertPreparedText(string text)
+    {
+        // With zero display extent (even if the document has bytes), a placeholder's
+        // selection is outside the document. Native inserts but leaves that range alive.
+        bool outsideDocument = view.Selection is { } selection && selection.End > edit.DocumentLength;
+        view.ReplaceSelection(text);
+        if (outsideDocument) ClearEditorSelection();
+    }
     protected virtual bool AllowsNewLine => true;
     protected virtual void Publish(EditorChangeKind kind) => Context.Invalidate();
 
@@ -359,6 +371,7 @@ public class EditBufferRenderable : Renderable
         int delta = (int)Math.Min(int.MaxValue, Math.Round(pointer.ScrollDelta * (scrollSpeed / 16), MidpointRounding.AwayFromZero));
         if (delta <= 0) return;
         int x = viewport.X, y = viewport.Y;
+        bool horizontal = direction is ScrollDirection.Left or ScrollDirection.Right;
         if (direction == ScrollDirection.Up) y = Math.Max(0, y - delta);
         if (direction == ScrollDirection.Down)
             y = (int)Math.Min((long)y + delta, Math.Max(y, view.TotalVirtualLineCount - viewport.Height));
@@ -369,7 +382,15 @@ public class EditBufferRenderable : Renderable
                 x = (int)Math.Min((long)x + delta, Math.Max(x, (long)view.Measure(0, 0).MaximumWidth - viewport.Width));
         }
         if ((x, y) == (viewport.X, viewport.Y)) return;
-        view.SetViewport(x, y, viewport.Width, viewport.Height, moveCursor: true);
+        view.SetViewport(x, y, viewport.Width, viewport.Height, moveCursor: !horizontal);
+        if (horizontal)
+        {
+            // The pinned move_cursor flag only moves the caret vertically. Horizontal
+            // paint preparation can clamp this offset back to the caret, so let native
+            // settle it now and consume the wheel only if that axis actually moved.
+            view.PrepareForRender();
+            if (view.Viewport?.X == viewport.X) return;
+        }
         Context.Invalidate();
         pointer.PreventDefault();
     }

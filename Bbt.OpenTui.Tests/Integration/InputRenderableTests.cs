@@ -654,6 +654,196 @@ public sealed class InputRenderableTests
     }
 
     [TestMethod]
+    public void SelectedAndExplicitSuffixDeletionsKeepUnselectedZeroColumnBytesAndHistory()
+    {
+        using RenderContext scene = new();
+        Action<InputRenderable>[] deletions =
+        [
+            input => input.Backspace(), input => ((EditBufferRenderable)input).Delete(),
+            input => input.DeleteWordBackward(), input => input.DeleteWordForward(), input => input.DeleteToLineEnd(),
+        ];
+        foreach (var delete in deletions)
+        {
+            using InputRenderable input = new(scene, new InputRenderable.InputOptions { Value = "ab" });
+            input.InsertText("\u200b");
+            input.Buffer.SetCursorByOffset(1);
+            input.Select(1, 2, Color.White, Color.Black);
+            Assert.AreEqual("b", input.View.GetSelectedText());
+            List<string> typed = [];
+            input.InputChanged += (_, edit) => typed.Add(edit.Value);
+            delete(input);
+            Assert.AreEqual("a\u200b", input.Value);
+            Assert.AreEqual(1u, input.CursorOffset);
+            Assert.IsNull(input.View.Selection);
+            input.Undo();
+            Assert.AreEqual("ab\u200b", input.Value, "One undo restores the selection deletion checkpoint");
+            input.Redo();
+            Assert.AreEqual("a\u200b", input.Value);
+            CollectionAssert.AreEqual(new[] { "a\u200b", "ab\u200b", "a\u200b" }, typed);
+        }
+    }
+
+    [TestMethod]
+    public async Task HorizontalWheelBubblesWhenNativeCaretCancelsItAndConsumesPresentedMotion()
+    {
+        await using HostedRuntimeDriver driver = new(12, 4);
+        var scene = driver.Host.Context;
+        Renderable parent = new(scene);
+        InputRenderable input = new(scene, new InputRenderable.InputOptions { Value = "abcdefghijklmnop" })
+        {
+            Layout = new() { Width = 6 },
+        };
+        scene.Root.Add(parent);
+        parent.Add(input);
+        List<bool> handled = [];
+        parent.PointerScroll += (_, pointer) => handled.Add(pointer.DefaultPrevented);
+        await driver.StartAsync();
+        await driver.DispatchAsync(() => { input.Focus(); input.GotoBufferHome(); });
+        await CheckFrame(0, "abcdef");
+
+        await Wheel(ScrollDirection.Right);
+        await CheckFrame(0, "abcdef");
+        Assert.AreEqual(0u, input.CursorOffset);
+
+        await driver.DispatchAsync(() => input.GotoBufferEnd());
+        await CheckFrame(12, "mnop  ");
+        await Wheel(ScrollDirection.Up, KeyModifiers.Shift);
+        await CheckFrame(12, "mnop  ");
+        Assert.AreEqual(16u, input.CursorOffset);
+
+        // The native caret can stay within the newly requested viewport here.
+        await driver.DispatchAsync(() => input.GotoBufferHome());
+        await CheckFrame(0, "abcdef");
+        await driver.DispatchAsync(() => input.Buffer.SetCursorByOffset(4));
+        await CheckFrame(0, "abcdef");
+        await Wheel(ScrollDirection.Right);
+        await CheckFrame(3, "defghi");
+        Assert.AreEqual(4u, input.CursorOffset);
+        await Wheel(ScrollDirection.Left);
+        await CheckFrame(0, "abcdef");
+        await Wheel(ScrollDirection.Left);
+        await CheckFrame(0, "abcdef");
+        CollectionAssert.AreEqual(new[] { false, false, true, true, false }, handled);
+
+        Task Wheel(ScrollDirection direction, KeyModifiers modifiers = KeyModifiers.None) =>
+            driver.InputAsync(new MouseEventArgs(MouseEventKind.Scroll, 2, 0, MouseButton.None, modifiers, direction, scrollDelta: 4));
+
+        async Task CheckFrame(int x, string cells)
+        {
+            await driver.RunUntilIdleAsync();
+            Assert.AreEqual(cells, (await driver.CaptureAsync()).GetText(0, 0, 6));
+            Assert.AreEqual(x, input.View.Viewport?.X);
+        }
+    }
+
+    [TestMethod]
+    public void InputChangedReentryKeepsOneFacadeNotificationPerEditAndRawOrder()
+    {
+        using RenderContext scene = new();
+        InputRenderable input = new(scene);
+        List<string> notifications = [];
+        input.InputChanged += (_, change) =>
+        {
+            notifications.Add("input:" + change.Value);
+            if (change.Value == "a") input.Value = "b";
+        };
+        input.Buffer.Changed += (_, kind) =>
+        {
+            Assert.AreEqual("b", input.Value, "No queued resource callback observes an intermediate value");
+            notifications.Add("buffer:" + kind);
+        };
+        input.Changed += (_, change) => notifications.Add("editor:" + change.Kind);
+        input.InsertText("a");
+        CollectionAssert.AreEqual(new[]
+        {
+            "input:a", "input:b", "buffer:CursorChanged", "buffer:ContentChanged", "editor:Content",
+            "buffer:CursorChanged", "buffer:ContentChanged", "buffer:CursorChanged", "editor:Content",
+        }, notifications);
+    }
+
+    [TestMethod]
+    public void FocusAppearanceAndIncomingBaselineAreAcceptedBeforeCommitCallbacks()
+    {
+        using RenderContext scene = new(16, 4);
+        Color normal = Color.Rgb(100, 0, 0), focused = Color.Rgb(0, 100, 0);
+        InputRenderable first = MakeInput(), second = MakeInput();
+        first.Focus();
+        first.Value = "edited first";
+        second.Value = "before focus"; // Different from its last committed value, assigned while unfocused.
+        List<string> events = [];
+        InvalidOperationException failure = new("reviewed commit failure");
+        FrameSubmission? reentrant = null;
+        first.ValueCommitted += (_, _) =>
+        {
+            Assert.IsFalse(first.Focused);
+            Assert.IsTrue(second.Focused);
+            reentrant = scene.Render(Color.Black);
+            events.Add("commit first");
+            throw failure;
+        };
+        first.LostFocus += (_, _) => events.Add("lost first");
+        second.GotFocus += (_, _) => events.Add("got second");
+        second.ValueCommitted += (_, change) => events.Add("commit second:" + change.Value);
+        second.LostFocus += (_, _) => events.Add("lost second");
+        Assert.AreSame(failure, Assert.ThrowsExactly<InvalidOperationException>(second.Focus));
+        CollectionAssert.AreEqual(new[] { "commit first" }, events, "Existing exception boundary stops subsequent focus notifications");
+        AssertColors(reentrant!.Presentation.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()!);
+        AssertColors(Paint(scene));
+        second.Blur();
+        CollectionAssert.AreEqual(new[] { "commit first", "lost second" }, events, "The incoming baseline was accepted despite the throwing commit");
+
+        InputRenderable third = MakeInput();
+        third.Focus();
+        third.Value = "edited third";
+        third.ValueCommitted += (_, _) => { events.Add("commit third"); second.Value = "after focus"; };
+        third.LostFocus += (_, _) => events.Add("lost third");
+        second.Focus();
+        second.Blur();
+        CollectionAssert.AreEqual(new[] { "commit first", "lost second", "commit third", "lost third", "got second",
+            "commit second:after focus", "lost second" }, events, "The previous commit runs before public focus notifications; an edit during it is not part of the new baseline");
+
+        InputRenderable MakeInput()
+        {
+            InputRenderable input = new(scene, new InputRenderable.InputOptions { BackgroundColor = normal, FocusedBackgroundColor = focused });
+            scene.Root.Add(input);
+            return input;
+        }
+
+        void AssertColors(CellFrame frame)
+        {
+            Assert.AreEqual(normal, frame[0, 0].Background);
+            Assert.AreEqual(focused, frame[0, 1].Background);
+        }
+    }
+
+    [TestMethod]
+    public void InvalidPackedColorCannotBeStoredForALaterFocusTransition()
+    {
+        using RenderContext scene = new(12, 4);
+        Color invalid = new(0x8000, 0, 0, 255);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new InputRenderable(scene, new InputRenderable.InputOptions { FocusedTextColor = invalid }));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new TextareaRenderable(scene, new TextareaRenderable.TextareaOptions { BackgroundColor = invalid }));
+        Color indexed = new(0x2a17, 0x0127, 0x37, 255), terminalDefault = new(0x70, 0x020a, 0x11, 255);
+        InputRenderable input = new(scene, new InputRenderable.InputOptions { Value = "x", BackgroundColor = indexed, FocusedTextColor = terminalDefault });
+        scene.Root.Add(input);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => input.FocusedForeground = invalid);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => input.FocusedBackground = invalid);
+        int gained = 0, lost = 0;
+        input.GotFocus += (_, _) => gained++;
+        input.LostFocus += (_, _) => lost++;
+        input.Focus();
+        Assert.AreEqual(1, gained);
+        Assert.AreEqual(terminalDefault, Paint(scene)[0, 0].Foreground);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => input.Foreground = invalid);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => input.Background = invalid);
+        input.Blur();
+        Assert.AreEqual(1, lost);
+        Assert.AreEqual(indexed, Paint(scene)[0, 0].Background);
+        input.Focus();
+        Assert.AreEqual(2, gained);
+    }
+
+    [TestMethod]
     public void NativeChunkBoundariesDoNotRequireManagedDisplayColumnSpliceGuesses()
     {
         using RenderContext context = new();

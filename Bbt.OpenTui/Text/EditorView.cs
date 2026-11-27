@@ -100,6 +100,9 @@ public sealed unsafe class EditorView : NativeResource
     public int VirtualLineCount => checked((int)Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle, true).virtual_line_count));
     public int TotalVirtualLineCount => checked((int)Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle, false).total_virtual_line_count));
 
+    // Use the same native follow-caret preparation as paint before accepting a wheel offset.
+    internal void PrepareForRender() => Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle, true));
+
     /// <summary>Native measurement without changing the viewport. Width zero requests intrinsic size.</summary>
     public TextMeasurement Measure(int width, int height)
     {

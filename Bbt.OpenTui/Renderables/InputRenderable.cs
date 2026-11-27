@@ -68,7 +68,6 @@ public class InputRenderable : TextareaRenderable
             EditorDocument.Cursor = (0, EditorDocument.EndOfLine.Column);
         }
         observedValue = committedValue = EditorDocument.Text;
-        GotFocus += (_, _) => committedValue = Value;
     }
 
     private static TextareaOptions ToTextareaOptions(InputOptions? options)
@@ -227,34 +226,68 @@ public class InputRenderable : TextareaRenderable
 
     protected override string PrepareInsertion(string text) => Normalize(text);
 
+    private protected override void DeleteSelectedText(uint start, uint end) =>
+        CompleteDeletion(DeleteWithTerminalTail(start, end, () => base.DeleteSelectedText(start, end)));
+
+    private protected override void DeleteDocumentRange(LogicalCursor start, LogicalCursor end) =>
+        CompleteDeletion(DeleteWithTerminalTail(start.Offset, end.Offset, () => base.DeleteDocumentRange(start, end)));
+
+    private void CompleteDeletion((string Prefix, string Tail, uint Caret)? deleted)
+    {
+        if (deleted is { } remainder) RecordDeletion(remainder.Prefix + remainder.Tail, remainder.Caret);
+    }
+
+    private void RecordDeletion(string remaining, uint caret)
+    {
+        Buffer.ReplaceText(remaining);
+        Buffer.SetCursorByOffset(caret);
+    }
+
+    private (string Prefix, string Tail, uint Caret)? DeleteWithTerminalTail(uint start, uint end, Action delete)
+    {
+        // Checked range extraction can omit separate zero-column chunks at document end
+        // even though deletion by rope weight consumes them. Only recover a tail proved
+        // by an exact native range prefix. A range starting at zero keeps native semantics.
+        if (start == 0 || end != Buffer.DocumentLength)
+        {
+            delete();
+            return null;
+        }
+        string original = Value;
+        string? tail = GetTerminalTail(original, end);
+        delete();
+        if (tail is null) return null;
+        string remaining = Value;
+        if (remaining == original || remaining != Buffer.GetTextRange(0, Buffer.DocumentLength)) return null;
+
+        uint caret = CursorOffset;
+        Buffer.Undo();
+        if (Value != original) throw new InvalidOperationException("Native input deletion could not be rolled back.");
+        // If a subsequent checked replacement fails, the widget must never replay
+        // the destructive trial now at the native redo head.
+        redoStepsBeforeRejected = 0;
+        return (remaining, tail, caret);
+    }
+
+    private string? GetTerminalTail(string original, uint end)
+    {
+        string prefix = Buffer.GetTextRange(0, end);
+        return prefix.Length < original.Length && original.StartsWith(prefix, StringComparison.Ordinal) ? original[prefix.Length..] : null;
+    }
+
     protected override void InsertPreparedText(string text)
     {
         (uint Start, uint End)? selection = View.Selection;
         uint caret = CursorOffset;
         string original = Value;
-        if (selection is { } selected)
+        bool placeholderSelection = selection is { } rangeOutside && rangeOutside.End > Buffer.DocumentLength;
+        if (!placeholderSelection && selection is { } selected)
         {
-            // ABI 2 range extraction stops before a separate zero-column chunk at the
-            // terminal boundary, but deletion by rope weight can consume that chunk.
-            // If the native range is an exact prefix of the stored bytes, preserve the
-            // omitted tail in the same deletion history step. Do not infer a UTF-16
-            // splice position from a native display column.
-            string? tail = null;
-            if (selected.Start != 0 && selected.End == Buffer.DocumentLength)
-            {
-                string prefix = Buffer.GetTextRange(0, selected.End);
-                if (prefix.Length < original.Length && original.StartsWith(prefix, StringComparison.Ordinal))
-                    tail = original[prefix.Length..];
-            }
-            View.DeleteSelection();
+            var deleted = DeleteWithTerminalTail(selected.Start, selected.End, View.DeleteSelection);
             ClearEditorSelection();
-            if (tail is not null && Value == Buffer.GetTextRange(0, Buffer.DocumentLength))
+            if (deleted is { } remainder)
             {
-                string visibleRemainder = Value;
-                uint deletionCaret = CursorOffset;
-                Buffer.Undo();
-                if (Value != original) throw new InvalidOperationException("Native input selection deletion could not be rolled back.");
-                if (TryInsertBeforeTerminalTail(visibleRemainder, tail, text, deletionCaret, replacedSelection: true)) return;
+                if (TryInsertBeforeTerminalTail(remainder.Prefix, remainder.Tail, text, remainder.Caret, replacedSelection: true)) return;
                 Buffer.SetCursorByOffset(caret);
                 Select(selected.Start, selected.End, View.SelectionBackground, View.SelectionForeground);
                 redoStepsBeforeRejected = 0;
@@ -274,6 +307,7 @@ public class InputRenderable : TextareaRenderable
             Buffer.Insert(candidate);
             if (Length(Value) <= maxLength)
             {
+                if (placeholderSelection) ClearEditorSelection();
                 redoStepsBeforeRejected = null;
                 return;
             }
@@ -286,11 +320,9 @@ public class InputRenderable : TextareaRenderable
             if (Value != original) throw new InvalidOperationException("Native input selection deletion could not be rolled back.");
         }
         Buffer.SetCursorByOffset(caret);
-        if (selection is null && caret != 0 && caret == Buffer.DocumentLength)
+        if (selection is null && caret != 0 && caret == Buffer.DocumentLength && GetTerminalTail(original, caret) is { } tail)
         {
-            string prefix = Buffer.GetTextRange(0, caret);
-            if (prefix.Length < original.Length && original.StartsWith(prefix, StringComparison.Ordinal) &&
-                TryInsertBeforeTerminalTail(prefix, original[prefix.Length..], text, caret, replacedSelection: false)) return;
+            if (TryInsertBeforeTerminalTail(original[..^tail.Length], tail, text, caret, replacedSelection: false)) return;
         }
         if (selection is { } range) Select(range.Start, range.End, View.SelectionBackground, View.SelectionForeground);
         redoStepsBeforeRejected = 0;
@@ -309,10 +341,7 @@ public class InputRenderable : TextareaRenderable
             string next = prefix + inserted + tail;
             if (Length(next) > maxLength) continue;
             if (replacedSelection)
-            {
-                Buffer.ReplaceText(deleted);
-                Buffer.SetCursorByOffset(deletionCaret);
-            }
+                RecordDeletion(deleted, deletionCaret);
             Buffer.ReplaceText(next);
             Buffer.SetCursorByOffset(Buffer.EndOfLine.Offset);
             redoStepsBeforeRejected = null;
@@ -387,7 +416,7 @@ public class InputRenderable : TextareaRenderable
         string current = Value;
         if (current == observedValue) return;
         observedValue = current;
-        Raise(inputChanged, new(current));
+        EditorDocument.BeforeNotifications(() => Raise(inputChanged, new(current)));
     }
 
     protected override void OnPaste(PasteEventArgs paste) => InsertText(StripAnsi(paste.Text));
@@ -435,6 +464,12 @@ public class InputRenderable : TextareaRenderable
     }
 
     protected override void CommitFocusedValue(FocusChangeReason reason) => Commit(Value);
+
+    internal override void ApplyAcceptedFocus(bool value)
+    {
+        base.ApplyAcceptedFocus(value);
+        if (value && EditorDocument.IsLive) committedValue = EditorDocument.Text;
+    }
 
     private void Commit(string current)
     {

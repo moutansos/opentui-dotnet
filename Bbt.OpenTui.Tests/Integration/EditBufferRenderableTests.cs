@@ -202,6 +202,38 @@ public sealed class EditBufferRenderableTests
     }
 
     [TestMethod]
+    public async Task PlaceholderSelectionCannotSurviveTheFirstAcceptedEdit()
+    {
+        await using HostedRuntimeDriver driver = new(12, 3);
+        TextareaRenderable editor = new(driver.Host.Context, new TextareaRenderable.TextareaOptions { Placeholder = "Placeholder" })
+        {
+            Layout = new() { Width = 12, Height = 1 },
+        };
+        driver.Host.Root.Add(editor);
+        await driver.StartAsync();
+        await driver.DispatchAsync(editor.Focus);
+        foreach (string initial in new[] { "", "\u200b" })
+        {
+            editor.Text = initial;
+            await SettleAsync(driver);
+            editor.Select(0, 1, Color.White, Color.Black);
+            Assert.AreEqual("P", editor.View.GetSelectedText(), "Native displays the placeholder at zero document extent, even with bytes");
+            await driver.InputAsync("A");
+            Assert.IsNull(editor.View.Selection);
+            await driver.InputAsync("B");
+            Assert.AreEqual("A" + initial + "B", editor.Text, "Native insertion still preserves any existing zero-width bytes");
+            Assert.AreEqual("AB", (await SettleAsync(driver)).GetText(0, 0, 2));
+        }
+
+        editor.Text = "ab";
+        editor.Select(0, 1, Color.White, Color.Black);
+        await driver.InputAsync("X");
+        Assert.AreEqual("Xb", editor.Text, "A real document selection still replaces its bytes");
+        editor.Undo();
+        Assert.AreEqual("b", editor.Text);
+    }
+
+    [TestMethod]
     public async Task NativeScrollCullingHidesTheFocusedEditorWithoutMovingFocus()
     {
         await using HostedRuntimeDriver driver = new(20, 10);
