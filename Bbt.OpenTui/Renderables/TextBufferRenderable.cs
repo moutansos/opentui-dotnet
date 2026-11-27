@@ -52,7 +52,7 @@ public class TextBufferRenderable : TextFlowRenderable
     private T ReadView<T>(Func<TextBufferView, T> read) => Read(() => view!.Use(NativeOperation.MeasurementRead, (_, _) => read(view)));
 
     private void SetViewOption<T>(Func<TextBufferView, T> read, Action<TextBufferView, T> apply, T value,
-        bool resetHorizontal = false) => Mutate(() =>
+        bool resetHorizontal = false, bool selectionGeometry = false) => Mutate(() =>
     {
         if (EqualityComparer<T>.Default.Equals(ReadView(read), value)) return;
         FlushTextProperties();
@@ -72,13 +72,20 @@ public class TextBufferRenderable : TextFlowRenderable
             apply(source, value);
             changed = true;
         }
-        finally { if (changed) Context.Invalidate(); }
+        finally
+        {
+            if (changed)
+            {
+                if (selectionGeometry) Context.MarkSelectionGeometryChanged();
+                Context.Invalidate();
+            }
+        }
     });
 
     public override TextAlign TextAlign
     {
         get => ReadView(static v => v.AcceptedAlign);
-        set => SetViewOption(static v => v.AcceptedAlign, static (v, value) => v.SetTextAlign(value), value);
+        set => SetViewOption(static v => v.AcceptedAlign, static (v, value) => v.SetTextAlign(value), value, selectionGeometry: true);
     }
 
     public override WrapMode WrapMode
@@ -87,14 +94,14 @@ public class TextBufferRenderable : TextFlowRenderable
         set
         {
             if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            SetViewOption(static v => v.AcceptedWrap, static (v, value) => v.SetWrapMode(value), value, value != WrapMode.None);
+            SetViewOption(static v => v.AcceptedWrap, static (v, value) => v.SetWrapMode(value), value, value != WrapMode.None, selectionGeometry: true);
         }
     }
 
     public override bool Truncate
     {
         get => ReadView(static v => v.AcceptedTruncate);
-        set => SetViewOption(static v => v.AcceptedTruncate, static (v, value) => v.SetTruncate(value), value, value);
+        set => SetViewOption(static v => v.AcceptedTruncate, static (v, value) => v.SetTruncate(value), value, value, selectionGeometry: true);
     }
 
     public Rune? TabIndicator
@@ -115,7 +122,7 @@ public class TextBufferRenderable : TextFlowRenderable
     public byte TabWidth
     {
         get => ReadView(static v => v.Document.TabWidth);
-        set => SetViewOption(static v => v.Document.TabWidth, static (v, value) => v.Document.TabWidth = value, value);
+        set => SetViewOption(static v => v.Document.TabWidth, static (v, value) => v.Document.TabWidth = value, value, selectionGeometry: true);
     }
 
     public Color Foreground

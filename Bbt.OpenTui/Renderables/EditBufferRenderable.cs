@@ -46,6 +46,7 @@ public class EditBufferRenderable : Renderable
     private EditorTraits traits;
     private EventHandler<EditorChangedEventArgs>? changed;
     private uint? selectionAnchor, selectionExtent;
+    private long directionResetRevision, observedResetRevision;
 
     public EditBufferRenderable(RenderContext context, string? id = null) : this(context, id, null) { }
 
@@ -60,6 +61,7 @@ public class EditBufferRenderable : Renderable
     {
         edit = new(Context.ResourceContext, Context.Session.WidthMethod);
         view = edit.CreateView(80, 24);
+        view.SelectionOccupancy = SelectionOccupancy.Boundary;
         wrapMode = wrap;
         view.SetWrapMode(wrap);
         view.SetScrollMargin(scrollMargin);
@@ -69,9 +71,15 @@ public class EditBufferRenderable : Renderable
         EditorView.Bind(Context.ResourceContext, fresh.GetHandle, view);
         SetCursorOptions(fresh.GetHandle(Context.ResourceContext.Native.State), showCursor, cursorStyle, cursorColor);
         edit.OperationChanged = OnEditOperation;
+        view.SelectionChanged += OnViewSelectionChanged;
     }
 
     protected override bool CanHaveChildren => false;
+    private protected override bool SelectableByDefault => true;
+    internal bool HasSelectionView => view.IsLive;
+
+    public override bool HasSelection => Read(() => view.HasSelection);
+    public override string GetSelectedText() => Read(view.GetSelectedText);
 
     /// <summary>The owned native document. Direct edits also invalidate the scene; direct style or view writes
     /// require RequestRender to schedule a hosted frame. Dispose the renderable, not its owned resources.</summary>
@@ -262,6 +270,8 @@ public class EditBufferRenderable : Renderable
     private void OnEditOperation(EditChangeKind kind)
     {
         if (IsDisposed || !Context.Session.AcceptsSceneOperations) return;
+        Context.Selection.EditorChanged(this);
+        if (IsDisposed || !Context.Session.AcceptsSceneOperations) return;
         Context.Invalidate();
         if (changed is not { } handlers) return;
         EditorChangedEventArgs args = new(kind == EditChangeKind.ContentChanged ? EditorChangeKind.Content : EditorChangeKind.Cursor);
@@ -270,6 +280,14 @@ public class EditBufferRenderable : Renderable
             if (IsDisposed) return;
             handler(this, args);
         }
+    }
+
+    private void OnViewSelectionChanged()
+    {
+        long revision = view.SelectionResetRevision;
+        bool reset = observedResetRevision != revision;
+        observedResetRevision = revision;
+        Context.Selection.EditorChanged(this, reset);
     }
 
     protected void Edit(Action action) => Edit(() => { action(); return 0; });
@@ -307,8 +325,8 @@ public class EditBufferRenderable : Renderable
     /// <summary>Selects a half-open native display-column range.</summary>
     public void Select(uint start, uint end, Color background, Color foreground) => Edit(() =>
     {
-        view.Select(start, end, background, foreground);
         selectionAnchor = selectionExtent = null;
+        view.Select(start, end, background, foreground);
         Context.Invalidate();
     });
 
@@ -316,8 +334,8 @@ public class EditBufferRenderable : Renderable
 
     private protected void ClearEditorSelection()
     {
-        view.ClearSelection();
         selectionAnchor = selectionExtent = null;
+        view.ClearSelection();
     }
 
     private protected void ExtendEditorSelection(uint before, uint current)
@@ -326,10 +344,56 @@ public class EditBufferRenderable : Renderable
         uint anchor = selectionAnchor is { } start && selectionExtent == before &&
             (selection == (Math.Min(start, before), Math.Max(start, before)) || (start == before && selection is null))
             ? start : selection is { } range ? (before == range.Start ? range.End : range.Start) : before;
-        view.Select(Math.Min(anchor, current), Math.Max(anchor, current), view.SelectionBackground, view.SelectionForeground);
-        selectionAnchor = anchor;
-        selectionExtent = current;
+        SetDirectedSelection(anchor, current);
         Context.Invalidate();
+    }
+
+    internal void SetDirectedSelection(uint anchor, uint extent)
+    {
+        RememberSelectionDirection(anchor, extent);
+        view.Select(Math.Min(anchor, extent), Math.Max(anchor, extent), view.SelectionBackground, view.SelectionForeground);
+    }
+
+    internal void RememberSelectionDirection(uint anchor, uint extent)
+    {
+        (selectionAnchor, selectionExtent) = (anchor, extent);
+        directionResetRevision = view.SelectionResetRevision;
+    }
+
+    internal (uint Anchor, uint Extent)? ObserveSelectionDirection((uint Start, uint End)? range)
+    {
+        if (directionResetRevision == view.SelectionResetRevision && selectionAnchor is { } a && selectionExtent is { } e &&
+            (range == (Math.Min(a, e), Math.Max(a, e)) || (range is null && a == e && edit.CursorPosition.Offset == e))) return (a, e);
+        selectionAnchor = selectionExtent = null;
+        return range is { } native ? (native.Start, native.End) : null;
+    }
+
+    internal void ApplyLocalSelection(LocalSelection selection, bool update)
+    {
+        selectionAnchor = selectionExtent = null;
+        CellPoint a = selection.Anchor.Position, e = selection.Focus.Position;
+        if (update) view.UpdateLocalSelection(a.X, a.Y, e.X, e.Y, view.SelectionBackground, view.SelectionForeground, selection.Behavior, updateCursor: true);
+        else view.SetLocalSelection(a.X, a.Y, e.X, e.Y, view.SelectionBackground, view.SelectionForeground, selection.Behavior, updateCursor: true);
+    }
+
+    internal void ResetSelectionProjection()
+    {
+        if (view.IsLive) ClearEditorSelection();
+    }
+
+    internal override SelectionScroller? GetSelectionScroller()
+    {
+        if (!view.IsLive || view.Viewport is not { Width: > 0, Height: > 0 } viewport) return null;
+        var bounds = ObservePaintBox().Cells;
+        int maxX = wrapMode == WrapMode.None ? checked((int)Math.Max(0, (long)view.Measure(0, 0).MaximumWidth - viewport.Width)) : 0;
+        int maxY = Math.Max(0, view.TotalVirtualLineCount - viewport.Height);
+        return new(bounds, viewport.X > 0, viewport.X < maxX, viewport.Y > 0, viewport.Y < maxY, (x, y) =>
+        {
+            view.SetViewport((int)Math.Clamp((long)viewport.X + x, 0, maxX), (int)Math.Clamp((long)viewport.Y + y, 0, maxY),
+                viewport.Width, viewport.Height);
+            Context.Selection.EditorScrolled(this);
+            Context.Invalidate();
+        });
     }
 
     /// <summary>Compatibility only. Native places the cursor during the scene frame, not at this call.</summary>

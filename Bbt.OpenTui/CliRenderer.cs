@@ -3,6 +3,7 @@ using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Runtime;
+using Bbt.OpenTui.Text;
 using System.Runtime.InteropServices;
 using static Bbt.OpenTui.Interop.NativeConstants;
 
@@ -19,6 +20,8 @@ public sealed class CliRenderer : IAsyncDisposable
     private readonly bool ownsContext, ownsRenderer;
     private readonly CliRendererOptions options;
     private readonly EventHandler<FocusChangedEventArgs> focusChanged;
+    private readonly EventHandler<SelectionChangedEventArgs> selectionChanged;
+    private EventHandler<SelectionChangedEventArgs>? selectionHandlers;
     private readonly Action outputObserver;
     private readonly bool? setupAlternateScreen;
     private readonly bool terminalDimensions;
@@ -112,6 +115,8 @@ public sealed class CliRenderer : IAsyncDisposable
         Context = context;
         focusChanged = (_, change) =>
             Context.NotifyFocusSubscribers(this, FocusChanged, change, change.Current, () => stopping.IsCancellationRequested);
+        selectionChanged = (_, change) => Context.Selection.NotifySubscribers(this, selectionHandlers, change,
+            () => stopping.IsCancellationRequested);
         outputObserver = QueueOutputPulse;
     }
 
@@ -179,6 +184,37 @@ public sealed class CliRenderer : IAsyncDisposable
     public event EventHandler<TerminalFocusEventArgs>? TerminalFocusChanged;
     /// <summary>The tree's focused renderable changed. Raised after the previous node's blur and the new node's focus notification.</summary>
     public event EventHandler<FocusChangedEventArgs>? FocusChanged;
+    /// <summary>Effective selection changes during this host's run. The Context publishes the same snapshot.</summary>
+    public event EventHandler<SelectionChangedEventArgs>? Selection
+    {
+        add { lock (gate) { if (value is not null && selectionHandlers?.GetInvocationList().Contains(value) != true) selectionHandlers += value; } }
+        remove { lock (gate) selectionHandlers -= value; }
+    }
+
+    /// <summary>Gets the shared selection on the owner during an active run.</summary>
+    public SelectionChangedEventArgs? GetSelection() { VerifySelectionAccess(); return Context.Selection.GetSelection(); }
+
+    public void ClearSelection() { VerifySelectionAccess(); Context.Selection.Clear(); }
+
+    /// <summary>Starts selection at the given presented screen cell.</summary>
+    public bool StartSelection(Renderable target, CellPoint position, SelectionBehavior behavior = SelectionBehavior.Cell)
+    {
+        VerifySelectionAccess();
+        return Context.Selection.Start(target, position, behavior);
+    }
+
+    public void UpdateSelection(CellPoint position, bool finishDragging = false)
+    {
+        VerifySelectionAccess();
+        Context.Selection.Update(position, finishDragging);
+    }
+
+    private void VerifySelectionAccess()
+    {
+        VerifyAccess();
+        if (stopping.IsCancellationRequested || inputPaused || Context.Session.PreparingScene)
+            throw new InvalidOperationException("Host selection requires an active, unpaused run outside frame preparation.");
+    }
     /// <summary>Raised on the UI thread when a processed terminal reply changes the native capability snapshot.</summary>
     public event EventHandler<TerminalCapabilities>? CapabilitiesChanged;
     /// <summary>Reads and clears bounded, ordered shadow-parser differences, including those finalized at shutdown.
@@ -774,6 +810,7 @@ public sealed class CliRenderer : IAsyncDisposable
             Context.Session.RendererState.FramePending) return false;
         pendingResize = null;
         renderer.Resize(size.Width, size.Height);
+        Context.MarkSelectionGeometryChanged();
         Context.RequestRender();
         Resized?.Invoke(this, size);
         return true;
@@ -792,6 +829,7 @@ public sealed class CliRenderer : IAsyncDisposable
         Context.Session.RequireNoRetainedDraft();
         acquired = true;
         Context.WidgetFocusChanged += focusChanged;
+        Context.Selection.Changed += selectionChanged;
         decoder = new(Context.Session, options.Input, options.TimeProvider,
             action => Deliver(() => { if (scheduler!.CanDispatchInput()) action(); }), DispatchInput,
             () => stopping.IsCancellationRequested, inputShadow);
@@ -799,6 +837,7 @@ public sealed class CliRenderer : IAsyncDisposable
         Context.HoverReleased += pointers.HoverEnded;
         scheduler = new(Context, this, options, Deliver, frame => FrameAttempted?.Invoke(this, frame), frame =>
         {
+            Context.Selection.Presented();
             pointers.Recheck(); // Revalidates admission before the hit query and between callbacks.
             FrameRendered?.Invoke(this, frame);
         }, () => stopping.IsCancellationRequested, ApplyPendingResize);
@@ -971,9 +1010,11 @@ public sealed class CliRenderer : IAsyncDisposable
         {
             RenderContext.TryCleanup(() => Context.Session.ObserveOutput(null), errors);
             Context.WidgetFocusChanged -= focusChanged;
+            Context.Selection.RemoveHostSubscriber(selectionChanged);
             if (pointers is not null) Context.HoverReleased -= pointers.HoverEnded;
             pointers = null;
             RenderContext.TryCleanup(() => Context.SetCaptured(null), errors);
+            RenderContext.TryCleanup(() => Context.Selection.Finish(), errors);
             if (mouseEnabled && setupAlternateScreen is null)
                 RenderContext.TryCleanup(renderer.DisableMouse, errors);
             acquired = false;

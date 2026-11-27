@@ -251,10 +251,11 @@ public sealed class EditBufferRenderableTests
         await driver.DispatchAsync(() => Scroll(scroll, 2));
         await SettleAsync(driver);
         await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 2, 4, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 2, 4, MouseButton.Left));
         Assert.AreEqual(new CellPoint(2, 0), local);
         Assert.AreEqual("edit", (await SettleAsync(driver)).GetText(0, 4, 4));
         var cursor = Cursor(scene);
-        Assert.AreEqual((1u, 5u, 5u), (cursor.visible, cursor.x, cursor.y));
+        Assert.AreEqual((1u, 3u, 5u), (cursor.visible, cursor.x, cursor.y));
 
         await driver.DispatchAsync(() => Scroll(scroll, 0));
         Assert.AreEqual("        ", (await SettleAsync(driver)).GetText(0, 6, 8));
@@ -264,7 +265,7 @@ public sealed class EditBufferRenderableTests
         await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 2, 6, MouseButton.Left));
         Assert.IsNull(local);
         await driver.InputAsync("x");
-        Assert.AreEqual("editx", editor.Value);
+        Assert.AreEqual("edxit", editor.Value);
 
         static unsafe void ConfigureScroll(Renderable box)
         {

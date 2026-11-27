@@ -40,6 +40,7 @@ public partial class Renderable : BaseRenderable
     private long eligibilityEpoch, attachmentRevision, visibilityRevision;
     private long focusableRevision;
     private bool focusable, focused, hasFocusedDescendant;
+    private bool? selectable;
     private int zIndex;
     private float opacity = 1;
     private double translateX, translateY;
@@ -401,6 +402,35 @@ public partial class Renderable : BaseRenderable
     /// A handler that stopped propagation still reaches this default; stopping it requires <see cref="InputEventArgs.PreventDefault"/>.</summary>
     protected virtual void OnPointer(PointerEventArgs pointer) { }
 
+    /// <summary>Whether this node can participate in the context's text selection.</summary>
+    public bool Selectable
+    {
+        get => Read(() => SelectableCore);
+        set => Mutate(() =>
+        {
+            if (SelectableCore == value) return;
+            selectable = value;
+            Context.Selection.EligibilityChanged();
+        });
+    }
+
+    private protected virtual bool SelectableByDefault => false;
+    internal bool SelectableCore => selectable ?? SelectableByDefault;
+
+    /// <summary>Accept or reject a gesture starting at a local cell. Pointer starts also require a presented native hit.</summary>
+    public virtual bool ShouldStartSelection(CellPoint position) => true;
+
+    /// <summary>Apply the local portion of a context selection. Null clears the portion previously sent to this node.</summary>
+    public virtual void OnSelectionChanged(LocalSelection? selection) { }
+
+    /// <summary>Whether this node currently contributes to selection.</summary>
+    public virtual bool HasSelection => false;
+
+    /// <summary>Returns this node's selected text, with logical newlines.</summary>
+    public virtual string GetSelectedText() => "";
+
+    internal virtual SelectionScroller? GetSelectionScroller() => null;
+
     /// <summary>Runs after shared capture leaves this node, even when release defaults were prevented.
     /// Clear gesture state here; this is cleanup, not a cancellable pointer event or a successful drag completion.</summary>
     protected virtual void OnPointerCaptureLost() { }
@@ -569,7 +599,7 @@ public partial class Renderable : BaseRenderable
         return () => IsFocusEligible && focusableRevision == focus && PointerPartsRevision == parts && path.All(stamp => stamp.VisibilityIsCurrent);
     }
 
-    private protected Func<bool> CapturePointerVisibility()
+    internal Func<bool> CapturePointerVisibility()
     {
         var path = CaptureVisibilityPath();
         return () => IsPointerEligible && path.All(stamp => stamp.VisibilityIsCurrent);
@@ -596,6 +626,7 @@ public partial class Renderable : BaseRenderable
         ArgumentNullException.ThrowIfNull(value);
         var records = SceneStyle.Encode(NodeHandle(Context.ResourceContext.Native.State), NativeNumber, value, omitPadding: nativeScroll);
         Context.Session.SceneProperties.AddRange(related is null ? records : [.. records, .. related]);
+        if (layout != value) Context.MarkSelectionGeometryChanged();
         layout = value;
         Context.Invalidate();
     }
@@ -677,7 +708,9 @@ public partial class Renderable : BaseRenderable
     private void SetTranslation(ref double field, double value, string property, uint mask)
     {
         if (!double.IsFinite(value) || Math.Abs(value) > float.MaxValue) throw new ArgumentOutOfRangeException(nameof(value));
+        if (field == value) return;
         SetPaint(ref field, value, property, mask);
+        Context.MarkSelectionGeometryChanged();
     }
 
     /// <summary>Raised after an attach, detach, reparent or disposal changes whether this node reaches the context root.
@@ -906,6 +939,7 @@ public partial class Renderable : BaseRenderable
     private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, settleFocus =>
     {
         List<Exception> failures = [];
+        RenderContext.TryCleanup(Context.Selection.EligibilityChanged, failures);
         // A held control leaves capture at the accepted hide/detach. An ancestor's cleanup
         // may immediately reveal or reattach it before the eligibility walk reaches it.
         if (Context.CapturedCore is { CaptureRequiresFocusable: true, IsPointerEligible: false } held && held.AncestorChain().Contains(this))

@@ -116,8 +116,8 @@ IReadOnlyList<uint> sources = gutterSource.GetLineSources(0, 8);
   newline as one position. UTF-8 extraction includes native grapheme boundaries.
   `UpdateLocalSelection` retains the document anchor. Text leaves do not add a focus
   scope or auto-claim input; standard `Focusable`/focus, presented hits and scoped
-  #91 recording hooks remain unchanged. Cross-widget pointer selection, editor
-  widgets and scrolling input chains are not part of this slice.
+  #91 recording hooks remain unchanged. [Scene selection](CONTEXT-SELECTION.md)
+  describes the later cross-widget and editor input integration.
 
 ## Styled edits and native invalidation
 

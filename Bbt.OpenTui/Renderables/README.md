@@ -568,66 +568,36 @@ behavior, lifecycle details and verification.
 
 ## Text selection
 
-The following describes the legacy selection coordinator, **not** the current 0.8 integration.
-[#97](../../native/CONTEXT-TEXT-NODES.md) covers explicit native viewport-local selection only.
-
-`RenderContext.Selection` (#53) owns one directed anchor/extent pair. Native text/editor views
-project its half-open display-column ranges; they do not maintain another managed range model.
-Use the same public coordinator in a synchronous context or on the hosted UI dispatcher:
+`RenderContext.Selection` owns one selection. `CliRenderer` delegates its selection
+methods and event to this same coordinator. On the hosted UI dispatcher:
 
 ```csharp
-context.Selection.Set(new(firstParagraph, 2), new(lastParagraph, 12));
-context.Selection.Changed += (_, change) => UpdateStatus(change.Ranges.Count);
-string selected = context.Selection.GetSelectedText(); // Seam for a future clipboard service.
-context.Selection.Clear();
+host.Selection += (_, change) => UpdateStatus(change.SelectedText);
+// Starting at the presented hit for firstParagraph, in screen cells:
+if (host.StartSelection(firstParagraph, startCell))
+    host.UpdateSelection(focusCell, finishDragging: true);
+string selected = host.GetSelection()?.SelectedText ?? "";
+host.ClearSelection();
 ```
 
-- Read-only `TextBufferRenderable.Selectable` defaults to true. Left press on its visible padded
-  content starts a boundary selection and captures through the existing pointer router. Drag/release
-  extends it; a click without movement copies nothing. Public pointer `PreventDefault` suppresses
-  the default. Presses on nontext clear selection. Padding, ancestor clips and terminal bounds cannot
-  start a text gesture. Other buttons do not change it.
-- Endpoints carry widget ownership and native display positions, **not UTF-16/byte/grapheme indices**.
-  Mapping uses the existing native visual-line starts/widths, content padding, translated scrollbox
-  bounds and editor viewport offsets. Native range extraction includes whole intersecting wide,
-  combining and ZWJ clusters, even when a pointer endpoint lies in a continuation cell.
-- Read-only multi-node ranges follow **current tree preorder**, not paint Z order or screen position.
-  This walks the application tree, including a scroll box's direct children.
-  Pointer ownership still follows the presented native paint order;
-  capture metadata retains the obscuring owner for selection while ordinary drag/drop hits omit it.
-  Extraction preserves each native document's logical newlines, inserts no soft-wrap separators, and
-  joins nonempty node ranges with exactly one LF. Reversed drags produce the same text. This deliberate
-  deterministic policy differs from upstream's screen-row grouping/concatenation.
-- Editors own exclusive local ranges: a gesture beginning in an editor cannot select other widgets.
-  Clicking focuses and places its native caret; dragging moves the extent/caret. Textarea Shift-actions
-  retain the coordinator's original anchor across expansion, shrinking and reversal. Existing
-  `Select`, `ClearSelection` and direct `View.Select`/`ClearSelection` operations join this same path;
-  explicit editor selection colors are retained. Native edit/delete selection changes are reconciled
-  before layout. Detached/hidden editors retain native local editing/selection; attachment adopts
-  that selection when the editor next runs its lifecycle pass. `EditBuffer.DocumentLength` includes logical newline positions;
-  `EditorView.GetLogicalLineInfo()` copies all native wrapped lines without exposing borrowed arrays.
-- Resize/reflow preserves document offsets rather than screen cells. Content replacement clamps
-  offsets, not semantic character identity. Tree insertion/reordering updates intermediate membership.
-  Reparenting within the visible tree preserves valid endpoints; hiding, detaching, disposing or
-  disabling a selected endpoint clears the whole range. Nonendpoint removal drops that node on
-  reconciliation. `Changed` snapshots directed endpoints/ranges after effective range/text changes;
-  repainting unchanged content does not notify. Extraction reconciles pending document/tree changes.
-- Dragging beyond the nearest scrollable viewport uses the **existing runtime frame scheduler**:
-  20 cells/second, elapsed time capped at 100 ms, at most two cells per frame. It handles both axes,
-  nested scrollboxes and the editor's own native viewport, remapping the extent after layout.
-  Boundary exhaustion, re-entering the viewport, release, capture loss, endpoint removal/hiding and
-  host shutdown release the live lease; no independent timer, task or second input pipeline exists.
-- Deliberate subset: boundary occupancy for both pointer and keyboard (rather than upstream's
-  inclusive pointer cells), exclusive editor ownership, and immediate press capture. Middle-truncated
-  text is not selectable because line-info offsets cannot unambiguously map the ellipsis/suffix;
-  enabling truncation clears its selection on reconciliation. Double/triple-click word/line expansion,
-  rectangular selection, Shift-click extension, per-inline-node ownership and clipboard I/O are deferred.
-  Geometry-dependent pointer mapping requires a laid-out frame; programmatic endpoint ranges do not.
+- Native read-only text and editors are selectable by default. Left drag selects;
+  double-click selects a native word, triple-click a logical line. A single
+  stationary cell press copies nothing. A nonselectable left press clears.
+- Read-only scopes follow current structural tree preorder between the two
+  endpoints. Copy joins nonempty contributions by LF, without inserting soft
+  wrap separators. Editors own separate, exclusive ranges and their native caret
+  follows the gesture. Frame callbacks extend drags along native scroll edges.
+- `context.Selection.Set` takes half-open display-column offsets, including one
+  position per logical newline. Bound text and editors support document offsets
+  directly. Owned Text's coordinate-only API can express only certain offset
+  ranges; use a gesture for other ranges. `GetSelection` reports directed local
+  cells in `Gesture` and the native half-open offsets in `Ranges` when available.
+- Custom widgets opt in via `Selectable` and implement `ShouldStartSelection`,
+  `OnSelectionChanged`, `HasSelection` and `GetSelectedText`. The `text-selection`
+  sandbox demonstrates this with a custom badge.
 
-The `text-selection` sandbox scene spans wrapped Unicode paragraphs and a scrollable viewport,
-plus a multiline editor and selected-text preview. `SelectionTests` uses production native ranges
-and `HostedRuntimeDriver` to cover direction, clipping/padding, reflow/mutation, ownership, Unicode,
-keyboard/native-view integration, both scroll axes, bounded timing, idle shutdown and removal.
+See [scene selection](../../native/CONTEXT-SELECTION.md) for occupancy, scope,
+copy order, native ABI constraints and callback rules.
 
 ## Edit buffer
 

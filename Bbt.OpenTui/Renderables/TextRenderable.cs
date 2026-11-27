@@ -95,6 +95,8 @@ public sealed class TextRenderable : TextFlowRenderable
         ot_handle node = NodeHandle(owner);
         Context.Session.SceneProperties.Flush();
         owner.Check(Native.ot_scene_set_text_options(owner.Pointer, &node, &native), "ot_scene_set_text_options", node);
+        if (value.Wrap != options.Wrap || value.Truncate != options.Truncate || value.Align != options.Align)
+            Context.MarkSelectionGeometryChanged();
         options = value;
         Context.Invalidate();
     }

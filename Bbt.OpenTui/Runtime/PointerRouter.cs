@@ -54,7 +54,14 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
                 // The ABI can exclude only one native node number. Private parts of the
                 // capture owner may still be returned; they cannot be a drop onto another widget.
                 Release(owner, ReferenceEquals(hit, owner) && !ReferenceEquals(part, owner) ? null : hit, position, mouse, epoch);
-            else Bubble(Pointer(Kind(mouse), position, mouse, owner), epoch);
+            else
+            {
+                var capturedEvent = Pointer(Kind(mouse), position, mouse, owner);
+                Bubble(capturedEvent, epoch);
+                if (mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left &&
+                    !capturedEvent.DefaultPrevented && !Interrupted(epoch) && context.Selection.OwnsPointer(owner))
+                    context.Selection.Drag(position);
+            }
             NotifyHost(publisher, hostHandlers, mouse, epoch);
             return;
         }
@@ -62,12 +69,16 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         if (hit is not { IsPointerEligible: true })
         {
             hovered = null;
+            if (mouse.Kind == MouseEventKind.Down && mouse.Button == MouseButton.Left && !mouse.DefaultPrevented)
+                context.Selection.Press(null, position, () => Interrupted(epoch));
             NotifyHost(publisher, hostHandlers, mouse, epoch);
             return;
         }
 
         PointerEventArgs delivered = Pointer(Kind(mouse), position, mouse, hit, part: part);
         Bubble(delivered, epoch);
+        if (mouse.Kind == MouseEventKind.Down && mouse.Button == MouseButton.Left && !delivered.DefaultPrevented && !Interrupted(epoch))
+            context.Selection.Press(hit, position, () => Interrupted(epoch));
         // Capture starts on the first left drag, not the press: a click that never moves
         // must not omit the node from the next hit list. Later motion stays on the owner,
         // including outside its bounds, until the button comes up or the node leaves the tree.
@@ -130,7 +141,12 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         // and the release bubbles from the owner the way the drag did.
         Bubble(Event(PointerEventKind.DragEnd, position, mouse, owner), epoch);
         if (ReferenceEquals(context.CapturedCore, owner) && owner.IsPointerEligible)
-            Bubble(Event(PointerEventKind.Up, position, mouse, owner), epoch);
+        {
+            var release = Event(PointerEventKind.Up, position, mouse, owner);
+            Bubble(release, epoch);
+            if (!Interrupted(epoch) && context.Selection.OwnsPointer(owner))
+                context.Selection.Release(position, !release.DefaultPrevented);
+        }
         if (hit is not null && ReferenceEquals(context.CapturedCore, owner))
             Bubble(Event(PointerEventKind.Drop, position, mouse, hit, owner), epoch);
         // Upstream leaves hover on the owner that was released, then asks for another frame so the

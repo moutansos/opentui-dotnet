@@ -25,6 +25,25 @@ if (args.Contains("--drag-pty"))
     Console.WriteLine("DRAG-DEMO-RESTORED");
     return;
 }
+if (args is ["--selection-pty"])
+{
+    using (DemoHost host = DemoHost.CreateTerminal())
+    {
+        bool ready = false;
+        var runtime = host.Runtime!;
+        runtime.FrameRendered += (_, _) =>
+        {
+            if (ready || runtime.Root.FindDescendantById("selection-badge") is not { } badge) return;
+            var bounds = badge.Bounds;
+            if (!ReferenceEquals(runtime.Context.HitTest(new(bounds.X + 1, bounds.Y)), badge)) return;
+            ready = true;
+            Console.Error.WriteLine($"SELECTION-DEMO-READY {bounds.X + 2} {bounds.Y + 1}");
+        };
+        new TextSelectionDemo().Run(host);
+    }
+    Console.WriteLine("SELECTION-DEMO-RESTORED");
+    return;
+}
 
 var frames = new FrameSchedulingTests();
 var headless = new HeadlessDriverTests();
@@ -49,8 +68,52 @@ var slider = new SliderRenderableTests();
 var bar = new ScrollBarRenderableTests();
 var scroll = new ScrollBoxRenderableTests();
 var scrollLifecycle = new ScrollLifecycleTests();
+var selection = new SelectionTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    Test($"Selection/{nameof(selection.DirectedRangesUseTreeOrderAndNativeUnicodeExtraction)}", selection.DirectedRangesUseTreeOrderAndNativeUnicodeExtraction),
+    Test($"Selection/{nameof(selection.ReflowMutationAndRemovedEndpointsReconcileRanges)}", selection.ReflowMutationAndRemovedEndpointsReconcileRanges),
+    Test($"Selection/{nameof(selection.InsertionAndReorderingUseTheExistingTreeNotCachedMembership)}", selection.InsertionAndReorderingUseTheExistingTreeNotCachedMembership),
+    Test($"Selection/{nameof(selection.EndpointOwnershipVisibilityAndEditorBoundariesAreExplicit)}", selection.EndpointOwnershipVisibilityAndEditorBoundariesAreExplicit),
+    Test($"Selection/{nameof(selection.EditorKeyboardSelectionRetainsOneAnchorAndAdoptsDirectViewChanges)}", selection.EditorKeyboardSelectionRetainsOneAnchorAndAdoptsDirectViewChanges),
+    ($"Selection/{nameof(selection.PointerDragCrossesWrappedNodesAndReversesWithoutUtf16Offsets)}", selection.PointerDragCrossesWrappedNodesAndReversesWithoutUtf16Offsets),
+    ($"Selection/{nameof(selection.PreventDefaultAndClippingBlockSelectionStarts)}", selection.PreventDefaultAndClippingBlockSelectionStarts),
+    ($"Selection/{nameof(selection.EditorPointerUsesItsNativeScrolledViewportAndKeyboardContinuesTheRange)}", selection.EditorPointerUsesItsNativeScrolledViewportAndKeyboardContinuesTheRange),
+    ($"Selection/{nameof(selection.BoundedAutoscrollExtendsThroughTheViewportAndStopsAtTheEnd)}", selection.BoundedAutoscrollExtendsThroughTheViewportAndStopsAtTheEnd),
+    ($"Selection/{nameof(selection.RemovingEndpointOrStoppingHostReleasesAutoscroll)}", selection.RemovingEndpointOrStoppingHostReleasesAutoscroll),
+    ($"Selection/{nameof(selection.StandaloneEditorAutoscrollIsBoundedAndReleaseReturnsTheHostToIdle)}", selection.StandaloneEditorAutoscrollIsBoundedAndReleaseReturnsTheHostToIdle),
+    ($"Selection/{nameof(selection.SelectionEnteringAScrollboxCanAutoscrollAndHidingItCancelsTheGesture)}", selection.SelectionEnteringAScrollboxCanAutoscrollAndHidingItCancelsTheGesture),
+    ($"Selection/{nameof(selection.HorizontalAutoscrollUsesNativeDisplayColumnsAndClampsAtTheBoundary)}", selection.HorizontalAutoscrollUsesNativeDisplayColumnsAndClampsAtTheBoundary),
+    ($"Selection/{nameof(selection.UnicodeContinuationCellsExtractWholeClustersAtTheNativePaintOrigin)}", selection.UnicodeContinuationCellsExtractWholeClustersAtTheNativePaintOrigin),
+    Test($"Selection/{nameof(selection.ReparentingSelectedNodesAndShrinkingEditorsPreserveValidEndpoints)}", selection.ReparentingSelectedNodesAndShrinkingEditorsPreserveValidEndpoints),
+    ($"Selection/{nameof(selection.FocusAndSelectionObserversCannotResurrectDisposedDragOwners)}", selection.FocusAndSelectionObserversCannotResurrectDisposedDragOwners),
+    ($"Selection/{nameof(selection.OtherButtonsDoNotExtendOrEndTheGestureAndPreventedReleaseStillCleansUp)}", selection.OtherButtonsDoNotExtendOrEndTheGestureAndPreventedReleaseStillCleansUp),
+    Test($"Selection/{nameof(selection.CollapsedEditorSelectionResetsToTheCaretAfterTypingWithOrWithoutAPaint)}", selection.CollapsedEditorSelectionResetsToTheCaretAfterTypingWithOrWithoutAPaint),
+    ($"Selection/{nameof(selection.StationaryClicksAndDragsKeepTheTopmostTextTargetAcrossCaptureFrames)}", selection.StationaryClicksAndDragsKeepTheTopmostTextTargetAcrossCaptureFrames),
+    Test($"Selection/{nameof(selection.ScrollboxContentAndSiblingWidgetsParticipateInSelectionTreeOrder)}", selection.ScrollboxContentAndSiblingWidgetsParticipateInSelectionTreeOrder),
+    ($"Selection/{nameof(selection.ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText)}", selection.ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText),
+    Test($"Selection/{nameof(selection.UnchangedEditorProjectionsDoNotReplayNativeSelectionCallbacks)}", selection.UnchangedEditorProjectionsDoNotReplayNativeSelectionCallbacks),
+    Test($"Selection/{nameof(selection.TextRebuildsReapplyProjectionsWithoutChangingDocumentEndpoints)}", selection.TextRebuildsReapplyProjectionsWithoutChangingDocumentEndpoints),
+    ($"Selection/{nameof(selection.NativeClickRepeatSelectsThePaintedWordAndLogicalLine)}", selection.NativeClickRepeatSelectsThePaintedWordAndLogicalLine),
+    ($"Selection/{nameof(selection.BoundOccupancyAndOwnedOffsetRestrictionsAreObservable)}", selection.BoundOccupancyAndOwnedOffsetRestrictionsAreObservable),
+    ($"Selection/{nameof(selection.EditorClicksWhitespaceAndSelectsNativeWordAndLine)}", selection.EditorClicksWhitespaceAndSelectsNativeWordAndLine),
+    ($"Selection/{nameof(selection.DirectEditorViewResetClearsEvenAStationaryClick)}", selection.DirectEditorViewResetClearsEvenAStationaryClick),
+    ($"Selection/{nameof(selection.HostAndContextShareSnapshotsAndNotifyCustomContributorsOnce)}", selection.HostAndContextShareSnapshotsAndNotifyCustomContributorsOnce),
+    ($"Selection/{nameof(selection.ReentrantHostNotificationSuppressesSupersededDeliveryAndCapture)}", selection.ReentrantHostNotificationSuppressesSupersededDeliveryAndCapture),
+    .. new[] { "hide", "detach", "dispose" }.Select(action =>
+        ($"Selection/{nameof(selection.CustomHooksCanRetireTheGestureWithoutResurrectingCapture)}/{action}", (Func<Task>)(() => selection.CustomHooksCanRetireTheGestureWithoutResurrectingCapture(action)))),
+    ($"Selection/{nameof(selection.CustomGestureContinuesOnPresentedGeometryAfterResize)}", selection.CustomGestureContinuesOnPresentedGeometryAfterResize),
+    ($"Selection/{nameof(selection.ShouldStartAndRecordingCallbacksCannotStartObsoleteGestures)}", selection.ShouldStartAndRecordingCallbacksCannotStartObsoleteGestures),
+    ($"Selection/{nameof(selection.PendingDraftDoesNotUseUnpresentedSelectionGeometry)}", selection.PendingDraftDoesNotUseUnpresentedSelectionGeometry),
+    ($"Selection/{nameof(selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll)}", selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll),
+    Test("Selection/Sandbox/custom-badge", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new TextSelectionDemo().Run(host);
+        CellFrame frame = host.Capture();
+        StringAssert.Contains(frame.ToPlainText(), "Selected: [custom badge]");
+        Assert.IsTrue(frame.Cells.Any(cell => cell.Text == "[" && cell.Background == Palette.Selection));
+    }),
     .. OptionDemoChecks.Cases(),
     ($"ScrollBox/{nameof(scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether)}", scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether),
     ($"ScrollBox/{nameof(scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary)}", scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary),
