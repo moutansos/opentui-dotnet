@@ -43,6 +43,9 @@ inline on owner while accepting; its task acknowledges the callback, not output.
   nodes in a batch. The native attempt continues, and later checked observations
   can deliver fresh bounds. No cross-node update/resize/geometry ordering is promised.
   `MeasureLayout` still only synchronizes cached observations, without events.
+  [Native scroll boxes](CONTEXT-SCROLLBOX.md) use `SCROLL` requests for offset
+  observations and `AfterLayout`; unsubscribed scroll children read paint bounds
+  on demand rather than participating in the DONE sweep.
 - Use `ot_scene_paint` with no hooks; otherwise use checked
   `ot_scene_frame_step_with_geometry`. Each step preflushes **all open scenes on
   the owner** before entering native; no flush or mutation inside a measurement

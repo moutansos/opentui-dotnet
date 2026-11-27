@@ -70,6 +70,9 @@ composition if needed. There is no legacy `Paint(OptimizedBuffer)` traversal.
   integer projection uses native paint's truncation, not managed rounding or
   adding parent offsets. Paint/presentation failure does not imply a rollback
   of a completed native solve; `Bounds` is not a presentation fence.
+  [#100 scroll descendants](CONTEXT-SCROLLBOX.md) without geometry subscribers
+  use an on-demand native paint observation (including the native solved fallback
+  outside the paint membership) instead of joining an eager per-row readback.
 - Native `OT_SCENE_TEXT` owns layout measurement, wrapping, view preparation,
   graphemes and cells. `TextNode` is just inline content/style metadata; plain
   and styled UTF-8 go to the native body. Text options and box details without

@@ -291,7 +291,7 @@ public class SliderRenderable : Renderable
     }
 
     /// <summary>The completed native paint box in absolute terminal cells. Inset it using parent padding.</summary>
-    public CellRect TrackBounds => Read(() => BoundsCore);
+    public CellRect TrackBounds => Read(() => PaintBoxCore.Cells);
 
     /// <summary>Cell bounds enclosing the half-cell thumb; empty for a zero-sized track.</summary>
     public CellRect ThumbBounds => Read(() => SceneSlider.GetThumb(this, Orientation).Bounds);

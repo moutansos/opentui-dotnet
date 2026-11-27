@@ -13,14 +13,14 @@ public readonly record struct SceneLayout(LayoutRect Local, double ScreenX, doub
 
 internal static class SceneStyle
 {
-    internal static Record[] Encode(ot_handle node, uint num, LayoutOptions layout)
+    internal static Record[] Encode(ot_handle node, uint num, LayoutOptions layout, uint flags = 0, bool omitPadding = false)
     {
         layout.Validate(); // Validate the entire replacement before adding any record.
         List<Record> records = new(34);
         void Scalar(string name, uint group, uint kind, float value) =>
-            records.Add(Record.Style(node, num, name, group, kind, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value));
+            records.Add(Record.Style(node, num, name, group, kind, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value, flags));
         void Value(string name, uint kind, LayoutValue value, uint edge = OT_EDGE_NONE, uint group = OT_STYLE_VALUE) =>
-            records.Add(Record.Style(node, num, name, group, kind, edge, (uint)value.Unit, value.Value));
+            records.Add(Record.Style(node, num, name, group, kind, edge, (uint)value.Unit, value.Value, flags));
         void Edges(string name, uint kind, LayoutEdges edges)
         {
             foreach ((LayoutEdge edge, LayoutValue value) in edges.Values()) Value(name + "." + edge, kind, value, (uint)edge);
@@ -48,9 +48,12 @@ internal static class SceneStyle
         Value(nameof(layout.MarginHorizontal), OT_STYLE_VALUE_MARGIN, layout.MarginHorizontal, OT_EDGE_HORIZONTAL);
         Value(nameof(layout.MarginVertical), OT_STYLE_VALUE_MARGIN, layout.MarginVertical, OT_EDGE_VERTICAL);
         Edges(nameof(layout.Margin), OT_STYLE_VALUE_MARGIN, layout.Margin);
-        Value(nameof(layout.PaddingHorizontal), OT_STYLE_VALUE_PADDING, layout.PaddingHorizontal, OT_EDGE_HORIZONTAL);
-        Value(nameof(layout.PaddingVertical), OT_STYLE_VALUE_PADDING, layout.PaddingVertical, OT_EDGE_VERTICAL);
-        Edges(nameof(layout.Padding), OT_STYLE_VALUE_PADDING, layout.Padding);
+        if (!omitPadding)
+        {
+            Value(nameof(layout.PaddingHorizontal), OT_STYLE_VALUE_PADDING, layout.PaddingHorizontal, OT_EDGE_HORIZONTAL);
+            Value(nameof(layout.PaddingVertical), OT_STYLE_VALUE_PADDING, layout.PaddingVertical, OT_EDGE_VERTICAL);
+            Edges(nameof(layout.Padding), OT_STYLE_VALUE_PADDING, layout.Padding);
+        }
         Value(nameof(layout.Gap), OT_STYLE_VALUE_GAP, layout.Gap, OT_GUTTER_ALL);
         Value(nameof(layout.RowGap), OT_STYLE_VALUE_GAP, layout.RowGap, OT_GUTTER_ROW);
         Value(nameof(layout.ColumnGap), OT_STYLE_VALUE_GAP, layout.ColumnGap, OT_GUTTER_COLUMN);

@@ -46,8 +46,77 @@ var editor = new EditBufferRenderableTests();
 var field = new InputRenderableTests();
 var slider = new SliderRenderableTests();
 var bar = new ScrollBarRenderableTests();
+var scroll = new ScrollBoxRenderableTests();
+var scrollLifecycle = new ScrollLifecycleTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"ScrollBox/{nameof(scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether)}", scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether),
+    ($"ScrollBox/{nameof(scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary)}", scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary),
+    ($"ScrollBox/{nameof(scroll.KeysRouteToOuterScrollboxAtBoundaryAndRespectModifiersCancellationAndReleases)}", scroll.KeysRouteToOuterScrollboxAtBoundaryAndRespectModifiersCancellationAndReleases),
+    ($"ScrollBox/{nameof(scroll.TrackPagingAndThumbDraggingUseSharedCaptureEvenOutsideTheBar)}", scroll.TrackPagingAndThumbDraggingUseSharedCaptureEvenOutsideTheBar),
+    ($"ScrollBox/{nameof(scroll.StickyBottomFollowsOnlyWhilePinnedAndResumesAfterReturningToEdge)}", scroll.StickyBottomFollowsOnlyWhilePinnedAndResumesAfterReturningToEdge),
+    ($"ScrollBox/{nameof(scroll.HorizontalWheelStickyRightAndVisibilityChangesReflowTheViewport)}", scroll.HorizontalWheelStickyRightAndVisibilityChangesReflowTheViewport),
+    ($"ScrollBox/{nameof(scroll.VisibleChildHitsAndFocusedEditorCursorUseTheScrolledClippedCoordinates)}", scroll.VisibleChildHitsAndFocusedEditorCursorUseTheScrolledClippedCoordinates),
+    Test($"ScrollBox/{nameof(scroll.ContentFacadeForwardsTreeOperationsAndPartsHaveNoSceneIdentity)}", scroll.ContentFacadeForwardsTreeOperationsAndPartsHaveNoSceneIdentity),
+    Test($"ScrollBox/{nameof(scroll.StandaloneScrollbarClampsNotifiesAndValidatesPublicOperations)}", scroll.StandaloneScrollbarClampsNotifiesAndValidatesPublicOperations),
+    ($"ScrollBox/{nameof(scroll.PressCapturesThumbBeforeFirstMotionAndHidingReleasesItsState)}", scroll.PressCapturesThumbBeforeFirstMotionAndHidingReleasesItsState),
+    ($"ScrollBox/{nameof(scroll.ScrollbarCaptureCleanupAndChordedButtonsUseTheSharedRouter)}", scroll.ScrollbarCaptureCleanupAndChordedButtonsUseTheSharedRouter),
+    ($"ScrollBox/{nameof(scroll.StickyResizeClampsManualOffsetsAndFollowsOnlyTheConfiguredAxis)}", scroll.StickyResizeClampsManualOffsetsAndFollowsOnlyTheConfiguredAxis),
+    ($"ScrollBox/{nameof(scroll.StickyStartEdgesCancelOnManualMovementAndReengageOnReturn)}/top", () => scroll.StickyStartEdgesCancelOnManualMovementAndReengageOnReturn(StickyEdge.Top)),
+    ($"ScrollBox/{nameof(scroll.StickyStartEdgesCancelOnManualMovementAndReengageOnReturn)}/left", () => scroll.StickyStartEdgesCancelOnManualMovementAndReengageOnReturn(StickyEdge.Left)),
+    ($"ScrollBox/{nameof(scroll.WheelCancellationRawInputAndSuspensionUseTheSharedPipeline)}", scroll.WheelCancellationRawInputAndSuspensionUseTheSharedPipeline),
+    ($"ScrollBox/{nameof(scroll.NewRowsAndSameTurnEndRequestsSettleBeforeLayoutCallbacksAndPaint)}", scroll.NewRowsAndSameTurnEndRequestsSettleBeforeLayoutCallbacksAndPaint),
+    ($"ScrollBox/{nameof(scroll.AnchorReleaseAndNewChildRevealUseTheNativeContentLayout)}", scroll.AnchorReleaseAndNewChildRevealUseTheNativeContentLayout),
+    ($"ScrollBox/{nameof(scroll.ThousandRowStickyAppendUsesOneNativeScrollRequestAndNoPerRowHostBoundsReads)}", scroll.ThousandRowStickyAppendUsesOneNativeScrollRequestAndNoPerRowHostBoundsReads),
+    ($"ScrollBox/{nameof(scroll.SameTurnRevealSurvivesUnchangedStickyTopUntilNativeLayout)}", scroll.SameTurnRevealSurvivesUnchangedStickyTopUntilNativeLayout),
+    Test($"ScrollBox/{nameof(scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands)}/reveal", () => scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands("reveal")),
+    Test($"ScrollBox/{nameof(scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands)}/move", () => scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands("move")),
+    Test($"ScrollBox/{nameof(scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands)}/replace", () => scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands("replace")),
+    Test($"ScrollBox/{nameof(scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands)}/remove", () => scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands("remove")),
+    Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/relative-hidden", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(true, true)),
+    Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/removed-hidden", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(false, true)),
+    Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/relative-visible", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(true, false)),
+    Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/removed-visible", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(false, false)),
+    Test($"ScrollBox/{nameof(scroll.AStillHeldReplacementAnchorWinsOverReplayUntilReleased)}", scroll.AStillHeldReplacementAnchorWinsOverReplayUntilReleased),
+    .. new (bool Horizontal, string Next)[] { (false, "orthogonal-absolute"), (true, "orthogonal-relative"), (false, "zero"),
+        (true, "zero"), (false, "no-write"), (true, "same-relative"), (false, "both-absolute"), (true, "after-done"),
+        (false, "sticky-satisfied"), (false, "rounds-to-end") }
+        .Select(row => Test($"ScrollBox/{nameof(scroll.PendingEndCanReleaseAnAnchorOnlyWhileTheNativeTargetIsStillQueued)}/{(row.Horizontal ? "horizontal" : "vertical")}/{row.Next}",
+            () => scroll.PendingEndCanReleaseAnAnchorOnlyWhileTheNativeTargetIsStillQueued(row.Horizontal, row.Next))),
+    Test($"ScrollBox/{nameof(scroll.ReparentingKeepsTheOldNativeBoundsUntilTheOrdinaryParentPaints)}", scroll.ReparentingKeepsTheOldNativeBoundsUntilTheOrdinaryParentPaints),
+    ($"ScrollBox/{nameof(scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange)}/padding", () => scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange(true)),
+    ($"ScrollBox/{nameof(scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange)}/layout", () => scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange(false)),
+    ($"ScrollBox/{nameof(scroll.NativeArrowPaintAndRepeatUseTheScrollBoxCaptureAndManualClock)}", scroll.NativeArrowPaintAndRepeatUseTheScrollBoxCaptureAndManualClock),
+    Test($"ScrollBox/{nameof(scroll.MacOSPolicyUsesMonotonicBurstsAndResetsWithoutTimers)}", scroll.MacOSPolicyUsesMonotonicBurstsAndResetsWithoutTimers),
+    Test($"ScrollBox/{nameof(scroll.PartOptionsAndCullingUseTheNativeViewportAndContentStyles)}", scroll.PartOptionsAndCullingUseTheNativeViewportAndContentStyles),
+    Test($"ScrollBox/{nameof(scroll.OrdinaryBoxCanSetAndClearASameSessionCullingViewport)}", scroll.OrdinaryBoxCanSetAndClearASameSessionCullingViewport),
+    Test("ScrollBox/Sandbox/scrollbox", () => ScrollDemo(new ScrollBoxDemo(), "Clickable row 05", "Outer scrollbox")),
+    Test("ScrollBox/Sandbox/sticky", () => ScrollDemo(new StickyScrollDemo(), "0041  streamed event", "Following · top")),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation)}/top", () => scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation("top")),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation)}/left", () => scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation("left")),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation)}/to", () => scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation("to")),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation)}/by", () => scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation("by")),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromStickyLayoutNotificationDoesNotFaultTheHost)}", scrollLifecycle.DisposingFromStickyLayoutNotificationDoesNotFaultTheHost),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromLayoutClampWhenScrollbarDisappearsDoesNotFaultTheHost)}", scrollLifecycle.DisposingFromLayoutClampWhenScrollbarDisappearsDoesNotFaultTheHost),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget)}/hide", () => scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget("hide")),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget)}/detach", () => scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget("detach")),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget)}/dispose", () => scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget("dispose")),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing)}/bottom-0", () => scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing(StickyEdge.Bottom, 0)),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing)}/bottom-3", () => scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing(StickyEdge.Bottom, 3)),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing)}/right-0", () => scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing(StickyEdge.Right, 0)),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing)}/right-3", () => scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing(StickyEdge.Right, 3)),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.RelativeRequestCanReplaceTheExplicitStartBeforeFirstLayout)}", scrollLifecycle.RelativeRequestCanReplaceTheExplicitStartBeforeFirstLayout),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.HookFreePaintWorksBeforeAndAfterScrollSubscriptionsAndLayoutCallbacks)}", scrollLifecycle.HookFreePaintWorksBeforeAndAfterScrollSubscriptionsAndLayoutCallbacks),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.AutomaticGuttersResolveWhenBothAxesFitTheCurrentViewport)}", scrollLifecycle.AutomaticGuttersResolveWhenBothAxesFitTheCurrentViewport),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.WrappedTextShrinkConvergesOnceItFitsTheCurrentInsetViewport)}", scrollLifecycle.WrappedTextShrinkConvergesOnceItFitsTheCurrentInsetViewport),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.AutomaticGutterMeasurementDoesNotChurnFocusOrCapture)}", scrollLifecycle.AutomaticGutterMeasurementDoesNotChurnFocusOrCapture),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.StandaloneScrollbarAllowsDisposalDuringAutomaticBlur)}", scrollLifecycle.StandaloneScrollbarAllowsDisposalDuringAutomaticBlur),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.FailedNativeMeasurementDoesNotPresentAndCanBeRetried)}", scrollLifecycle.FailedNativeMeasurementDoesNotPresentAndCanBeRetried),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.FailedPreflushKeepsAcceptedPrefixWithoutApplyingScrollAndCallbackWaitsWhileHidden)}", scrollLifecycle.FailedPreflushKeepsAcceptedPrefixWithoutApplyingScrollAndCallbackWaitsWhileHidden),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ARejectedScrollOptionOrTargetKeepsPreviouslyAcceptedOptionsAndPosition)}", scrollLifecycle.ARejectedScrollOptionOrTargetKeepsPreviouslyAcceptedOptionsAndPosition),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ReentrantVerticalChangeSupersedesOnlyVerticalNotification)}/normal", () => scrollLifecycle.ReentrantVerticalChangeSupersedesOnlyVerticalNotification(false)),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ReentrantVerticalChangeSupersedesOnlyVerticalNotification)}/error", () => scrollLifecycle.ReentrantVerticalChangeSupersedesOnlyVerticalNotification(true)),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.StickyMovementAndOrthogonalClampPublishDifferentAxisReasons)}", scrollLifecycle.StickyMovementAndOrthogonalClampPublishDifferentAxisReasons),
     Test($"Slider/{nameof(slider.DefaultsValidationAndLeafOwnership)}", slider.DefaultsValidationAndLeafOwnership),
     Test($"Slider/{nameof(slider.ValuesSnapRelativeToMinWithHigherTiesAndAssignableEndpoints)}", slider.ValuesSnapRelativeToMinWithHigherTiesAndAssignableEndpoints),
     Test($"Slider/{nameof(slider.RuntimeRangeAndStepUpdatesResnapOnceAndAllowCollapsedRanges)}", slider.RuntimeRangeAndStepUpdatesResnapOnceAndAllowCollapsedRanges),
@@ -440,6 +509,16 @@ if (report) Console.WriteLine($"{passed} real native frame cases passed.");
 Console.WriteLine("OK");
 
 static (string, Func<Task>) Test(string name, Action action) => (name, () => { action(); return Task.CompletedTask; });
+
+static void ScrollDemo(IDemo demo, string body, string heading)
+{
+    using DemoHost host = DemoHost.CreateHeadless(90, 24, 2);
+    demo.Run(host);
+    var cells = host.Capture();
+    string screen = string.Join('\n', Enumerable.Range(0, cells.Height).Select(y => cells.GetText(0, y, cells.Width)));
+    StringAssert.Contains(screen, body);
+    StringAssert.Contains(screen, heading);
+}
 
 static async Task KeyboardDiagnosticWaitsForSubmittedPresentation()
 {

@@ -1,14 +1,34 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Bbt.OpenTui.Interop;
+using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
 using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
 /// <summary>A native box body with background, borders and optional border titles.</summary>
-public class BoxRenderable(RenderContext context, string? id = null) : Renderable(context, id, OT_SCENE_BOX)
+public class BoxRenderable : Renderable
 {
+    public BoxRenderable(RenderContext context, string? id = null) : base(context, id, OT_SCENE_BOX) { }
+
+    private protected BoxRenderable(RenderContext context, string? id, LayoutOptions layout,
+        Action<Renderable, NativeRegistration> initialize, Action<Renderable> abortInitialization)
+        : base(context, id, OT_SCENE_BOX, initialize: initialize, abortInitialization: abortInitialization,
+            initialLayout: layout, initiallyFocusable: true, nativeScroll: true) { }
+
+    /// <summary>Filter direct children against a same-scene box or root. Null clears the binding.
+    /// Clear or replace the binding before disposing its viewport. Scroll boxes already own a viewport.</summary>
+    public unsafe void SetCullingViewport(Renderable? viewport) => Mutate(() =>
+    {
+        if (viewport is not null && !ReferenceEquals(viewport.Context, Context))
+            throw new ArgumentException("The viewport must belong to the same scene.", nameof(viewport));
+        var owner = Context.ResourceContext.Native.State;
+        ot_handle node = NodeHandle(owner), target = viewport?.NodeHandle(owner) ?? default;
+        Context.Session.SceneProperties.Flush();
+        owner.Check(Native.ot_scene_set_viewport(owner.Pointer, &node, viewport is null ? null : &target), "ot_scene_set_viewport", node);
+        Context.Invalidate();
+    });
     private const uint TitleColorPresent = 1, BorderCharactersPresent = 2;
     private Color backgroundColor = Color.Transparent, borderColor = Color.White;
     private Color focusedBorderColor = Color.Rgb(0, 170, 255);

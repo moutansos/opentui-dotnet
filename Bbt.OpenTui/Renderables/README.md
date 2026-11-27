@@ -517,19 +517,14 @@ arrow slots and `ThumbBounds` encloses the native half-cells. `TrackColor` and
   restores it. See the [native controls guide](../../native/CONTEXT-SLIDERS.md) for
   the ABI's geometry, capture and sizing limits.
 
-## Scrollbox (legacy)
+## Scrollbox
 
-The ScrollBox migration is tracked by #100. The following describes the previous
-managed layout contract; the ScrollBox sandbox demos and integration tests are
-not part of the native slider/scrollbar verification.
-
-`ScrollBoxRenderable` (#48/#49) is a focusable box with one authoritative tree:
-root → `Wrapper` → clipping `Viewport` → translated `Content`. `VerticalScrollBar` is a
-root child, and `HorizontalScrollBar` is a wrapper child. Public `Add`, `InsertBefore`,
-`Remove`, `Children` and direct lookup refer to logical content; recursive lookup also
-finds structural nodes. Removing a structural child explicitly uses its actual parent.
-The root always lays out as a row; configure application flow, gaps and content padding
-through `Content.Layout`. Root `Layout.Padding` remains outer padding around the structure.
+`ScrollBoxRenderable` is a focusable box with native scrolling, clipping and bars.
+Application children have the **scroll box itself as `Parent`**. `Wrapper`,
+`Viewport`, `Content` and the two bars are typed facades over its native-owned
+parts. They have no independent IDs, focus, scene hooks or lifetime. Use
+`box.Add` or `box.Content.Add` for children (both address the same tree);
+place fixed headers and footers alongside the scroll box in a layout container.
 
 ```csharp
 ScrollBoxRenderable logBox = new(host.Context, "log")
@@ -548,46 +543,26 @@ logBox.ScrollChanged += (_, change) => Console.Error.WriteLine($"{change.Positio
 
 | Operation | Observable result |
 | --- | --- |
-| `ScrollTop`, `ScrollLeft`, `ScrollTo`, `ScrollBy` | Integer cell offsets, clamped to content minus viewport. Pre-layout positions are resolved by the first layout. Same-value assignments do not notify. Two-axis calls notify each changed axis in order. |
-| `ScrollHeight`, `ScrollWidth` | Last calculated content extents. A geometry pass reads complete Yoga results before walking children, so the position, child `Bounds`, drawing, hit regions and editor cursor use the same translation. |
-| `ScrollY` / `ScrollX` | Vertical enabled by default, horizontal disabled. A disabled axis constrains content to the viewport and hides its bar; enabling horizontal scrolling allows explicitly wide content. |
-| `VerticalScrollBar`, `HorizontalScrollBar` | Real focusable one-cell gutters, automatically visible when content overflows. Each layout starts from a gutter-free Yoga calculation and adds required automatic gutters until stable, so shrinking content does not retain gutters that create their own overflow. These bounded native-only probes publish no focus/capture transitions; only final visibility is applied. Thumb length is proportional to viewport/content, at least one cell when there is a track. `TrackBounds` / `ThumbBounds` are absolute frame cells. |
-| `Visibility` / `Visible` on a bar | `Auto` follows overflow, `Always` reserves a gutter, `Hidden` reserves none. Assigning `Visible` sets explicit control; `ResetVisibilityControl()` restores `Auto`. Disabled axes always hide their bars. |
-| Wheel | Uses the shared pointer route and its presented, clipped native hits. A scrollable inner container consumes the whole report, including fractional magnitudes. At its boundary (or on a disabled axis) the report bubbles to the enclosing container; overshoot is not split between containers. Shift swaps axes. Wheel misses fall back to the focused widget. `PreventDefault` suppresses the default scroll. |
-| Arrows / `hjkl` | Moves one fifth of the viewport, at least one cell. PageUp/Down moves half a viewport; Home/End goes to the edge. Uses `KeyBindingMap` aliases and exact unmodified chords. Presses/repeats act, releases do not. |
-| Nested keyboard scrolling | A focused scrollbox or bar tries its own scrolling, then enclosing scrollboxes only at a boundary. Keys focused on other children stay with that widget: editors never inadvertently scroll an ancestor. Public/host `PreventDefault` suppresses the whole scroll default. |
-| Track / thumb | A track press pages half a viewport. A thumb press preserves the grab offset and captures through the existing pointer router, even when the first motion is outside the bar. Release, hide, detach or disposal ends the drag. |
-| `ScrollChanged`, bar `PositionChanged` | Typed effective changes after storing state and requesting a render. Reasons distinguish programmatic, wheel, keyboard, thumb, track, layout clamp and sticky following. `IsFollowing` / `HasManualScroll` reflect the new pin state in the callback. Handlers may dispose the widget; the operation and later notifications then stop. |
-| `StickyScroll`, `StickyStart` | The optional Top/Bottom/Left/Right start edge is applied initially or when changed/enabled. Only a pinned relevant edge follows growth/resize; explicit manual or programmatic movement away cancels following, including an offset assigned before first layout. Returning to the edge re-engages it. Content that fits still pins the configured edge for later growth. Without `StickyStart`, each axis retains its pinned start/end edge. |
-| `ScrollChildIntoView(id)` | Uses the descendant's translated bounds to reveal it by the nearest scroll delta without changing focus. Call after layout. For the pinned editor cursor and native culling rules see [#98](../../native/CONTEXT-EDITORS.md). |
+| `ScrollTop`, `ScrollLeft`, `ScrollTo`, `ScrollBy` | Whole-cell offsets; native applies requests to the last prepared range immediately and reapplies them after layout. A positive request at or beyond the prior end can mean the new end; use `int.MaxValue` to request the end explicitly, or `AfterLayout` for a finite offset against the new range. |
+| `ScrollHeight`, `ScrollWidth` | Native content extents from preparation. Bars expose the native range (`Maximum`), viewport size excluding viewport padding, and absolute track, thumb and arrow bounds. |
+| Layout and part options | `ScrollY` defaults to true, `ScrollX` to false. A disabled axis caps content size at the viewport and hides its bar. Configure flow/gaps and padding through `Content.Layout`; the root's `Layout.Padding` is forwarded to content as a fallback. `Viewport.Options` sets whole-cell viewport padding and its fill. `Wrapper.BackgroundColor` and `Content.BackgroundColor` set native fills. |
+| Bar options | `Auto` shows when the current viewport overflows. `Always` shows even when it fits, `Hidden` reserves no gutter. `Options` includes overlay/inset, thickness, gap, arrows and colors. `StartArrowOptions` and `EndArrowOptions` independently replace one glyph and its colors. An owned bar's range and thumb sizing are read-only; standalone `ScrollBarRenderable` is still independently configurable. |
+| Wheel and keys | The innermost scroller that can move claims a wheel report, including fractional reports. Ancestor listeners still receive it; only a later report at the edge falls back. Shift swaps axes. Unmodified directional keys and `hjkl` move one fifth of the viewport (at least one cell), PageUp/Down half, and Home/End to the edge. The focused scroll box tries its ancestors at a boundary. |
+| Bar interaction | A track press pages half a viewport. A thumb drag retains the grab offset. Arrow press uses `ScrollStep` and repeats after 500 ms, then every 200 ms on the host clock if enabled. Native bar hits and shared focus/capture identify the box. |
+| `ScrollChanged`, bar `PositionChanged` | Only movement notifies. A two-axis move raises one box event with `HorizontalReason` and `VerticalReason`, then separate bar events. `Reason` is `Layout` when the two axis reasons differ. A reentrant move supersedes older notification on the affected axis only. Immediate commands carry their C# input reason; native preparation infers `Sticky` only for the active following axis, otherwise `Layout`. |
+| `StickyScroll`, `StickyStart` | Choose one enabled Top/Bottom/Left/Right edge. Null disables following. Native follows while stuck (a range of at most one cell counts as stuck when evaluated). Manual movement away pauses following; an explicit move back re-engages it. Changing the follow edge reevaluates the current position. |
+| `ScrollChildIntoView(id or node, align, inset)` | Reveals a descendant with nearest, start or end alignment and a cell inset, without changing focus. The latest request is retried from native geometry after visible layout even if it could not move immediately; an accepted explicit scroll supersedes the retry. |
+| `Anchor(node)` / `AfterLayout(callback)` | An anchor preserves the descendant's viewport position across solves. Invoke the returned action to release it. A replacement anchor, taking the target out of the subtree, or a programmatic request that reaches the native end also releases it. `AfterLayout` runs once on the owner after a visible native layout, before paint. Registration during native preparation waits for a later frame. |
+| `ViewportCulling` | Defaults to true. Culling bounds native preparation and updates; native clipping still applies when culling is disabled. Ordinary boxes can bind an explicit `SetCullingViewport` separately. |
 
-The default acceleration is `LinearScrollAcceleration(1)`: one cell per terminal wheel report,
-no time-based acceleration, timers or continuous frames. `MouseEventArgs.ScrollDelta` is a
-nonnegative magnitude (terminal decoding supplies 1; normalized input may supply fractions).
-Sub-cell remainders accumulate per axis. Direction changes, keyboard/programmatic scrolling,
-suspension and boundary handoff discard residuals. `ScrollAcceleration` accepts an
-`IScrollAcceleration` policy (`Tick` returns a finite nonnegative multiplier; `Reset` clears
-its gesture). `LinearScrollAcceleration(0.5)` deliberately takes two ticks per cell. A custom
-time-based policy may use an application-owned `TimeProvider`.
+`LinearScrollAcceleration(1)` is the default. Use `LinearScrollAcceleration(0.5)`
+for two ticks per cell, or opt into `MacOSScrollAcceleration` with a `TimeProvider`
+for monotonic burst acceleration. Direction reversal, other scrolling inputs,
+boundary handoff and input suspension discard fractional wheel state.
 
-Deliberate differences from upstream `ScrollBox.ts` / `ScrollBar.ts` at
-[`4954312d`](https://github.com/sst/opentui/tree/4954312d749f71e80664aa8b0e8a75384186eb99):
-
-- Legacy selection-edge autoscroll is coordinated by `RenderContext.Selection`,
-  rather than a separate scrollbox timer. Native wired scrolling and viewport culling are #100.
-- No default macOS acceleration; upstream's default linear policy is preserved. Applications
-  can supply a policy without introducing another input pipeline or frame loop.
-- Nested scrolls hand off only at boundaries instead of moving every ancestor. Keyboard
-  defaults remain focused-widget operations rather than general key bubbling.
-- Yoga `Overflow.Scroll` is used for the viewport so auto-height streaming text can grow past
-  it; the previous `Hidden` mode constrained native text measurement to the viewport height.
-- Typed events and exact edge pinning replace emitter callbacks and one-cell sticky tolerances.
-  No timer or next-tick layout workaround: gutter resolution uses the existing Yoga tree with at most
-  one calculation plus one per automatic bar; normal geometry invalidation retains the bounded follow-up pass.
-
-The `scrollbox` and `sticky-streaming-log` sandbox examples use only public widget operations.
-`ScrollBoxRenderableTests` drives the production host with raw/normalized input and a manual
-clock, including clipped child hits and native cursor visibility (`Renderer.Cursor`).
+The `scrollbox` and `sticky-streaming-log` examples run on the same native scene.
+See [the native scroll box guide](../../native/CONTEXT-SCROLLBOX.md) for pinned
+behavior, lifecycle details and verification.
 
 ## Text selection
 
@@ -615,8 +590,8 @@ context.Selection.Clear();
   bounds and editor viewport offsets. Native range extraction includes whole intersecting wide,
   combining and ZWJ clusters, even when a pointer endpoint lies in a continuation cell.
 - Read-only multi-node ranges follow **current tree preorder**, not paint Z order or screen position.
-  This walks the actual structural tree, including text composed under a scrollbox's public Wrapper/Viewport,
-  not only its logical content-child facade. Pointer ownership still follows the presented native paint order;
+  This walks the application tree, including a scroll box's direct children.
+  Pointer ownership still follows the presented native paint order;
   capture metadata retains the obscuring owner for selection while ordinary drag/drop hits omit it.
   Extraction preserves each native document's logical newlines, inserts no soft-wrap separators, and
   joins nonempty node ranges with exactly one LF. Reversed drags produce the same text. This deliberate

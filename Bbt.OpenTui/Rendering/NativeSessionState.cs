@@ -288,6 +288,8 @@ internal sealed class NativeSessionState : INativeSessionDriver
         return bytes;
     }
 
+    internal ulong LastSceneDoneFrame { get; private set; }
+
     internal unsafe (ot_scene_frame_request Request, uint Epoch)? Begin(Color background, bool useMouse, Func<uint>? getExcludedHitNumber,
         Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest, uint layoutRounds, uint hostRequests,
         Func<SceneRecording, ot_scene_paint_slot[], bool>? recordPaint, Func<bool>? beforePlayback)
@@ -331,6 +333,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
                 {
                     request = next; // Keep all fields, including when managed measurement reported a failure.
                     activeFrame = request.frame_id;
+                    if (request.kind == OT_SCENE_FRAME_DONE) LastSceneDoneFrame = activeFrame;
                     retained = true;
                 }
                 CheckAfterMeasurement(status, useSteps ? "ot_scene_frame_step_with_geometry" : "ot_scene_paint", value);

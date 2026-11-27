@@ -197,6 +197,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
                 throw new InvalidOperationException("This run does not own the active terminal Session reservation.");
     }
     internal bool PreparingScene { get; set; } // Canonical owner only.
+    internal ulong LastSceneDoneFrame => state.LastSceneDoneFrame; // Owner only; includes a DONE draft later cancelled.
     internal void RequireNoRetainedDraft() => Invoke(core => core.HasRetainedFrame
         ? throw new InvalidOperationException("Dispose or commit the existing frame draft before starting a host.") : 0);
     public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => Invoke(_ =>

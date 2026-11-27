@@ -431,17 +431,17 @@ public sealed class SelectionTests
     }
 
     [TestMethod]
-    public void StructuralScrollboxCompositionParticipatesInSelectionTreeOrder()
+    public void ScrollboxContentAndSiblingWidgetsParticipateInSelectionTreeOrder()
     {
         using RenderContext context = new();
         ScrollBoxRenderable box = new(context) { Layout = new() { Width = 10, Height = 5 } };
         TextRenderable header = new(context) { Content = "header" };
         TextRenderable body = new(context) { Content = "body" };
         TextRenderable footer = new(context) { Content = "footer" };
+        context.Root.Add(header);
         context.Root.Add(box);
-        box.Wrapper.InsertBefore(header, box.Viewport);
-        box.Add(body);
-        box.Viewport.Add(footer);
+        box.Content.Add(body);
+        context.Root.Add(footer);
         Paint(context);
         context.Selection.Set(new(header, 1), new(footer, 2));
         Assert.AreEqual("eader\nbody\nfo", context.Selection.GetSelectedText());

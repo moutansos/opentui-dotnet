@@ -80,10 +80,9 @@ Context ABI 2. See the [public controls guide](../Bbt.OpenTui/Renderables/README
   retire the hold. A callback already queued cannot adopt a later press. The
   same scene can start a new hold under a later host and its clock. The native
   pin's TypeScript arrows instead use viewport fractions.
-- The only ScrollBox integration change is the ancestor keyboard dispatch seam
-  (`TryScrollKey`). It lets a focused bar retain its ancestor fallback without
-  requiring the unmigrated `ScrollBoxRenderable` source in the focused verifier.
-  The old managed ScrollBox layout and demos remain #100.
+- [#100](CONTEXT-SCROLLBOX.md) configures the separate native-owned bars in a
+  ScrollBox. It shares keyboard bindings, arrow glyph validation, thumb cell
+  projection and host capture/timer seams with these standalone controls.
 
 ## Verification
 

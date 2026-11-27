@@ -52,7 +52,13 @@ public class ScrollBarRenderable : Renderable
     private static readonly ScrollBarTrackOptions DefaultTrack = new();
     private static readonly ScrollBarArrowOptions DefaultArrow = new();
 
-    private enum KeyAction { Back, Forward, PageBack, PageForward, Start, End }
+    internal enum KeyAction { Back, Forward, PageBack, PageForward, Start, End }
+    internal static KeyBindingMap<KeyAction> CreateKeyMap(bool vertical) => new([
+        new(vertical ? "up" : "left", KeyAction.Back), new(vertical ? "down" : "right", KeyAction.Forward),
+        new(vertical ? "k" : "h", KeyAction.Back), new(vertical ? "j" : "l", KeyAction.Forward),
+        new("pageup", KeyAction.PageBack), new("pagedown", KeyAction.PageForward),
+        new("home", KeyAction.Start), new("end", KeyAction.End)
+    ]);
     private KeyBindingMap<KeyAction> keyMap = null!;
     private ScrollOrientation orientation;
     private Part track = null!, startArrow = null!, endArrow = null!;
@@ -108,12 +114,7 @@ public class ScrollBarRenderable : Renderable
     {
         orientation = axis;
         bool vertical = axis == ScrollOrientation.Vertical;
-        keyMap = new([
-            new(vertical ? "up" : "left", KeyAction.Back), new(vertical ? "down" : "right", KeyAction.Forward),
-            new(vertical ? "k" : "h", KeyAction.Back), new(vertical ? "j" : "l", KeyAction.Forward),
-            new("pageup", KeyAction.PageBack), new("pagedown", KeyAction.PageForward),
-            new("home", KeyAction.Start), new("end", KeyAction.End)
-        ]);
+        keyMap = CreateKeyMap(vertical);
         LayoutOptions arrowLayout = vertical
             ? new() { Height = 1, FlexShrink = 1, AlignSelf = Align.Stretch }
             : new() { Width = 1, FlexShrink = 1, AlignSelf = Align.Stretch };
@@ -294,8 +295,12 @@ public class ScrollBarRenderable : Renderable
         Context.Invalidate();
     }
 
-    private unsafe void SetArrow(ot_handle node, uint direction, ScrollBarArrowOptions options)
+    private void SetArrow(ot_handle node, uint direction, ScrollBarArrowOptions options) => SetNativeArrow(Context, node, direction, options);
+
+    internal static unsafe void SetNativeArrow(RenderContext context, ot_handle node, uint direction, ScrollBarArrowOptions options,
+        uint? scrollAxis = null, uint end = 0)
     {
+        var owner = context.ResourceContext.Native.State;
         var native = ot_scene_arrow_options.Init();
         native.direction = direction;
         native.attributes = (uint)options.Attributes;
@@ -307,30 +312,36 @@ public class ScrollBarRenderable : Renderable
             if (Rune.IsControl(glyph) || Rune.GetUnicodeCategory(glyph) is UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
                 throw new ArgumentException("Use a printable one-cell arrow glyph.", nameof(options));
             utf8 = utf8[..glyph.EncodeToUtf8(utf8)];
-            fixed (byte* text = utf8) ValidateGlyphWidth(text, (uint)utf8.Length);
+            fixed (byte* text = utf8) ValidateGlyphWidth(context, text, (uint)utf8.Length);
         }
         else utf8 = [];
         fixed (byte* text = utf8)
-            Owner.Check(Native.ot_scene_set_arrow(Owner.Pointer, &node, &native, text, (uint)utf8.Length), "ot_scene_set_arrow", node);
+        {
+            if (scrollAxis is { } axis)
+                owner.Check(Native.ot_scene_set_scroll_arrow(owner.Pointer, &node, axis, end, &native, text, (uint)utf8.Length),
+                    "ot_scene_set_scroll_arrow", node);
+            else owner.Check(Native.ot_scene_set_arrow(owner.Pointer, &node, &native, text, (uint)utf8.Length), "ot_scene_set_arrow", node);
+        }
     }
 
-    private unsafe void ValidateGlyphWidth(byte* text, uint length)
+    private static unsafe void ValidateGlyphWidth(RenderContext context, byte* text, uint length)
     {
+        var owner = context.ResourceContext.Native.State;
         // The arrow kind has no intrinsic measurement. Query the same checked Unicode width
         // API used by Core to validate this glyph against the fixed-size Yoga slot.
         ot_handle unicode = default;
-        Owner.Check(Native.ot_unicode_create(Owner.Pointer, text, length, (uint)Context.Session.WidthMethod, &unicode), "ot_unicode_create");
+        owner.Check(Native.ot_unicode_create(owner.Pointer, text, length, (uint)context.Session.WidthMethod, &unicode), "ot_unicode_create");
         try
         {
             ot_unicode_char cell = default;
             uint count = 0;
-            Owner.Check(Native.ot_unicode_get(Owner.Pointer, &unicode, &cell, 1, &count), "ot_unicode_get", unicode);
+            owner.Check(Native.ot_unicode_get(owner.Pointer, &unicode, &cell, 1, &count), "ot_unicode_get", unicode);
             if (count != 1 || cell.width != 1) throw new ArgumentException("Use a printable one-cell arrow glyph.", "options");
         }
-        finally { Owner.Check(Native.ot_unicode_destroy(Owner.Pointer, &unicode), "ot_unicode_destroy", unicode); }
+        finally { owner.Check(Native.ot_unicode_destroy(owner.Pointer, &unicode), "ot_unicode_destroy", unicode); }
     }
 
-    public CellRect TrackBounds => Read(() => track.BoundsCore);
+    public CellRect TrackBounds => Read(() => track.PaintBoxCore.Cells);
     public CellRect ThumbBounds => Read(() => SceneSlider.GetThumb(track, SliderAxis).Bounds);
 
     public event EventHandler<ScrollPositionChangedEventArgs> PositionChanged

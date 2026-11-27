@@ -34,7 +34,8 @@ public partial class Renderable : BaseRenderable
     private volatile bool disposed;
     private bool disposing;
     private bool visible = true;
-    private bool attached;
+    private bool attached, scrollDescendant;
+    private readonly bool nativeScroll;
     private bool eligibilityArmed;
     private long eligibilityEpoch, attachmentRevision, visibilityRevision;
     private long focusableRevision;
@@ -67,10 +68,11 @@ public partial class Renderable : BaseRenderable
 
     internal unsafe Renderable(RenderContext context, string? id, uint kind, uint initialHooks = 0,
         Action<Renderable, NativeRegistration>? initialize = null, Action<Renderable>? abortInitialization = null,
-        LayoutOptions? initialLayout = null, bool initiallyFocusable = false, bool initiallyVisible = true) : base(id)
+        LayoutOptions? initialLayout = null, bool initiallyFocusable = false, bool initiallyVisible = true, bool nativeScroll = false) : base(id)
     {
         ArgumentNullException.ThrowIfNull(context);
         Context = context;
+        this.nativeScroll = nativeScroll;
         layout = initialLayout ?? layout;
         focusable = initiallyFocusable;
         visible = initiallyVisible;
@@ -81,7 +83,7 @@ public partial class Renderable : BaseRenderable
             context.CheckMutable();
             void Publish(ot_handle node, NativeRegistration? fresh = null)
             {
-                context.Session.SceneProperties.AddRange(SceneStyle.Encode(node, NativeNumber, layout));
+                context.Session.SceneProperties.AddRange(SceneStyle.Encode(node, NativeNumber, layout, omitPadding: nativeScroll));
                 try
                 {
                     if (initiallyFocusable)
@@ -143,8 +145,9 @@ public partial class Renderable : BaseRenderable
     public override bool IsDisposed => disposed || Context.IsDisposed;
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
-    /// <summary>Absolute paint cells from the last completed native layout, not a fresh solve or a staged transform.</summary>
-    public CellRect Bounds => IsDisposed ? default : Context.Read(() => BoundsCore);
+    /// <summary>Absolute native paint cells; this never runs layout. Unsubscribed scroll descendants
+    /// read native paint geometry on demand instead of being observed once per frame.</summary>
+    public CellRect Bounds => IsDisposed ? default : Context.Read(() => PaintBoxCore.Cells);
     internal LayoutRect ComputedLayout => GetLayout(LayoutObservation.Yoga).Local;
 
     internal ot_handle NodeHandle(NativeOwnerState owner)
@@ -183,19 +186,24 @@ public partial class Renderable : BaseRenderable
     });
 
     internal ScenePaintBox ObservePaintBox() => attached ? new(ReadNativeLayout(LayoutObservation.Paint, flush: false)) : default;
+    internal bool IsAttachedCore => attached;
 
     internal void AcceptPaintBox(ScenePaintBox value) => paintBox = value;
-    internal ScenePaintBox PaintBoxCore => paintBox;
+    internal ScenePaintBox PaintBoxCore => !scrollDescendant || geometryChanged is not null
+        ? paintBox : Context.HasCompletedGeometry || Context.Session.PreparingScene ? ObservePaintBox() : default;
     internal CellRect BoundsCore => paintBox.Cells;
+    internal bool UsesEagerBounds => !scrollDescendant || geometryChanged is not null;
+    internal LinkedListNode<Renderable>? EagerBoundsEntry, ScrollLayoutEntry;
     internal ulong HookGeneration => hookGeneration;
+    internal uint HookFlags => hookFlags;
     internal unsafe void SetHook(uint flag, bool enabled)
     {
         uint flags = enabled ? hookFlags | flag : hookFlags & ~flag;
         if (flags == hookFlags) return;
         NativeOwnerState owner = Context.ResourceContext.Native.State;
-        uint previous = PaintHookFlags;
+        uint previous = hookFlags;
         PublishHooks(owner, NodeHandle(owner), flags);
-        Context.ChangePaintHookCount(previous, PaintHookFlags);
+        Context.ChangeHookCounts(previous, hookFlags);
     }
 
     private unsafe void PublishHooks(NativeOwnerState owner, ot_handle node, uint flags)
@@ -221,8 +229,10 @@ public partial class Renderable : BaseRenderable
 
     private void ChangeGeometryHandlers(EventHandler<GeometryChangedEventArgs>? handlers)
     {
+        if (scrollDescendant && geometryChanged is null && handlers is not null) AcceptPaintBox(PaintBoxCore);
         if ((geometryChanged is null) != (handlers is null)) Context.SetGeometrySubscription(this, handlers is not null);
         geometryChanged = handlers;
+        Context.RefreshBoundsTracking(this);
     }
 
     internal void NotifyGeometry(CellRect previous, CellRect current, Func<bool> stopDelivery)
@@ -520,7 +530,7 @@ public partial class Renderable : BaseRenderable
 
     internal CellPoint Local(CellPoint position)
     {
-        CellRect bounds = BoundsCore;
+        CellRect bounds = PaintBoxCore.Cells;
         return new(position.X - bounds.X, position.Y - bounds.Y);
     }
 
@@ -545,6 +555,11 @@ public partial class Renderable : BaseRenderable
     internal bool CanCapturePointer => IsPointerEligible && (!CaptureRequiresFocusable || IsFocusEligible);
     internal virtual Renderable? PointerIdentity => this;
     internal virtual bool TryScrollKey(KeyEventArgs key) => false;
+    internal virtual void NotifyNativeScroll(Func<bool> interrupted) =>
+        throw new InvalidDataException("Native scroll request did not name a scroll box.");
+    internal virtual void RearmNativeScrollLayout() =>
+        throw new InvalidOperationException("Only a scroll box can schedule native after-layout callbacks.");
+    internal virtual void ReconcileNativeScrollAnchor() { }
     internal virtual long PointerPartsRevision => 0;
 
     private protected Func<bool> CapturePressEligibility()
@@ -552,6 +567,12 @@ public partial class Renderable : BaseRenderable
         var path = CaptureVisibilityPath();
         long focus = focusableRevision, parts = PointerPartsRevision;
         return () => IsFocusEligible && focusableRevision == focus && PointerPartsRevision == parts && path.All(stamp => stamp.VisibilityIsCurrent);
+    }
+
+    private protected Func<bool> CapturePointerVisibility()
+    {
+        var path = CaptureVisibilityPath();
+        return () => IsPointerEligible && path.All(stamp => stamp.VisibilityIsCurrent);
     }
 
     /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
@@ -567,13 +588,16 @@ public partial class Renderable : BaseRenderable
     public virtual LayoutOptions Layout
     {
         get => Read(() => layout);
-        set => Mutate(() =>
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            Context.Session.SceneProperties.AddRange(SceneStyle.Encode(NodeHandle(Context.ResourceContext.Native.State), NativeNumber, value));
-            layout = value;
-            Context.Invalidate();
-        });
+        set => Mutate(() => ReplaceLayout(value));
+    }
+
+    private protected void ReplaceLayout(LayoutOptions value, ScenePropertyStream.Record[]? related = null)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var records = SceneStyle.Encode(NodeHandle(Context.ResourceContext.Native.State), NativeNumber, value, omitPadding: nativeScroll);
+        Context.Session.SceneProperties.AddRange(related is null ? records : [.. records, .. related]);
+        layout = value;
+        Context.Invalidate();
     }
 
     public virtual bool Visible
@@ -774,10 +798,12 @@ public partial class Renderable : BaseRenderable
             return inserted;
         }
         child.parent = this;
+        child.SetScrollAncestry(scrollDescendant || nativeScroll);
         child.SetAttached(attached);
         long revision = ++child.attachmentRevision;
         Context.ReconcileFocusedAncestors();
         List<Exception> failures = [];
+        ReconcilePreviousScrollAnchors(previousParent, failures);
         RenderContext.TryCleanup(child.ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.Invalidate, failures);
         if (child.IsCurrentAttachment(revision) && (childWasAttached || attached))
@@ -817,8 +843,19 @@ public partial class Renderable : BaseRenderable
     {
         NativeOwnerState owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner), parentHandle = destination?.NodeHandle(owner) ?? default;
+        if (scrollDescendant && destination is not ({ scrollDescendant: true } or { nativeScroll: true }))
+            PreserveLazyBounds();
         owner.Check(Native.ot_scene_move_node(owner.Pointer, &node, destination is null ? null : &parentHandle, checked((uint)index)),
             "ot_scene_move_node", node);
+    }
+
+    private void PreserveLazyBounds()
+    {
+        // Once this subtree leaves scroll ancestry, Bounds reads the eager cache. Snapshot
+        // the old native observation while the old placement still exists; DONE will replace it.
+        if (!UsesEagerBounds) AcceptPaintBox(PaintBoxCore);
+        if (!nativeScroll)
+            foreach (Renderable child in children) child.PreserveLazyBounds();
     }
 
     private void Unlink(AttachmentReason reason)
@@ -827,16 +864,26 @@ public partial class Renderable : BaseRenderable
         Renderable? previous = parent;
         if (previous is not null) previous.children.RemoveAt(previous.ChildIndex(this));
         parent = null;
+        SetScrollAncestry(false);
         SetAttached(false);
         Context.MarkPlacementChanged();
         long revision = ++attachmentRevision;
         List<Exception> failures = [];
         Context.ReconcileFocusedAncestors();
+        if (reason != AttachmentReason.Disposed) ReconcilePreviousScrollAnchors(previous, failures);
         RenderContext.TryCleanup(ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.Invalidate, failures);
         if (wasAttached && IsCurrentAttachment(revision))
             RenderContext.TryCleanup(() => NotifyAttachment(previous, null, reason, effectivelyVisible: false), failures);
         RenderContext.ThrowCleanup(failures);
+    }
+
+    private static void ReconcilePreviousScrollAnchors(Renderable? previous, List<Exception> failures)
+    {
+        // Check only scroll ancestors losing potentially anchored descendants. Membership is
+        // already accepted, and no attachment/focus subscriber can reattach the target yet.
+        for (Renderable? node = previous; node is { scrollDescendant: true } or { nativeScroll: true }; node = node.parent)
+            if (node.nativeScroll) RenderContext.TryCleanup(node.ReconcileNativeScrollAnchor, failures);
     }
 
     private void SetAttached(bool value)
@@ -845,6 +892,15 @@ public partial class Renderable : BaseRenderable
         attached = value;
         attachmentRevision++;
         foreach (Renderable child in children) child.SetAttached(value);
+    }
+
+    private void SetScrollAncestry(bool value)
+    {
+        if (scrollDescendant == value) return;
+        scrollDescendant = value;
+        Context.RefreshBoundsTracking(this);
+        if (!nativeScroll)
+            foreach (Renderable child in children) child.SetScrollAncestry(value);
     }
 
     private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, settleFocus =>
