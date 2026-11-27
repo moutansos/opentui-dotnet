@@ -70,10 +70,13 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
   Raw signals are invalidations, not snapshots or a count of effective edits.
   A reentrant edit from `InputChanged` adds its own facade notification behind
   the completed outer edit; raw events retain their native order. Accepted focus
-  updates effective document colors and the incoming Input baseline before any
-  public callback, including a previous Input's commit. Commit still precedes
-  `LostFocus`/`GotFocus`; an exception follows the existing focus dispatch
-  boundary without undoing accepted state. Both active and inactive color pairs
+  updates effective document colors and installs the incoming Input baseline
+  before any focus notification or a previous Input's commit. For derived Inputs
+  the baseline uses the same public `Value` projection as commit. The getter
+  runs before accepting the gain; the target is revalidated afterward. When a
+  getter latched an outgoing loss, the prepared baseline survives that loss's
+  commit. Commit still precedes `LostFocus`/`GotFocus`; an exception follows the
+  existing focus dispatch boundary without undoing accepted state. Both active and inactive color pairs
   are validated against canonical packed ABI metadata before publication.
 - Input retains `StringInfo` grapheme limits, line-separator normalization and
   the rejected-history boundary. The checked pin rejoins `👩` + `‍💻` into a
@@ -84,6 +87,16 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
   and a range ending at document length, Input can use a byte-exact native range
   prefix plus the unchanged copied tail to retain unselected zero-column bytes.
   A pure deletion is one checked undo checkpoint; replacement remains two.
+  Proof uses the original range: the terminal rope split uses left bias and
+  consumes all zero-weight leaves there. A different chunk becoming terminal
+  after deletion does not imply that the old tail survived. At-caret deletions
+  use the same preservation for a partial suffix. Backspace queries native
+  `PREV_CHAR`; when a forward delete may reach a proven tail, the pin's checked
+  `MOVE_RIGHT` provides its cursor-unit boundary. The temporary caret move and
+  restoration run inside the owner capture without publishing probe events,
+  editing history, or preparing the view. A range starting at zero keeps native
+  full-delete semantics. The policy does not infer byte positions from display
+  columns or apply to direct `Buffer` edits.
   For a rejected insertion at the terminal boundary it can likewise try before
   that proven tail (one checked undo point).
   This bounded one-row exception does not guess a UTF-16 splice index from a cell
@@ -161,3 +174,13 @@ inside a throwing commit and invalid inactive colors. FrameVerifier passed
 **320 cases per mode**, including **41 editor/demo cases**. Scene (**48**), Text
 (**38**) and Session (**177** assertions) also passed JIT, trimmed JIT and
 NativeAOT. Logs: `/tmp/opencode/issue98-review-fixes/`.
+
+The next four regressions also failed against untouched `25a36f1`: the
+projected-value baseline and pre-gain reentry, the two-invisible-chunk selection
+and replacement, and terminal at-caret deletion in both directions. The new
+cases cover case-only projected edits, mutation from an outgoing commit, actual
+native caret boundaries (including a wide final grapheme), history, and raw
+event order. FrameVerifier passed **324 cases per mode**, including **45
+editor/demo cases** and the existing TTY/PTY checks. Scene (**48**) and Text
+(**38**) also passed JIT, trimmed JIT and NativeAOT. Logs:
+`/tmp/opencode/issue98-second-fixes/`.

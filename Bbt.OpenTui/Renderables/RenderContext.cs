@@ -291,11 +291,15 @@ public sealed partial class RenderContext : IDisposable
             // The tree can notice the same loss twice (dispose, then the transition's own revalidation).
             // Preserve the first reason. Ancestor flags follow current accepted topology even
             // when the queued loss is delivered after another remove/reparent.
-            if (FindFocusLoss(target) is null) focusQueue.AddLast(FocusRequest.Loss(target, reason));
+            var loss = FindFocusLoss(target) ?? focusQueue.AddLast(FocusRequest.Loss(target, reason));
             // Only the notification is deferred for accepted ineligibility. A callback
             // may reattach/reveal and render before the queue drains. Do not paint the
             // old native focus in that interval. A queued explicit blur remains FIFO.
-            if (reason != FocusChangeReason.Explicit) ClearNativeFocus(target);
+            if (reason != FocusChangeReason.Explicit)
+            {
+                loss.Value = loss.Value with { AcceptedLoss = true };
+                ClearNativeFocus(target);
+            }
         }
         else RunTransition(FocusRequest.Loss(target, reason));
     }
@@ -313,10 +317,11 @@ public sealed partial class RenderContext : IDisposable
         // while preserving the first reason and the order of all other requests.
         if (FindFocusLoss(target) is { } loss)
         {
+            loss.Value = loss.Value with { AcceptedLoss = true };
             focusQueue.Remove(loss);
             focusQueue.AddFirst(loss);
         }
-        else focusQueue.AddFirst(FocusRequest.Loss(target, target.DetachReason()));
+        else focusQueue.AddFirst(FocusRequest.Loss(target, target.DetachReason()) with { AcceptedLoss = true });
 
         // No notification before registration/capture/hover cleanup at the target.
         // If reentry makes the walk skip that target, still deliver the accepted loss.
@@ -381,7 +386,7 @@ public sealed partial class RenderContext : IDisposable
         {
             if (request.RetiredNotice is { } notify) notify(failures);
             else if (request.Blur) Blur(request.Target, request.Reason);
-            else Focus(request.Target, request.Reason);
+            else Focus(request.Target, request.Reason, request.PreparedGain);
         }
         catch (Exception error) { failures.Add(error); }
         finally { focusDepth--; }
@@ -408,19 +413,32 @@ public sealed partial class RenderContext : IDisposable
         ThrowCleanup(failures);
     }
 
-    private void Focus(Renderable target, FocusChangeReason reason)
+    private void Focus(Renderable target, FocusChangeReason reason, Action? preparedGain)
     {
         if (ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed || !Session.AcceptsSceneOperations) return;
+        Renderable? previous = focused;
+        Action? acceptGain = preparedGain ?? target.PrepareFocusGain();
+        // A derived value getter can change eligibility, retire either node, or
+        // interrupt transport. Preserve a structural loss it latched before gain.
+        if (!target.IsFocusEligible || target.IsDisposed || !Session.AcceptsSceneOperations) return;
+        if (acceptGain is not null && previous is not null && FindFocusLoss(previous) is { Value.AcceptedLoss: true } loss)
+        {
+            // Keep the captured baseline across the queued loss, whose commit may
+            // itself edit the incoming field. New requests from either callback stay FIFO.
+            focusQueue.AddAfter(loss, FocusRequest.Gain(target, acceptGain));
+            return;
+        }
+        previous = focused;
         // Native stores one target. Accept it before publishing managed flags and callbacks;
         // there is no need to blur the old handle in a separate native call.
         target.MirrorFocus(true);
-        Renderable? previous = focused;
         if (previous is not null) previous.SetFocused(false);
         target.SetFocused(true);
         focused = target;
         ReconcileFocusedAncestors();
         previous?.ApplyAcceptedFocus(false);
         target.ApplyAcceptedFocus(true);
+        acceptGain?.Invoke();
         Invalidate();
         FocusChangedEventArgs gained = new(previous, target, reason);
         if (previous is not null)
@@ -486,9 +504,10 @@ public sealed partial class RenderContext : IDisposable
     }
 
     private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur,
-        Action<List<Exception>>? RetiredNotice = null)
+        Action<List<Exception>>? RetiredNotice = null, Action? PreparedGain = null, bool AcceptedLoss = false)
     {
-        internal static FocusRequest Gain(Renderable target) => new(target, FocusChangeReason.Explicit, false);
+        internal static FocusRequest Gain(Renderable target, Action? preparedGain = null) =>
+            new(target, FocusChangeReason.Explicit, false, PreparedGain: preparedGain);
         internal static FocusRequest Loss(Renderable target, FocusChangeReason reason) => new(target, reason, true);
     }
 

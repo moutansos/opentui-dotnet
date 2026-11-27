@@ -402,6 +402,10 @@ public partial class Renderable : BaseRenderable
 
     internal void SetFocused(bool value) => focused = value;
 
+    // Capture any application-defined value before native focus changes. The returned
+    // action only publishes the captured built-in state after the gain is accepted.
+    internal virtual Action? PrepareFocusGain() => null;
+
     // Built-in state only. Scene focus uses this before publishing any callbacks.
     internal virtual void ApplyAcceptedFocus(bool value) { }
 

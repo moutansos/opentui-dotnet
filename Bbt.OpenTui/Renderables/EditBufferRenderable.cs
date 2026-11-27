@@ -293,8 +293,8 @@ public class EditBufferRenderable : Renderable
         Publish(EditorChangeKind.Content);
     });
 
-    public void Backspace() => Edit(() => { if (!DeleteEditorSelection()) edit.Backspace(); Publish(EditorChangeKind.Content); });
-    public void Delete() => Edit(() => { if (!DeleteEditorSelection()) edit.Delete(); Publish(EditorChangeKind.Content); });
+    public void Backspace() => Edit(() => { if (!DeleteEditorSelection()) BackspaceAtCaret(); Publish(EditorChangeKind.Content); });
+    public void Delete() => Edit(() => { if (!DeleteEditorSelection()) DeleteAtCaret(); Publish(EditorChangeKind.Content); });
     public void MoveLeft() => MoveCaret(edit.MoveLeft);
     public void MoveRight() => MoveCaret(edit.MoveRight);
     public void MoveUp() => MoveCaret(view.MoveUpVisual);
@@ -344,6 +344,9 @@ public class EditBufferRenderable : Renderable
     }
 
     private protected virtual void DeleteSelectedText(uint start, uint end) => view.DeleteSelection();
+
+    private protected virtual void BackspaceAtCaret() => edit.Backspace();
+    private protected virtual void DeleteAtCaret() => edit.Delete();
 
     private protected virtual void DeleteDocumentRange(LogicalCursor start, LogicalCursor end) =>
         edit.DeleteRange(start.Row, start.Column, end.Row, end.Column);

@@ -232,6 +232,27 @@ public class InputRenderable : TextareaRenderable
     private protected override void DeleteDocumentRange(LogicalCursor start, LogicalCursor end) =>
         CompleteDeletion(DeleteWithTerminalTail(start.Offset, end.Offset, () => base.DeleteDocumentRange(start, end)));
 
+    private protected override void BackspaceAtCaret()
+    {
+        uint end = CursorOffset;
+        if (end == 0 || end != Buffer.DocumentLength)
+        {
+            base.BackspaceAtCaret();
+            return;
+        }
+        CompleteDeletion(DeleteWithTerminalTail(Buffer.PreviousCharacterBoundary.Offset, end, base.BackspaceAtCaret));
+    }
+
+    private protected override void DeleteAtCaret()
+    {
+        var cursor = LogicalCursor;
+        uint end = Buffer.DocumentLength;
+        // The native cursor unit can differ from the grapheme copied by the range API.
+        // Probe its end only if there is a separately stored tail to protect.
+        CompleteDeletion(DeleteWithTerminalTail(cursor.Offset, end, base.DeleteAtCaret,
+            () => end - cursor.Offset == 1 || Buffer.ProbeNextCharacterOffset(cursor) == end));
+    }
+
     private void CompleteDeletion((string Prefix, string Tail, uint Caret)? deleted)
     {
         if (deleted is { } remainder) RecordDeletion(remainder.Prefix + remainder.Tail, remainder.Caret);
@@ -243,26 +264,29 @@ public class InputRenderable : TextareaRenderable
         Buffer.SetCursorByOffset(caret);
     }
 
-    private (string Prefix, string Tail, uint Caret)? DeleteWithTerminalTail(uint start, uint end, Action delete)
+    private (string Prefix, string Tail, uint Caret)? DeleteWithTerminalTail(uint start, uint end, Action delete,
+        Func<bool>? reachesTerminal = null)
     {
-        // Checked range extraction can omit separate zero-column chunks at document end
-        // even though deletion by rope weight consumes them. Only recover a tail proved
-        // by an exact native range prefix. A range starting at zero keeps native semantics.
-        if (start == 0 || end != Buffer.DocumentLength)
+        // At document end the pin splits by weight with left bias, so all terminal
+        // zero-weight leaves go into the deleted side. A byte-exact checked range
+        // prefix identifies which tail the range did not copy, before any edit.
+        // A range starting at zero keeps native semantics (including a full clear).
+        if (start == 0 || start >= end || end != Buffer.DocumentLength)
         {
             delete();
             return null;
         }
-        string original = Value;
+        string original = EditorDocument.Text;
         string? tail = GetTerminalTail(original, end);
+        if (tail is not null && reachesTerminal?.Invoke() == false) tail = null;
         delete();
         if (tail is null) return null;
-        string remaining = Value;
-        if (remaining == original || remaining != Buffer.GetTextRange(0, Buffer.DocumentLength)) return null;
+        string remaining = EditorDocument.Text;
+        if (remaining == original) return null;
 
         uint caret = CursorOffset;
         Buffer.Undo();
-        if (Value != original) throw new InvalidOperationException("Native input deletion could not be rolled back.");
+        if (EditorDocument.Text != original) throw new InvalidOperationException("Native input deletion could not be rolled back.");
         // If a subsequent checked replacement fails, the widget must never replay
         // the destructive trial now at the native redo head.
         redoStepsBeforeRejected = 0;
@@ -279,7 +303,7 @@ public class InputRenderable : TextareaRenderable
     {
         (uint Start, uint End)? selection = View.Selection;
         uint caret = CursorOffset;
-        string original = Value;
+        string original = EditorDocument.Text;
         bool placeholderSelection = selection is { } rangeOutside && rangeOutside.End > Buffer.DocumentLength;
         if (!placeholderSelection && selection is { } selected)
         {
@@ -294,7 +318,7 @@ public class InputRenderable : TextareaRenderable
                 return;
             }
         }
-        string remaining = Value;
+        string remaining = EditorDocument.Text;
         int[] boundaries = StringInfo.ParseCombiningCharacters(text);
         // Only the splice boundaries can merge incoming clusters with existing ones. Trial the bounded
         // candidate in the SAME native editor, then inspect its complete text. Display-column ranges
@@ -305,19 +329,19 @@ public class InputRenderable : TextareaRenderable
         {
             string candidate = count == boundaries.Length ? text : text[..boundaries[count]];
             Buffer.Insert(candidate);
-            if (Length(Value) <= maxLength)
+            if (Length(EditorDocument.Text) <= maxLength)
             {
                 if (placeholderSelection) ClearEditorSelection();
                 redoStepsBeforeRejected = null;
                 return;
             }
             Buffer.Undo(); // No callbacks/layout can observe the oversized trial.
-            if (Value != remaining) throw new InvalidOperationException("Native input insertion could not be rolled back.");
+            if (EditorDocument.Text != remaining) throw new InvalidOperationException("Native input insertion could not be rolled back.");
         }
         if (remaining != original)
         {
             Buffer.Undo();
-            if (Value != original) throw new InvalidOperationException("Native input selection deletion could not be rolled back.");
+            if (EditorDocument.Text != original) throw new InvalidOperationException("Native input selection deletion could not be rolled back.");
         }
         Buffer.SetCursorByOffset(caret);
         if (selection is null && caret != 0 && caret == Buffer.DocumentLength && GetTerminalTail(original, caret) is { } tail)
@@ -465,10 +489,11 @@ public class InputRenderable : TextareaRenderable
 
     protected override void CommitFocusedValue(FocusChangeReason reason) => Commit(Value);
 
-    internal override void ApplyAcceptedFocus(bool value)
+    internal override Action? PrepareFocusGain()
     {
-        base.ApplyAcceptedFocus(value);
-        if (value && EditorDocument.IsLive) committedValue = EditorDocument.Text;
+        if (!EditorDocument.IsLive) return null;
+        string baseline = Value;
+        return () => committedValue = baseline;
     }
 
     private void Commit(string current)

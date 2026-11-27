@@ -684,6 +684,79 @@ public sealed class InputRenderableTests
     }
 
     [TestMethod]
+    public void DeletingOrReplacingTheLastVisibleSelectionKeepsBothUnselectedChunks()
+    {
+        using RenderContext scene = new();
+        foreach ((string left, string right) in new[] { ("\u200b", "\u2060"), ("\u2060", "\u200b"), ("\u200b", "\u200b") })
+        {
+            using InputRenderable input = new(scene, new InputRenderable.InputOptions { Value = "a", MaxLength = 4 });
+            input.InsertText(left);
+            input.InsertText("b");
+            input.InsertText(right);
+            string original = "a" + left + "b" + right;
+            string deleted = "a" + left + right;
+            string replaced = "a" + left + "X" + right;
+            Assert.AreEqual(original, input.Value);
+            input.Select(1, 2, Color.White, Color.Black);
+            Assert.AreEqual("b", input.View.GetSelectedText());
+            input.Backspace();
+            Assert.AreEqual(deleted, input.Value);
+            input.Undo();
+            Assert.AreEqual(original, input.Value);
+            input.Redo();
+            Assert.AreEqual(deleted, input.Value);
+
+            input.Undo();
+            input.Select(1, 2, Color.White, Color.Black);
+            List<string> edits = [];
+            input.InputChanged += (_, args) => edits.Add(args.Value);
+            input.InsertText("XY");
+            Assert.AreEqual(replaced, input.Value);
+            Assert.AreEqual(4, StringInfo.ParseCombiningCharacters(input.Value).Length);
+            input.Undo();
+            Assert.AreEqual(deleted, input.Value, "The deletion checkpoint retains both unselected chunks");
+            input.Undo();
+            Assert.AreEqual(original, input.Value);
+            input.Redo();
+            input.Redo();
+            Assert.AreEqual(replaced, input.Value);
+            CollectionAssert.AreEqual(new[] { replaced, deleted, original, deleted, replaced }, edits);
+        }
+    }
+
+    [TestMethod]
+    public void DeletingAtTheCaretProtectsTerminalBytesWithoutDuplicatingAnInteriorTail()
+    {
+        using RenderContext scene = new();
+        foreach (bool backward in new[] { false, true })
+        foreach (string lastCharacter in new[] { "b", "界" })
+        {
+            using InputRenderable input = new(scene, new InputRenderable.InputOptions { Value = "a" + lastCharacter });
+            input.InsertText("\u200b");
+            input.Buffer.SetCursorByOffset(backward ? input.Buffer.DocumentLength : 1);
+            Assert.IsNull(input.View.Selection);
+            if (backward) ((EditBufferRenderable)input).Backspace();
+            else ((EditBufferRenderable)input).Delete();
+            Assert.AreEqual("a\u200b", input.Value);
+            Assert.AreEqual(1u, input.CursorOffset);
+            input.Undo();
+            Assert.AreEqual("a" + lastCharacter + "\u200b", input.Value);
+            input.Redo();
+            Assert.AreEqual("a\u200b", input.Value);
+        }
+
+        using InputRenderable middle = new(scene, new InputRenderable.InputOptions { Value = "ab界" });
+        middle.InsertText("\u200b");
+        middle.Buffer.SetCursorByOffset(1);
+        List<EditChangeKind> raw = [];
+        middle.Buffer.Changed += (_, change) => raw.Add(change);
+        middle.Delete();
+        Assert.AreEqual("a界\u200b", middle.Value, "An interior delete leaves the original native tail once");
+        CollectionAssert.AreEqual(new[] { EditChangeKind.CursorChanged, EditChangeKind.ContentChanged }, raw,
+            "The internal native cursor probe is not a public edit");
+    }
+
+    [TestMethod]
     public async Task HorizontalWheelBubblesWhenNativeCaretCancelsItAndConsumesPresentedMotion()
     {
         await using HostedRuntimeDriver driver = new(12, 4);
@@ -841,6 +914,101 @@ public sealed class InputRenderableTests
         Assert.AreEqual(indexed, Paint(scene)[0, 0].Background);
         input.Focus();
         Assert.AreEqual(2, gained);
+    }
+
+    [TestMethod]
+    public void FocusAndCommitCompareTheSameProjectedInputValue()
+    {
+        using RenderContext scene = new(16, 4);
+        InputRenderable first = new(scene);
+        ProjectedInput projected = new(scene);
+        scene.Root.Add(first);
+        scene.Root.Add(projected);
+        List<string> commits = [];
+        projected.ValueCommitted += (_, args) => commits.Add(args.Value);
+        Assert.AreEqual("abc", projected.Buffer.Text);
+        Assert.AreEqual("ABC", projected.Value);
+
+        projected.Focus();
+        Assert.IsTrue(projected.Submit(), "Unchanged projected values still activate");
+        projected.Blur();
+        Assert.AreEqual(0, commits.Count);
+
+        projected.Focus();
+        projected.Value = "AbC";
+        Assert.AreEqual("AbC", projected.Buffer.Text);
+        projected.Blur();
+        Assert.AreEqual(0, commits.Count, "The projection stayed unchanged even though the native text changed");
+
+        first.Focus();
+        first.Value = "edited";
+        first.ValueCommitted += (_, _) => projected.Value = "def";
+        projected.Focus();
+        Assert.AreEqual("DEF", projected.Value);
+        projected.Blur();
+        CollectionAssert.AreEqual(new[] { "DEF" }, commits, "An edit inside the outgoing commit is later than the incoming baseline");
+    }
+
+    [TestMethod]
+    public void ProjectedValueGetterCanRejectOrSupersedeFocusBeforeNativeGain()
+    {
+        using RenderContext scene = new(16, 4);
+        InputRenderable first = new(scene);
+        ProjectedInput projected = new(scene);
+        scene.Root.Add(first);
+        scene.Root.Add(projected);
+        first.Focus();
+        first.Value = "edited";
+        List<string> events = [];
+        first.ValueCommitted += (_, _) => { events.Add("commit"); projected.Value = "later"; };
+        first.LostFocus += (_, args) => events.Add("lost:" + args.Reason);
+        projected.GotFocus += (_, _) => events.Add("gained");
+        var failure = new InvalidOperationException("value projection failed");
+        projected.Reading = () => throw failure;
+        Assert.AreSame(failure, Assert.ThrowsExactly<InvalidOperationException>(projected.Focus));
+        Assert.AreSame(first, scene.Focused);
+        Assert.AreEqual(0, events.Count);
+
+        projected.Reading = () =>
+        {
+            Assert.AreSame(first, scene.Focused, "A virtual getter cannot observe a partially accepted gain");
+            projected.Visible = false;
+        };
+        projected.Focus();
+        Assert.AreSame(first, scene.Focused);
+        Assert.AreEqual(0, events.Count);
+
+        projected.Visible = true;
+        projected.Reading = () =>
+        {
+            projected.Reading = null;
+            first.Visible = false;
+        };
+        projected.Focus();
+        Assert.AreSame(projected, scene.Focused);
+        CollectionAssert.AreEqual(new[] { "commit", "lost:Hidden", "gained" }, events);
+        projected.ValueCommitted += (_, args) => events.Add(args.Value);
+        projected.Blur();
+        Assert.AreEqual("LATER", events[^1], "The deferred gain retains its snapshot from before the queued loss's commit");
+
+        first.Visible = true;
+        first.Focus();
+        Renderable? next = null;
+        first.LostFocus += (_, args) => next = args.Current;
+        projected.Reading = () => { projected.Reading = null; first.Blur(); };
+        projected.Focus();
+        Assert.AreSame(projected, next, "An explicit blur queued by the getter stays FIFO behind the accepted gain");
+    }
+
+    private sealed class ProjectedInput(RenderContext scene) : InputRenderable(scene, new InputOptions { Value = "abc" })
+    {
+        internal Action? Reading { get; set; }
+
+        public override string Text
+        {
+            get { Reading?.Invoke(); return base.Text.ToUpperInvariant(); }
+            set => base.Text = value;
+        }
     }
 
     [TestMethod]
