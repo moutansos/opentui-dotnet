@@ -342,17 +342,17 @@ pages.Focus();
 | `SelectedIndex = n` | Clamps into range (0 when empty). `SelectionChanged` carries previous index, index and option when the index changes. |
 | `Options = list` | Stores an owned read-only copy. A still-valid index is kept, otherwise it clamps. `SelectionChanged` is raised when the index or the selected option changes (`PreviousIndex == Index` for the latter); an equal option at the same index raises nothing. |
 | No options | Index 0, `SelectedOption` null. Movement and `SelectCurrent` do nothing. |
-| Resize, padding, small heights | Each paint uses the current content box. `max(1, height / linesPerItem)` options are visible, centred on the selection. A box shorter than one option shows the selected name and clips the rest. |
+| Resize and small heights | Each paint uses the native paint bounds. `max(1, height / linesPerItem)` options are visible, centred on the selection. A box shorter than one option shows the selected name and clips the rest. |
 
 Keys reach the select only while it is the focused target, after host and select listeners. `PreventDefault`
 on either suppresses navigation and activation; a host `StopPropagation` keeps the key from the select entirely.
 Presses and repeats act; releases never do. `MoveUp`, `MoveDown` and `SelectCurrent` are the same operations
 for applications and frontends. The background fills the border box (`FocusedBackgroundColor` while focused);
-options draw with native text into the content box, inside inherited clip and opacity. Each row is a 1-cell margin,
+options record fitted native text into the same bounds, inside native inherited clip and opacity. Each row is a 1-cell margin,
 an optional `▶ ` gutter, the name, then the description line and `ItemSpacing` blank lines. The scroll thumb
-uses the last column; upstream leaves the first track row free, and a track shorter than three rows splits every row evenly.
-Native text origins are unsigned, so a name or description that starts above or left of the frame is omitted,
-while fills are trimmed.
+uses the last column; text on that row stops before the thumb. Upstream leaves the first track row free, and a
+track shorter than three rows splits every row evenly. Text and fills with signed origins are clipped by native;
+a wide glyph is drawn only if all its cells fit.
 
 `KeyBindingMap<TAction>` is the shared keybinding-to-action utility for widgets. It takes explicit defaults,
 overrides and aliases (`KeyBinding<TAction>(key, modifiers, action)`). Modifiers match exactly; lock keys are
@@ -363,7 +363,7 @@ to `escape`, and keypad keys to their main-keyboard names. Custom aliases merge 
 to itself to disable one. Point a custom alias at a canonical name (`["s"] = "down"`), not at another alias.
 `SelectRenderable.DefaultKeyBindings` lists the select's defaults and `KeyMap` the effective map.
 
-Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the #35 reference:
+Deliberate differences from upstream [OpenTUI 0.8.4 `Select.ts`](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Select.ts):
 
 - Typed generic values instead of `value?: any`, and C# events with payload objects instead of emitter arguments.
 - `SelectionChanged` reports effective changes: upstream also emits for a blocked move, and emits nothing when
@@ -377,7 +377,9 @@ Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the
   not exposed.
 - A box shorter than one option shows the clipped selected name; upstream draws nothing. The scroll thumb stays
   inside the box at every height, and movement on an empty list stays at 0 instead of reaching -1.
-- Direct native drawing that honours padding replaces upstream's private frame buffer. The select is a leaf.
+- The select is a leaf with a recorded body. Its own `Layout.Padding` participates in Yoga sizing,
+  but the pinned ABI supplies border-box paint bounds without computed padding. To inset a widget's paint,
+  place it inside a padded `BoxRenderable`; Yoga positions the actual child.
 - No ASCII `font` option and no public `handleKeyPress`: focused dispatch calls the `OnKeyDown` default, and
   applications call `MoveUp`, `MoveDown` and `SelectCurrent` directly.
 
@@ -410,27 +412,23 @@ tabs.Focus();
 | `Options`, `SelectedIndex`, `SelectedOption` | Same owned-copy, clamping, empty (index 0/null), value-equality and effective-change rules as Select. Replacement notifies even when only the selected option changes. Set Options before SelectedIndex in initializers. |
 | `SelectionChanged` | Runs synchronously after state storage and render invalidation, never implicitly activates. Reentrant callbacks retain their payload snapshots. Disposal stops later listeners. |
 | `TabWidth` | Positive cell count, default 20. A tab reserves one cell on each side of its name. Invalid widths throw without mutation. |
-| Width, padding, resize | `max(1, contentWidth / TabWidth)` complete tab slots, centred on the active index and clamped to the options. When even one slot does not fit, the active tab uses the available width. A trailing partial slot is blank. No stored scroll state and no selection event on resize. |
-| Narrow names/descriptions | Cell-width ellipsis truncation uses the pinned native text measurement and .NET whole extended-grapheme cut points. Each label is clipped to its own text slot. Zero/negative text space draws nothing. Only the first physical line is used; tabs become spaces. Standalone clusters measuring zero columns (including format characters and leading combining marks) are omitted for display, without changing options/events; attached accents and ZWJ emoji remain intact. |
+| Width and resize | `max(1, paintWidth / TabWidth)` complete tab slots, centred on the active index and clamped to the options. When even one slot does not fit, the active tab uses the available width. A trailing partial slot is blank. No stored scroll state and no selection event on resize. |
+| Narrow names/descriptions | Native fitted text chooses the ellipsis and cuts on whole glyphs using the render buffer's width method. Zero/negative text space draws nothing. Only the first physical line is used; tabs become single spaces. Native skips standalone zero-column clusters; attached accents and ZWJ emoji follow the active native width method. Rendering leaves the option strings intact. |
 | `ShowScrollArrows` | Defaults true. Overlays `‹`/`›` at the first/last content cell only when options are hidden on that side. At width 1, the right arrow wins if both apply. Turning arrows off reclaims those cells, not another tab slot. |
 | `ShowUnderline`, `ShowDescription` | Both default true. Intrinsic content height is 1 + underline + description rows (plus Yoga padding). Underline spans the active tab; description spans the strip. Flag changes remeasure the same Yoga leaf. Explicit height/min/max and flex constraints may clip rows; descriptions do not displace the underline. |
-| Focus/style | Transparent background, white text, focused background `#1a1a1a`, focused text white, selected background `#334455`, selected text `#ffff00`, selected description `#cccccc`. Background fills the border box; tab drawing stays in the padded content box and honours inherited clipping/opacity. |
+| Focus/style | Transparent background, white text, focused background `#1a1a1a`, focused text white, selected background `#334455`, selected text `#ffff00`, selected description `#cccccc`. Background and tabs draw into the border box, with native inherited clipping/opacity. Use a padded parent for an inset. |
 
 `TabSelectAction` and `KeyBindingMap<TabSelectAction>` provide the same default/override/alias conventions
 as the list, including exact modifiers, press/repeat-only defaults and host/widget `PreventDefault` interception.
 Use `MoveLeft`, `MoveRight`, `SelectCurrent` or the public properties for programmatic operations.
 
-Behavioral reference: upstream [`TabSelect.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/TabSelect.ts).
-The native pin is unchanged; existing production text, layout and buffer wrappers suffice.
+Behavioral reference: upstream [OpenTUI 0.8.4 `TabSelect.ts`](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/TabSelect.ts).
 Deliberate managed differences: one shared typed option/event model instead of `any` and emitter arguments;
-effective-change notifications and notifying replacements as for Select; cell-aware, whole-grapheme truncation
-instead of UTF-16 substring slicing; padding-aware direct drawing instead of a private frame buffer;
-intrinsic height that respects explicit application layout constraints instead of forcing height; no public
-`handleKeyPress`, mouse navigation or automatic content ownership. Text starting above/left of the frame is
-omitted under the same unsigned-origin convention as Select, while fills are trimmed.
-Labels use the existing native text view for both measurement and drawing, with per-slot clips. Standalone
-zero-column clusters are filtered for display because the pinned native drawing paths otherwise disagree
-with their measured widths. Normalized labels are cached only for the current options and dropped on replacement.
+effective-change notifications and notifying replacements as for Select; first-line and single-space tab policy;
+native intrinsic measurement that respects explicit application layout constraints instead of forcing height;
+no public `handleKeyPress`, mouse navigation or automatic content ownership. Both widgets marshal programmatic
+changes and synchronous events to the Context owner. Recorded commands remain subject to the native text limit
+of 65,536 UTF-8 bytes per draw.
 
 The `tab-select` sandbox demo ports upstream's F/U/P/S/W controls and keyboard strip, adding an
 application-owned content panel updated on `SelectionChanged` and independent activation status.

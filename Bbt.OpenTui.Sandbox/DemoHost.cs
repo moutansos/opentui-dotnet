@@ -19,6 +19,7 @@ public sealed class DemoHost : IDisposable
     private readonly Task? inputCompletion;
     private CellFrame? lastHeadlessFrame;
     private TaskCompletionSource? presented;
+    private long drawingAttempt;
     private TreeSession? tree;
     private bool disposed;
     private int ended;
@@ -63,12 +64,22 @@ public sealed class DemoHost : IDisposable
                 if (tree is not null) paste.StopPropagation();
             };
             runtime.Resized += (_, size) => { Width = size.Width; Height = size.Height; };
+            runtime.FrameAttempted += (_, frame) =>
+            {
+                if (presented is not null && frame.Status is FrameStatus.Rendered or FrameStatus.Pending)
+                    drawingAttempt = frame.FrameId;
+            };
             runtime.FrameRendered += (_, frame) =>
             {
                 // A persistent-tree screen keeps demand-driven frames; buffer demos present one frame per Render.
                 if (frame.Status != FrameStatus.Rendered || tree is not null) return;
+                // The initial blank frame (or a preceding tree) may still be in flight when the
+                // drawing is installed. Only its own later attempt can complete the drawing.
+                TaskCompletionSource? drawing = presented;
+                if (drawing is not null && frame.FrameId != drawingAttempt) return;
+                presented = null;
                 runtime.Pause();
-                presented?.TrySetResult();
+                drawing?.TrySetResult();
             };
             run = runtime.RunAsync();
             inputCompletion = CompleteInputAsync();
@@ -119,6 +130,7 @@ public sealed class DemoHost : IDisposable
             {
                 paintSurface.SetDrawing(draw);
                 presented = frame;
+                drawingAttempt = 0;
                 runtime.RequestRender();
                 runtime.Resume();
             })) return FrameStatus.Skipped;

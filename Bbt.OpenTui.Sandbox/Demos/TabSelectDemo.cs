@@ -78,7 +78,7 @@ public sealed class TabSelectDemo : IDemo
         tabs.SelectionChanged += (_, change) => { ShowPage(change.Option); Update(); };
         tabs.ItemSelected += (_, item) => { lastSelected = $"{item.Option.Name} ({item.Option.Value})"; Update(); };
         tabs.GotFocus += (_, _) => Update();
-        tabs.LostFocus += (_, _) => Update();
+        tabs.LostFocus += (_, change) => { if (change.Reason != FocusChangeReason.Disposed) Update(); };
         session.KeyDown += (_, key) =>
         {
             if ((key.Modifiers & ~KeyModifiers.Shift) != 0) return;

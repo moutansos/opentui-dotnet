@@ -10,6 +10,7 @@ if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParse
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
 if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
+if (args is ["--sandbox", .. var sandboxArgs]) { OptionDemoChecks.RunSandbox(sandboxArgs); return; }
 if (args is ["--text-demo-snapshot", var demoName])
 {
     IDemo demo = demoName switch { "styled-text" => new StyledTextDemo(), "text-nodes" => new TextNodesDemo(), _ => throw new ArgumentException("Unknown text demo.") };
@@ -50,6 +51,7 @@ var scroll = new ScrollBoxRenderableTests();
 var scrollLifecycle = new ScrollLifecycleTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    .. OptionDemoChecks.Cases(),
     ($"ScrollBox/{nameof(scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether)}", scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether),
     ($"ScrollBox/{nameof(scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary)}", scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary),
     ($"ScrollBox/{nameof(scroll.KeysRouteToOuterScrollboxAtBoundaryAndRespectModifiersCancellationAndReleases)}", scroll.KeysRouteToOuterScrollboxAtBoundaryAndRespectModifiersCancellationAndReleases),

@@ -73,6 +73,17 @@ public sealed unsafe class RecordingSurface
         TextAttributes attributes = TextAttributes.None) => Writer.Draw(
             OptimizedBuffer.TextRecord(x, y, foreground, background, attributes), OptimizedBuffer.Encode(text, nameof(text)));
 
+    internal void DrawTextFit(string text, int x, int y, int width, Color foreground, bool ellipsis = false)
+    {
+        var writer = Writer;
+        if (width <= 0 || text.Length == 0) return;
+        // An explicit transparent background blends over the cells already painted.
+        var draw = OptimizedBuffer.TextRecord(x, y, foreground, Color.Transparent, TextAttributes.None);
+        draw.max_width = (uint)width;
+        if (ellipsis) draw.header.flags |= OT_BUFFER_DRAW_FIT_ELLIPSIS;
+        writer.Draw(draw, OptimizedBuffer.Encode(text, nameof(text)));
+    }
+
     public void DrawBox(int x, int y, int width, int height, Color border, Color background, bool fill = true, string? title = null) =>
         DrawBox(x, y, width, height, new BoxDrawingOptions
         { Border = BorderSides.All, BorderColor = border, BackgroundColor = background, ShouldFill = fill, Title = title });
