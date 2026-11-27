@@ -439,8 +439,8 @@ resize, narrow widths, Unicode, clipping, opacity and content switching through 
 
 ## Slider
 
-`SliderRenderable` (#51) is a focusable leaf range control on the existing tree, Yoga layout, dispatcher,
-key map and pointer router. It introduces no native pin change, secondary widget state or frame loop.
+`SliderRenderable` is a focusable leaf backed by the native `OT_SCENE_SLIDER` body.
+The [native controls guide](../../native/CONTEXT-SLIDERS.md) describes the 0.8.4 observations and limits.
 
 ```csharp
 SliderRenderable volume = new(host.Context, SliderOrientation.Horizontal, "volume")
@@ -465,14 +465,14 @@ volume.Focus();
 | `ValueChanged` | Synchronous effective changes only, after state storage and render invalidation. Payload snapshots previous/current value and `Programmatic`, `Keyboard`, `Pointer`, `Range` or `Step` reason. No-op assignments, blocked keys, focus and layout do not notify. Reentrant edits retain original payloads; disposal stops later listeners. |
 | Left-pointer press | Focuses then captures immediately, so even the first motion outside the track stays on the slider. Thumb presses preserve the half-cell grab offset. Track presses jump to a clamped stepped value; the first/last cell reaches Min/Max. Public pointer handlers can prevent the default. Other buttons and wheel do not change the slider. |
 | Drag/release | Uses left-button drag reports and the current track/range/step, clamping outside bounds. Left (or unidentified X10) release applies its final position even without a motion report, then raises `DragCompleted` once, before PointerUp when capture generates DragEnd. Other button releases do not move the value, complete the gesture or release capture. A click without axis motion leaves the value unchanged; completion still reports it. Programmatic/key updates never complete a drag. |
-| Cancellation | Hide, detach, ancestor removal and disposal release shared capture and forget the gesture without completion. Reattachment starts fresh. A focus callback that removes/hides/disposes the node cannot resurrect capture. Preventing release defaults can suppress completion, but shared capture-loss cleanup still forgets the gesture; even a later automatic capture cannot resume it. |
-| Layout/resize | Horizontal defaults to height 1; vertical defaults to width 1. Size the other axis through Layout/parent constraints. Track is the padded content box; `TrackBounds` and enclosing `ThumbBounds` are absolute cells. Zero-sized tracks draw nothing, a single cell still supports half-cell movement, and a collapsed range fills the track. Resize changes geometry, never value. Active drag offsets clamp to the resized thumb. |
-| `ViewportSize` / rendering | Positive finite size, default 10, controlling thumb proportion `viewport / (range + viewport)`; rendering uses at least one range unit and one half-cell, as upstream. Background fills the border box; thumb uses `█`, `▌`/`▐` or `▀`/`▄`. Default background `#252527`, foreground `#9a9ea3`; focused background matches and focused foreground is white. Custom focus colors, inherited opacity/clipping, padding and negative frame origins use existing production buffers. |
+| Cancellation | Hide, detach, making the slider unfocusable, disposal, and host suspension/stop cancel capture without completion. A focus callback that changes eligibility cannot resurrect the old press. Preventing release defaults can suppress completion, but shared capture-loss cleanup still forgets the gesture. |
+| Layout/resize | Horizontal defaults to height 1; vertical defaults to width 1. `TrackBounds` and enclosing `ThumbBounds` are absolute cells. The body uses its full paint box; put padding on a parent to inset it. Zero-sized tracks draw nothing, a single cell supports half-cell movement, and a collapsed range fills the track. Resize changes geometry; active drag offsets clamp to the resized thumb. |
+| `ViewportSize` / rendering | Positive finite size, default 10, controlling thumb proportion `viewport / (range + viewport)`; native paint uses at least one range unit and one half-cell. Thumb glyphs are `█`, `▌`/`▐` or `▀`/`▄`. Default background is `#252527`, foreground `#9a9ea3`; focused background matches and focused foreground is white. Native paint owns clipping and opacity, including reapplying the background under a blended thumb. |
 
-Behavioral reference: [`Slider.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/Slider.ts),
-also checked at the unchanged native pin. Deliberate managed differences: validated ordered bounds and
+Behavioral reference: [`Slider.ts` at the 0.8.4 pin](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Slider.ts).
+Managed additions: validated ordered bounds and
 positive step/viewport; explicit atomic range replacement; keyboard/focus styling, stepped values,
-typed reasoned change and completion events; padding-aware drawing; immediate capture/cleanup and
+typed reasoned change and completion events; immediate capture/cleanup and
 last-cell endpoint access. Upstream is continuous and mouse-only, has an `onChange` callback plus emitter,
 does not distinguish drag completion, and requires a pointer coordinate beyond the last cell for direct Max.
 `ViewportSize` is stored as a positive size rather than upstream's setter-only range clamp. It defaults
@@ -484,7 +484,44 @@ with 1-4 focus and R reset. `SliderRenderableTests` drives production native buf
 `HostedRuntimeDriver` through rounding, endpoints, keys/interception, raw pointer input, outside drag,
 completion/cancellation, range/step/viewport changes, resize, tiny tracks, focus, clipping and opacity.
 
-## Scrollbox and scrollbars
+## Scrollbar
+
+```csharp
+ScrollBarRenderable bar = new(host.Context, ScrollOrientation.Horizontal)
+{
+    Layout = new() { Width = 24, Height = 1 },
+    ScrollSize = 100, ViewportSize = 20, ScrollPosition = 15,
+    ShowArrows = true, ScrollStep = 3,
+    TrackOptions = new() { ForegroundColor = Color.Rgb(130, 150, 200) }
+};
+host.Root.Add(bar);
+```
+
+The native slider track and arrows are private parts of the scrollbar. `HitTest`,
+focus, pointer events and capture address the scrollbar. `TrackBounds` excludes the
+arrow slots and `ThumbBounds` encloses the native half-cells. `TrackColor` and
+`ThumbColor` remain aliases for the track appearance colors. Set `TrackOptions`,
+`StartArrowOptions` or `EndArrowOptions` to `null` to reset that appearance.
+
+- `ShowArrows` defaults to false. With arrows shown, a left press focuses the bar,
+  captures, and changes position by one `ScrollStep` with reason `Arrow`. Holding
+  repeats after 500 ms and every 200 ms on the host clock. Each repeat reads the
+  latest step and position; clamping at an endpoint produces no event. `ArrowRepeatEnabled = false`
+  keeps the immediate step and cancels any pending repeat. Turning repeat back on
+  takes effect at the next press.
+- The track pages by half the viewport on a press outside the thumb. On the thumb,
+  dragging preserves the grab offset. Keyboard directional keys and `hjkl` retain
+  the existing one-fifth viewport policy, with PageUp/PageDown and Home/End.
+- `Auto` visibility follows overflow, `Always` reserves space, and `Hidden` does
+  not. Assigning `Visible` overrides automatic visibility; `ResetVisibilityControl()`
+  restores it. See the [native controls guide](../../native/CONTEXT-SLIDERS.md) for
+  the ABI's geometry, capture and sizing limits.
+
+## Scrollbox (legacy)
+
+The ScrollBox migration is tracked by #100. The following describes the previous
+managed layout contract; the ScrollBox sandbox demos and integration tests are
+not part of the native slider/scrollbar verification.
 
 `ScrollBoxRenderable` (#48/#49) is a focusable box with one authoritative tree:
 root → `Wrapper` → clipping `Viewport` → translated `Content`. `VerticalScrollBar` is a
@@ -536,9 +573,8 @@ time-based policy may use an application-owned `TimeProvider`.
 Deliberate differences from upstream `ScrollBox.ts` / `ScrollBar.ts` at
 [`4954312d`](https://github.com/sst/opentui/tree/4954312d749f71e80664aa8b0e8a75384186eb99):
 
-- Direct managed thumb/track drawing replaces upstream's slider/arrow composition; arrows,
-  press-and-hold repeat and viewport culling are not implemented. Selection-edge autoscroll is
-  coordinated by `RenderContext.Selection`, not by a separate scrollbox timer.
+- Legacy selection-edge autoscroll is coordinated by `RenderContext.Selection`,
+  rather than a separate scrollbox timer. Native wired scrolling and viewport culling are #100.
 - No default macOS acceleration; upstream's default linear policy is preserved. Applications
   can supply a policy without introducing another input pipeline or frame loop.
 - Nested scrolls hand off only at boundaries instead of moving every ancestor. Keyboard

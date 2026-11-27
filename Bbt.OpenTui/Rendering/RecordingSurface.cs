@@ -20,7 +20,7 @@ public sealed unsafe class RecordingSurface
         this.owner = owner;
         this.recording = recording;
         this.retirements = retirements;
-        bounds = Renderable.ProjectBounds(slot.paint);
+        bounds = new ScenePaintBox(slot.paint).Cells;
         clip = new(slot.clip_x, slot.clip_y, checked((int)slot.clip_width), checked((int)slot.clip_height));
         opacity = slot.opacity;
     }

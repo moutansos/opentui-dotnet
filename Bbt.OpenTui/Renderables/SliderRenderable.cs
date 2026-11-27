@@ -1,7 +1,8 @@
 using System.Collections.ObjectModel;
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
-using Bbt.OpenTui.Rendering;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
@@ -21,7 +22,7 @@ public sealed class SliderValueChangedEventArgs : EventArgs
 }
 
 /// <summary>One normally released left-pointer gesture, including a click with no effective change.
-/// Cancellation by hiding, detaching or disposal does not complete a gesture.</summary>
+/// Losing capture does not complete a gesture.</summary>
 public sealed class SliderDragCompletedEventArgs : EventArgs
 {
     internal SliderDragCompletedEventArgs(double initialValue, double value) => (InitialValue, Value) = (initialValue, value);
@@ -30,7 +31,7 @@ public sealed class SliderDragCompletedEventArgs : EventArgs
 }
 
 /// <summary>A focusable stepped range control. Values increase left-to-right or top-to-bottom.
-/// Uses the authoritative Yoga bounds, shared key map and host pointer capture; owns no child tree or frame loop.</summary>
+/// Uses the native slider body, shared key map and host pointer capture.</summary>
 public class SliderRenderable : Renderable
 {
     public static IReadOnlyList<KeyBinding<SliderAction>> DefaultKeyBindings { get; } = Array.AsReadOnly<KeyBinding<SliderAction>>(
@@ -45,8 +46,10 @@ public class SliderRenderable : Renderable
 
     private static readonly KeyBindingMap<SliderAction> DefaultKeyMap = new(DefaultKeyBindings);
     private double minimum, maximum = 100, currentValue, step = 1, viewportSize = 10;
-    private Color backgroundColor = Color.Rgb(0x25, 0x25, 0x27), foregroundColor = Color.Rgb(0x9a, 0x9e, 0xa3);
-    private Color focusedBackgroundColor = Color.Rgb(0x25, 0x25, 0x27), focusedForegroundColor = Color.White;
+    private static readonly Color DefaultBackground = Color.Rgb(0x25, 0x25, 0x27), DefaultForeground = Color.Rgb(0x9a, 0x9e, 0xa3);
+    private Color backgroundColor = DefaultBackground, foregroundColor = DefaultForeground;
+    private Color focusedBackgroundColor = DefaultBackground, focusedForegroundColor = Color.White;
+    private bool colorsFocused;
     private ReadOnlyCollection<KeyBinding<SliderAction>> keyBindings = ReadOnlyCollection<KeyBinding<SliderAction>>.Empty;
     private IReadOnlyDictionary<string, string> keyAliasMap = ReadOnlyDictionary<string, string>.Empty;
     private KeyBindingMap<SliderAction> keyMap = DefaultKeyMap;
@@ -54,126 +57,161 @@ public class SliderRenderable : Renderable
     private EventHandler<SliderDragCompletedEventArgs>? dragCompleted;
     private bool dragging;
     private double dragInitialValue;
-    private int dragOffset, lastDragCoordinate;
+    private double dragOffset;
+    private int lastDragCoordinate;
 
     public SliderRenderable(RenderContext context, SliderOrientation orientation = SliderOrientation.Horizontal, string? id = null)
-        : base(context, id)
+        : base(context, id, OT_SCENE_SLIDER, initialize: (node, native) =>
+            SceneSlider.Set(node.Context, native.GetHandle(node.Context.ResourceContext.Native.State), orientation,
+                0, 100, 0, 10, DefaultForeground, DefaultBackground),
+            initialLayout: InitialLayout(orientation), initiallyFocusable: true)
+    {
+        Orientation = orientation;
+    }
+
+    private static LayoutOptions InitialLayout(SliderOrientation orientation)
     {
         if (!Enum.IsDefined(orientation)) throw new ArgumentOutOfRangeException(nameof(orientation));
-        Orientation = orientation;
-        Focusable = true;
-        Layout = orientation == SliderOrientation.Horizontal
+        return orientation == SliderOrientation.Horizontal
             ? new() { Height = 1, FlexShrink = 0 }
             : new() { Width = 1, FlexShrink = 0 };
-        RegisterCleanup(() => dragging = false);
     }
 
     protected override bool CanHaveChildren => false;
+    internal override bool CaptureRequiresFocusable => true;
     public SliderOrientation Orientation { get; }
 
     /// <summary>Finite bounds with Min &lt;= Max and a finite span. Use SetRange to replace both atomically.</summary>
-    public double Min { get { Check(); return minimum; } set => SetRange(value, maximum); }
-    public double Max { get { Check(); return maximum; } set => SetRange(minimum, value); }
+    public double Min { get => Read(() => minimum); set => Mutate(() => ChangeRange(value, maximum)); }
+    public double Max { get => Read(() => maximum); set => Mutate(() => ChangeRange(minimum, value)); }
 
     /// <summary>Clamps to the bounds and rounds to the nearest Min-relative step (ties towards Max).
     /// Both endpoints remain assignable even when Max is not on the step grid. No-ops do not notify.</summary>
     public double Value
     {
-        get { Check(); return currentValue; }
-        set { CheckMutable(); RequireFinite(value, nameof(value)); ChangeValue(value, SliderChangeReason.Programmatic); }
+        get => Read(() => currentValue);
+        set => Mutate(() => { RequireFinite(value, nameof(value)); ChangeValue(value, SliderChangeReason.Programmatic); });
     }
 
     /// <summary>Positive finite step; defaults to 1. Changing it re-snaps the value and may notify.</summary>
     public double Step
     {
-        get { Check(); return step; }
-        set
+        get => Read(() => step);
+        set => Mutate(() =>
         {
-            CheckMutable();
             RequireFinite(value, nameof(value));
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
             if (step == value) return;
+            double next = Normalize(currentValue, minimum, maximum, value);
+            if (next != currentValue) Upload(minimum, maximum, next, viewportSize, ActiveForeground, ActiveBackground);
             step = value;
-            RequestRender();
-            ChangeValue(currentValue, SliderChangeReason.Step);
-        }
+            PublishValue(next, SliderChangeReason.Step);
+        });
     }
 
     /// <summary>Positive finite virtual viewport controlling proportional thumb size, not the value step.
     /// Defaults to 10. As upstream, rendering uses at least 1 range unit.</summary>
     public double ViewportSize
     {
-        get { Check(); return viewportSize; }
-        set
+        get => Read(() => viewportSize);
+        set => Mutate(() =>
         {
-            CheckMutable();
             RequireFinite(value, nameof(value));
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
-            Set(ref viewportSize, value);
-        }
+            if (viewportSize == value) return;
+            Upload(minimum, maximum, currentValue, value, ActiveForeground, ActiveBackground);
+            viewportSize = value;
+            Context.Invalidate();
+        });
     }
 
-    public Color BackgroundColor { get { Check(); return backgroundColor; } set => Set(ref backgroundColor, value); }
-    public Color ForegroundColor { get { Check(); return foregroundColor; } set => Set(ref foregroundColor, value); }
-    public Color FocusedBackgroundColor { get { Check(); return focusedBackgroundColor; } set => Set(ref focusedBackgroundColor, value); }
-    public Color FocusedForegroundColor { get { Check(); return focusedForegroundColor; } set => Set(ref focusedForegroundColor, value); }
+    public Color BackgroundColor { get => Read(() => backgroundColor); set => Mutate(() => SetColor(ref backgroundColor, value, false, false)); }
+    public Color ForegroundColor { get => Read(() => foregroundColor); set => Mutate(() => SetColor(ref foregroundColor, value, false, true)); }
+    public Color FocusedBackgroundColor { get => Read(() => focusedBackgroundColor); set => Mutate(() => SetColor(ref focusedBackgroundColor, value, true, false)); }
+    public Color FocusedForegroundColor { get => Read(() => focusedForegroundColor); set => Mutate(() => SetColor(ref focusedForegroundColor, value, true, true)); }
+
+    private Color ActiveForeground => colorsFocused ? focusedForegroundColor : foregroundColor;
+    private Color ActiveBackground => colorsFocused ? focusedBackgroundColor : backgroundColor;
+
+    private void SetColor(ref Color field, Color value, bool focused, bool foreground)
+    {
+        if (field == value) return;
+        value.ValidatePacked(nameof(value));
+        if (colorsFocused == focused)
+            Upload(minimum, maximum, currentValue, viewportSize, foreground ? value : ActiveForeground, foreground ? ActiveBackground : value);
+        field = value;
+        Context.Invalidate();
+    }
+
+    internal override void ApplyAcceptedFocus(bool value)
+    {
+        if (colorsFocused == value || !HasNativeNode || !Context.Session.AcceptsSceneOperations || Context.Session.OutputFailure is not null) return;
+        // Focus is independent of the staged property stream, including a latched structural
+        // loss. Both palettes and all slider options have already been validated on this owner.
+        Color foreground = value ? focusedForegroundColor : foregroundColor;
+        Color background = value ? focusedBackgroundColor : backgroundColor;
+        if ((foreground, background) != (ActiveForeground, ActiveBackground))
+            SceneSlider.Set(Context, NodeHandle(Context.ResourceContext.Native.State), Orientation,
+                minimum, maximum, currentValue, viewportSize, foreground, background);
+        colorsFocused = value;
+    }
 
     public event EventHandler<SliderValueChangedEventArgs> ValueChanged
     {
-        add { Check(); valueChanged += value; }
-        remove { Check(); valueChanged -= value; }
+        add => Mutate(() => valueChanged += value);
+        remove => Mutate(() => valueChanged -= value);
     }
 
     /// <summary>Once after the final pointer value change, never for keyboard/programmatic changes or cancellation.</summary>
     public event EventHandler<SliderDragCompletedEventArgs> DragCompleted
     {
-        add { Check(); dragCompleted += value; }
-        remove { Check(); dragCompleted -= value; }
+        add => Mutate(() => dragCompleted += value);
+        remove => Mutate(() => dragCompleted -= value);
     }
 
     public IReadOnlyList<KeyBinding<SliderAction>> KeyBindings
     {
-        get { Check(); return keyBindings; }
-        set
+        get => Read(() => keyBindings);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             KeyBinding<SliderAction>[] copy = [.. value];
             keyMap = new(DefaultKeyBindings, copy, keyAliasMap);
             keyBindings = Array.AsReadOnly(copy);
-        }
+        });
     }
 
     public IReadOnlyDictionary<string, string> KeyAliasMap
     {
-        get { Check(); return keyAliasMap; }
-        set
+        get => Read(() => keyAliasMap);
+        set => Mutate(() =>
         {
-            CheckMutable();
             ArgumentNullException.ThrowIfNull(value);
             Dictionary<string, string> copy = new(value, StringComparer.Ordinal);
             keyMap = new(DefaultKeyBindings, keyBindings, copy);
             keyAliasMap = copy.AsReadOnly();
-        }
+        });
     }
 
-    public KeyBindingMap<SliderAction> KeyMap { get { Check(); return keyMap; } }
+    public KeyBindingMap<SliderAction> KeyMap => Read(() => keyMap);
 
-    public void SetRange(double min, double max)
+    public void SetRange(double min, double max) => Mutate(() => ChangeRange(min, max));
+
+    private void ChangeRange(double min, double max)
     {
-        CheckMutable();
         RequireFinite(min, nameof(min));
         RequireFinite(max, nameof(max));
         if (max < min || !double.IsFinite(max - min)) throw new ArgumentOutOfRangeException(nameof(max));
         if (minimum == min && maximum == max) return;
+        double next = Normalize(currentValue, min, max, step);
+        Upload(min, max, next, viewportSize, ActiveForeground, ActiveBackground);
         minimum = min;
         maximum = max;
-        RequestRender();
-        ChangeValue(currentValue, SliderChangeReason.Range);
+        PublishValue(next, SliderChangeReason.Range);
     }
 
-    public void Increase(bool largeStep = false) { CheckMutable(); Move(largeStep ? 10 : 1, SliderChangeReason.Programmatic); }
-    public void Decrease(bool largeStep = false) { CheckMutable(); Move(largeStep ? -10 : -1, SliderChangeReason.Programmatic); }
+    public void Increase(bool largeStep = false) => Mutate(() => Move(largeStep ? 10 : 1, SliderChangeReason.Programmatic));
+    public void Decrease(bool largeStep = false) => Mutate(() => Move(largeStep ? -10 : -1, SliderChangeReason.Programmatic));
 
     protected override void OnKeyDown(KeyEventArgs key)
     {
@@ -201,7 +239,7 @@ public class SliderRenderable : Renderable
         ChangeValue(target, reason);
     }
 
-    private double Normalize(double value)
+    private static double Normalize(double value, double minimum, double maximum, double step)
     {
         if (value <= minimum) return minimum;
         if (value >= maximum) return maximum;
@@ -217,12 +255,24 @@ public class SliderRenderable : Renderable
 
     private void ChangeValue(double value, SliderChangeReason reason)
     {
-        double next = Normalize(value);
+        double next = Normalize(value, minimum, maximum, step);
         if (next == currentValue) return;
+        Upload(minimum, maximum, next, viewportSize, ActiveForeground, ActiveBackground);
+        PublishValue(next, reason);
+    }
+
+    private void Upload(double min, double max, double value, double viewport, Color foreground, Color background)
+    {
+        Context.Session.SceneProperties.Flush();
+        SceneSlider.Set(Context, NodeHandle(Context.ResourceContext.Native.State), Orientation, min, max, value, viewport, foreground, background);
+    }
+
+    private void PublishValue(double next, SliderChangeReason reason)
+    {
         double previous = currentValue;
         currentValue = next;
-        RequestRender();
-        Raise(valueChanged, new SliderValueChangedEventArgs(previous, next, reason));
+        Context.Invalidate();
+        if (previous != next) Raise(valueChanged, new SliderValueChangedEventArgs(previous, next, reason));
     }
 
     private void Raise<T>(EventHandler<T>? handlers, T args) where T : EventArgs
@@ -230,7 +280,7 @@ public class SliderRenderable : Renderable
         if (handlers is null) return;
         foreach (EventHandler<T> handler in handlers.GetInvocationList())
         {
-            if (IsDisposed) return;
+            if (IsDisposed || !Context.Session.AcceptsSceneOperations) return;
             handler(this, args);
         }
     }
@@ -240,86 +290,53 @@ public class SliderRenderable : Renderable
         if (!double.IsFinite(value)) throw new ArgumentOutOfRangeException(name);
     }
 
-    /// <summary>The padded content box in absolute terminal cells.</summary>
-    public CellRect TrackBounds
-    {
-        get
-        {
-            Check();
-            CellRect bounds = Bounds;
-            int left = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Left));
-            int top = (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Top));
-            return new(bounds.X + left, bounds.Y + top,
-                Math.Max(0, bounds.Width - left - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Right))),
-                Math.Max(0, bounds.Height - top - (int)MathF.Round(LayoutNode.GetComputedPadding(LayoutEdge.Bottom))));
-        }
-    }
+    /// <summary>The completed native paint box in absolute terminal cells. Inset it using parent padding.</summary>
+    public CellRect TrackBounds => Read(() => BoundsCore);
 
     /// <summary>Cell bounds enclosing the half-cell thumb; empty for a zero-sized track.</summary>
-    public CellRect ThumbBounds
-    {
-        get
-        {
-            CellRect track = TrackBounds;
-            (int start, int size) = VirtualThumb(track);
-            int offset = start / 2, length = (start + size + 1) / 2 - offset;
-            return Orientation == SliderOrientation.Horizontal
-                ? new(track.X + offset, track.Y, length, track.Height)
-                : new(track.X, track.Y + offset, track.Width, length);
-        }
-    }
+    public CellRect ThumbBounds => Read(() => SceneSlider.GetThumb(this, Orientation).Bounds);
 
-    private int Length(CellRect rect) => Orientation == SliderOrientation.Horizontal ? rect.Width : rect.Height;
-    private int Start(CellRect rect) => Orientation == SliderOrientation.Horizontal ? rect.X : rect.Y;
     private int Coordinate(CellPoint point) => Orientation == SliderOrientation.Horizontal ? point.X : point.Y;
-    private bool OwnsDrag => dragging && ReferenceEquals(Context.CapturedCore, this) && IsEffectivelyVisible;
-
-    private (int Start, int Size) VirtualThumb(CellRect track)
-    {
-        int length = Length(track) * 2;
-        double range = maximum - minimum;
-        if (length == 0 || range == 0) return (0, length);
-        double viewport = Math.Max(1, viewportSize);
-        int size = Math.Clamp((int)Math.Floor(length / (1 + range / viewport)), 1, length);
-        return ((int)Math.Round((currentValue - minimum) / range * (length - size), MidpointRounding.AwayFromZero), size);
-    }
+    private bool OwnsDrag(PointerEventArgs pointer) => dragging && ReferenceEquals(Context.CapturedCore, this) &&
+        IsFocusEligible && pointer.Interrupted?.Invoke() != true;
 
     protected override void OnPointer(PointerEventArgs pointer)
     {
         if (pointer.Kind == PointerEventKind.Down && pointer.Button == MouseButton.Left)
         {
-            CellRect track = TrackBounds;
-            if (!track.Contains(pointer.Position)) return;
             pointer.StopPropagation();
+            if (OwnsDrag(pointer)) return;
+            var pressCurrent = CapturePressEligibility();
             Focus();
             // User focus handlers can hide, remove, dispose or redirect focus. Never resurrect capture.
-            if (IsDisposed || !IsFocusEligible || !Focused) return;
-            dragging = true;
+            if (pointer.Interrupted?.Invoke() == true || !pressCurrent() || !Focused) return;
+            var thumb = SceneSlider.GetThumb(this, Orientation);
+            if (thumb.TrackLength == 0) return;
             dragInitialValue = currentValue;
             lastDragCoordinate = Coordinate(pointer.Position);
             Context.SetCaptured(this); // Capture on press, including the first motion outside the track.
-            RequestRender();
-            if (!ThumbBounds.Contains(pointer.Position))
+            if (pointer.Interrupted?.Invoke() == true) return;
+            dragging = ReferenceEquals(Context.CapturedCore, this);
+            if (!OwnsDrag(pointer)) return;
+            if (!thumb.Bounds.Contains(pointer.Position))
             {
-                double ratio = Length(track) <= 1 ? 0 : Math.Clamp((double)(lastDragCoordinate - Start(track)) / (Length(track) - 1), 0, 1);
-                ChangeValue(minimum + ratio * (maximum - minimum), SliderChangeReason.Pointer);
+                ChangeValue(ValueAt(thumb.TrackFractionAt(lastDragCoordinate)), SliderChangeReason.Pointer);
+                if (!OwnsDrag(pointer)) return;
+                thumb = SceneSlider.GetThumb(this, Orientation);
             }
-            if (IsDisposed || !OwnsDrag) return;
-            track = TrackBounds;
-            (int start, int size) = VirtualThumb(track);
-            dragOffset = Math.Clamp((lastDragCoordinate - Start(track)) * 2 - start, 0, size);
+            dragOffset = thumb.GrabOffset(lastDragCoordinate);
         }
-        else if (pointer.Kind == PointerEventKind.Drag && pointer.Button == MouseButton.Left && OwnsDrag)
+        else if (pointer.Kind == PointerEventKind.Drag && pointer.Button == MouseButton.Left && OwnsDrag(pointer))
         {
             pointer.StopPropagation();
             UpdateDrag(pointer.Position);
         }
         else if (pointer.Kind is PointerEventKind.DragEnd or PointerEventKind.Up
-            && pointer.Button is MouseButton.Left or MouseButton.None && OwnsDrag)
+            && pointer.Button is MouseButton.Left or MouseButton.None && OwnsDrag(pointer))
         {
             pointer.StopPropagation();
             UpdateDrag(pointer.Position);
-            if (IsDisposed || !OwnsDrag) return;
+            if (!OwnsDrag(pointer)) return;
             dragging = false; // DragEnd precedes Up; only the first phase completes the gesture.
             Raise(dragCompleted, new SliderDragCompletedEventArgs(dragInitialValue, currentValue));
         }
@@ -327,47 +344,115 @@ public class SliderRenderable : Renderable
 
     protected override void OnPointerCaptureLost() => dragging = false;
 
+    private double ValueAt(double ratio) => ratio == 1 ? maximum : minimum + ratio * (maximum - minimum);
+
     private void UpdateDrag(CellPoint point)
     {
         int coordinate = Coordinate(point);
         if (coordinate == lastDragCoordinate) return; // A click/release must not quantize the value to a cell.
         lastDragCoordinate = coordinate;
-        CellRect track = TrackBounds;
-        (_, int size) = VirtualThumb(track);
-        int travel = Length(track) * 2 - size;
-        if (travel <= 0) return;
-        double offset = ((double)coordinate - Start(track)) * 2 - Math.Min(dragOffset, size);
-        ChangeValue(minimum + Math.Clamp(offset / travel, 0, 1) * (maximum - minimum), SliderChangeReason.Pointer);
+        var thumb = SceneSlider.GetThumb(this, Orientation);
+        if (thumb.Travel > 0) ChangeValue(ValueAt(thumb.FractionAt(coordinate, dragOffset)), SliderChangeReason.Pointer);
     }
 
-    protected override void RenderSelf(OptimizedBuffer buffer)
+    protected override void DisposeResources() => (valueChanged, dragCompleted, dragging) = (null, null, false);
+}
+
+internal static class SceneSlider
+{
+    internal static unsafe void Set(RenderContext context, ot_handle node, SliderOrientation orientation,
+        double min, double max, double value, double viewport, Color foreground, Color background)
     {
-        CellRect bounds = Bounds, track = TrackBounds;
-        WidgetFrame frame = new(buffer, buffer.Width, buffer.Height);
-        Color background = Focused ? focusedBackgroundColor : backgroundColor;
-        Color foreground = Focused ? focusedForegroundColor : foregroundColor;
-        frame.Fill(bounds.X, bounds.Y, bounds.Width, bounds.Height, background);
-        if (track.Width == 0 || track.Height == 0) return;
-        (int start, int size) = VirtualThumb(track);
-        // Clip loops to the native frame as well as inheriting ancestor clip/opacity.
-        // An explicit transparent glyph background preserves the painted track and selects the pin's
-        // alpha-aware text path; an opaque background bypasses inherited opacity in native DrawText.
-        int first = Math.Max(start / 2, Math.Max(0, -Start(track)));
-        int end = Math.Min((start + size + 1) / 2, (Orientation == SliderOrientation.Horizontal ? buffer.Width : buffer.Height) - Start(track));
-        for (int cell = first; cell < end; cell++)
+        var owner = context.ResourceContext.Native.State;
+        var options = ot_scene_slider_options.Init();
+        options.orientation = (uint)orientation;
+        options.min = min;
+        options.max = max;
+        options.value = value;
+        options.viewport_size = viewport;
+        Rendering.OptimizedBuffer.Pack(options.foreground, foreground);
+        Rendering.OptimizedBuffer.Pack(options.background, background);
+        owner.Check(Native.ot_scene_set_slider(owner.Pointer, &node, &options), "ot_scene_set_slider", node);
+    }
+
+    internal static unsafe Thumb GetThumb(Renderable slider, SliderOrientation orientation)
+    {
+        var owner = slider.Context.ResourceContext.Native.State;
+        owner.VerifyOperation(NativeOperation.Read); // The pin does not admit this query during native measurement.
+        ScenePaintBox track = slider.PaintBoxCore;
+        // Native thumb reports wrapper dimensions (at least 1 after preparation), whereas
+        // native painting and hits skip a zero-size box. Do not expose an imaginary cell.
+        if (!slider.IsEffectivelyVisibleCore || track.Width < 1 || track.Height < 1) return default;
+        var observed = slider.ReadNativeLayout(LayoutObservation.Public, flush: false);
+        bool horizontal = orientation == SliderOrientation.Horizontal;
+        // A measure-only solve may advance PAINT fallback geometry without updating this
+        // pin's observed wrapper size. Don't combine half cells with a different track.
+        if (horizontal ? observed.width != track.Width : observed.height != track.Height) return default;
+        var node = slider.NodeHandle(owner);
+        var thumb = ot_scene_slider_thumb.Init();
+        owner.Check(Native.ot_scene_get_slider_thumb(owner.Pointer, &node, &thumb), "ot_scene_get_slider_thumb", node);
+        return new(track, horizontal, thumb.start, thumb.size);
+    }
+
+    // Project the native half-cell observation into the public cell envelope; pointer math
+    // converts a desired native thumb offset to a managed value, never sizes the thumb.
+    internal readonly record struct Thumb(ScenePaintBox Track, bool Horizontal, double Start, double Size)
+    {
+        private double Origin => Horizontal ? Track.X : Track.Y;
+        private double TrackSize => Horizontal ? Track.Width : Track.Height;
+        internal int TrackLength => (int)TrackSize;
+        internal double Travel => TrackSize * 2 - Size;
+        private int FirstCell => (int)Math.Clamp(Math.Floor(Start / 2), 0, TrackLength);
+        private int LastCell => (int)Math.Min(Math.Ceiling((Start + Size) / 2), TrackLength) - 1;
+
+        internal double TrackFractionAt(int coordinate) => TrackLength <= 1 || AtTrackStart(coordinate) ? 0 :
+            Math.Clamp(LocalCell(coordinate) / (TrackLength - 1), 0, 1);
+
+        internal double GrabOffset(int coordinate)
         {
-            int from = Math.Max(start, cell * 2), to = Math.Min(start + size, cell * 2 + 2);
-            string glyph = to - from == 2 ? "█" : Orientation == SliderOrientation.Horizontal
-                ? from == cell * 2 ? "▌" : "▐"
-                : from == cell * 2 ? "▀" : "▄";
-            if (Orientation == SliderOrientation.Horizontal)
-                for (int y = Math.Max(0, track.Y); y < Math.Min(buffer.Height, (long)track.Y + track.Height); y++)
-                    frame.Text(glyph, track.X + cell, y, foreground, Color.Transparent);
-            else
-                for (int x = Math.Max(0, track.X); x < Math.Min(buffer.Width, (long)track.X + track.Width); x++)
-                    frame.Text(glyph, x, track.Y + cell, foreground, Color.Transparent);
+            double local = LocalCell(coordinate);
+            // Two local cells can project to zero. Use the later painted thumb cell,
+            // or the earlier one when the later cell is past the end of the thumb.
+            if (coordinate == 0 && local > LastCell && Math.Truncate(Origin + LastCell) == 0) local = LastCell;
+            return Math.Clamp(local * 2 - Start, 0, Size);
+        }
+
+        internal double FractionAt(int coordinate, double grabOffset) => AtTrackStart(coordinate) ? 0 :
+            Math.Clamp((LocalCell(coordinate) * 2 - Math.Min(grabOffset, Size)) / Travel, 0, 1);
+
+        // If the track's first cell and its neighbor both project to zero, reaching the
+        // visible start still reaches the minimum; a thumb grab identifies the painted cell.
+        private bool AtTrackStart(int coordinate) => coordinate <= Math.Truncate(Origin);
+
+        private double LocalCell(int coordinate)
+        {
+            // Invert native trunc(origin + local), including its asymmetric interval around
+            // zero. Check the result in paint order of arithmetic: subtraction can round
+            // to the other side of an integer boundary even when native addition does not.
+            double delta = coordinate - Origin;
+            double local = coordinate < 0 ? Math.Floor(delta) : Math.Ceiling(delta);
+            double projected = Math.Truncate(Origin + local);
+            return projected < coordinate ? local + 1 : projected > coordinate ? local - 1 : local;
+        }
+
+        internal CellRect Bounds
+        {
+            get
+            {
+                if (TrackLength == 0 || LastCell < FirstCell) return default;
+                var along = ProjectCells(Origin, FirstCell, LastCell);
+                var across = Horizontal ? ProjectCells(Track.Y, 0, Math.Ceiling(Track.Height) - 1)
+                    : ProjectCells(Track.X, 0, Math.Ceiling(Track.Width) - 1);
+                return Horizontal ? new(along.Start, across.Start, along.Count, across.Count)
+                    : new(across.Start, along.Start, across.Count, along.Count);
+            }
+        }
+
+        private static (int Start, int Count) ProjectCells(double origin, double first, double last)
+        {
+            int start = checked((int)(origin + first));
+            int end = checked((int)(origin + last));
+            return (start, checked(end - start + 1));
         }
     }
-
-    protected override void DisposeResources() => (valueChanged, dragCompleted) = (null, null);
 }

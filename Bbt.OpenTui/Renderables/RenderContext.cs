@@ -271,8 +271,8 @@ public sealed partial class RenderContext : IDisposable
     {
         // Cache a native observation only, not a second geometry engine. Publish together only after
         // all reads succeed; an ordinary query can see accepted transforms without changing Bounds.
-        var completed = nodes.Values.Select(node => (Node: node, Bounds: node.ObserveBounds())).ToArray();
-        foreach (var entry in completed) entry.Node.AcceptBounds(entry.Bounds);
+        var completed = nodes.Values.Select(node => (Node: node, Box: node.ObservePaintBox())).ToArray();
+        foreach (var entry in completed) entry.Node.AcceptPaintBox(entry.Box);
     }
 
     internal void RequestFocus(Renderable target)
@@ -667,7 +667,7 @@ public sealed partial class RenderContext : IDisposable
                 case OT_SCENE_FRAME_UPDATE:
                     if (node is BufferedRenderable buffered)
                         buffered.PrepareSurface((geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
-                            ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds(), sizeChangedOnly: false);
+                            ? new ScenePaintBox(geometry.paint).Cells : node.ObservePaintBox().Cells, sizeChangedOnly: false);
                     if (interrupted() || node.IsDisposed) break;
                     if (lifecycle.Contains(node)) node.RunLifecyclePass();
                     break;
@@ -677,10 +677,10 @@ public sealed partial class RenderContext : IDisposable
                     break;
                 case OT_SCENE_FRAME_RESIZE:
                     Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
-                    CellRect nextBounds = (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
-                        ? Renderable.ProjectBounds(geometry.paint) : node.ObserveBounds();
-                    if (node is BufferedRenderable resized) resized.PrepareSurface(nextBounds, sizeChangedOnly: true);
-                    if (!stopDelivery() && !node.IsDisposed) PublishGeometry(node, nextBounds, stopDelivery);
+                    ScenePaintBox next = (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
+                        ? new(geometry.paint) : node.ObservePaintBox();
+                    if (node is BufferedRenderable resized) resized.PrepareSurface(next.Cells, sizeChangedOnly: true);
+                    if (!stopDelivery() && !node.IsDisposed) PublishGeometry(node, next, stopDelivery);
                     break;
                 default: throw new InvalidDataException($"Unexpected native scene request {ticket.kind}.");
             }
@@ -725,11 +725,11 @@ public sealed partial class RenderContext : IDisposable
         // restores the original tree before returning. Let the next native request/DONE
         // (or, from DONE callbacks, the next frame) refresh the undispatched observations.
         Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
-        var observed = targets.Select(node => (Node: node, Bounds: node.ObserveBounds())).ToArray();
+        var observed = targets.Select(node => (Node: node, Box: node.ObservePaintBox())).ToArray();
         foreach (var entry in observed)
         {
             if (stopDelivery()) break;
-            if (!entry.Node.IsDisposed) PublishGeometry(entry.Node, entry.Bounds, stopDelivery);
+            if (!entry.Node.IsDisposed) PublishGeometry(entry.Node, entry.Box, stopDelivery);
         }
     }
 
@@ -740,11 +740,11 @@ public sealed partial class RenderContext : IDisposable
         return () => interrupted() || placement != placementRevision;
     }
 
-    private static void PublishGeometry(Renderable node, CellRect bounds, Func<bool> stopDelivery)
+    private static void PublishGeometry(Renderable node, ScenePaintBox box, Func<bool> stopDelivery)
     {
         CellRect previous = node.BoundsCore;
-        node.AcceptBounds(bounds);
-        node.NotifyGeometry(previous, bounds, stopDelivery);
+        node.AcceptPaintBox(box);
+        node.NotifyGeometry(previous, box.Cells, stopDelivery);
     }
 
     private void SettlePaint()
@@ -773,11 +773,15 @@ public sealed partial class RenderContext : IDisposable
 
     /// <summary>Return the top presented native hit, or null outside the viewport or if its managed
     /// target is no longer eligible. Does not solve, paint, or search behind a stale hit.</summary>
-    public unsafe Renderable? HitTest(CellPoint point) => Session.WithScene((owner, session, _) =>
+    public Renderable? HitTest(CellPoint point) => GetPointerHit(point).Target;
+
+    internal unsafe (Renderable? Target, Renderable? Part) GetPointerHit(CellPoint point) => Session.WithScene((owner, session, _) =>
     {
         uint number = 0;
         owner.Check(Native.ot_scene_hit_test(owner.Pointer, &session, point.X, point.Y, &number), "ot_scene_hit_test", session);
-        return nodes.TryGetValue(number, out Renderable? target) && target.IsPointerEligible ? target : null;
+        if (nodes.TryGetValue(number, out Renderable? node) && node.IsPointerEligible &&
+            node.PointerIdentity is { IsPointerEligible: true } target) return (target, node);
+        return ((Renderable?)null, (Renderable?)null);
     }, NativeOperation.Read);
 
     /// <summary>Read a Context-local hyperlink ID from the native encoder's current cells, or zero
@@ -804,7 +808,7 @@ public sealed partial class RenderContext : IDisposable
     internal void SetCaptured(Renderable? renderable, MouseButton button = MouseButton.Left)
     {
         ResourceContext.Native.State.VerifyOperation(NativeOperation.Mutation);
-        if (renderable is not null && !renderable.IsPointerEligible) return;
+        if (renderable is not null && !renderable.CanCapturePointer) return;
         if (ReferenceEquals(captured, renderable)) return;
         Renderable? previous = captured;
         captured = renderable;

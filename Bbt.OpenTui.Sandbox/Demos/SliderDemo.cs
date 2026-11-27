@@ -8,7 +8,7 @@ namespace Bbt.OpenTui.Sandbox.Demos;
 public sealed class SliderDemo : IDemo
 {
     public string Title => "Slider";
-    public string Description => "Click/drag ranges; 1-4 focus, arrows step, Shift/arrows or Page keys jump, Home/End, R reset.";
+    public string Description => "Click/drag ranges; 1-4 focus; hold a scrollbar arrow; R resets the sliders.";
 
     public void Run(DemoHost host) => host.RunTree(Build);
 
@@ -54,16 +54,23 @@ public sealed class SliderDemo : IDemo
             Layout = new() { FlexGrow = 1 }
         });
         session.Screen.Add(verticals);
+        ScrollBarRenderable scrollbar = new(context, ScrollOrientation.Horizontal, "scrollbar")
+        {
+            ScrollSize = 100, ViewportSize = 20, ScrollPosition = 25, ScrollStep = 4, ShowArrows = true,
+            TrackColor = Color.Rgb(0x41, 0x48, 0x68), ThumbColor = Color.Rgb(0x7a, 0xa2, 0xf7)
+        };
+        session.Screen.Add(scrollbar);
         TextRenderable status = new(context) { Layout = new() { FlexShrink = 0 } };
         session.Screen.Add(status);
         session.Screen.Add(new TextRenderable(context)
         {
-            Content = "Mouse: click/drag | 1-4: focus | arrows: step | Shift+arrows/Page: 10 steps | Home/End | R: reset | Esc/Q: back",
+            Content = "Mouse: click/drag or hold ◀/▶ | 1-4: focus | arrows: step | Shift+arrows/Page: 10 steps | Home/End | R: reset | Esc/Q: back",
             Foreground = Color.Rgb(0xaa, 0xaa, 0xaa), Layout = new() { FlexShrink = 0 }
         });
         SliderRenderable[] sliders = [h1, h2, v1, v2];
         string lastAction = "Click or use the keyboard";
-        void Update() => status.Content = $"H1: {h1.Value:0.##} | H2: {h2.Value:0.##} | V1: {v1.Value:0.##} | V2: {v2.Value:0.##}\n{lastAction}";
+        void Update() => status.Content = $"H1: {h1.Value:0.##} | H2: {h2.Value:0.##} | V1: {v1.Value:0.##} | V2: {v2.Value:0.##} | Scroll: {scrollbar.ScrollPosition}\n{lastAction}";
+        scrollbar.PositionChanged += (_, change) => { lastAction = $"Scrollbar: {change.Reason} -> {change.Position}"; Update(); };
         foreach (SliderRenderable slider in sliders)
         {
             slider.BackgroundColor = Color.Rgb(0x41, 0x48, 0x68);

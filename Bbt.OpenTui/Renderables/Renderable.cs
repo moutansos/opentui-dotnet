@@ -18,6 +18,14 @@ public readonly record struct CellRect(int X, int Y, int Width, int Height)
 /// the property that carries it says which space it is in.</summary>
 public readonly record struct CellPoint(int X, int Y);
 
+// Copy the prepared native paint box before projecting to public terminal cells. A native
+// body can add a local cell offset before truncating the fractional screen coordinates.
+internal readonly record struct ScenePaintBox(double X, double Y, float Width, float Height)
+{
+    internal ScenePaintBox(ot_scene_layout layout) : this(layout.screen_x, layout.screen_y, layout.width, layout.height) { }
+    internal CellRect Cells => new(checked((int)X), checked((int)Y), checked((int)Width), checked((int)Height));
+}
+
 /// <summary>A Session-owned scene node. Dispose recursively; Remove only detaches.</summary>
 public partial class Renderable : BaseRenderable
 {
@@ -29,6 +37,7 @@ public partial class Renderable : BaseRenderable
     private bool attached;
     private bool eligibilityArmed;
     private long eligibilityEpoch, attachmentRevision, visibilityRevision;
+    private long focusableRevision;
     private bool focusable, focused, hasFocusedDescendant;
     private int zIndex;
     private float opacity = 1;
@@ -43,7 +52,7 @@ public partial class Renderable : BaseRenderable
     private EventHandler<PointerEventArgs>? pointerDown, pointerUp, pointerMove, pointerDrag, pointerDragEnd, pointerDrop;
     private EventHandler<PointerEventArgs>? pointerOver, pointerOut, pointerScroll;
     private EventHandler<FocusChangedEventArgs>? gotFocus, lostFocus;
-    private CellRect bounds;
+    private ScenePaintBox paintBox;
 
     private NativeRegistration? registration;
     private ot_handle rootHandle;
@@ -58,12 +67,13 @@ public partial class Renderable : BaseRenderable
 
     internal unsafe Renderable(RenderContext context, string? id, uint kind, uint initialHooks = 0,
         Action<Renderable, NativeRegistration>? initialize = null, Action<Renderable>? abortInitialization = null,
-        LayoutOptions? initialLayout = null, bool initiallyFocusable = false) : base(id)
+        LayoutOptions? initialLayout = null, bool initiallyFocusable = false, bool initiallyVisible = true) : base(id)
     {
         ArgumentNullException.ThrowIfNull(context);
         Context = context;
         layout = initialLayout ?? layout;
         focusable = initiallyFocusable;
+        visible = initiallyVisible;
         bool isRoot = kind == OT_SCENE_ROOT;
         NativeNumber = isRoot ? 1u : checked((uint)Num + 1);
         context.Session.WithScene((owner, session, root) =>
@@ -77,10 +87,15 @@ public partial class Renderable : BaseRenderable
                     if (initiallyFocusable)
                         context.Session.SceneProperties.Add(ScenePropertyStream.Record.Paint(node, NativeNumber,
                             nameof(Focusable), OT_SCENE_PROPERTY_FOCUSABLE, 1u));
+                    if (!initiallyVisible) context.Session.SceneProperties.Add(DisplayRecord(node, false));
                     if (initialHooks != 0) PublishHooks(owner, node, initialHooks);
                     // Built-in setup must finish before the scene can reach this object, including
                     // during disposal. The only rollback here is native registration + private state.
-                    if (fresh is not null) initialize?.Invoke(this, fresh);
+                    if (fresh is not null)
+                    {
+                        registration = fresh;
+                        initialize?.Invoke(this, fresh);
+                    }
                     context.Register(this);
                 }
                 catch (Exception primary)
@@ -129,7 +144,7 @@ public partial class Renderable : BaseRenderable
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
     /// <summary>Absolute paint cells from the last completed native layout, not a fresh solve or a staged transform.</summary>
-    public CellRect Bounds => IsDisposed ? default : Context.Read(() => bounds);
+    public CellRect Bounds => IsDisposed ? default : Context.Read(() => BoundsCore);
     internal LayoutRect ComputedLayout => GetLayout(LayoutObservation.Yoga).Local;
 
     internal ot_handle NodeHandle(NativeOwnerState owner)
@@ -138,6 +153,8 @@ public partial class Renderable : BaseRenderable
         return registration is null ? rootHandle : registration.GetHandle(owner);
     }
 
+    internal bool HasNativeNode => registration?.Record.Retired != true;
+
     public SceneLayout GetLayout(LayoutObservation observation = LayoutObservation.Public) => Context.Read<SceneLayout>(() =>
     {
         if (!Enum.IsDefined(observation)) throw new ArgumentOutOfRangeException(nameof(observation));
@@ -145,7 +162,7 @@ public partial class Renderable : BaseRenderable
         return new(new(value.left, value.top, value.right, value.bottom, value.width, value.height), value.screen_x, value.screen_y);
     });
 
-    private unsafe ot_scene_layout ReadNativeLayout(LayoutObservation observation, bool flush)
+    internal unsafe ot_scene_layout ReadNativeLayout(LayoutObservation observation, bool flush)
     {
         NativeOwnerState owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner);
@@ -165,20 +182,11 @@ public partial class Renderable : BaseRenderable
         return result;
     });
 
-    internal CellRect ObserveBounds()
-    {
-        if (!attached) return default;
-        ot_scene_layout value = ReadNativeLayout(LayoutObservation.Paint, flush: false);
-        // Native PAINT has already bounded these values. Integer conversion matches Zig's
-        // @intFromFloat for the actual paint coordinates; do not round or compose ancestors here.
-        return ProjectBounds(value);
-    }
+    internal ScenePaintBox ObservePaintBox() => attached ? new(ReadNativeLayout(LayoutObservation.Paint, flush: false)) : default;
 
-    internal static CellRect ProjectBounds(ot_scene_layout value) =>
-        new(checked((int)value.screen_x), checked((int)value.screen_y), checked((int)value.width), checked((int)value.height));
-
-    internal void AcceptBounds(CellRect value) => bounds = value;
-    internal CellRect BoundsCore => bounds;
+    internal void AcceptPaintBox(ScenePaintBox value) => paintBox = value;
+    internal ScenePaintBox PaintBoxCore => paintBox;
+    internal CellRect BoundsCore => paintBox.Cells;
     internal ulong HookGeneration => hookGeneration;
     internal unsafe void SetHook(uint flag, bool enabled)
     {
@@ -195,8 +203,8 @@ public partial class Renderable : BaseRenderable
         ot_scene_hooks hooks = ot_scene_hooks.Init();
         hooks.flags = flags;
         hooks.generation = checked(hookGeneration + 1);
-        hooks.initial_width = bounds.Width;
-        hooks.initial_height = bounds.Height;
+        hooks.initial_width = BoundsCore.Width;
+        hooks.initial_height = BoundsCore.Height;
         owner.Check(Native.ot_scene_set_hooks(owner.Pointer, &node, &hooks), "ot_scene_set_hooks", node);
         hookFlags = flags;
         hookGeneration = hooks.generation;
@@ -223,7 +231,7 @@ public partial class Renderable : BaseRenderable
         GeometryChangedEventArgs args = new(this, previous, current);
         foreach (EventHandler<GeometryChangedEventArgs> handler in handlers.GetInvocationList())
         {
-            if (stopDelivery() || IsDisposed || bounds != current) return;
+            if (stopDelivery() || IsDisposed || BoundsCore != current) return;
             if (geometryChanged?.GetInvocationList().Contains(handler) == true) handler(this, args);
         }
     }
@@ -240,8 +248,18 @@ public partial class Renderable : BaseRenderable
             if (focusable == value) return;
             StagePaint(nameof(Focusable), OT_SCENE_PROPERTY_FOCUSABLE, value ? 1u : 0u);
             focusable = value;
-            if (!value && focused) Context.ReleaseFocus(this, FocusChangeReason.Unfocusable);
-            Context.Invalidate();
+            focusableRevision++;
+            List<Exception> failures = [];
+            if (!value && CaptureRequiresFocusable && ReferenceEquals(Context.CapturedCore, this))
+                RenderContext.TryCleanup(() => Context.ReconcileIneligibleFocus(this, checkpoint =>
+                {
+                    Context.SetCaptured(null);
+                    checkpoint?.Invoke(this);
+                }), failures);
+            else if (!value && focused)
+                RenderContext.TryCleanup(() => Context.ReleaseFocus(this, FocusChangeReason.Unfocusable), failures);
+            RenderContext.TryCleanup(Context.Invalidate, failures);
+            RenderContext.ThrowCleanup(failures);
         });
     }
 
@@ -377,6 +395,8 @@ public partial class Renderable : BaseRenderable
     /// Clear gesture state here; this is cleanup, not a cancellable pointer event or a successful drag completion.</summary>
     protected virtual void OnPointerCaptureLost() { }
 
+    internal virtual bool CaptureRequiresFocusable => false;
+
     internal void NotifyPointerCaptureLost()
     {
         if (!disposed) OnPointerCaptureLost();
@@ -449,6 +469,8 @@ public partial class Renderable : BaseRenderable
     {
         if (!IsCurrentTarget(input)) return;
         input.CurrentTarget = this;
+        Func<bool>? pressCurrent = CaptureRequiresFocusable && input is PointerEventArgs { Kind: PointerEventKind.Down, Button: MouseButton.Left }
+            ? CapturePressEligibility() : null;
         if (handlers is not null)
         {
             foreach (Delegate handler in handlers)
@@ -470,7 +492,7 @@ public partial class Renderable : BaseRenderable
                 if (input.PropagationStopped) break;
             }
         }
-        if (!IsCurrentTarget(input) || input.DefaultPrevented || interrupted()) return;
+        if (!IsCurrentTarget(input) || input.DefaultPrevented || interrupted() || pressCurrent?.Invoke() == false) return;
         switch (input)
         {
             case KeyEventArgs key when key.Kind != KeyEventKind.Release: OnKeyDown(key); break;
@@ -496,7 +518,11 @@ public partial class Renderable : BaseRenderable
         _ => null
     };
 
-    internal CellPoint Local(CellPoint position) => new(position.X - bounds.X, position.Y - bounds.Y);
+    internal CellPoint Local(CellPoint position)
+    {
+        CellRect bounds = BoundsCore;
+        return new(position.X - bounds.X, position.Y - bounds.Y);
+    }
 
     /// <summary>Walks this node and its ancestors, root last. A node removed during delivery is absent from the next step.</summary>
     internal IEnumerable<Renderable> AncestorChain()
@@ -516,6 +542,17 @@ public partial class Renderable : BaseRenderable
 
     internal bool IsEffectivelyVisibleCore => !disposed && attached && visible && (ReferenceEquals(this, Context.Root) || parent?.IsEffectivelyVisibleCore == true);
     internal bool IsPointerEligible => !disposing && !IsDisposed && IsEffectivelyVisibleCore;
+    internal bool CanCapturePointer => IsPointerEligible && (!CaptureRequiresFocusable || IsFocusEligible);
+    internal virtual Renderable? PointerIdentity => this;
+    internal virtual bool TryScrollKey(KeyEventArgs key) => false;
+    internal virtual long PointerPartsRevision => 0;
+
+    private protected Func<bool> CapturePressEligibility()
+    {
+        var path = CaptureVisibilityPath();
+        long focus = focusableRevision, parts = PointerPartsRevision;
+        return () => IsFocusEligible && focusableRevision == focus && PointerPartsRevision == parts && path.All(stamp => stamp.VisibilityIsCurrent);
+    }
 
     /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
     public IDisposable RequestLive() => Mutate(() => Context.RegisterLive(this, null));
@@ -545,9 +582,7 @@ public partial class Renderable : BaseRenderable
         set => Mutate(() =>
         {
             if (visible == value) return;
-            var record = ScenePropertyStream.Record.Style(NodeHandle(Context.ResourceContext.Native.State), NativeNumber,
-                nameof(Visible), OT_STYLE_ENUM, OT_STYLE_ENUM_DISPLAY, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value ? OT_DISPLAY_FLEX : OT_DISPLAY_NONE);
-            Context.Session.SceneProperties.Add(record);
+            Context.Session.SceneProperties.Add(DisplayRecord(NodeHandle(Context.ResourceContext.Native.State), value));
             visible = value;
             visibilityRevision++;
             Context.MarkPlacementChanged();
@@ -562,6 +597,9 @@ public partial class Renderable : BaseRenderable
             RenderContext.ThrowCleanup(failures);
         });
     }
+
+    internal ScenePropertyStream.Record DisplayRecord(ot_handle node, bool value) => ScenePropertyStream.Record.Style(node, NativeNumber,
+        nameof(Visible), OT_STYLE_ENUM, OT_STYLE_ENUM_DISPLAY, OT_EDGE_NONE, OT_UNIT_UNDEFINED, value ? OT_DISPLAY_FLEX : OT_DISPLAY_NONE);
 
     private List<AttachmentStamp> CaptureVisibilityPath()
     {
@@ -699,6 +737,12 @@ public partial class Renderable : BaseRenderable
     {
         ArgumentNullException.ThrowIfNull(child);
         if (!CanHaveChildren) throw new InvalidOperationException("This renderable is a leaf.");
+        return AddStructuralChild(child, index);
+    });
+
+    // Owned pieces of a composite participate in the real scene even when its public API is a leaf.
+    private protected int AddStructuralChild(Renderable child, int? index = null)
+    {
         if (measurement.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
         child.CheckMutable();
@@ -743,7 +787,7 @@ public partial class Renderable : BaseRenderable
         RenderContext.ThrowCleanup(failures);
 
         return inserted;
-    });
+    }
 
     public override int InsertBefore(Renderable child, Renderable? anchor = null) => Mutate(() =>
     {
@@ -803,7 +847,16 @@ public partial class Renderable : BaseRenderable
         foreach (Renderable child in children) child.SetAttached(value);
     }
 
-    private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, ApplyEligibilityCore);
+    private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, settleFocus =>
+    {
+        List<Exception> failures = [];
+        // A held control leaves capture at the accepted hide/detach. An ancestor's cleanup
+        // may immediately reveal or reattach it before the eligibility walk reaches it.
+        if (Context.CapturedCore is { CaptureRequiresFocusable: true, IsPointerEligible: false } held && held.AncestorChain().Contains(this))
+            RenderContext.TryCleanup(() => Context.SetCaptured(null), failures);
+        RenderContext.TryCleanup(() => ApplyEligibilityCore(settleFocus), failures);
+        RenderContext.ThrowCleanup(failures);
+    });
 
     private void ApplyEligibilityCore(Action<Renderable>? settleFocus)
     {
@@ -918,6 +971,7 @@ public partial class Renderable : BaseRenderable
 
         foreach (Renderable child in children)
         {
+            if (!ReferenceEquals(child.PointerIdentity, child)) continue; // Private parts are not application lookups.
             if (child.Id == id) return child;
             if (child.FindDescendant(id) is { } found) return found;
         }
@@ -960,7 +1014,7 @@ public partial class Renderable : BaseRenderable
             RenderContext.TryCleanup(DisposeResources, failures);
             if (this is BufferedRenderable buffered) RenderContext.TryCleanup(buffered.ReleaseSurface, failures);
             disposed = true;
-            bounds = default;
+            paintBox = default;
             RenderContext.TryCleanup(() => Context.Unregister(this), failures);
         }
         finally { disposing = false; }

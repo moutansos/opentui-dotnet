@@ -118,7 +118,7 @@ public partial class Renderable
         eligibilityEpoch++;
         Context.MarkPlacementChanged();
         disposed = true;
-        bounds = default;
+        paintBox = default;
         ClearHandlers();
     }
 

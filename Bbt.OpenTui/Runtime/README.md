@@ -381,7 +381,7 @@ detection hints, not changes to the process environment or an SSH transport.
 | Pending cursor reports | Setup asks for one cursor report plus two explicit-width probes unless `OPENTUI_FORCE_EXPLICIT_WIDTH=0`/`false` skips the probes. Matching `CSI row;col R` replies consume these expectations until the count, DA1 or the backstop ends them. DA1 ends parser expectations even if that reply waits in the ordered control queue. Without a cursor expectation, `CSI 1;n R` can be legacy modified F3; Native reserves that form for replies when Kitty is active. Memory hosts without setup and borrowed renderers send no new queries and expect no cursor replies. |
 | Kitty keyboard | `NegotiatedKittyKeyboard` is the renderer's requested flags once native reports support (native pushes exactly those), otherwise `None`. Only then are `CSI … u` and `CSI …;mods:event` sequences decoded as kitty keys, with `Repeat` (to `KeyDown`) and `Release` (to `KeyUp`), the Meta modifier, associated text and kitty key names (`kp0`, `leftshift`, `mediaplay`, …). Caps/Num Lock are reported in `KeyEventArgs.Locks`, not `Modifiers`, so shortcut matching is the same as on legacy terminals; Caps Lock uppercases synthesized text. |
 | Traditional terminals | Legacy keys keep working. xterm modifyOtherKeys (`CSI 27;m;c ~`, `CSI c;m u`) are decoded as presses with `Protocol == ModifyOtherKeys`. Event-type subparameters without negotiation produce `unknown`. |
-| Mouse | SGR (1006) and X10 reports become zero-based cells, including extended buttons `Button8`–`Button11`. Motion is a drag while an unreleased button is tracked; only left drag initiates capture. `SgrPixelCellSize` declares a preconfigured pixel source (1016): `Pixels` stores zero-based pixels and `X`/`Y` stay zero-based cells for the [pointer route](#pointer-routing). X10 remains cell-based. Coordinates are not clamped. `UseMouse` gates host delivery and disabling clears tracked presses. |
+| Mouse | SGR (1006) and X10 reports become zero-based cells, including extended buttons `Button8`–`Button11`. Motion is a drag while an unreleased button is tracked; only left drag initiates capture. `SgrPixelCellSize` declares a preconfigured pixel source (1016): `Pixels` stores zero-based pixels and `X`/`Y` stay zero-based cells for the [pointer route](#pointer-routing). X10 remains cell-based. Coordinates are not clamped. Disabling `UseMouse` clears tracked presses, capture and hover, and invalidates the rest of any pointer report already in flight even if reporting is immediately re-enabled. |
 | Terminal focus | `CSI I`/`CSI O` become deduplicated `TerminalFocusChanged` events (`TerminalFocused` holds the last state). Focus regained after a blur re-sends all active modes through native `restoreTerminalModes`, because some terminals drop them while unfocused. |
 | Resize / pause | No renegotiation or mode change. Pending cursor-report expectations and button state are retained. |
 | Suspend / stop | Parser partial sequences and button state are discarded; the capability timer is disposed. The checked suspend/close pump pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
@@ -449,16 +449,20 @@ hits and delivered capture remain readable before Session teardown.
 | Report | Delivery |
 | --- | --- |
 | Down, move | The hit node, then each ancestor. `StopPropagation` ends the walk; `PreventDefault` skips only `OnPointer`. |
-| First left drag | Captures the node under the pointer. Later drag reports stay on it, including outside its bounds. A press that never moves does not capture, and preventing the drag cancels it. |
+| First left drag | Captures the node under the pointer unless default was prevented. Later drag reports stay on it, including outside its bounds. Slider presses and scrollbar thumb/arrow presses capture immediately. |
 | Initiating button up while captured | `PointerDragEnd`, then `PointerUp`, on the capture owner, then `PointerDrop` on the node now under the pointer. Other buttons deliver ordinary `PointerUp` without ending capture. An unidentified X10 release ends the current capture. |
 | Move or drag onto a different node | `PointerOut` on the node left, then `PointerOver` on the node entered. The capture owner does not get `PointerOut` while it holds the drag. |
 | Scroll | The hit node, or the focused node when the wheel lands on the root or misses the tree. |
 | After a presented frame | Hover is rechecked, so a mutation under a still pointer enters and leaves like a move. |
 
 Hiding, detaching or disposing the capture owner clears the capture, and showing it again does not resume the drag.
+An unfocusable slider or scrollbar cannot acquire capture; ordinary nonfocusable renderables can still capture.
 Every shared capture loss invokes the owner's protected `OnPointerCaptureLost` cleanup hook, after capture
 changes, even if release defaults were prevented. Sliders and scrollbars clear gesture state there, so a
 later automatic capture cannot resume a cancelled gesture. The hook is not a successful completion event.
+Scrollbar hit tokens for the native track and arrows route to the scrollbar, with its focus and capture
+identity. The pin excludes only one native node number during capture, so private parts can still be the
+top native hit while the public bar owns capture; a hit on one of those parts does not send a drop to itself.
 The same eligibility walk releases hover. Host `Mouse` runs after the pointer route if propagation
 of the terminal report hasn't already stopped. `StopPropagation` in a host mouse listener only stops
 subsequent host listeners.
