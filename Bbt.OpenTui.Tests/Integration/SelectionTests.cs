@@ -1205,6 +1205,7 @@ public sealed class SelectionTests
 
     [TestMethod]
     [DataRow("edit")]
+    [DataRow("widget-edit")]
     [DataRow("reattach")]
     [DataRow("disable")]
     [DataRow("restyle")]
@@ -1230,6 +1231,7 @@ public sealed class SelectionTests
             switch (action)
             {
                 case "edit": editor.Buffer.Text = "replacement"; break;
+                case "widget-edit": editor.Text = "replacement"; break;
                 case "reattach": scene.Root.Remove(editor); scene.Root.Add(editor); break;
                 case "disable": editor.Selectable = false; editor.Selectable = true; break;
                 case "restyle": editor.Foreground = Color.Rgb(50, 100, 150); break;
@@ -1247,7 +1249,7 @@ public sealed class SelectionTests
             Assert.IsNull(scene.Selection.GetSelection());
             Paint(scene);
             Assert.IsTrue(scene.Selection.Start(editor, point, SelectionBehavior.Word));
-            Assert.AreEqual(action == "edit" ? "replacement" : "old", scene.Selection.GetSelectedText());
+            Assert.AreEqual(action is "edit" or "widget-edit" ? "replacement" : "old", scene.Selection.GetSelectedText());
             Assert.AreEqual(1, custom.Clears);
         }
     }
@@ -1335,6 +1337,67 @@ public sealed class SelectionTests
         view.Select(2, 5);
         Assert.AreEqual("cde", view.GetSelectedText());
         Assert.IsNull(scene.Selection.GetSelection(), "The same direct write is allowed outside hooks.");
+    }
+
+    [TestMethod]
+    public void BoundEditorSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks()
+    {
+        using RenderContext scene = new(20, 5);
+        SelectionHookEditor editor = new(scene) { Text = "abcdef", Layout = new() { Width = 10, Height = 1 } };
+        scene.Root.Add(editor);
+        using EditBuffer standalone = new(scene.ResourceContext) { Text = "standalone" };
+        using EditorView unbound = standalone.CreateView(10, 1);
+        Paint(scene);
+        var view = editor.View;
+        bool checkedHook = false;
+        editor.Hook = selection =>
+        {
+            if (selection is not { Focus.Position.X: 3, IsDragging: true }) return;
+            Assert.AreEqual((1u, 3u), view.Selection);
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.Select(4, 6));
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.Select(4, 6, Color.Black, Color.White));
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.SetLocalSelection(4, 0, 5, 0, updateCursor: true));
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.UpdateLocalSelection(1, 0, 5, 0, updateCursor: true));
+            Assert.ThrowsExactly<InvalidOperationException>(view.ClearSelection);
+            Assert.ThrowsExactly<InvalidOperationException>(view.ClearLocalSelection);
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.SelectionOccupancy = SelectionOccupancy.Cell);
+            Assert.ThrowsExactly<InvalidOperationException>(view.DeleteSelection);
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.ReplaceSelection("X"));
+            Assert.ThrowsExactly<InvalidOperationException>(() => editor.Select(4, 6, Color.Black, Color.White));
+            Assert.ThrowsExactly<InvalidOperationException>(editor.ClearSelection);
+            Assert.ThrowsExactly<InvalidOperationException>(() => editor.MoveRight(select: true));
+            Assert.ThrowsExactly<InvalidOperationException>(() => editor.Text = "replacement");
+            Assert.AreEqual("abcdef", editor.Text);
+            Assert.AreEqual(SelectionOccupancy.Boundary, view.SelectionOccupancy);
+            Assert.AreEqual((1u, 3u), view.Selection);
+            Assert.AreEqual(3u, editor.CursorOffset);
+            unbound.Select(0, 5);
+            Assert.AreEqual("stand", unbound.GetSelectedText(), "A standalone view has no coordinator admission guard.");
+            checkedHook = true;
+        };
+        Assert.IsTrue(scene.Selection.Start(editor, new(1, 0)));
+        scene.Selection.Update(new(3, 0), finishDragging: true);
+        Assert.IsTrue(checkedHook);
+        Assert.AreEqual("bc", scene.Selection.GetSelectedText());
+        Assert.AreEqual((1u, 3u), view.Selection);
+        Assert.AreEqual(3u, editor.CursorOffset);
+        Assert.IsFalse(scene.Selection.IsDragging);
+
+        scene.Selection.Changed += (_, change) =>
+        {
+            if (change.Gesture is { Focus.X: 4, IsDragging: true }) view.Select(4, 6);
+        };
+        Assert.IsTrue(scene.Selection.Start(editor, new(1, 0)));
+        scene.Selection.Update(new(4, 0));
+        Assert.AreEqual("ef", scene.Selection.GetSelectedText(), "Published change subscribers may still replace selection.");
+        Assert.AreEqual((4u, 6u), view.Selection);
+        Assert.IsNull(scene.Selection.GetSelection()?.Gesture);
+    }
+
+    private sealed class SelectionHookEditor(RenderContext context) : TextareaRenderable(context)
+    {
+        internal Action<LocalSelection?>? Hook { get; set; }
+        public override void OnSelectionChanged(LocalSelection? selection) => Hook?.Invoke(selection);
     }
 
     [TestMethod]

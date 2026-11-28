@@ -73,6 +73,7 @@ public class EditBufferRenderable : Renderable
         SetCursorOptions(fresh.GetHandle(Context.ResourceContext.Native.State), showCursor, cursorStyle, cursorColor);
         edit.OperationChanged = OnEditOperation;
         edit.SceneContentChanged = OnSceneContentChanged;
+        view.SelectionWriting = Context.Selection.CheckLocalSelectionWrite;
         view.SelectionChanged += OnViewSelectionChanged;
     }
 
@@ -96,7 +97,7 @@ public class EditBufferRenderable : Renderable
     public virtual string Text
     {
         get => Read(() => edit.Text);
-        set => Edit(() =>
+        set => EditDocumentReplacement(() =>
         {
             ArgumentNullException.ThrowIfNull(value);
             if (edit.Text == value) return;
@@ -105,17 +106,17 @@ public class EditBufferRenderable : Renderable
         });
     }
 
-    public virtual void ReplaceText(string text) => Edit(() =>
+    public virtual void ReplaceText(string text) => EditDocumentReplacement(() =>
     {
         edit.ReplaceText(text);
-        ClearEditorSelection();
+        ResetSelectionProjection();
         Publish(EditorChangeKind.Content);
     });
 
     private protected void ResetText(string text)
     {
         edit.Text = text;
-        ClearEditorSelection();
+        ResetSelectionProjection();
     }
 
     public Color Foreground { get => Read(() => foreground); set => Mutate(() => SetStyle(value, background, attributes)); }
@@ -301,7 +302,19 @@ public class EditBufferRenderable : Renderable
     }
 
     protected void Edit(Action action) => Edit(() => { action(); return 0; });
-    protected T Edit<T>(Func<T> action) => Mutate(() => edit.BatchNotifications(action));
+    protected T Edit<T>(Func<T> action) => Edit(action, replacingDocument: false);
+    private protected void EditDocumentReplacement(Action action) => Edit(() => { action(); return 0; }, replacingDocument: true);
+
+    private T Edit<T>(Func<T> action, bool replacingDocument) => Mutate(() =>
+    {
+        // Widget commands can move the caret or edit the document before they set or
+        // clear the selection. Reject at the operation boundary, before either part.
+        // A whole replacement can still invalidate the hit during old-participant cleanup,
+        // before the coordinator starts projecting selection on this editor.
+        if (replacingDocument) Context.Selection.CheckEditorDocumentReplacement(this);
+        else Context.Selection.CheckLocalSelectionWrite();
+        return edit.BatchNotifications(action);
+    });
     private void PaintOption(Action apply) => Mutate(() => { apply(); Context.Invalidate(); });
 
     public void InsertText(string text) => Edit(() =>
@@ -354,14 +367,14 @@ public class EditBufferRenderable : Renderable
         uint anchor = selectionAnchor is { } start && selectionExtent == before &&
             (selection == (Math.Min(start, before), Math.Max(start, before)) || (start == before && selection is null))
             ? start : selection is { } range ? (before == range.Start ? range.End : range.Start) : before;
-        SetDirectedSelection(anchor, current);
+        SetDirectedSelection(anchor, current, sceneProjection: false);
         Context.Invalidate();
     }
 
-    internal void SetDirectedSelection(uint anchor, uint extent)
+    internal void SetDirectedSelection(uint anchor, uint extent, bool sceneProjection)
     {
         RememberSelectionDirection(anchor, extent);
-        view.Select(Math.Min(anchor, extent), Math.Max(anchor, extent), view.SelectionBackground, view.SelectionForeground);
+        view.SelectDocumentRange(Math.Min(anchor, extent), Math.Max(anchor, extent), view.SelectionBackground, view.SelectionForeground, sceneProjection);
     }
 
     internal void RememberSelectionDirection(uint anchor, uint extent)
@@ -382,13 +395,16 @@ public class EditBufferRenderable : Renderable
     {
         selectionAnchor = selectionExtent = null;
         CellPoint a = selection.Anchor.Position, e = selection.Focus.Position;
-        if (update) view.UpdateLocalSelection(a.X, a.Y, e.X, e.Y, view.SelectionBackground, view.SelectionForeground, selection.Behavior, updateCursor: true);
-        else view.SetLocalSelection(a.X, a.Y, e.X, e.Y, view.SelectionBackground, view.SelectionForeground, selection.Behavior, updateCursor: true);
+        var options = TextAbi.LocalSelection(update, a.X, a.Y, e.X, e.Y, view.SelectionBackground, view.SelectionForeground, selection.Behavior);
+        options.update_cursor = 1;
+        view.SelectForScene(options);
     }
 
     internal void ResetSelectionProjection()
     {
-        if (view.IsLive) ClearEditorSelection();
+        if (!view.IsLive) return;
+        selectionAnchor = selectionExtent = null;
+        view.SelectForScene(TextAbi.Selection(OT_SELECT_DOCUMENT_RESET));
     }
 
     internal override SelectionScroller? GetSelectionScroller()
@@ -481,6 +497,7 @@ public class EditBufferRenderable : Renderable
 
     private void ReleaseEditor()
     {
+        if (view is not null) view.SelectionWriting = null;
         if (edit is not null)
         {
             edit.OperationChanged = null;

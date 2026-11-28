@@ -10,6 +10,8 @@ public sealed unsafe class EditorView : NativeResource
 {
     private readonly TextResourceState<Action> lifetime;
     public EditBuffer Document { get; }
+    // Installed by the owning scene widget; standalone views have no scene guard.
+    internal Action? SelectionWriting { get; set; }
     internal event Action? SelectionChanged
     {
         add => lifetime.Add(this, value);
@@ -37,8 +39,12 @@ public sealed unsafe class EditorView : NativeResource
         }, registration => new EditorView(owner, registration, lifetime), owningDocument: document, retirement: lifetime);
     }
 
-    private T Mutate<T>(Func<NativeOwnerState, ot_handle, T> action, bool selectionChanged = false) =>
-        Use(NativeOperation.Mutation, (state, view) => Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null));
+    private T Mutate<T>(Func<NativeOwnerState, ot_handle, T> action, bool selectionChanged = false, bool sceneProjection = false) =>
+        Use(NativeOperation.Mutation, (state, view) =>
+        {
+            if (selectionChanged && !sceneProjection) SelectionWriting?.Invoke();
+            return Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null);
+        });
 
     private void NotifySelection()
     {
@@ -170,11 +176,14 @@ public sealed unsafe class EditorView : NativeResource
 
     /// <summary>Half-open native display-column offsets.</summary>
     public void Select(uint start, uint end, Color? background = null, Color? foreground = null)
+        => SelectDocumentRange(start, end, background, foreground, sceneProjection: false);
+
+    internal void SelectDocumentRange(uint start, uint end, Color? background, Color? foreground, bool sceneProjection)
     {
         if (end < start) throw new ArgumentOutOfRangeException(nameof(end));
         var selection = TextAbi.Selection(OT_SELECT_DOCUMENT_SET, background, foreground);
         selection.start = start; selection.end = end;
-        Select(selection, background, foreground);
+        Select(selection, background, foreground, sceneProjection);
     }
 
     public void ClearSelection() => Select(TextAbi.Selection(OT_SELECT_DOCUMENT_RESET));
@@ -205,7 +214,10 @@ public sealed unsafe class EditorView : NativeResource
         set { var options = TextAbi.Selection(OT_EDITOR_SELECT_OCCUPANCY); options.behavior = (uint)value; Select(options); }
     }
 
-    private bool Select(ot_editor_selection selection, Color? background = null, Color? foreground = null) => Mutate((state, handle) =>
+    internal void SelectForScene(ot_editor_selection selection) => Select(selection, sceneProjection: true);
+
+    private bool Select(ot_editor_selection selection, Color? background = null, Color? foreground = null,
+        bool sceneProjection = false) => Mutate((state, handle) =>
     {
         var options = selection;
         uint changed;
@@ -215,7 +227,7 @@ public sealed unsafe class EditorView : NativeResource
         if (background is { } bg) SelectionBackground = bg;
         if (foreground is { } fg) SelectionForeground = fg;
         return changed != 0;
-    }, selectionChanged: true);
+    }, selectionChanged: true, sceneProjection: sceneProjection);
 
     /// <summary>Copies the selected view text, including placeholder text when shown, without changing the edit document.</summary>
     public string GetSelectedText() => Use(NativeOperation.MeasurementRead, static (state, handle) =>

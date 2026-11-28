@@ -410,7 +410,7 @@ public class TextareaRenderable : EditBufferRenderable
     public virtual string? InitialValue
     {
         get => Text;
-        set => Edit(() =>
+        set => EditDocumentReplacement(() =>
         {
             if (!initialValueSet && value is not null)
             {

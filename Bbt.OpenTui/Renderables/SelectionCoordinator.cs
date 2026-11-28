@@ -118,7 +118,7 @@ public sealed class SelectionCoordinator
             if (anchor.Target is EditBufferRenderable editor)
             {
                 Track(editor);
-                editor.SetDirectedSelection(anchor.Offset, extent.Offset);
+                editor.SetDirectedSelection(anchor.Offset, extent.Offset, sceneProjection: true);
             }
         }, documentPlans: plans, plannedGeometry: plannedGeometry);
     });
@@ -164,6 +164,11 @@ public sealed class SelectionCoordinator
     }
 
     internal void CheckLocalSelectionWrite() => CheckMutation();
+
+    internal void CheckEditorDocumentReplacement(EditBufferRenderable editor)
+    {
+        if (ReferenceEquals(anchor?.Target, editor) || ReferenceEquals(gesture?.AnchorTarget, editor)) CheckMutation();
+    }
 
     internal void LocalSelectionWritten(TextFlowRenderable node)
     {

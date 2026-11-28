@@ -97,7 +97,7 @@ public class InputRenderable : TextareaRenderable
     public override string Text
     {
         get => base.Text;
-        set => Edit(() =>
+        set => EditDocumentReplacement(() =>
         {
             ArgumentNullException.ThrowIfNull(value);
             string next = Truncate(Normalize(value), maxLength);
@@ -110,14 +110,14 @@ public class InputRenderable : TextareaRenderable
     }
 
     /// <summary>Constrained undoable replacement; assignment through Value or Text clears history.</summary>
-    public override void ReplaceText(string text) => Edit(() =>
+    public override void ReplaceText(string text) => EditDocumentReplacement(() =>
     {
         ArgumentNullException.ThrowIfNull(text);
         string next = Truncate(Normalize(text), maxLength);
         if (base.Text == next) return;
         Buffer.ReplaceText(next);
         redoStepsBeforeRejected = null;
-        ClearEditorSelection();
+        ResetSelectionProjection();
         Buffer.Cursor = (0, Buffer.EndOfLine.Column);
         Publish(EditorChangeKind.Content);
     });
