@@ -174,6 +174,8 @@ public sealed unsafe partial class OptimizedBuffer : NativeResource
 
     /// <summary>Compose same-owner native cells/pool references. Omitted extents mean remaining
     /// source dimensions; explicitly zero extents draw nothing. Source RespectAlpha controls blending.</summary>
+    public void Compose(OptimizedBuffer source, int x, int y) => Compose(source, x, y, 0, 0);
+
     public void Compose(OptimizedBuffer source, int x, int y, int sourceX = 0, int sourceY = 0,
         int? sourceWidth = null, int? sourceHeight = null)
     {

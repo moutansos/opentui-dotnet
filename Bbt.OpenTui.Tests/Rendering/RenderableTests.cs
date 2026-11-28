@@ -403,17 +403,20 @@ public sealed class RenderableTests
     {
         using RenderContext context = new(8, 6);
         using Renderer renderer = new(context.Session);
+        // #97: the pinned native Text body paints at its own origin. The surrounding box
+        // supplies a visual content inset; the next test also exercises Text's own Yoga padding.
+        BoxRenderable inset = new(context) { Layout = new() { Padding = new(1) } };
 
         TextRenderable text = new(context)
         {
             Content = "hello world",
             Foreground = Color.Rgb(10, 20, 30),
             Background = Color.Rgb(40, 50, 60),
-            Attributes = TextAttributes.Bold,
-            Layout = new() { Padding = new(1) }
+            Attributes = TextAttributes.Bold
         };
 
-        context.Root.Add(text);
+        context.Root.Add(inset);
+        inset.Add(text);
         _ = context.Render(renderer, Color.Black).Presentation.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
 
         CellFrame frame = renderer.CaptureFrame();
@@ -422,12 +425,12 @@ public sealed class RenderableTests
         Assert.AreEqual(text.Foreground, frame[1, 1].Foreground);
         Assert.AreEqual(text.Background, frame[1, 1].Background);
         Assert.AreEqual(TextAttributes.Bold, frame[1, 1].Attributes);
-        Assert.AreEqual(4, text.Bounds.Height);
+        Assert.AreEqual(4, inset.Bounds.Height);
 
         renderer.Resize(20, 6);
         _ = context.Render(renderer, Color.Black).Presentation.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
 
-        Assert.AreEqual(3, text.Bounds.Height);
+        Assert.AreEqual(3, inset.Bounds.Height);
         Assert.AreEqual("hello world", renderer.CaptureFrame().GetText(1, 1, 11));
     }
 

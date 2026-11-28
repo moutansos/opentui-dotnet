@@ -742,19 +742,31 @@ public sealed class SelectionCoordinator
 
     internal void Retire()
     {
+        StopAutoScroll();
+        ClearManagedState();
+        List<Exception> failures = [];
+        foreach (TextFlowRenderable text in touched.Keys.OfType<TextFlowRenderable>())
+            RenderContext.TryCleanup(text.ResetBoundSelectionProjection, failures);
+        touched.Clear();
+        RenderContext.ThrowCleanup(failures);
+    }
+
+    internal void DiscardAfterOwnerExit()
+    {
+        ClearManagedState();
+        touched.Clear();
+    }
+
+    private void ClearManagedState()
+    {
         pointerOwner = null;
         pendingFinishUpdate = null;
-        StopAutoScroll();
+        autoScroll = null;
         anchor = extent = null;
         gesture = null;
         current = null;
         lastNotification = null;
         click = null;
         changed = null;
-        List<Exception> failures = [];
-        foreach (TextFlowRenderable text in touched.Keys.OfType<TextFlowRenderable>())
-            RenderContext.TryCleanup(text.ResetBoundSelectionProjection, failures);
-        touched.Clear();
-        RenderContext.ThrowCleanup(failures);
     }
 }

@@ -3,10 +3,10 @@
 An interactive playground for the pinned native engine. Every demo draws through the same
 public wrappers a consumer would use.
 
-On the native-scene integration branch these are cutover commands, not a claim
-that the full sandbox builds today. #91 verifies the actual `DemoPaintSurface`
-on the production owner and native headless frame driver; remaining Yoga/widget
-migrations and full demo/PTY verification are gated by #104.
+The sandbox uses the pinned OpenTUI 0.8.4 checked Session and scene. Full CI runs
+every demo headlessly and exercises the host, input and restoration under a PTY.
+`native-flex-layout` computes standalone Yoga rectangles before submitting them
+to `DemoPaintSurface` as drawing input.
 
 ```sh
 dotnet run --project Bbt.OpenTui.Sandbox                       # interactive menu
@@ -76,10 +76,10 @@ namespace Bbt.OpenTui.Sandbox.Demos;
 
 public sealed class MyDemo : IDemo
 {
-    public override string Title => "My demo";
-    public override string Description => "Shown under the menu list.";
+    public string Title => "My demo";
+    public string Description => "Shown under the menu list.";
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         host.Render(buffer =>
         {

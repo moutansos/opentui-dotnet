@@ -68,7 +68,15 @@ public sealed class CliRenderer : IAsyncDisposable
 
     /// <summary>Supplied resources are borrowed and must outlive the host, including asynchronous shutdown.</summary>
     public CliRenderer(Renderer renderer, RenderContext? context = null, CliRendererOptions? options = null)
-        : this(context ?? throw new ArgumentNullException(nameof(context), "Supply the render context for the renderer's exact Session."), renderer, false, options) { }
+        : this(BorrowScene(renderer, context, options), renderer, false, options) { }
+
+    private static RenderContext BorrowScene(Renderer renderer, RenderContext? context, CliRendererOptions? options)
+    {
+        ArgumentNullException.ThrowIfNull(renderer);
+        if (context is not null) return context;
+        Validate(options);
+        return RenderContext.ForSession(renderer.Session);
+    }
 
     private static RenderContext CreateScene(int width, int height, CliRendererOptions? options, SessionOutput? output = null)
     {
@@ -591,7 +599,11 @@ public sealed class CliRenderer : IAsyncDisposable
         if (!accepting) throw new InvalidOperationException("The host is not running.");
     }
 
-    private static void VerifyCallbackAdmission() => NativeOwnerState.Current?.VerifyOperation(NativeOperation.Mutation);
+    private static void VerifyCallbackAdmission()
+    {
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
+        NativeOwnerState.Current?.VerifyOperation(NativeOperation.Mutation);
+    }
 
     private void Deliver(Action callback)
     {
@@ -1114,6 +1126,7 @@ public sealed class CliRenderer : IAsyncDisposable
     /// RunAsync remains the observer of run failures; disposal is idempotent.</summary>
     public ValueTask DisposeAsync()
     {
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         if (NativeOwnerState.Current is not null) throw new InvalidOperationException("Call Stop in a UI callback and await disposal outside it.");
         lock (gate)
         {

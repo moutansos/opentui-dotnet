@@ -1,18 +1,11 @@
 # Foundational renderables
 
-> **Native 0.8 integration:** see [Session-backed scene nodes (#89)](../../native/CONTEXT-SCENE-NODES.md)
-> for the production root/box/text setup, checked layout observations, staging,
-> and intentional differences. This guide otherwise describes the legacy
-> imperative contract, not the current status of hosted/widget migration.
-
-Behavioral reference: upstream OpenTUI [`ac753b48`](https://github.com/sst/opentui/tree/ac753b48d386707a931dcf881d0741905b64b4f9).
-Historical native ABI for those legacy sections: OpenTUI 0.5.11 at
-`6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`. This is a functional subset, not full upstream class parity.
-
-The [imperative API decision](../../plans/003-imperative-api-contract.md) specifies
-how this tree composes with `CliRenderer`, its ownership/lifetime contract, and
-proposed input/focus APIs against the later fixed behavioral reference for #35.
-The APIs below describe the implemented foundational subset.
+Behavioral reference: OpenTUI **0.8.4** at
+[`d4a2af24`](https://github.com/anomalyco/opentui/tree/d4a2af24ba50636da5f222367f91746a1bf89644),
+checked Context ABI **2**. See [the scene contract](../../native/CONTEXT-SCENE-NODES.md)
+for staged properties and native layout observations, the
+[imperative API contract](../../plans/003-imperative-api-contract.md) for host composition,
+and the [migration guide](../../MIGRATION-0.2.md) for legacy API changes.
 
 ## Example
 
@@ -22,8 +15,8 @@ using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 
-using var renderer = new Renderer(60, 16); // Or Renderer.CreateTerminal(60, 16).
-using var context = new RenderContext();
+using var context = new RenderContext(60, 16);
+using var renderer = new Renderer(context.Session); // Borrow the exact Session.
 context.Root.Layout = new() { Padding = new(1) };
 var panel = new BoxRenderable(context, "panel")
 {
@@ -39,19 +32,20 @@ var text = new TextRenderable(context, "message")
 };
 context.Root.Add(panel);
 panel.Add(text);
-context.Render(renderer, Color.Black);
+await context.Render(renderer, Color.Black).Presentation;
 
 text.Content = "Updated without individual repaint calls.";
 panel.Layout = panel.Layout with { Width = LayoutValue.Percent(75) };
 renderer.Resize(80, 24);
-context.Render(renderer, Color.Black);
+await context.Render(renderer, Color.Black).Presentation;
 Console.WriteLine(renderer.CaptureFrame().ToPlainText(trimTrailingSpaces: true));
 ```
 
 ## Tree and ownership contracts
 
-- A `RenderContext` owns one `LayoutTree`, its `Root`, and **all** renderables constructed
-  with that context, including detached nodes. It does not own the renderer.
+- A `RenderContext` owns the managed identities for its Session's native scene,
+  including `Root` and detached nodes. Its `ResourceContext` owns the native
+  Context and thread shared by the Session and related resources.
 - `Add(child, index?)` inserts in layout order, reparents within the context, and moves an
   existing child. Index identifies the child to insert before; the count appends.
   `InsertBefore(child, null)` appends; inserting before itself is a no-op.
@@ -65,9 +59,10 @@ Console.WriteLine(renderer.CaptureFrame().ToPlainText(trimTrailingSpaces: true))
 - Invalid indices/anchors, cycles, cross-context reparenting, disposed elements, and adding
   layout children to text throw before tree mutation. Inline `TextNode` children use the separate
   content API below, not Yoga children. The root cannot be reparented.
-- All managed tree operations are single-application-thread APIs. Native calls are serialized.
-  Measurement callbacks cannot mutate or recursively calculate layout. Their exceptions are
-  rethrown after returning from native Yoga; a failed measurement remains dirty for retry.
+- Framework tree operations and their resulting notifications marshal synchronously to the
+  Context owner. Use one logical application caller during setup and the host dispatcher for
+  compound/custom state operations. Measurement callbacks are read-only and report errors
+  after the native stack has returned.
 
 ## Layout, drawing, and invalidation
 
@@ -94,7 +89,7 @@ along the flex main axis. It does not create offsets by itself; `ScrollBoxRender
 
 ### Native box options
 
-On the native 0.8 branch, `BoxRenderable` paints its body in the scene. Set
+`BoxRenderable` paints its body in the scene. Set
 `Border` to select the sides, `Title`/`BottomTitle` to label their respective
 edges, and `ShouldFill` to control the interior fill. Set `Focusable = true`
 and `FocusedBorderColor` to style the focus path without a managed paint hook.
@@ -210,8 +205,8 @@ the attempt native selects work and can require additional preparation rounds.
 | Recording | One `RECORD` request, then `BeforeRender`, recorded self (if opted in), and `AfterRender` for native-selected slots, in paint order. | Drawing only; `RequestRender` retains another frame. Native plays the recording at each node's paint position. |
 | Draft/presentation | `DONE` synchronizes remaining native geometry; commit and output delivery then complete. | Geometry handlers at `DONE` affect later frames. Capture and hits publish at the presentation endpoint, not at `DONE`. |
 
-See [the #91 integration contract](../../native/CONTEXT-PAINT-HOOKS.md) for bounds,
-failure handling and pinned native/managed differences. Full integration remains gated by #104.
+See [the recording contract](../../native/CONTEXT-PAINT-HOOKS.md) for bounds,
+failure handling and pinned native/managed differences.
 
 `IsEffectivelyVisible` means attached to `Context.Root` and `Visible` through every ancestor.
 Opacity and clipping do not change it. `AttachmentChanged` reports the node, its previous and
@@ -291,7 +286,7 @@ flow.StyledContent = Compose($"Normal {Link("https://opentui.com", Fg("brightBlu
 | Native highlight offset | Display columns **excluding LF**. `DisplayLength` excludes LF; subtract the preceding logical-line count from a range offset when constructing a global highlight. |
 | Visual position | Cell row/column after native wrapping; copied line information maps back to source logical lines and document offsets. It is not a string index. |
 
-On the 0.8.4 integration branch, low-level documents take an explicit `ResourceContext`.
+Low-level documents take an explicit `ResourceContext`.
 Views retain their document; destroying the document destroys its dependent views. Native scenes
 bind each view to at most one node. Drawing into an owned `OptimizedBuffer` requires the same Context.
 `Append`, `Text` replacement and `SetStyledText` copy inputs. Empty styled replacements clear the
@@ -633,7 +628,7 @@ editor.InsertText("more");             // Public editing. A focused descendant c
 | `LogicalCursor`, `CursorOffset`, `LineCount`, `GotoLine`, `GetTextRangeByCoords` | Zero-based logical rows, display columns and flattened offsets. None needs view layout. |
 | `VisualCursor` | Viewport-relative visual row and column (row 0 is the first visible line), plus the logical position and offset. Reading it also scrolls the caret into view. |
 | `Changed` | Post-native signal on the owner, coalesced per widget operation (content wins); no lifecycle drain. Direct `Buffer` edits notify too. `Buffer.Changed` supplies the raw resource order. |
-| `ShowCursor`, `CursorStyle`, `CursorColor` | Checked native editor options. Blur and hide release native cursor ownership. Plain overflow clips editor cells but does not guarantee a hidden caret at this pin. `PlaceCursor(renderer)` is a compatibility no-op. |
+| `ShowCursor`, `CursorStyle`, `CursorColor` | Checked native editor options. Blur and hide release native cursor ownership. Plain overflow clips cells and hits; a caret can remain visible when its editor stays in the paint list ([#156](https://github.com/moutansos/opentui-dotnet/issues/156)). |
 | `SyntaxStyle`, highlights, `TabIndicator`, `TabIndicatorColor`, `SelectionOccupancy` | Checked text/edit resource options. `ScrollY` observes the native viewport. `ScrollSpeed` adjusts wheel sensitivity. |
 | Disposal | Unbinds via node retirement, then releases the owned editor document and dependent view. |
 
@@ -705,29 +700,31 @@ editor, not a second engine. Custom validation and secret masking remain applica
 `InputRenderableTests` covers raw and normalized input through `HostedRuntimeDriver`, multi-field focus/application
 validation, placeholder/focus frames, resize/horizontal scrolling, programmatic replacement, event order/no-ops,
 native range/history wrappers and Unicode boundaries. It also checks shared textarea multiline editing/selection/paste/
-undo/redo/submit behavior. On the integration branch run `python3 native/FrameVerifier/verify.py`
-for the source-linked suites and real headless Input demo. The full test/sandbox build remains blocked (#104).
+undo/redo/submit behavior. `python3 native/FrameVerifier/verify.py` also checks the
+production wrappers and headless Input demo in JIT, trimmed and NativeAOT modes.
 
 ## Upstream parity
 
-| Area | Implemented | Deliberate differences / deferred |
+This table describes the managed subset of the pinned **0.8.4** release. The
+[export inventory](../../native/api-coverage.md) counts binary symbols and the
+[ADR004 scope tables](../../plans/004-native-scene-architecture.md#7-exhaustive-upstream-group-scope)
+also include future work. Neither inventory implies managed support for every export.
+
+| Upstream area | 0.2 managed coverage | Limits / follow-up |
 | --- | --- | --- |
-| `BaseRenderable` | Stable ID/number, parent/ordered children, direct and descendant lookup, invalidation | Immutable IDs; duplicate IDs return first match; no EventEmitter |
-| Tree lifecycle | Add/insert/remove/reparent, typed attach/detach/show/hide/dispose notifications, pre-layout passes, geometry synchronization, one bounded follow-up, one registration cleanup path, paint-order hit regions clipped by ancestor overflow | Invalid operations throw rather than warn; context owns detached nodes; no separate nonrecursive destroy |
-| `Renderable` | Visibility, z-index, opacity, computed bounds, before/after drawing hooks | Context-wide dirty state; drawing hooks cannot mutate tree/style; explicit synchronous rendering |
-| Dimensions | Points, percent, auto, min/max, flex basis | Min/max auto rejected; no intrinsic keyword dimensions or CSS strings |
-| Flex layout | Four directions, grow/shrink, wrapping/reverse wrapping, item/self/content alignment, justification | No baseline callback; invalid alignment/property combinations throw |
-| Edges/layout | Relative/absolute positions, physical insets, padding, margins, all/row/column gaps | No logical start/end edges, RTL, aspect ratio, or configurable box sizing |
-| Overflow | Visible and hidden clipping, including descendants and zero-size bounds | `scroll` omitted until scrolling/input behavior is implemented; hidden clips self as well as children |
-| `BoxRenderable` | Transparent default background, optional fill, single/double/rounded/heavy borders, individual sides, border/title colors, top/bottom titles and alignment | No custom border character arrays or focus-dependent border color |
-| `TextRenderable` / `TextBufferRenderable` / `TextNode` | Mutable plain/styled text, inherited inline composition, native wrapping/measurement/truncation/tab indicators, copied line snapshots, native viewport-local selection | One Yoga leaf; no per-inline layout/input/events; see the [scene text guide](../../native/CONTEXT-TEXT-NODES.md) for ABI limits |
-| Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
-| Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
-| `EditBufferRenderable` | Bound native editor leaf, wrapping, viewport/caret, logical and visual positions, syntax/highlights, local selection and checked cursor options | See [Edit buffer](#edit-buffer); default keyboard editing belongs to Textarea/Input |
-| `InputRenderable` | Single-line textarea specialization, Value/Placeholder, grapheme limits, typed input/commit/Enter events, shared editing and keybindings | See [Single-line input](#single-line-input); validation and Tab traversal are application policy, no secret masking |
-| `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
-| `TabSelectRenderable` | Horizontal typed options, shared selection/replacement/events, focus styles, underline, description, scroll arrows, wrap, shared keybindings, centred resize-aware window and native cell-width truncation | See [Tab select](#tab-select); panels and content switching are application-owned |
-| `SliderRenderable` | Stepped range, both orientations, focus styles, shared keys, captured track/thumb gestures, typed value/completion events, proportional half-cell thumbs | See [Slider](#slider); no continuous/zero step or wheel default |
+| Context, Session, renderer, run loop | Context-owned checked resources; memory, terminal and low-level writer/stream output; delivery fences, start/stop, pause and terminal suspend/resume; synchronous callback pacing and live leases | One host per Session at a time; full renderer controls and split/external modes are [H](https://github.com/moutansos/opentui-dotnet/issues/77) follow-ups. |
+| Scene lifecycle, layout and hit testing | Native Yoga and paint geometry; staged typed size/flex/edges/gap/overflow; stable identity and tree ordering; native clip, z/opacity, hooks and presented hits | No hosted `LayoutNode`, CSS strings, logical edge/RTL style facade, baseline callback or hosted `Display.Contents`. |
+| Standalone Yoga | Isolated `LayoutTree` config/nodes, styled roots, measurement/dirtied callbacks, fractional borders and computed margin/padding/border | Native Yoga status and depth limits apply. No public pointers, hosted attachment or scene-node mapping. |
+| Box and custom bodies, buffers | Native borders, focus color, titles and custom runes; scoped recording, offscreen composition, framebuffer renderable, checked cells/glyphs/text/pixel/grid and matrix drawing | Recording has no framebuffer reads or root slot; offscreen resources and leases are checked and Context-local. |
+| Text, styled content, syntax | Owned and bound native text leaves, inline flow, wrapping/alignment/truncation, tab indicators, copied line info, links, syntax tables and highlights | No scene child per inline span. For visual padding wrap a native text leaf in a padded Box. Rich parsers, themes and extmarks are [I](https://github.com/moutansos/opentui-dotnet/issues/78) work. |
+| Editor, Textarea, Input | Native editor view/caret/wrapping, history and local selection; typed editing keys, single-line normalization, grapheme limits and commit/submit events | Tab traversal and validation are application policy. Caret overflow limit [#156](https://github.com/moutansos/opentui-dotnet/issues/156) applies at this pin. |
+| Focus, keyboard/paste, mouse and selection | Owner-thread typed events; managed parser by default, opt-in checked native and shadow paths; presented target routing, capture, coordinated text/editor ranges | Independent propagation/default cancellation and snapshot-at-entry; legacy terminals have no reliable key release. See [runtime](../Runtime/README.md). |
+| ScrollBox, bars, sliders | Native viewport, content, geometry, bars, arrows, culling and edge follow; managed wheel/key/drag policy, anchor/into-view controls, native proportional half-cells | ScrollBox part facades are configuration/observations, not separate tree identities. See [scroll limits](../../native/CONTEXT-SCROLLBOX.md#native-scrolling-policy-and-limits). |
+| Select, TabSelect | Native recorded rendering and width-aware label fit; typed options/bindings, focus, windowing, navigation and activation | Panels are application-owned. ASCII font support is [#120](https://github.com/moutansos/opentui-dotnet/issues/120); no `baseCode` alias matching. |
+| Code, Markdown, Diff, line numbers, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
+| Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
+| Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and live scheduling are in-repo; widget key overrides are implemented | Separate testing package, timeline, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
+| Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,
 stretch items, start justification/content alignment, relative positioning, visible overflow,
@@ -754,9 +751,11 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
 ```
 
-Native additions were checked against `packages/native/src/yoga.zig` and
-`text-buffer-view.zig` at the ABI pin. The shared measurement callback uses the exported
-`yogaSetMeasureCallback` / `yogaStoreMeasureResult` protocol (cdecl with `uint` modes),
-not the unexported native-measure helper. Routing uses weak references, is serialized with
-native calls, and is removed when nodes are freed. `TextBufferView.Measure(0, 0)` now exposes
-the pin's intrinsic-width mode without allocating a pretend large viewport.
+Standalone `LayoutTree` uses the reviewed [Yoga bridge](../../native/GENERATED-ABI.md#pointer-callback-and-standalone-review),
+including a config-local result protocol and owner-thread release. `LayoutTreeOptions`
+sets web defaults, point scale, errata and rounding origin before creating the root;
+zero point scale preserves fractional geometry. Read-only Yoga queries are permitted
+from measure/dirtied callbacks; mutation, nested solves and disposal are rejected.
+A failed managed measure invalidates its fallback measurement for retry. Hosted
+measurement instead uses the checked scene ABI. `TextBufferView.Measure(0, 0)` queries
+the pin's intrinsic-width mode without allocating an artificial viewport.

@@ -1,9 +1,9 @@
 name: native-generated-abi-contract
 on:
   push:
-    branches: [native-0.8]
+    branches: [main, native-0.8]
   pull_request:
-    branches: [native-0.8]
+    branches: [main, native-0.8]
 jobs:
   generated-abi:
     runs-on: ubuntu-24.04

@@ -434,7 +434,6 @@ public class EditBufferRenderable : Renderable
     }
 
     /// <summary>Compatibility only. Native places the cursor during the scene frame, not at this call.</summary>
-    public void PlaceCursor(Renderer renderer) => Read(() => { ArgumentNullException.ThrowIfNull(renderer); return 0; });
 
     private protected bool DeleteEditorSelection()
     {

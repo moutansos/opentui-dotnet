@@ -1114,6 +1114,13 @@ public partial class Renderable : BaseRenderable
         RenderContext.ThrowCleanup(failures);
     }
 
+    internal void DiscardAfterOwnerExit()
+    {
+        parent = null;
+        children.Clear();
+        ClearHandlers();
+    }
+
     private void ClearHandlers()
     {
         attachmentChanged = null;

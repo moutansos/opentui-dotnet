@@ -1,16 +1,15 @@
 # Native 0.8.4 acquisition and generated ABI contract
 
-**Integration only.** This branch acquires OpenTUI 0.8.4 at
-`d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI **2**. Existing
-unmigrated public wrappers still use the incompatible 0.5.11 implementation;
-the complete library does not compile yet. See the focused [headless harness](CONTEXT-HEADLESS.md), [input](CONTEXT-INPUT.md), [interaction](CONTEXT-INTERACTION.md),
-[frame-driver](CONTEXT-FRAMES.md), [scene-node](CONTEXT-SCENE-NODES.md), [scene text](CONTEXT-TEXT-NODES.md), [scene editors](CONTEXT-EDITORS.md)
-and [text/edit](CONTEXT-TEXT.md) slices for links
-to the earlier Context, buffer, and Session slices. The pinned 0.5.11 [text retention notes](legacy-0.5.11.md)
-are historical only: #87 removes the retained input pins and managed registry bookkeeping.
-Do not publish this intermediate package. Stages E/F/G integrate on `native-0.8`; main
-remains legacy green until #104's full CI/cutover gate. See
-[ADR004](../plans/004-native-scene-architecture.md).
+The `Bbt.OpenTui` **0.2.0** line uses OpenTUI **0.8.4** at
+`d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI **2**.
+The [migration guide](../MIGRATION-0.2.md) covers changes from the matched
+0.1.0/0.5.11 line. [ADR004](../plans/004-native-scene-architecture.md) records
+the architecture and later scope; the [managed parity table](../Bbt.OpenTui/Renderables/README.md#upstream-parity)
+lists the implemented subset. See the focused contracts for [ownership](CONTEXT-OWNERSHIP.md),
+[buffers](CONTEXT-BUFFERS.md), [documents](CONTEXT-TEXT.md), [Sessions](CONTEXT-SESSIONS.md),
+[frames](CONTEXT-FRAMES.md), [input](CONTEXT-INPUT.md), [interaction](CONTEXT-INTERACTION.md),
+[scene nodes](CONTEXT-SCENE-NODES.md), [text](CONTEXT-TEXT-NODES.md), [editors](CONTEXT-EDITORS.md)
+and [headless testing](CONTEXT-HEADLESS.md).
 
 ## Exact artifacts and provenance
 
@@ -34,9 +33,11 @@ The 14 surviving old imported Yoga names are **not compatibility evidence**.
 For example, `yogaStoreMeasureResult` now takes a config argument; old global
 callback registration disappeared. `yoga*Checked` config bookkeeping and raw
 `otYoga*` pointers are not interchangeable. #84 separately reviews/generates 52
-standalone operations; see [GENERATED-ABI.md](GENERATED-ABI.md). Clipboard domain
-codes and ABI-version queries are not `ot_status`. `api-coverage.md` marks public
-operations **deferred**, not implemented safe wrappers.
+standalone operations; see [GENERATED-ABI.md](GENERATED-ABI.md). `LayoutTree`
+uses that separate bridge through an owned config, owner thread, detached-node
+ledger and config-local callbacks. Clipboard domain codes and ABI-version
+queries are not `ot_status`. The [export inventory](api-coverage.md) records
+binary and declaration provenance; managed coverage is tracked separately.
 
 The reviewed platform is **linux-x64/glibc** only. ELF inspection finds highest
 import requirement GLIBC_2.17 and NEEDED `libm.so.6`, `libc.so.6`,
@@ -108,40 +109,72 @@ Read [SOURCE-RELINK.md](SOURCE-RELINK.md) for the LGPL distribution decision,
 complete source-bundle contents, exact configuration/toolchain references and
 how to rebuild/repackage a modified binary under strict managed hash checking.
 
-Pin/native CI generates and checks a **51 MB**-class corresponding-source bundle
-in `.build_output/source`, not git/NuGet. #104 must publish it as durable source
-assets alongside the matched binary release; a transient CI artifact or bare
-URLs are not the chosen distribution mechanism. The committed
-`SOURCE-BUNDLE.json` records every bundled archive and critical source build input.
-No source rebuild, media playback or legal review is claimed by acquisition tests.
+Pin, native CI, `--pack` and full CI produce or verify the **51,118,592-byte**
+corresponding-source bundle in `.build_output/source`, outside git and NuGet.
+`SOURCE-BUNDLE.json` records each bundled archive and critical source input.
+Acquisition checks the exact materials; it does not build FFmpeg or test playback.
 
 ## Honest validation gates
 
-`--native-ci` is an explicitly narrower acquisition gate: complete restore,
+`--native-ci` is the acquisition gate: complete restore,
 immutable input/source-bundle verification without changing committed outputs,
 fixture tests, read-only ELF/header/dependency/inventory checks and an isolated
-`ot_context_abi_version` load/query (2). It does not execute the ABI consumer.
-It is not an alias for `--ci` and does not skip or redefine any legacy test.
+`ot_context_abi_version` load/query (2).
 
 The separate `native-generated-abi-contract` workflow runs compiler/generator
 negatives and a real source-linked production ABI consumer as JIT, trimmed JIT
 and NativeAOT (`python3 native/AbiVerifier/verify.py`). It is not a NuGet consumer.
 
-Fresh-pack contents proof from #83 is **held for #104** now that gone imports
-have been removed and legacy wrappers intentionally do not compile. The
-contents-only verifier remains available for cutover: it reads the
-exact selected package, nuspec version, real embedded DLL lock, header/library,
-all notices/guide/source manifest, hashes and exact native-file set; tampering
-checks are independent of legacy consumers. Never use `--no-build` to package a
-stale assembly. Default/full `PackageVerifier <root>` still runs all original
-consumer, self-contained/trimmed/single-file/AOT and corrupt/missing-library checks.
-Those and full `--ci` remain expected to fail on the intermediate 0.8 pin until
-subsequent bindings/runtime work lands. Main-targeted PRs (including #104) still
-run full CI; integration-targeted PRs run separately named acquisition/ABI gates.
+Full `dotnet script build.csx -- --ci` includes the production solution, tests,
+sandbox `--check`/`--host-check`, and `verify-host.py`. It builds a fresh NuGet
+package, checks the selected DLL's embedded lock, the nuspec, native payload,
+notices and guide, requires the exact asset paths and the repository URL and
+commit of the source checkout, and rejects tampered/stale package contents. The isolated
+consumer restores from that package and runs framework-dependent JIT, trimmed
+self-contained, trimmed single-file and NativeAOT, including missing/corrupt
+library negatives and `verify-headless.py` on a real PTY. The eight focused gates
+are acquisition plus `AbiVerifier`, `OwnerVerifier`, `BufferVerifier`,
+`TextVerifier`, `SessionVerifier`, `SceneVerifier` and `FrameVerifier`.
+Each focused consumer runs JIT, trimmed JIT and NativeAOT; the Session and frame
+gates add transport, input and host PTY coverage.
 
 `VerifyAbi.csx` and `abi-layout.json` have been replaced by whole-header
 compiler-derived checks of actual generated managed types. The [legacy audit](legacy-0.5.11.md)
 is historical comparison only, not runnable current-schema verification.
+
+## Matched release inputs
+
+After the merged branch passes full CI, build again from a clean checkout of the
+final release commit and verify the exact resulting files. Record the full
+managed source SHA separately from the pinned OpenTUI source SHA:
+
+```sh
+test -z "$(git status --porcelain)" && git rev-parse --verify 'HEAD^{commit}'
+dotnet script build.csx -- --ci
+dotnet run --project native/PackageVerifier -- --contents-tests .build_output/packages/Bbt.OpenTui.0.2.0.nupkg .
+test -z "$(git status --porcelain)" && git rev-parse --verify 'HEAD^{commit}'
+```
+
+Require both clean checks to succeed and both SHAs to match the intended final
+release commit. The verifier checks the nuspec against the checkout's `HEAD`;
+testing from a dirty checkout still exercises the build but the package can
+name a commit that does not contain its source changes. Rebuild after the final
+merge and record checksums of those exact package bytes. Publish the matched
+inputs as durable release assets, following
+[SOURCE-RELINK.md](SOURCE-RELINK.md) and ADR004's version policy:
+
+| Input | Local path |
+| --- | --- |
+| Assembly and matching native binary/header/notices | `.build_output/packages/Bbt.OpenTui.0.2.0.nupkg` |
+| OpenTUI, FFmpeg, zlib and build-tool sources, plus relink inputs | `.build_output/source/opentui-0.8.4-corresponding-source.tar` |
+| Immutable version, commit, library/header and source checksums | `native/opentui.lock.json` |
+| Source member manifest and relink instructions | `native/SOURCE-BUNDLE.json`, `native/SOURCE-RELINK.md` (also in the package) |
+| Managed breaking changes | `MIGRATION-0.2.md` (also in the package) |
+
+Check bundle size and SHA-256 against `sourceBundle` in the lock. Include
+SHA-256 checksums of the exact published assets. The source bundle
+belongs on the same public download page as the binary and must remain
+available alongside it.
 
 ## #83 reproduction evidence
 

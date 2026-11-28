@@ -76,4 +76,23 @@ public sealed class LayoutAndEventTests
 
         Assert.AreEqual(2u, view.Measure(6, 3).LineCount);
     }
+
+    [TestMethod]
+    public void NativeEventSinkCopiesTypedNotificationsAndDisconnects()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer edit = new(owner), other = new(owner);
+        using NativeEventSink sink = new(edit);
+        other.Insert("other document");
+        Assert.AreEqual(0, sink.Drain().Count);
+        edit.Insert("hello");
+        IReadOnlyList<EditChangeKind> events = sink.Drain();
+        Assert.IsTrue(events.Contains(EditChangeKind.ContentChanged));
+        Assert.AreEqual(0, sink.Drain().Count);
+        sink.Dispose();
+        edit.Insert(" world");
+        Assert.AreEqual("hello world", edit.Text);
+        Assert.IsTrue(events.Contains(EditChangeKind.ContentChanged));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => sink.Drain());
+    }
 }

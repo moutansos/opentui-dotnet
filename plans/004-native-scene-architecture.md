@@ -3,11 +3,11 @@
 Tracks [#82](https://github.com/moutansos/opentui-dotnet/issues/82), stage E1 of
 [#74](https://github.com/moutansos/opentui-dotnet/issues/74).
 
-**Status: accepted architecture; production migration not implemented.** The
-isolated [owner-thread prototype](prototypes/native-scene/README.md) has run
-successfully against the real target binary. The package, lock and production
-bindings remain **0.1.0 / OpenTUI 0.5.11**. This ADR governs #83 onwards; it does
-not advertise the scoped features below as currently available.
+**Status: accepted architecture.** The prototype and delivery stages below
+record the decision that led to the **0.2.0 / OpenTUI 0.8.4** cutover (#104).
+The [imperative contract](003-imperative-api-contract.md) and
+[managed parity table](../Bbt.OpenTui/Renderables/README.md#upstream-parity)
+describe actual behavior; this ADR also includes later scope.
 
 ## 1. Reference and decision
 

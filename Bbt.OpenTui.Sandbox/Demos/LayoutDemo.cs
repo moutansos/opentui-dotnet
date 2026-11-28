@@ -15,36 +15,34 @@ public sealed class LayoutDemo : IDemo
             return;
         }
 
+        using LayoutTree tree = new();
+        tree.Root.SetFlexDirection(FlexDirection.Row);
+        LayoutNode sidebar = tree.Root.AddChild();
+        sidebar.SetWidth(22, LayoutUnit.Percent);
+        sidebar.SetHeight(100, LayoutUnit.Percent);
+        LayoutNode content = tree.Root.AddChild();
+        content.SetHeight(100, LayoutUnit.Percent);
+        LayoutNode aside = tree.Root.AddChild();
+        aside.SetWidth(30, LayoutUnit.Percent);
+        aside.SetHeight(70, LayoutUnit.Percent);
+
         int frame = 0;
         while (host.NextFrame(TimeSpan.FromMilliseconds(90)))
         {
-            int step = frame++;
+            int areaWidth = Math.Max(0, host.Width - 2), areaHeight = Math.Max(0, host.Height - 4);
+            tree.Root.SetWidth(areaWidth);
+            tree.Root.SetHeight(areaHeight);
+            // The middle panel breathes; standalone Yoga supplies rectangles for this drawing.
+            float middle = 26 + 14 * (float)Math.Sin(frame++ / 8.0);
+            content.SetWidth(Math.Max(10, middle));
+            tree.Calculate(areaWidth, areaHeight);
+            LayoutRect sidebarRect = sidebar.Layout, contentRect = content.Layout, asideRect = aside.Layout;
             host.Render(buffer =>
             {
                 Ui.Chrome(buffer, host, Title, "any key returns to the menu");
-                int areaWidth = host.Width - 2, areaHeight = host.Height - 4;
-
-                using LayoutTree tree = new();
-                tree.Root.SetFlexDirection(FlexDirection.Row);
-                tree.Root.SetWidth(areaWidth);
-                tree.Root.SetHeight(areaHeight);
-
-                // The middle panel breathes; Yoga redistributes the remaining width.
-                float middle = 26 + 14 * (float)Math.Sin(step / 8.0);
-                LayoutNode sidebar = tree.Root.AddChild();
-                sidebar.SetWidth(22, LayoutUnit.Percent);
-                sidebar.SetHeight(100, LayoutUnit.Percent);
-                LayoutNode content = tree.Root.AddChild();
-                content.SetWidth(Math.Max(10, middle));
-                content.SetHeight(100, LayoutUnit.Percent);
-                LayoutNode aside = tree.Root.AddChild();
-                aside.SetWidth(30, LayoutUnit.Percent);
-                aside.SetHeight(70, LayoutUnit.Percent);
-                tree.Calculate(areaWidth, areaHeight);
-
-                DrawPanel(buffer, sidebar.Layout, "sidebar", Palette.Border);
-                DrawPanel(buffer, content.Layout, "content", Palette.Accent);
-                DrawPanel(buffer, aside.Layout, "aside", Palette.Success);
+                DrawPanel(buffer, sidebarRect, "sidebar", Palette.Border);
+                DrawPanel(buffer, contentRect, "content", Palette.Accent);
+                DrawPanel(buffer, asideRect, "aside", Palette.Success);
             });
         }
 

@@ -1,9 +1,9 @@
 name: native-linux-x64
 on:
   push:
-    branches: [main]
+    branches: [main, native-0.8]
   pull_request:
-    branches: [main]
+    branches: [main, native-0.8]
 jobs:
   verify:
     runs-on: ubuntu-24.04

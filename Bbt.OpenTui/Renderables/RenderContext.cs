@@ -179,16 +179,21 @@ public sealed partial class RenderContext : IDisposable
     public RenderContext(int width, int height) : this(new NativeSession(width, height)) { }
     /// <summary>Own a separate Session, sharing the specified Context and its owner thread.</summary>
     public RenderContext(ResourceContext owner, int width, int height) : this(new NativeSession(owner, width, height)) { }
-    internal RenderContext(NativeSession session)
+    internal RenderContext(NativeSession session) : this(session, closeOnFailure: true) { }
+
+    internal static RenderContext ForSession(NativeSession session) => session.WithScene((_, _, _) =>
+        (RenderContext?)session.ManagedScene ?? new RenderContext(session, closeOnFailure: false));
+
+    private RenderContext(NativeSession session, bool closeOnFailure)
     {
         Session = session;
         Selection = new(this);
         try
         {
-            Root = new(this, "root", OT_SCENE_ROOT);
-            Session.SceneLayoutCompleted = ObserveCompletedLayout;
+            Root = session.RegisterManagedScene(this, () => new Renderable(this, "root", OT_SCENE_ROOT), ObserveCompletedLayout,
+                RetireFromSession, DiscardAfterOwnerExit);
         }
-        catch (Exception primary)
+        catch (Exception primary) when (closeOnFailure)
         {
             try { session.Dispose(); }
             catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
@@ -892,57 +897,47 @@ public sealed partial class RenderContext : IDisposable
 
     internal event Action<Renderable>? HoverReleased;
 
-    public void Dispose() => DisposeCore(host: null);
-    internal void DisposeFromHost(object host) => DisposeCore(host);
+    public void Dispose() => Session.Dispose();
+    internal void DisposeFromHost(object host) => Session.DisposeFromHost(host);
 
-    private void DisposeCore(object? host)
+    private void RetireFromSession()
     {
-        if (disposed) return;
-        if (NativeOwnerState.Current is not null) throw new InvalidOperationException("Scene shutdown cannot join a native owner thread.");
-        if (host is null) Session.AdmitCallerClose();
-        else Session.VerifyTerminalHost(host);
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Release);
         List<Exception> failures = [];
-        bool entered = false;
+        disposing = tearingDown = true;
         try
         {
-            ResourceContext.Native.Control(worker =>
-            {
-                entered = true;
-                if (disposed) return 0;
-                worker.VerifyOperation(NativeOperation.Release);
-                // The Session can be open, closing, or retired. The owner still owes managed
-                // cleanup in every case. Native node registrations enforce their own retirement.
-                disposing = tearingDown = true;
-                try
-                {
-                    TryCleanup(Selection.Retire, failures);
-                    // Every identity has an independent cleanup obligation. Recursion handles current
-                    // structural children; reentrant detachments can never escape this full sweep.
-                    foreach (Renderable node in nodes.Values.ToArray())
-                        TryCleanup(node.DisposeFromContext, failures);
-                    TryCleanup(() => ReleaseLive(live.ToArray()), failures);
-                }
-                finally { tearingDown = false; }
-                return 0;
-            });
+            TryCleanup(Selection.Retire, failures);
+            // Include detached nodes and any nodes detached by cleanup itself.
+            foreach (Renderable node in nodes.Values.ToArray())
+                TryCleanup(node.DisposeFromContext, failures);
+            TryCleanup(() => ReleaseLive(live.ToArray()), failures);
         }
-        catch (ObjectDisposedException) when (!entered && ResourceContext.Native.State.IsNativeDestroyed) { }
-        catch (Exception error) { failures.Add(error); }
-        // The Session also bulk-destroys any native nodes not explicitly retired above.
-        bool sessionClosed = false;
-        TryCleanup(() => { if (host is null) Session.Dispose(); else Session.DisposeFromHost(host); sessionClosed = true; }, failures);
-        if (Session.IsDestroyed) Session.SceneLayoutCompleted = null;
-        if (ResourceContext.Native.State.IsNativeDestroyed)
-        {
-            // If the entire owner has exited, no thread remains on which to run application cleanup.
-            nodes.Clear();
-            live.Clear(); lifecycle.Clear(); geometrySubscribers.Clear(); registrations.Clear(); focusQueue.Clear(); focusAncestors.Clear();
-            focused = captured = null;
-        }
-        // Session destruction and owned Context completion are different boundaries. If the
-        // latter timed out, retain a retry path through NativeSession.Dispose.
-        disposed = sessionClosed;
+        finally { tearingDown = false; disposed = true; }
         ThrowCleanup(failures);
+    }
+
+    // The Session calls this only after its Context owner has exited. The native
+    // ledger is already retired; clearing managed references cannot notify application code.
+    private void DiscardAfterOwnerExit()
+    {
+        foreach (Renderable node in nodes.Values) node.DiscardAfterOwnerExit();
+        nodes.Clear();
+        Selection.DiscardAfterOwnerExit();
+        live.Clear();
+        lifecycle.Clear();
+        registrations.Clear();
+        geometrySubscribers.Clear();
+        eagerBounds.Clear();
+        scrollLayout.Clear();
+        focusQueue.Clear();
+        focusAncestors.Clear();
+        focused = captured = null;
+        pendingPaint = null;
+        Invalidated = null;
+        WidgetFocusChanged = null;
+        HoverReleased = null;
+        disposed = true;
     }
 
     internal static void TryCleanup(Action action, List<Exception> failures)

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Layout;
 
@@ -17,6 +18,30 @@ public enum PositionType : uint { Static, Relative, Absolute }
 public enum Overflow : uint { Visible, Hidden, Scroll }
 public enum MeasureMode : uint { Undefined, Exactly, AtMost }
 public readonly record struct LayoutSize(float Width, float Height);
+
+public enum LayoutDirection : uint { Inherit = OT_DIRECTION_INHERIT, LeftToRight = OT_DIRECTION_LTR, RightToLeft = OT_DIRECTION_RTL }
+public enum LayoutDisplay : uint { Flex = OT_YOGA_DISPLAY_FLEX, None = OT_YOGA_DISPLAY_NONE, Contents = OT_YOGA_DISPLAY_CONTENTS }
+public enum LayoutExperimentalFeature : uint { WebFlexBasis = OT_YOGA_EXPERIMENTAL_WEB_FLEX_BASIS }
+
+[Flags]
+public enum LayoutErrata : uint
+{
+    None = OT_YOGA_ERRATA_NONE,
+    StretchFlexBasis = OT_YOGA_ERRATA_STRETCH_FLEX_BASIS,
+    AbsolutePositionWithoutInsetsExcludesPadding = OT_YOGA_ERRATA_ABSOLUTE_POSITION_WITHOUT_INSETS_EXCLUDES_PADDING,
+    AbsolutePercentAgainstInnerSize = OT_YOGA_ERRATA_ABSOLUTE_PERCENT_AGAINST_INNER_SIZE,
+    All = OT_YOGA_ERRATA_ALL,
+    Classic = OT_YOGA_ERRATA_CLASSIC,
+}
+
+/// <summary>Standalone Yoga config. Web defaults and rounding origin are set before the first node is created.</summary>
+public sealed record LayoutTreeOptions
+{
+    public bool UseWebDefaults { get; init; }
+    public float PointScaleFactor { get; init; } = 1;
+    public bool RoundFromAbsoluteEdges { get; init; }
+    public LayoutErrata Errata { get; init; }
+}
 
 /// <summary>A Yoga value in points (terminal cells after layout), percent, auto, or unspecified.</summary>
 public readonly record struct LayoutValue

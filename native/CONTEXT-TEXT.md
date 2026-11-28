@@ -49,11 +49,13 @@ VisualCursor cursor = editor.VisualCursor;       // may lay out and scroll
   For scene text only, the accepted node/view identity lets the public view apply the
   [bound horizontal-offset rule](CONTEXT-TEXT-NODES.md#ownership-options-and-observations).
   It does not take ownership or add a binding authority; standalone view options are unchanged.
-- `EditBuffer.Changed` replaces `NativeEventSink` and its old name/byte payloads. One static Cdecl
+- `EditBuffer.Changed` replaces the old unmanaged sink and its name/byte payloads.
+  At cutover, `new NativeEventSink(edit)` provides an optional managed queue over this typed event.
+  One static Cdecl
   observer is installed per Context. The callback only copies the event selector for the exact
   active edit handle (including generation), inside the native callback phase. No delegates,
-  edit resources, or subscriber tables are rooted by that callback. There is no `Drain` API and
-  no application code runs in the callback. The owner delivers after native returns, in native
+  edit resources, or subscriber tables are rooted by that callback, and no application code runs
+  in it. The owner delivers after native returns, in native
   event order, including separate cursor/content/history-cursor invalidations. Same-document
   reentry executes the edit synchronously and appends notifications behind the current batch;
   independent documents can notify within the reentrant turn. These signals do not snapshot

@@ -51,6 +51,9 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
     public CellFrame CaptureFrame() => Session.CaptureFrame();
     public TerminalCapabilities Capabilities => Session.Capabilities;
     public void Resize(int width, int height) => Session.ResizeRenderer(width, height);
+    /// <summary>Sets the renderer cursor in one-based terminal coordinates.</summary>
+    public void SetCursor(int x, int y, bool visible) => Session.SetCursor(x, y, visible);
+    public CursorState Cursor => Session.GetCursor();
     public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => Session.ProcessCapabilityResponse(response);
     public void EnableMouse(bool movement = true) => Session.EnableMouse(movement);
     public void DisableMouse() => Session.DisableMouse();
@@ -64,6 +67,7 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
     public void Dispose()
     {
         if (disposed) return;
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         NativeOwnerState.Current?.VerifyOperation(NativeOperation.Release);
         if (ownsSession) session.Dispose();
         disposed = true;
@@ -72,6 +76,7 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (disposed) return;
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         NativeOwnerState.Current?.VerifyOperation(NativeOperation.Release);
         if (ownsSession) await session.DisposeAsync().ConfigureAwait(false);
         disposed = true;

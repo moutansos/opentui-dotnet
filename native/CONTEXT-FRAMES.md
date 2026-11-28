@@ -15,9 +15,12 @@ Disposal can still cancel it. An already-accepted presentation is not a draft:
 startup can wait for that endpoint without claiming it as the host's frame.
 Setup/dispatch, frame callbacks, native preparation, geometry and frame events
 execute on the **existing** `ResourceContext` owner. No UI thread, blocking host
-loop, extra Session or parallel layout/paint/hit authority is created. A borrowed
-`Renderer` requires the explicit `RenderContext` for the **exact same Session**;
-there is no automatic backend pairing or adoption. An unblocked memory host
+loop, extra Session or parallel layout/paint/hit authority is created.
+`new CliRenderer(renderer)` borrows the renderer's canonical scene on its
+existing Session, creating the managed facade there if needed. An explicit
+`RenderContext` must use that **exact same Session**. Disposing a borrowed host
+or renderer facade does not retire the scene; explicit Session close retires
+it on the owner before closing the native Session. An unblocked memory host
 makes its initial attempt before queued application callbacks; delivery is not a
 startup barrier. Checked tree access retains #89's dispatch behavior. Use
 `Post`/`InvokeAsync` for application state and compound operations. The latter is

@@ -1,9 +1,9 @@
 name: native-context-text-contract
 on:
   push:
-    branches: [native-0.8]
+    branches: [main, native-0.8]
   pull_request:
-    branches: [native-0.8]
+    branches: [main, native-0.8]
 jobs:
   text:
     runs-on: ubuntu-24.04

@@ -192,13 +192,14 @@ internal sealed class NativeOwnerState
     internal T Invoke<T>(NativeOperation operation, Func<NativeOwnerState, T> action, bool control = false)
     {
         if (CheckAccess) { CheckAdmission(control); return Boundary(operation, action, control); }
-        if (Current is not null)
+        if (Current is not null || NativeRuntime.InStandaloneLayoutCallback)
             throw new InvalidOperationException("Synchronous cross-owner dispatch is forbidden. Coordinate asynchronously with copied data.");
         return InvokeAsync(operation, action, control).GetAwaiter().GetResult();
     }
 
     internal Task<T> InvokeAsync<T>(NativeOperation operation, Func<NativeOwnerState, T> action, bool control = false, bool defer = false)
     {
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         if (CheckAccess && !defer)
         {
             try { CheckAdmission(control); return Task.FromResult(Boundary(operation, action, control)); }
@@ -428,7 +429,7 @@ internal sealed class NativeOwnerState
             ReleaseNow(record);
             return;
         }
-        if (Current is not null) throw new InvalidOperationException("Synchronous cross-owner release is forbidden.");
+        if (Current is not null || NativeRuntime.InStandaloneLayoutCallback) throw new InvalidOperationException("Synchronous cross-owner release is forbidden.");
         if (record.Retired || IsNativeDestroyed) return;
         Task attempt;
         lock (queueGate)
@@ -584,7 +585,7 @@ internal sealed class NativeOwnerState
     private (Task Attempt, Task Completion) BeginClose()
     {
         if (CheckAccess) throw new InvalidOperationException("The owner cannot synchronously join or await its own shutdown. Request shutdown from a non-owner caller.");
-        if (Current is not null) throw new InvalidOperationException("Cross-owner close is forbidden.");
+        if (Current is not null || NativeRuntime.InStandaloneLayoutCallback) throw new InvalidOperationException("Cross-owner close is forbidden.");
         lock (queueGate)
         {
             if (IsNativeDestroyed) return (Task.CompletedTask, exited.Task);
