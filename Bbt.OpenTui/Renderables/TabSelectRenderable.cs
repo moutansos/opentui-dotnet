@@ -245,8 +245,8 @@ public class TabSelectRenderable<TValue> : Renderable
                 selectedDescriptionColor, tabLabel: true);
         if (showScrollArrows)
         {
-            if (offset > 0) surface.DrawTextFit("‹", x, y, 1, ScrollArrowColor);
-            if (visible < count - offset) surface.DrawTextFit("›", x + width - 1, y, 1, ScrollArrowColor);
+            if (offset > 0) surface.DrawLabelFit("‹", x, y, 1, ScrollArrowColor);
+            if (visible < count - offset) surface.DrawLabelFit("›", x + width - 1, y, 1, ScrollArrowColor);
         }
     }
 
@@ -262,7 +262,7 @@ public class TabSelectRenderable<TValue> : Renderable
         for (int column = left; column < right; )
         {
             int length = Math.Min(right - column, maxGlyphsPerDraw);
-            surface.DrawTextFit(new string('▬', length), column, y, length, color);
+            surface.DrawLabelFit(new string('▬', length), column, y, length, color);
             column += length;
         }
     }

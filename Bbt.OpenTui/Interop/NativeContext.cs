@@ -6,7 +6,7 @@ namespace Bbt.OpenTui.Interop;
 // may use MeasurementRead; generic resource/lease getters must use Read instead.
 internal enum NativeOperation { Mutation, Read, Measurement, MeasurementRead, RequestRender, Diagnostic, Release, Control }
 internal enum NativeCallbackPhase { None, Measure, EditObserver, Writer, Record }
-internal enum NativeResourceKind { Buffer, BufferLease, EditBuffer, TextBuffer, TextView, EditorView, SyntaxStyle, Session, SceneNode, Image, ImageLease }
+internal enum NativeResourceKind { Buffer, BufferLease, EditBuffer, TextBuffer, TextView, EditorView, SyntaxStyle, Session, SceneNode, Image, ImageLease, EncodedUnicode }
 internal unsafe delegate int NativeCreate(ot_context* context, ot_handle* result);
 
 /// <summary>Safe internal boundary. No caller obtains a pointer/handle separately from dispatch.</summary>

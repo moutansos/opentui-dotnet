@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
@@ -179,6 +180,157 @@ public sealed class RecordedPaintTests
     }
 
     [TestMethod]
+    public async Task RecordedPrimitivesFollowFocusAndOwnTheirPayloads()
+    {
+        await using HostedRuntimeDriver driver = new(14, 5);
+        RenderContext scene = driver.Host.Context;
+        using BufferHarness scratch = new(scene.ResourceContext, 4, 2);
+        scratch.Draw(b => b.DrawText("ABCD", 0, 1, Color.White));
+        using var glyphs = scratch.Buffer.EncodeUnicode("界");
+        using BufferHarness foreign = new(1, 1);
+        using var foreignGlyphs = foreign.Buffer.EncodeUnicode("Z");
+        Color red = Color.Rgb(255, 0, 0), blue = Color.Rgb(0, 0, 255);
+        bool focused = false;
+        RecordingSurface? escaped = null;
+        BoxRenderable parent = new(scene) { Layout = At(1, 0, 13, 5, Overflow.Hidden) };
+        Custom node = new(scene, surface =>
+        {
+            escaped = surface;
+            surface.SetCell(1, 0, new Rune(focused ? 'S' : '.'), Color.White, Color.Black);
+            if (!focused) return;
+
+            Assert.ThrowsExactly<InvalidOperationException>(() => scratch.Buffer.SetRespectAlpha(true));
+            Assert.ThrowsExactly<InvalidOperationException>(() => scratch.Buffer.EncodeUnicode("reentry"));
+            Assert.ThrowsExactly<InvalidOperationException>(() => glyphs.Dispose());
+            Assert.ThrowsExactly<NativeHandleException>(() => surface.DrawChar(foreignGlyphs, 0, 0, 0, red, blue));
+            Assert.ThrowsExactly<ArgumentException>(() => surface.DrawGrid([0, 0], [0, 1], red, blue));
+            Assert.ThrowsExactly<InvalidOperationException>(() => Task.Run(() =>
+                surface.SetCell(1, 0, new Rune('!'), red, blue)).GetAwaiter().GetResult());
+
+            surface.SetCell(0, 0, new Rune('!'), red, blue); // inherited scissor excludes x=0
+            surface.WithOpacity(.5f, s =>
+            {
+                s.SetCellWithAlphaBlending(2, 0, new Rune('B'), Color.White, red);
+                s.DrawChar(new Rune('C'), 3, 0, Color.White, red);
+            });
+            surface.DrawChar(glyphs, 0, 5, 0, Color.White, Color.Black);
+            surface.DrawTextFit("界ABC", 8, 0, 3, Color.White, ellipsis: true);
+            surface.DrawTextFit("overwrite", 1, 0, 0, Color.White);
+            Span<int> columns = [0, 4, 7];
+            surface.DrawGrid(columns, [1, 3], Color.White, Color.Black);
+            columns.Fill(0);
+
+            byte[] packed = BufferDrawingTests.PackedRow('P', 'X');
+            surface.WithClip(1, 2, 1, 1, s => s.DrawPackedBuffer(packed, 1, 2, 2, 1));
+            Array.Clear(packed);
+            Span<byte> pixels = [255, 0, 0, 255];
+            surface.DrawSupersampleBuffer(pixels, 2, 2, SupersampleFormat.Rgba8Unorm, 4);
+            pixels.Clear();
+            Span<float> intensities = [1, 1, 1, 1];
+            surface.DrawGrayscaleBuffer(intensities[..1], 3, 2, 1, 1, red, blue);
+            surface.DrawGrayscaleBuffer(intensities, 5, 2, 2, 2, supersampled: true);
+            intensities.Clear();
+            surface.Compose(scratch.Buffer, 8, 2, sourceX: 1, sourceY: 1, sourceWidth: 2, sourceHeight: 1);
+            surface.Compose(scratch.Buffer, 11, 2, sourceX: 1, sourceY: 1, sourceWidth: 0);
+            surface.ApplyColorMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1], [0, 4, 1],
+                channel: ColorMatrixChannel.Background);
+        }) { Layout = At(0, 0, 13, 5), Focusable = true };
+        node.GotFocus += (_, _) => { focused = true; node.RequestRender(); };
+        parent.Add(node);
+        scene.Root.Add(parent);
+        await driver.StartAsync();
+        Assert.AreEqual(".", (await driver.CaptureAsync())[1, 0].Text);
+        await driver.DispatchAsync(node.Focus);
+        await driver.RunUntilIdleAsync();
+        Assert.AreSame(node, await driver.ReadAsync(() => scene.Focused));
+        FrameSnapshot frame = await driver.CaptureAsync();
+        Assert.AreEqual(" SBC 界 界…   ", frame.GetText(0, 0, 14));
+        Assert.IsTrue(frame[6, 0].IsContinuation && frame[9, 0].IsContinuation);
+        Assert.IsTrue(frame[2, 0].Background.Red is >= 127 and <= 128);
+        Assert.AreEqual(frame[2, 0].Background, frame[3, 0].Background);
+        Assert.AreEqual(" ───┬──┐", frame.GetText(0, 1, 8));
+        Assert.AreEqual(new Cell("P", red, blue, TextAttributes.None, false), frame[1, 2]);
+        Assert.AreEqual("▘", frame[2, 2].Text);
+        Assert.AreEqual(red, frame[2, 2].Foreground);
+        Assert.AreEqual(new Cell("$", red, blue, TextAttributes.None, false), frame[3, 2]);
+        Assert.AreEqual("$", frame[5, 2].Text);
+        Assert.AreEqual("BC  ", frame.GetText(8, 2, 4));
+        Assert.AreEqual(blue, frame[0, 4].Background);
+        Assert.AreEqual(Color.Black, frame[1, 4].Background);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => escaped!.DrawPackedBuffer([], 0, 0, 0, 0));
+        await driver.StopAsync();
+    }
+
+    [TestMethod]
+    public void RejectedRecordedPixelDrawKeepsPresentedFrameAndCanRecover()
+    {
+        using RenderContext scene = new(5, 2);
+        bool invalid = false, useNarrowClip = false;
+        Custom node = new(scene, surface =>
+        {
+            surface.SetCell(0, 0, new Rune(invalid ? 'N' : 'F'), Color.White, Color.Black);
+            if (!invalid) return;
+            if (useNarrowClip) surface.PushClip(1, 1, 1, 1);
+            surface.DrawGrayscaleBuffer([1, float.NaN], 1, 1, 2, 1);
+        }) { Layout = At(0, 0, 5, 2) };
+        scene.Root.Add(node);
+        CellFrame previous = Present(scene);
+        invalid = true;
+        node.RequestRender();
+        Assert.ThrowsExactly<NativeException>(() => scene.Render());
+        Assert.AreSame(previous, scene.Session.CaptureFrame());
+        Assert.AreEqual(1UL, scene.Session.RendererState.PresentedFrames);
+        useNarrowClip = true;
+        CellFrame recovered = Present(scene);
+        Assert.AreEqual("N", recovered[0, 0].Text);
+        Assert.AreEqual(" $   ", recovered.GetText(0, 1, 5));
+    }
+
+    [TestMethod]
+    public void IndexedAndDefaultColorIntentsRoundTripThroughCaptureAndAnsiEncoder()
+    {
+        using ResourceContext owner = new();
+        SessionRendererOptions options = new() { Environment = [new("TERM", "xterm-256color"), new("COLORTERM", "truecolor")] };
+        using RenderContext scene = new(new NativeSession(owner, 4, 1, renderer: options));
+        Color foreground = Color.FromIndex(196, Color.Rgb(17, 34, 51));
+        Color background = Color.FromIndex(25, Color.Rgb(99, 88, 77));
+        Color defaultInk = Color.DefaultForeground(Color.Rgb(48, 57, 64));
+        Color defaultPaper = Color.DefaultBackground(Color.Rgb(4, 5, 6));
+        Custom node = new(scene, surface =>
+        {
+            surface.SetCell(0, 0, new Rune('A'), foreground, defaultPaper, TextAttributes.Bold);
+            surface.DrawTextFit("Z!", 1, 0, 1, defaultInk, background);
+        }) { Layout = At(0, 0, 4, 1) };
+        scene.Root.Add(node);
+        FrameSnapshot capture = FrameSnapshot.Deserialize(new FrameSnapshot(Present(scene)).Serialize());
+        Assert.AreEqual(new Cell("A", new Color(0xc411, 0x122, 51, 255), new Color(4, 0x205, 6, 255), TextAttributes.Bold, false), capture[0, 0]);
+        Assert.AreEqual(new Cell("Z", new Color(48, 0x239, 64, 255), new Color(0x1963, 0x158, 77, 255), TextAttributes.None, false), capture[1, 0]);
+        Assert.IsTrue(scene.Session.Capabilities.Ansi256);
+        byte[] original = scene.Session.TakeMemoryOutput();
+        StringAssert.Contains(Encoding.ASCII.GetString(original), "\u001b[38;5;196m\u001b[49m");
+        StringAssert.Contains(Encoding.ASCII.GetString(original), "\u001b[39m\u001b[48;5;25m");
+
+        using BufferHarness scratch = new(owner, 4, 2);
+        scratch.Draw(b =>
+        {
+            b.DrawText("nope", 0, 0, Color.White);
+            for (int i = 0; i < 2; i++)
+            {
+                Cell cell = capture[i, 0];
+                b.SetCell(i + 1, 1, new Rune(cell.Text[0]), cell.Foreground, cell.Background, cell.Attributes);
+            }
+        });
+        using Renderer renderer = new(owner, 4, 1, renderer: options);
+        using FrameDraft draft = renderer.BeginFrame();
+        draft.Surface.Compose(scratch.Buffer, 0, 0, sourceX: 1, sourceY: 1, sourceWidth: 2, sourceHeight: 1);
+        draft.Surface.Compose(scratch.Buffer, 2, 0, sourceWidth: 0);
+        FrameSnapshot replay = new(draft.Commit().Presentation.GetAwaiter().GetResult()!);
+        Assert.AreEqual(0, capture.Diff(replay).Count);
+        CollectionAssert.AreEqual(original, renderer.Session.TakeMemoryOutput());
+        Assert.ThrowsExactly<ObjectDisposedException>(() => draft.Surface.Compose(scratch.Buffer, 0, 0, sourceWidth: 1));
+    }
+
+    [TestMethod]
     public unsafe void RecordSizesAndRealBoundedOverflow()
     {
         using SceneRecording stream = new();
@@ -248,17 +400,32 @@ public sealed class RecordedPaintTests
             node.AfterRender -= kill;
         }
         WeakReference<OptimizedBuffer>? temporary = null;
+        WeakReference<EncodedUnicode>? temporaryGlyphs = null;
         OptimizedBuffer? pending = CreateTemporary(scene.ResourceContext);
-        Action<Renderable, RecordingSurface> create = (_, surface) => temporary = RecordTemporary(surface, ref pending);
-        Action<Renderable, RecordingSurface> collect = (_, _) => Assert.IsTrue(CollectAndCheck(temporary!));
+        EncodedUnicode? pendingGlyphs = source.EncodeUnicode("界");
+        Action<Renderable, RecordingSurface> create = (_, surface) =>
+        {
+            temporary = RecordTemporary(surface, ref pending);
+            temporaryGlyphs = RecordTemporaryGlyphs(surface, ref pendingGlyphs);
+        };
+        Action<Renderable, RecordingSurface> collect = (_, _) =>
+        {
+            Assert.IsTrue(CollectAndCheck(temporary!));
+            Assert.IsTrue(CollectAndCheck(temporaryGlyphs!));
+        };
         node.BeforeRender += create;
         node.AfterRender += collect;
-        Assert.AreEqual("T", Present(scene)[2, 0].Text);
+        CellFrame frame = Present(scene);
+        Assert.AreEqual("T界", frame.GetText(2, 0, 3));
+        Assert.IsTrue(frame[4, 0].IsContinuation);
         Assert.IsFalse(CollectAndCheck(temporary!));
+        Assert.IsFalse(CollectAndCheck(temporaryGlyphs!));
         pending = CreateTemporary(scene.ResourceContext);
+        pendingGlyphs = source.EncodeUnicode("界");
         node.AfterRender += (_, _) => throw new ApplicationException("cancel");
         Assert.ThrowsExactly<ApplicationException>(() => scene.Render());
         Assert.IsFalse(CollectAndCheck(temporary!));
+        Assert.IsFalse(CollectAndCheck(temporaryGlyphs!));
     }
 
     [TestMethod]
@@ -595,7 +762,16 @@ public sealed class RecordedPaintTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool CollectAndCheck(WeakReference<OptimizedBuffer> weak)
+    private static WeakReference<EncodedUnicode> RecordTemporaryGlyphs(RecordingSurface surface, ref EncodedUnicode? pending)
+    {
+        EncodedUnicode source = pending ?? throw new InvalidOperationException("Missing pre-created glyphs.");
+        pending = null;
+        surface.DrawChar(source, 0, 3, 0, Color.White, Color.Black);
+        return new(source);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool CollectAndCheck<T>(WeakReference<T> weak) where T : class
     {
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
         return weak.TryGetTarget(out _);
@@ -716,6 +892,7 @@ public sealed class RecordedPaintTests
     {
         using ResourceContext owner = new();
         using RenderContext scene = new(owner, 9, 4), sibling = new(owner, 5, 2);
+        using BufferHarness buffer = new(owner, 2, 1);
         BoxRenderable other = new(sibling) { Layout = At(0, 0, 1, 1) };
         sibling.Root.Add(other);
         Present(sibling);
@@ -740,6 +917,8 @@ public sealed class RecordedPaintTests
                 Assert.ThrowsExactly<InvalidOperationException>(scene.MeasureLayout);
                 Assert.ThrowsExactly<InvalidOperationException>(scene.RequestRender);
                 Assert.ThrowsExactly<InvalidOperationException>(leaf.Dispose);
+                Assert.ThrowsExactly<InvalidOperationException>(() => buffer.Buffer.DrawGrayscaleBuffer([1], 0, 0, 1, 1));
+                Assert.ThrowsExactly<InvalidOperationException>(() => _ = buffer.Buffer.Opacity);
                 calls++;
                 if (fail) throw expected;
                 return new(columns, 1);
@@ -748,6 +927,7 @@ public sealed class RecordedPaintTests
         });
         Assert.ThrowsExactly<InvalidOperationException>(() => leaf.Add(new Renderable(scene)));
         scene.MeasureLayout();
+        Assert.AreEqual("  ", buffer.CaptureFrame().GetText(0, 0, 2));
         Assert.AreEqual(2f, leaf.GetLayout(LayoutObservation.Yoga).Local.Width);
         Assert.AreEqual("mm ", Present(scene).GetText(0, 0, 3));
         int prior = calls;

@@ -88,16 +88,21 @@ public sealed class FrameDrawingSurface
         Rectangle(x, y, width, height);
         draft.Use((owner, target, frame) => { OptimizedBuffer.FillCore(owner, target, &frame, x, y, width, height, background); return 0; });
     }
-    public unsafe void Compose(OptimizedBuffer source, int x, int y)
+    public void Compose(OptimizedBuffer source, int x, int y) => Compose(source, x, y, 0, 0);
+
+    /// <summary>Compose a same-Context source region into this draft. Omitted extents use the remaining source.</summary>
+    public unsafe void Compose(OptimizedBuffer source, int x, int y, int sourceX = 0, int sourceY = 0,
+        int? sourceWidth = null, int? sourceHeight = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         if (!ReferenceEquals(source.ResourceContext, draft.ResourceContext))
             throw draft.ResourceContext.Native.State.Error(OT_WRONG_CONTEXT, "frame composition Context", query: false);
+        var draw = OptimizedBuffer.ComposeRecord(x, y, sourceX, sourceY, sourceWidth, sourceHeight);
         draft.Use((owner, target, frame) => source.Use(NativeOperation.Read, (sourceOwner, sourceHandle) =>
         {
             if (!ReferenceEquals(owner, sourceOwner)) throw owner.Error(OT_WRONG_CONTEXT, "frame composition Context", sourceHandle, query: false);
-            ot_handle session = target; ot_scene_frame_request ticket = frame;
-            owner.Check(Native.ot_scene_frame_draw_buffer(owner.Pointer, &session, &ticket, &sourceHandle, x, y), "ot_scene_frame_draw_buffer", target);
+            ot_scene_frame_request ticket = frame;
+            OptimizedBuffer.ComposeCore(owner, target, &ticket, draw, sourceHandle);
             return 0;
         }));
     }
