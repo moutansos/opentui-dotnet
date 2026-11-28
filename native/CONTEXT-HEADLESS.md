@@ -104,6 +104,9 @@ The [#100 scroll fixtures](CONTEXT-SCROLLBOX.md) source-link `ScrollBoxRenderabl
 The [#101 option fixtures](CONTEXT-OPTION-WIDGETS.md) source-link all of
 `SelectRenderableTests` and `TabSelectRenderableTests`, both demos, and the actual
 sandbox picker for the PTY cases. Filter `Select/` to run the option cases.
+The [#103 drawing fixtures](CONTEXT-BUFFERS.md#drawing-and-color-values-103) run
+`BufferDrawingTests` through the shared `BufferHarness` (filter `BufferDrawing/`)
+and additional `RecordedPaintTests` through a real native scene and Session.
 
 ## Observed on Linux x64/glibc, .NET SDK 10.0.114
 

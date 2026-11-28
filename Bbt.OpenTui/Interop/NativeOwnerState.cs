@@ -67,6 +67,7 @@ internal sealed class NativeOwnerState
         nextOwnerTurn = null;
     }
     internal TimeProvider Clock => clock;
+    internal uint RenderCellsMax => options.RenderCellsMax;
     internal unsafe ot_context* Pointer
     {
         get { VerifyOwner(); ObjectDisposedException.ThrowIf(IsNativeDestroyed, this); return (ot_context*)pointer; }
@@ -504,6 +505,7 @@ internal sealed class NativeOwnerState
             NativeResourceKind.SceneNode => Native.ot_scene_destroy_node(Pointer, &handle),
             NativeResourceKind.Image => Native.ot_image_destroy(Pointer, &handle),
             NativeResourceKind.ImageLease => Native.ot_image_pixels_release(Pointer, &handle),
+            NativeResourceKind.EncodedUnicode => Native.ot_unicode_destroy(Pointer, &handle),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         Check(status, "release " + kind, handle);

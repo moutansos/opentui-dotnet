@@ -4,9 +4,6 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Rendering;
 
-/// <summary>Which cell colors a matrix transforms.</summary>
-public enum ColorMatrixChannel : uint { Foreground = 1, Background = 2, Both = 3 }
-
 // One attempt-local stream. Backing ulong elements give the checked ABI an eight-byte aligned base.
 // Keep actual resource facades (not just handles) alive through acknowledgement/cancellation.
 internal sealed unsafe class SceneRecording : IDisposable
@@ -33,11 +30,7 @@ internal sealed unsafe class SceneRecording : IDisposable
         ot_scene_record_draw record = new() { source = source, text_length = (uint)top.Length, bottom_length = (uint)bottom.Length };
         int size = checked(sizeof(ot_scene_record_draw) + sizeof(T) + top.Length + bottom.Length);
         // Do not publish a command if adding its lifetime root fails.
-        if (retained is not null)
-        {
-            _ = CheckedEnd(length, size + (pendingSlot ? sizeof(ot_scene_record_slot) : 0));
-            (resources ??= new(ReferenceEqualityComparer.Instance)).Add(retained);
-        }
+        if (retained is not null) RetainForCommand(retained, size);
         var bytes = ReserveCommand(size);
         record.header = Header(bytes, OT_SCENE_RECORD_DRAW);
         MemoryMarshal.Write(bytes, in record);
@@ -55,20 +48,78 @@ internal sealed unsafe class SceneRecording : IDisposable
         MemoryMarshal.Write(bytes, in record);
     }
 
-    internal void Matrix(ReadOnlySpan<float> matrix, ReadOnlySpan<float> mask, bool hasMask, float strength, ColorMatrixChannel channel)
+    internal void Grid(ot_buffer_grid_options options, ReadOnlySpan<int> columns, ReadOnlySpan<int> rows)
     {
-        if (matrix.Length != 16) throw new ArgumentException("A color matrix requires 16 values.", nameof(matrix));
-        foreach (float value in matrix)
-            if (!float.IsFinite(value)) throw new ArgumentException("Matrix values must be finite.", nameof(matrix));
-        if (!float.IsFinite(strength)) throw new ArgumentOutOfRangeException(nameof(strength));
-        if (channel is < ColorMatrixChannel.Foreground or > ColorMatrixChannel.Both) throw new ArgumentOutOfRangeException(nameof(channel));
-        var bytes = ReserveCommand(sizeof(ot_scene_record_color_matrix) + (long)mask.Length * sizeof(float));
+        ot_scene_record_grid record = new() { options = options, column_count = (uint)columns.Length, row_count = (uint)rows.Length };
+        Append(OT_SCENE_RECORD_GRID, record, columns, rows);
+    }
+
+    internal void Packed(ReadOnlySpan<byte> data, int x, int y, int width, int height)
+    {
+        ot_scene_record_packed record = new()
+        { x = x, y = y, width = (uint)width, height = (uint)height, byte_count = (uint)data.Length };
+        Append(OT_SCENE_RECORD_PACKED, record, data);
+    }
+
+    internal void Supersample(ReadOnlySpan<byte> pixels, int x, int y, SupersampleFormat format, int bytesPerRow)
+    {
+        ot_scene_record_supersample record = new()
+        { x = x, y = y, format = (uint)format, stride = (uint)bytesPerRow, byte_count = (uint)pixels.Length };
+        Append(OT_SCENE_RECORD_SUPERSAMPLE, record, pixels);
+    }
+
+    internal void Grayscale(ReadOnlySpan<float> intensities, int x, int y, int width, int height,
+        Color? foreground, Color? background, bool supersampled)
+    {
+        ot_scene_record_grayscale record = new()
+        {
+            x = x, y = y, width = (uint)width, height = (uint)height, sample_count = (uint)intensities.Length,
+            flags = (foreground.HasValue ? OT_SCENE_RECORD_GRAYSCALE_FOREGROUND : 0)
+                | (background.HasValue ? OT_SCENE_RECORD_GRAYSCALE_BACKGROUND : 0)
+                | (supersampled ? OT_SCENE_RECORD_GRAYSCALE_SUPERSAMPLED : 0),
+        };
+        OptimizedBuffer.Pack(record.foreground, foreground.GetValueOrDefault());
+        OptimizedBuffer.Pack(record.background, background.GetValueOrDefault());
+        Append(OT_SCENE_RECORD_GRAYSCALE, record, intensities);
+    }
+
+    internal void Unicode(EncodedUnicode text, ot_handle source, int glyphIndex, int x, int y,
+        Color foreground, Color background, TextAttributes attributes)
+    {
+        ot_scene_record_unicode record = new() { unicode = source, index = (uint)glyphIndex, x = x, y = y, attributes = (uint)attributes };
+        OptimizedBuffer.Pack(record.foreground, foreground);
+        OptimizedBuffer.Pack(record.background, background);
+        RetainForCommand(text, sizeof(ot_scene_record_unicode));
+        Append(OT_SCENE_RECORD_UNICODE, record, ReadOnlySpan<byte>.Empty);
+    }
+
+    internal void Matrix(ReadOnlySpan<float> matrix, ReadOnlySpan<float> mask, bool hasMask, float strength, ColorMatrixChannel channel,
+        uint cellsMax = uint.MaxValue)
+    {
+        BufferDrawing.ValidateMatrix(matrix, mask, strength, channel, cellsMax);
         ot_scene_record_color_matrix record = new()
-        { header = Header(bytes, OT_SCENE_RECORD_COLOR_MATRIX), strength = strength, channel = (uint)channel,
-          has_mask = hasMask ? 1u : 0u, mask_count = (uint)mask.Length };
+        { strength = strength, channel = (uint)channel, has_mask = hasMask ? 1u : 0u, mask_count = (uint)mask.Length };
         matrix.CopyTo(new Span<float>(record.matrix, 16));
+        Append(OT_SCENE_RECORD_COLOR_MATRIX, record, mask);
+    }
+
+    private void Append<TRecord, TElement>(uint operation, TRecord record, ReadOnlySpan<TElement> payload,
+        ReadOnlySpan<TElement> second = default) where TRecord : unmanaged where TElement : unmanaged
+    {
+        var bytes = ReserveCommand(sizeof(TRecord) + ((long)payload.Length + second.Length) * sizeof(TElement));
         MemoryMarshal.Write(bytes, in record);
-        MemoryMarshal.AsBytes(mask).CopyTo(bytes[sizeof(ot_scene_record_color_matrix)..]);
+        // All checked records begin with an ot_scene_record_header.
+        var header = Header(bytes, operation);
+        MemoryMarshal.Write(bytes, in header);
+        var first = MemoryMarshal.AsBytes(payload);
+        first.CopyTo(bytes[sizeof(TRecord)..]);
+        MemoryMarshal.AsBytes(second).CopyTo(bytes[(sizeof(TRecord) + first.Length)..]);
+    }
+
+    private void RetainForCommand(NativeResource resource, int size)
+    {
+        _ = CheckedEnd(length, (long)size + (pendingSlot ? sizeof(ot_scene_record_slot) : 0));
+        (resources ??= new(ReferenceEqualityComparer.Instance)).Add(resource);
     }
 
     private static ot_scene_record_header Header(Span<byte> bytes, uint operation) => new() { size = (uint)bytes.Length, operation = operation };

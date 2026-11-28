@@ -153,6 +153,9 @@ sealed class Rule : Renderable
   The slot supplies its native clip and opacity. Custom stacks cannot remove the inherited
   entry and are reset between phases. `Clear` and color matrices explicitly affect the
   entire frame, independent of the slot clip/opacity.
+  See [buffer drawing and color values](../../native/CONTEXT-BUFFERS.md#drawing-and-color-values-103)
+  for cells, glyphs, fitted text, grids, pixels and cropped composition. `Clip` and
+  `InheritedOpacity` describe the slot's initial state; they do not read back custom pushes.
 - The root does not accept paint hooks. Attach a custom child at the required paint order.
   A recording cannot read or borrow any frame plane and expires on return from that phase.
   Use `BufferedRenderable.DrawSurface(OptimizedBuffer)` to draw/read an owned local surface

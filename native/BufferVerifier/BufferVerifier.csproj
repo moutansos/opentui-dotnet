@@ -18,7 +18,7 @@
     <Compile Include="../../Bbt.OpenTui/NativeExceptions.cs" Link="Production/NativeExceptions.cs" />
     <Compile Include="../../Bbt.OpenTui/NativeDiagnostics.cs" Link="Production/NativeDiagnostics.cs" />
     <Compile Include="../../Bbt.OpenTui/Color.cs" Link="Production/Color.cs" />
-    <Compile Include="../../Bbt.OpenTui/Rendering/OptimizedBuffer.cs" Link="Production/OptimizedBuffer.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/OptimizedBuffer*.cs;../../Bbt.OpenTui/Rendering/BufferDrawing.cs;../../Bbt.OpenTui/Rendering/EncodedUnicode.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Rendering/BufferCapture.cs" Link="Production/BufferCapture.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/CellFrame.cs" Link="Production/CellFrame.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/BoxDrawingOptions.cs" Link="Production/BoxDrawingOptions.cs" />

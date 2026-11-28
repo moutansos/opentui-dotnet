@@ -25,7 +25,7 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedInputParserModeTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/HostedTreeCheck.cs;../../Bbt.OpenTui.Sandbox/ProtocolScreenCheck.cs;../../Bbt.OpenTui.Sandbox/KeyboardScreenCheck.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/PointerRoutingTests.cs;../../Bbt.OpenTui.Tests/Integration/FocusDispatchTests.cs;../../Bbt.OpenTui.Tests/Integration/RendererTests.cs" Link="Cases/%(Filename)%(Extension)" />
-    <Compile Include="../../Bbt.OpenTui.Tests/Rendering/RecordedPaintTests.cs" Link="Cases/RecordedPaintTests.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Rendering/RecordedPaintTests.cs;../../Bbt.OpenTui.Tests/Rendering/BufferDrawingTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs;../../Bbt.OpenTui.Sandbox/DemoHost.cs;../../Bbt.OpenTui.Sandbox/Demo.cs;../../Bbt.OpenTui.Sandbox/Palette.cs;../../Bbt.OpenTui.Sandbox/TreeSession.cs;../../Bbt.OpenTui.Sandbox/Ui.cs;../../Bbt.OpenTui.Sandbox/Demos/DragDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/RenderablesDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/StyledTextDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextNodesDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextSelectionDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/InputDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />

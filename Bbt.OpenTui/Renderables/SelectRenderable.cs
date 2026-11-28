@@ -326,7 +326,7 @@ public class SelectRenderable<TValue> : Renderable
                     selected ? selectedDescriptionColor : descriptionColor);
             }
         }
-        if (thumb >= 0) surface.DrawTextFit("█", x + width - 1, y + thumb, 1, ScrollIndicatorColor);
+        if (thumb >= 0) surface.DrawLabelFit("█", x + width - 1, y + thumb, 1, ScrollIndicatorColor);
     }
 
     protected override void DisposeResources()

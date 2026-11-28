@@ -53,6 +53,7 @@ var styled = new StyledTextRenderableTests();
 var text = new NativeTextRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
+var drawing = new BufferDrawingTests();
 var pointer = new PointerRoutingTests();
 var focus = new FocusDispatchTests();
 var renderer = new RendererTests();
@@ -71,6 +72,11 @@ var scrollLifecycle = new ScrollLifecycleTests();
 var selection = new SelectionTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    Test($"BufferDrawing/{nameof(drawing.ColorValuesKeepPinnedSnapshotsAndIntent)}", drawing.ColorValuesKeepPinnedSnapshotsAndIntent),
+    Test($"BufferDrawing/{nameof(drawing.CellsFittedTextAndOwnedSpansFollowNativeGlyphsAndStacks)}", drawing.CellsFittedTextAndOwnedSpansFollowNativeGlyphsAndStacks),
+    Test($"BufferDrawing/{nameof(drawing.GridPixelsAndGrayscaleDrawThroughNativeNarrowClips)}", drawing.GridPixelsAndGrayscaleDrawThroughNativeNarrowClips),
+    Test($"BufferDrawing/{nameof(drawing.AlphaModeCompositionRegionsAndMatricesObserveExactNativeState)}", drawing.AlphaModeCompositionRegionsAndMatricesObserveExactNativeState),
+    Test($"BufferDrawing/{nameof(drawing.RejectedDrawsLeaveCellsAndOwnerUsable)}", drawing.RejectedDrawsLeaveCellsAndOwnerUsable),
     Test($"Selection/{nameof(selection.DirectedRangesUseTreeOrderAndNativeUnicodeExtraction)}", selection.DirectedRangesUseTreeOrderAndNativeUnicodeExtraction),
     Test($"Selection/{nameof(selection.ReflowMutationAndRemovedEndpointsReconcileRanges)}", selection.ReflowMutationAndRemovedEndpointsReconcileRanges),
     Test($"Selection/{nameof(selection.InsertionAndReorderingUseTheExistingTreeNotCachedMembership)}", selection.InsertionAndReorderingUseTheExistingTreeNotCachedMembership),
@@ -509,6 +515,9 @@ var selection = new SelectionTests();
     Test(nameof(recorded.OptedInSelfReplacesNativeBodyAndDisablingRestoresIt), recorded.OptedInSelfReplacesNativeBodyAndDisablingRestoresIt),
     (nameof(recorded.RenderRequestsSurviveRecordedPhaseAndFrameReadsAreUnavailable), recorded.RenderRequestsSurviveRecordedPhaseAndFrameReadsAreUnavailable),
     Test(nameof(recorded.DrawRecordsPlaybackAndNativeValidationRecover), recorded.DrawRecordsPlaybackAndNativeValidationRecover),
+    (nameof(recorded.RecordedPrimitivesFollowFocusAndOwnTheirPayloads), recorded.RecordedPrimitivesFollowFocusAndOwnTheirPayloads),
+    Test(nameof(recorded.RejectedRecordedPixelDrawKeepsPresentedFrameAndCanRecover), recorded.RejectedRecordedPixelDrawKeepsPresentedFrameAndCanRecover),
+    Test(nameof(recorded.IndexedAndDefaultColorIntentsRoundTripThroughCaptureAndAnsiEncoder), recorded.IndexedAndDefaultColorIntentsRoundTripThroughCaptureAndAnsiEncoder),
     Test(nameof(recorded.RecordSizesAndRealBoundedOverflow), recorded.RecordSizesAndRealBoundedOverflow),
     Test(nameof(recorded.ManagedDisposalCancelsIfUncaughtAndRootedResourcesDraw), recorded.ManagedDisposalCancelsIfUncaughtAndRootedResourcesDraw),
     Test(nameof(recorded.QueuedRetirementSkipsSubtreeAndEarlierCompositionButPresentsSurvivor), recorded.QueuedRetirementSkipsSubtreeAndEarlierCompositionButPresentsSurvivor),

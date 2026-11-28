@@ -27,16 +27,22 @@ Read with [ADR 004](../plans/004-native-scene-architecture.md), the
   callback. An inherited clip/opacity floor and stack reset between phases are
   supplied by native, not simulated. `Clear` and color matrices are whole-frame
   effects regardless of slot clip and opacity. Use signed absolute cell coordinates.
-- Exact generated `SLOT`, `DRAW` (clear/fill/text/box/compose), `STACK` and
+- Exact generated `SLOT`, `DRAW` (including scalar cells, fitted text and cropped
+  compose), `STACK`, `GRID`, `PACKED`, `SUPERSAMPLE`, `GRAYSCALE`, `UNICODE` and
   `COLOR_MATRIX` records have 8-byte alignment and zero padding. Text and each
   title are at most 65,536 UTF-8 bytes. The writer checks exact padded length
   before growing storage, rejects above 64 MiB or overflowing arithmetic, and
   releases stream storage and strong resource roots after native consumption or
   cancellation. Compose requires a live same-Context buffer; it retains the
-  actual facade until native returns, not just the handle. Native validates
-  semantic command input (e.g. attributes, stack capacity, mask cell limit)
-  at playback; a rejection is reported from the frame call, not within the hook.
-  Not all checked record kinds are exposed by this slice.
+  actual facade until native returns, not just the handle. Recorded Unicode
+  glyphs likewise retain their live, same-Context encoding; encode it before the
+  hook. Span payloads are copied when the command is recorded; later edits to
+  the input do not affect playback. Native validates clip-dependent input and
+  other checked constraints (e.g. visible sample finiteness, grid glyph width
+  and stack capacity) at playback. Playback rejection does not replace the last
+  presented frame. See [buffer drawing](CONTEXT-BUFFERS.md#drawing-and-color-values-103).
+  The hook cannot query effective custom stack entries, read span lines, encode
+  a new Unicode resource, or change Session `RespectAlpha`.
 - `BufferedRenderable` creates a separate owned `OptimizedBuffer` at positive
   prepared dimensions, binds it with `ot_scene_set_surface` on a custom node and
   redraws on native-selected `UPDATE`/size changes. Zero dimensions unbind it;

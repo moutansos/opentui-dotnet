@@ -6,7 +6,7 @@ namespace Bbt.OpenTui.Rendering;
 
 /// <summary>Context-owned offscreen cells. Signed drawing origins are clipped by native code.
 /// Related resources must share the explicit canonical owner; this is not a Session frame adapter.</summary>
-public sealed unsafe class OptimizedBuffer : NativeResource
+public sealed unsafe partial class OptimizedBuffer : NativeResource
 {
     // Only native-accepted dimensions are cached. Every access is dispatched and checks lifetime.
     private int width, height;
@@ -112,7 +112,12 @@ public sealed unsafe class OptimizedBuffer : NativeResource
     internal static void TextCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame, byte[] utf8,
         int x, int y, Color foreground, Color? background, TextAttributes attributes)
     {
-        var draw = TextRecord(x, y, foreground, background, attributes);
+        TextCore(state, handle, frame, TextRecord(x, y, foreground, background, attributes), utf8);
+    }
+
+    internal static void TextCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame,
+        ot_buffer_draw_text_record draw, ReadOnlySpan<byte> utf8)
+    {
         fixed (byte* bytes = utf8)
             state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, null,
                 bytes, (uint)utf8.Length, null, 0), "ot_buffer_draw text", handle);
@@ -126,6 +131,17 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         draw.x = x; draw.y = y; draw.attributes = (uint)attributes;
         Pack(draw.foreground, foreground);
         Pack(draw.background, background.GetValueOrDefault());
+        return draw;
+    }
+
+    internal static ot_buffer_draw_text_record TextFitRecord(int x, int y, int width, Color foreground, Color? background,
+        bool ellipsis, TextAttributes attributes)
+    {
+        Rectangle(x, y, width, 0);
+        BufferDrawing.ValidateStyle(foreground, background, attributes);
+        var draw = TextRecord(x, y, foreground, background, attributes);
+        draw.max_width = (uint)width;
+        if (ellipsis) draw.header.flags |= OT_BUFFER_DRAW_FIT_ELLIPSIS;
         return draw;
     }
 
@@ -167,13 +183,15 @@ public sealed unsafe class OptimizedBuffer : NativeResource
         var command = ComposeRecord(x, y, sourceX, sourceY, sourceWidth, sourceHeight);
         Use(NativeOperation.Mutation, (state, handle) => source.Use(NativeOperation.Read, (_, sourceHandle) =>
         {
-            ot_handle targetHandle = handle;
-            var draw = command;
-            state.Check(Native.ot_buffer_draw(state.Pointer, &targetHandle, null, &draw.header, &sourceHandle,
-                null, 0, null, 0), "ot_buffer_draw compose", handle);
+            ComposeCore(state, handle, null, command, sourceHandle);
             return 0;
         }));
     }
+
+    internal static void ComposeCore(NativeOwnerState state, ot_handle handle, ot_scene_frame_request* frame,
+        ot_buffer_draw_compose draw, ot_handle source) =>
+        state.Check(Native.ot_buffer_draw(state.Pointer, &handle, frame, &draw.header, &source,
+            null, 0, null, 0), "ot_buffer_draw compose", handle);
 
     internal static ot_buffer_draw_compose ComposeRecord(int x, int y, int sourceX, int sourceY, int? sourceWidth, int? sourceHeight)
     {
@@ -304,14 +322,7 @@ public sealed unsafe class OptimizedBuffer : NativeResource
             | ((uint)options.TitleAlignment << 5) | ((uint)options.BottomTitleAlignment << 7);
         Pack(draw.foreground, options.BorderColor); Pack(draw.background, options.BackgroundColor);
         Pack(draw.title_color, options.TitleColor ?? options.BorderColor);
-        ReadOnlySpan<uint> chars = options.BorderStyle switch
-        {
-            BorderStyle.Double => ['╔', '╗', '╚', '╝', '═', '║', '╦', '╩', '╠', '╣', '╬'],
-            BorderStyle.Rounded => ['╭', '╮', '╰', '╯', '─', '│', '┬', '┴', '├', '┤', '┼'],
-            BorderStyle.Heavy => ['┏', '┓', '┗', '┛', '━', '┃', '┳', '┻', '┣', '┫', '╋'],
-            _ => ['┌', '┐', '└', '┘', '─', '│', '┬', '┴', '├', '┤', '┼']
-        };
-        chars.CopyTo(new Span<uint>(draw.border_chars, 11));
+        BufferDrawing.BorderCharacters(options.BorderStyle).CopyTo(new Span<uint>(draw.border_chars, 11));
         return draw;
     }
 

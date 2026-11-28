@@ -1,3 +1,4 @@
+using System.Text;
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Renderables;
 using static Bbt.OpenTui.Interop.NativeConstants;
@@ -5,7 +6,8 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 namespace Bbt.OpenTui.Rendering;
 
 /// <summary>Write-only drawing for one paint phase. Coordinates are absolute frame cells.
-/// This is not a framebuffer and cannot be used after the synchronous phase returns.</summary>
+/// The surface expires when the synchronous phase returns. Cell/span reads, stack readback,
+/// Unicode encoding and changing the destination's RespectAlpha are unavailable.</summary>
 public sealed unsafe class RecordingSurface
 {
     private readonly NativeOwnerState owner;
@@ -73,10 +75,20 @@ public sealed unsafe class RecordingSurface
         TextAttributes attributes = TextAttributes.None) => Writer.Draw(
             OptimizedBuffer.TextRecord(x, y, foreground, background, attributes), OptimizedBuffer.Encode(text, nameof(text)));
 
-    internal void DrawTextFit(string text, int x, int y, int width, Color foreground, bool ellipsis = false)
+    /// <summary>Record text fitted by native display cells. Width zero draws nothing.</summary>
+    public void DrawTextFit(string text, int x, int y, int width, Color foreground, Color? background = null,
+        bool ellipsis = false, TextAttributes attributes = TextAttributes.None)
+    {
+        var writer = Writer;
+        var draw = OptimizedBuffer.TextFitRecord(x, y, width, foreground, background, ellipsis, attributes);
+        ArgumentNullException.ThrowIfNull(text);
+        if (width != 0) writer.Draw(draw, OptimizedBuffer.Encode(text, nameof(text)));
+    }
+
+    internal void DrawLabelFit(string text, int x, int y, int width, Color foreground)
     {
         if (!TextIntersectsClip(x, y, width) || text.Length == 0) return;
-        DrawTextFit(OptimizedBuffer.Encode(text, nameof(text)), x, y, width, foreground, ellipsis);
+        DrawTextFit(OptimizedBuffer.Encode(text, nameof(text)), x, y, width, foreground, ellipsis: false);
     }
 
     // A disjoint fitted row cannot affect playback. Intersect only to reject it;
@@ -97,6 +109,60 @@ public sealed unsafe class RecordingSurface
         if (ellipsis) draw.header.flags |= OT_BUFFER_DRAW_FIT_ELLIPSIS;
         writer.Draw(draw, utf8);
     }
+
+    /// <summary>Record a clipped, unblended cell overwrite.</summary>
+    public void SetCell(int x, int y, Rune character, Color foreground, Color background,
+        TextAttributes attributes = TextAttributes.None) => Writer.Draw(
+            BufferDrawing.CellRecord(OT_BUFFER_DRAW_CELL, x, y, character, foreground, background, attributes));
+
+    public void SetCellWithAlphaBlending(int x, int y, Rune character, Color foreground, Color background,
+        TextAttributes attributes = TextAttributes.None) => Writer.Draw(
+            BufferDrawing.CellRecord(OT_BUFFER_DRAW_CELL_BLEND, x, y, character, foreground, background, attributes));
+
+    public void DrawChar(Rune character, int x, int y, Color foreground, Color background,
+        TextAttributes attributes = TextAttributes.None) => Writer.Draw(
+            BufferDrawing.CellRecord(OT_BUFFER_DRAW_CHAR, x, y, character, foreground, background, attributes));
+
+    /// <summary>Record one glyph from a live same-Context resource encoded before the paint phase.</summary>
+    public void DrawChar(EncodedUnicode text, int glyphIndex, int x, int y, Color foreground, Color background,
+        TextAttributes attributes = TextAttributes.None)
+    {
+        var writer = Writer;
+        ArgumentNullException.ThrowIfNull(text);
+        ot_handle handle = text.BorrowHandle(owner);
+        text.ValidateIndex(glyphIndex);
+        BufferDrawing.ValidateStyle(foreground, background, attributes);
+        writer.Unicode(text, handle, glyphIndex, x, y, foreground, background, attributes);
+    }
+
+    /// <inheritdoc cref="OptimizedBuffer.DrawGrid"/>
+    public void DrawGrid(ReadOnlySpan<int> columns, ReadOnlySpan<int> rows, Color foreground, Color background,
+        bool drawInner = true, bool drawOuter = true, BorderStyle borderStyle = BorderStyle.Single,
+        ReadOnlySpan<Rune> borderCharacters = default)
+    {
+        var writer = Writer;
+        var options = BufferDrawing.GridOptions(columns, rows, foreground, background, drawInner, drawOuter,
+            borderStyle, borderCharacters, owner.RenderCellsMax);
+        writer.Grid(options, columns, rows);
+    }
+
+    /// <inheritdoc cref="OptimizedBuffer.DrawPackedBuffer"/>
+    public void DrawPackedBuffer(ReadOnlySpan<byte> data, int x, int y, int width, int height) =>
+        Writer.Packed(BufferDrawing.PackedCells(data, width, height), x, y, width, height);
+
+    /// <inheritdoc cref="OptimizedBuffer.DrawSupersampleBuffer"/>
+    public void DrawSupersampleBuffer(ReadOnlySpan<byte> pixels, int x, int y, SupersampleFormat format, int bytesPerRow)
+    {
+        var writer = Writer;
+        BufferDrawing.ValidateSupersample(pixels, format, bytesPerRow);
+        writer.Supersample(pixels, x, y, format, bytesPerRow);
+    }
+
+    /// <inheritdoc cref="OptimizedBuffer.DrawGrayscaleBuffer"/>
+    public void DrawGrayscaleBuffer(ReadOnlySpan<float> intensities, int x, int y, int width, int height,
+        Color? foreground = null, Color? background = null, bool supersampled = false) =>
+        Writer.Grayscale(BufferDrawing.GrayscaleSamples(intensities, width, height, foreground, background),
+            x, y, width, height, foreground, background, supersampled);
 
     public void DrawBox(int x, int y, int width, int height, Color border, Color background, bool fill = true, string? title = null) =>
         DrawBox(x, y, width, height, new BoxDrawingOptions
@@ -151,10 +217,10 @@ public sealed unsafe class RecordingSurface
 
     /// <summary>Transform the whole frame regardless of clip or opacity. A uniform effect selects all cells.</summary>
     public void ApplyColorMatrix(ReadOnlySpan<float> matrix, float strength = 1, ColorMatrixChannel channel = ColorMatrixChannel.Both) =>
-        Writer.Matrix(matrix, default, false, strength, channel);
+        Writer.Matrix(matrix, default, false, strength, channel, owner.RenderCellsMax);
 
     /// <summary>Transform cells selected by (x,y,weight) float triples, ignoring clip and opacity.
     /// An empty mask selects no cells; native ignores incomplete triples and invalid coordinates.</summary>
     public void ApplyColorMatrix(ReadOnlySpan<float> matrix, ReadOnlySpan<float> mask, float strength = 1,
-        ColorMatrixChannel channel = ColorMatrixChannel.Both) => Writer.Matrix(matrix, mask, true, strength, channel);
+        ColorMatrixChannel channel = ColorMatrixChannel.Both) => Writer.Matrix(matrix, mask, true, strength, channel, owner.RenderCellsMax);
 }
