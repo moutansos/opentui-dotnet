@@ -1206,6 +1206,8 @@ public sealed class SelectionTests
     [TestMethod]
     [DataRow("edit")]
     [DataRow("widget-edit")]
+    [DataRow("viewport")]
+    [DataRow("rejected-viewport")]
     [DataRow("reattach")]
     [DataRow("disable")]
     [DataRow("restyle")]
@@ -1232,13 +1234,17 @@ public sealed class SelectionTests
             {
                 case "edit": editor.Buffer.Text = "replacement"; break;
                 case "widget-edit": editor.Text = "replacement"; break;
+                case "viewport": editor.View.SetViewportSize(6, 2); break;
+                case "rejected-viewport":
+                    Assert.ThrowsExactly<NativeException>(() => editor.View.SetViewport(1, 0, int.MaxValue, 2));
+                    break;
                 case "reattach": scene.Root.Remove(editor); scene.Root.Add(editor); break;
                 case "disable": editor.Selectable = false; editor.Selectable = true; break;
                 case "restyle": editor.Foreground = Color.Rgb(50, 100, 150); break;
             }
         };
 
-        bool canReusePresentation = action == "restyle";
+        bool canReusePresentation = action is "restyle" or "rejected-viewport";
         Assert.AreEqual(canReusePresentation, scene.Selection.Start(editor, point, SelectionBehavior.Word));
         Assert.AreEqual(1, custom.Clears);
         Assert.AreEqual("custom", previous?.SelectedText);
@@ -1398,6 +1404,78 @@ public sealed class SelectionTests
     {
         internal Action<LocalSelection?>? Hook { get; set; }
         public override void OnSelectionChanged(LocalSelection? selection) => Hook?.Invoke(selection);
+    }
+
+    [TestMethod]
+    [DataRow("view-caret")]
+    [DataRow("document-text")]
+    [DataRow("view-viewport")]
+    [DataRow("shared-document-view")]
+    public void ProjectedEditorRejectsRawMutationsBeforeTheyChangeItsSelection(string operation)
+    {
+        using RenderContext scene = new(20, 5);
+        SelectionHookEditor editor = new(scene) { Text = "abcdef", Layout = new() { Width = 10, Height = 2 } };
+        scene.Root.Add(editor);
+        using EditBuffer standalone = new(scene.ResourceContext) { Text = "standalone" };
+        using EditorView unrelated = standalone.CreateView(10, 1);
+        EditorView view = editor.View;
+        EditBuffer document = editor.Buffer;
+        using EditorView alternate = document.CreateView(10, 1);
+        Paint(scene);
+        Action first = operation switch
+        {
+            "view-caret" => () => view.SetCursorByOffset(6),
+            "document-text" => () => document.Text = "uvwxyz",
+            "view-viewport" => () => view.SetViewport(0, 0, 2, 1, moveCursor: true),
+            "shared-document-view" => () => alternate.SetCursorByOffset(6),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        };
+        bool checkedHook = false;
+        editor.Hook = part =>
+        {
+            if (part is not { Focus.Position.X: 3, IsDragging: true }) return;
+            var viewport = view.Viewport;
+            byte tabWidth = document.TabWidth;
+            Assert.ThrowsExactly<InvalidOperationException>(first);
+            foreach (Action attempt in new Action[]
+            {
+                () => document.Cursor = (0, 6), document.MoveRight, () => document.Insert("X"),
+                () => document.DeleteRange(0, 1, 0, 4), document.Undo, () => document.TabWidth = 8,
+                view.MoveDownVisual, () => view.SetViewportSize(2, 1), () => view.SetWrapMode(WrapMode.Character),
+                () => view.SetScrollMargin(.3f), () => view.SetPlaceholder(new(new StyledChunk("placeholder"))),
+            }) Assert.ThrowsExactly<InvalidOperationException>(attempt);
+            Assert.AreEqual("abcdef", document.Text);
+            Assert.AreEqual(3u, editor.CursorOffset);
+            Assert.AreEqual((1u, 3u), view.Selection);
+            Assert.AreEqual(viewport, view.Viewport);
+            Assert.AreEqual(tabWidth, document.TabWidth);
+
+            // Paint-only writes and resources that do not share this editor stay usable.
+            document.SetStyle(Color.White, Color.Black);
+            view.SetTabIndicator(new System.Text.Rune('>'));
+            standalone.Text = "unrelated";
+            unrelated.SetCursorByOffset(9);
+            Assert.AreEqual(9u, unrelated.CursorOffset);
+            checkedHook = true;
+        };
+        Assert.IsTrue(scene.Selection.Start(editor, new(1, 0)));
+        scene.Selection.Update(new(3, 0), finishDragging: true);
+        Assert.IsTrue(checkedHook);
+        Assert.AreEqual("bc", scene.Selection.GetSelectedText());
+        Assert.AreEqual(3u, scene.Selection.Extent?.Offset);
+        Assert.AreEqual(3u, editor.CursorOffset);
+        Assert.IsFalse(scene.Selection.IsDragging);
+
+        scene.Selection.Changed += (_, change) =>
+        {
+            if (change.Gesture is { Focus.X: 4, IsDragging: true }) view.SetCursorByOffset(6);
+        };
+        Assert.IsTrue(scene.Selection.Start(editor, new(1, 0)));
+        scene.Selection.Update(new(4, 0));
+        Assert.AreEqual(6u, editor.CursorOffset, "Raw writes are allowed from a published change subscriber.");
+        Assert.IsNull(scene.Selection.GetSelection()?.Gesture);
+        document.Text = "replacement";
+        Assert.AreEqual("replacement", editor.Text);
     }
 
     [TestMethod]

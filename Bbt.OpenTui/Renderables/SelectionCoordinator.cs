@@ -165,9 +165,12 @@ public sealed class SelectionCoordinator
 
     internal void CheckLocalSelectionWrite() => CheckMutation();
 
-    internal void CheckEditorDocumentReplacement(EditBufferRenderable editor)
+    internal bool CheckEditorMutation(EditBufferRenderable editor)
     {
-        if (ReferenceEquals(anchor?.Target, editor) || ReferenceEquals(gesture?.AnchorTarget, editor)) CheckMutation();
+        if (!applying && !dispatchingStart) return false;
+        if (ReferenceEquals(anchor?.Target, editor) || ReferenceEquals(gesture?.AnchorTarget, editor) || touched.ContainsKey(editor))
+            CheckMutation();
+        return true;
     }
 
     internal void LocalSelectionWritten(TextFlowRenderable node)

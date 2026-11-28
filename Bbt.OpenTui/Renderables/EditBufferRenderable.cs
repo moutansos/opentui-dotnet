@@ -73,6 +73,7 @@ public class EditBufferRenderable : Renderable
         SetCursorOptions(fresh.GetHandle(Context.ResourceContext.Native.State), showCursor, cursorStyle, cursorColor);
         edit.OperationChanged = OnEditOperation;
         edit.SceneContentChanged = OnSceneContentChanged;
+        edit.AdmitSceneMutation = AdmitSceneMutation;
         view.SelectionWriting = Context.Selection.CheckLocalSelectionWrite;
         view.SelectionChanged += OnViewSelectionChanged;
     }
@@ -290,6 +291,16 @@ public class EditBufferRenderable : Renderable
         if (IsPointerEligible && SelectableCore) Context.MarkSelectionGeometryChanged();
     }
 
+    private Action? AdmitSceneMutation() => Context.Selection.CheckEditorMutation(this) ? InvalidateHookMutation : null;
+
+    private void InvalidateHookMutation()
+    {
+        // Cleanup may edit an editor before it receives the new projection. A successful
+        // caret/viewport write can change its mapping too, even without a content event.
+        OnSceneContentChanged();
+        if (IsPointerEligible && Context.Session.AcceptsSceneOperations) Context.Invalidate();
+    }
+
     private void OnViewSelectionChanged()
     {
         long revision = view.SelectionResetRevision;
@@ -311,7 +322,7 @@ public class EditBufferRenderable : Renderable
         // clear the selection. Reject at the operation boundary, before either part.
         // A whole replacement can still invalidate the hit during old-participant cleanup,
         // before the coordinator starts projecting selection on this editor.
-        if (replacingDocument) Context.Selection.CheckEditorDocumentReplacement(this);
+        if (replacingDocument) Context.Selection.CheckEditorMutation(this);
         else Context.Selection.CheckLocalSelectionWrite();
         return edit.BatchNotifications(action);
     });
@@ -502,6 +513,7 @@ public class EditBufferRenderable : Renderable
         {
             edit.OperationChanged = null;
             edit.SceneContentChanged = null;
+            edit.AdmitSceneMutation = null;
             edit.Dispose(); // checked owning edge also retires the view, after the node unbinds
         }
         changed = null;

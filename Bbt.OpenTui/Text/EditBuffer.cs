@@ -28,6 +28,9 @@ public sealed unsafe class EditBuffer : NativeResource
     // Mark the scene's presented mapping stale before any editor subscriber can reenter.
     // This observer only marks accepted native content changes; user notifications keep their order.
     internal Action? SceneContentChanged { get; set; }
+    // Shared by the document and every view that can mutate its projected editor state.
+    // Admission can provide an acceptance callback for an edit during gesture cleanup.
+    internal Func<Action?>? AdmitSceneMutation { get; set; }
 
     internal T BatchNotifications<T>(Func<T> action)
     {
@@ -88,9 +91,16 @@ public sealed unsafe class EditBuffer : NativeResource
         remove => lifetime.Remove(value);
     }
 
-    internal T Mutate<T>(Func<NativeOwnerState, ot_handle, T> operation, Action? after = null) =>
-        Use(NativeOperation.Mutation, (state, handle) => state.RunEditMutation(handle, () => operation(state, handle),
-            (events, accepted) => Deliver(events, accepted ? after : null)));
+    internal T Mutate<T>(Func<NativeOwnerState, ot_handle, T> operation, Action? after = null, bool sceneProjection = false) =>
+        Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            Action? acceptSceneMutation = sceneProjection ? null : AdmitSceneMutation?.Invoke();
+            return state.RunEditMutation(handle, () => operation(state, handle), (events, accepted) =>
+            {
+                if (accepted) acceptSceneMutation?.Invoke();
+                Deliver(events, accepted ? after : null);
+            });
+        });
 
     private void Deliver(List<uint>? events, Action? after)
     {
@@ -220,13 +230,16 @@ public sealed unsafe class EditBuffer : NativeResource
     // ABI 2 only exposes PREV_CHAR as a query. Probe MOVE_RIGHT and restore the
     // single-line caret before returning; these transient cursor events are not edits.
     internal uint ProbeNextCharacterOffset(LogicalCursor cursor) => Use(NativeOperation.Mutation, (state, handle) =>
-        state.RunEditMutation(handle, () =>
+    {
+        AdmitSceneMutation?.Invoke();
+        return state.RunEditMutation(handle, () =>
         {
             ot_handle id = handle;
             state.Check(Native.ot_edit_buffer_command(state.Pointer, &id, OT_EDIT_MOVE_RIGHT, 0), "ot_edit_buffer_command", id);
             try { return Info(state, id).cursor_offset; }
             finally { state.Check(Native.ot_edit_buffer_set_cursor(state.Pointer, &id, cursor.Row, cursor.Column), "ot_edit_buffer_set_cursor", id); }
-        }, static (_, _) => { }));
+        }, static (_, _) => { });
+    });
     public LogicalCursor NextWordBoundary() => Position(OT_EDIT_POSITION_NEXT_WORD);
     public LogicalCursor PrevWordBoundary() => Position(OT_EDIT_POSITION_PREV_WORD);
 

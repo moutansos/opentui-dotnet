@@ -125,12 +125,14 @@ var selection = new SelectionTests();
         ($"Selection/{nameof(selection.AcceptedEditorEditsFenceOldHitsBeforeAnyEditSubscriberCanSelect)}/{direct}", (Func<Task>)(() => selection.AcceptedEditorEditsFenceOldHitsBeforeAnyEditSubscriberCanSelect(direct)))),
     .. new[] { false, true }.Select(replace =>
         ($"Selection/{nameof(selection.DirectBorrowedViewWritesRetireTheIdleSharedSnapshotImmediately)}/{replace}", (Func<Task>)(() => selection.DirectBorrowedViewWritesRetireTheIdleSharedSnapshotImmediately(replace)))),
-    .. new[] { "edit", "widget-edit", "reattach", "disable", "restyle" }.Select(action =>
+    .. new[] { "edit", "widget-edit", "viewport", "rejected-viewport", "reattach", "disable", "restyle" }.Select(action =>
         Test($"Selection/{nameof(selection.ReplacementGestureRevalidatesAfterClearingThePreviousParticipant)}/{action}", () => selection.ReplacementGestureRevalidatesAfterClearingThePreviousParticipant(action))),
     .. new[] { false, true }.Select(finish =>
         ($"Selection/{nameof(selection.DirectBorrowedOccupancyAdoptsTheNativeRangeWithoutRetiringTheGesture)}/{finish}", (Func<Task>)(() => selection.DirectBorrowedOccupancyAdoptsTheNativeRangeWithoutRetiringTheGesture(finish)))),
     Test($"Selection/{nameof(selection.DirectBorrowedSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks)}", selection.DirectBorrowedSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks),
     Test($"Selection/{nameof(selection.BoundEditorSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks)}", selection.BoundEditorSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks),
+    .. new[] { "view-caret", "document-text", "view-viewport", "shared-document-view" }.Select(operation =>
+        Test($"Selection/{nameof(selection.ProjectedEditorRejectsRawMutationsBeforeTheyChangeItsSelection)}/{operation}", () => selection.ProjectedEditorRejectsRawMutationsBeforeTheyChangeItsSelection(operation))),
     .. new[] { false, true }.Select(bound => Test($"Selection/{nameof(selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately)}/{bound}", () => selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately(bound))),
     ($"Selection/{nameof(selection.EditorOccupancyChangesKeepTheActiveNativeGesture)}", selection.EditorOccupancyChangesKeepTheActiveNativeGesture),
     ($"Selection/{nameof(selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll)}", selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll),

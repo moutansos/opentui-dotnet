@@ -88,11 +88,14 @@ Custom renderables opt in with `Selectable` and can implement
 live participant receives `null` when removed from the scope. Hooks run on the
 owner outside native callbacks; they can change the tree, but nested selection
 commands from a hook are rejected, including selection, occupancy, and
-delete/replace-selection writes through a bound text or editor view. Editor
-widget commands that couple editing or caret motion to selection check before
-either step. A whole-document replacement before the editor receives a new
-projection can still invalidate the hit. Standalone views and callbacks on the
-published `Selection` event retain their usual admission.
+delete/replace-selection writes through a bound text or editor view. While an
+editor is projected, its document also rejects content, caret and viewport
+mutations from selection hooks, including writes through another view of that
+document. Editor widget commands that couple editing or caret motion to
+selection check before either step. Cleanup may still edit a prospective editor
+before its new projection; an accepted edit fences the old hit before the
+start is revalidated. Unrelated standalone documents, paint-only styling, and
+callbacks on the published `Selection` event retain their usual admission.
 Hiding, detaching, disposing, or disabling an endpoint cancels its gesture even
 if it is restored in the same callback.
 Custom contributors provide copied text without a native document range.

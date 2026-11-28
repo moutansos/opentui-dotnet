@@ -43,7 +43,7 @@ public sealed unsafe class EditorView : NativeResource
         Use(NativeOperation.Mutation, (state, view) =>
         {
             if (selectionChanged && !sceneProjection) SelectionWriting?.Invoke();
-            return Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null);
+            return Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null, sceneProjection);
         });
 
     private void NotifySelection()
@@ -91,7 +91,7 @@ public sealed unsafe class EditorView : NativeResource
     public void SetScrollMargin(float margin)
     {
         if (!float.IsFinite(margin)) throw new ArgumentOutOfRangeException(nameof(margin));
-        Use(NativeOperation.Mutation, (state, handle) =>
+        Mutate((state, handle) =>
         {
             state.Check(Native.ot_editor_view_set_scroll_margin(state.Pointer, &handle, margin), "ot_editor_view_set_scroll_margin", handle);
             return 0;
@@ -143,7 +143,12 @@ public sealed unsafe class EditorView : NativeResource
     public void GotoVisualLineEnd() => Command(OT_EDITOR_GOTO_LINE_END);
     /// <summary>Moves the logical caret; scrolling remains due until a native view observation or render.</summary>
     public void SetCursorByOffset(uint offset) => Command(OT_EDITOR_CURSOR_OFFSET, offset);
-    public void SetTabIndicator(Rune? indicator) => Command(OT_EDITOR_TAB_INDICATOR, (uint)(indicator?.Value ?? 0));
+    public void SetTabIndicator(Rune? indicator) => Use(NativeOperation.Mutation, (state, handle) =>
+    {
+        state.Check(Native.ot_editor_view_command(state.Pointer, &handle, OT_EDITOR_TAB_INDICATOR, (uint)(indicator?.Value ?? 0)),
+            "ot_editor_view_command", handle);
+        return 0;
+    });
     public void DeleteSelection() => Command(OT_EDITOR_DELETE_SELECTION, selectionChanged: true);
 
     private void Command(uint command, uint argument = 0, bool selectionChanged = false) => Mutate((state, handle) =>
@@ -265,7 +270,7 @@ public sealed unsafe class EditorView : NativeResource
     public void SetPlaceholder(StyledText value)
     {
         var (bytes, chunks, _) = TextAbi.EncodeStyled(value, allowLinks: false);
-        Use(NativeOperation.Mutation, (state, handle) =>
+        Mutate((state, handle) =>
         {
             fixed (byte* data = bytes)
             fixed (ot_styled_text_chunk* records = chunks)
