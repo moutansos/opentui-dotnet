@@ -9,6 +9,18 @@ internal sealed record NativeLoad(nint Module, string Version, string AssetPath,
 
 internal static unsafe class NativeRuntime
 {
+    [ThreadStatic] private static bool inStandaloneLayoutCallback;
+    internal static bool InStandaloneLayoutCallback
+    {
+        get => inStandaloneLayoutCallback;
+        set => inStandaloneLayoutCallback = value;
+    }
+
+    internal static void VerifyOutsideStandaloneLayoutCallback()
+    {
+        if (inStandaloneLayoutCallback)
+            throw new InvalidOperationException("Context operations are forbidden during a standalone Yoga callback.");
+    }
     // Serializes image initialization only; it does NOT satisfy Context thread affinity.
     // Resource operations and destruction must run on the creating OS thread.
     private static readonly object initializationGate = new();

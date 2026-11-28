@@ -4,10 +4,10 @@
 owner. Its `Renderer` uses that scene's exact Session. `Root` is exactly
 `Context.Root`; construct renderables with `host.Context`.
 
-This is the [#90 frame driver](../../native/CONTEXT-FRAMES.md) and
-[#92 interaction](../../native/CONTEXT-INTERACTION.md) integration, not the full
-package/build cutover. The terminal protocol and legacy widget sections below do
-not describe fully migrated or verified widgets.
+The behavioral reference is OpenTUI **0.8.4** at `d4a2af24`, checked ABI **2**.
+See the [frame](../../native/CONTEXT-FRAMES.md), [interaction](../../native/CONTEXT-INTERACTION.md)
+and [input](../../native/CONTEXT-INPUT.md) contracts for native details, and the
+[migration guide](../../MIGRATION-0.2.md) for changes from 0.1.
 
 ```csharp
 using Bbt.OpenTui;
@@ -31,22 +31,19 @@ finally
 }
 ```
 
-The source-linked `FrameVerifier` exercises the same host and native memory
-output without terminal discovery, setup or stdin reads. The full sandbox is
-still blocked by unmigrated library sources.
+The production headless driver exercises the same host and native memory output
+without terminal discovery, setup or stdin reads. Full CI also drives the sandbox
+under an actual PTY to check terminal setup, input and restoration.
 
 ## Ownership and lifetime decisions
 
-These are the implemented A2/A3/A4a/A4b/B2 subset of the
-[imperative API contract](../../plans/003-imperative-api-contract.md) (#35).
-That decision specifies the remaining widget design and illustrative examples.
-Pointer routing (#43) and the select widget with shared key bindings (#44) are implemented;
-text input widgets remain pending.
+See the [imperative API contract](../../plans/003-imperative-api-contract.md)
+for the relationship between the host, scene and application state.
 
 | Resource/operation | Contract |
 | --- | --- |
 | Created context | Host owns it, including detached renderables; disposed by `DisposeAsync`. |
-| Supplied context/backend | Borrowed; require the same Session and keep both alive until shutdown completes. A supplied renderer requires its explicit context. |
+| Supplied context/backend | Borrowed; require the same Session and keep both alive until shutdown completes. With `new CliRenderer(renderer)` the host uses the renderer's canonical scene. To pair an existing scene explicitly, use `new Renderer(context.Session)` and `new CliRenderer(renderer, context)`. |
 | Created backend | The native backend is part of the Context/Session group at construction. Terminal mode setup is deferred. Stopping a memory host disposes only its borrowed renderer facade, not the native group. |
 | `Root.Add`, `Remove`, node disposal | Existing tree semantics: add/reparent; detach without disposal; recursive subtree disposal. |
 | `RunAsync` | One run per host; acquires context execution immediately. Queued work may be submitted as soon as it returns. |
@@ -59,8 +56,9 @@ native global frame lock.
 
 ## Execution and errors
 
-- Built-in tree operations dispatch to the canonical owner. Use host dispatch for
-  compound operations and custom widget/application state while running. Do not
+- Built-in tree operations dispatch to the canonical owner, including setup and
+  checked mutations from outside a run. Their notifications run on the owner.
+  Use host dispatch for compound operations and custom application state while running. Do not
   hold locks across synchronous dispatch. `Children` is a membership snapshot.
 - `Post(Action)` queues FIFO work. Unhandled posted callback, event handler,
   paint, startup, and input failures stop the host and fault `RunAsync` **after**
@@ -467,7 +465,7 @@ The same eligibility walk releases hover. Host `Mouse` runs after the pointer ro
 of the terminal report hasn't already stopped. `StopPropagation` in a host mouse listener only stops
 subsequent host listeners.
 
-Selection capture keeps its owner in the presented hit grid so native overlap
+Selection capture keeps its owner in the presented native hit list so native overlap
 and clipping still determine the other selection endpoint. The host's selection
 methods and `Selection` event share the Context's coordinator. See
 [scene selection](../../native/CONTEXT-SELECTION.md) for gesture and copy policy.
@@ -551,19 +549,17 @@ for how to exercise and identify retained comparisons and run the focused tests.
 
 ## Upstream relationship
 
-Upstream's imperative renderer/root/property model is preserved with C# naming,
-typed size payloads, explicit resource ownership and asynchronous shutdown. The
-native dependency for these checked runtime seams is OpenTUI 0.8.4 at `d4a2af24`.
-The full package is still in cutover (#104). JavaScript event-loop semantics are adapted
-to one managed UI thread and explicit dispatch. Against issue #37's fixed
-`4954312d` reference, live-request counters become ownership-safe leases and async
-JavaScript frame callbacks become synchronous C# callbacks. One target FPS limit
+Upstream's 0.8.4 imperative renderer/root/property model maps to C# naming,
+typed size payloads, explicit resource ownership and asynchronous shutdown.
+JavaScript event-loop semantics map to one managed owner thread and explicit
+dispatch; live-request counters become leases and async JavaScript frame callbacks
+become synchronous C# callbacks. One target FPS limit
 applies to both one-shot and continuous frames (no separate upstream `maxFps`).
 `Stop` retains A2's terminal shutdown meaning; `Start` controls continuous rendering
 within a run, rather than restarting a stopped host. Pause does not suspend terminal
 modes. Key/paste/mouse/terminal-focus payloads, independent cancellation flags and one
 focused keyboard/paste target and pointer routing are implemented. Select navigation
-defaults are implemented; text editing defaults remain pending. A key that changes focus is not delivered again, which is
+and textarea/input have typed editing defaults. A key that changes focus is not delivered again, which is
 the managed snapshot-at-entry rule rather than upstream's post-global handler
 snapshot. Upstream reports kitty
 repeats as presses with a `repeated` flag; here they are `KeyEventKind.Repeat`.
@@ -571,4 +567,4 @@ Upstream's `useKittyKeyboard` boolean becomes typed flags; mouse coordinates and
 modifier sets are typed rather than raw button codes. Key naming adapts upstream
 `return` to `enter`. The default managed path treats high-bit input as UTF-8.
 Bounded buffering fails explicitly instead of truncating; EOF paste carries an
-explicit incomplete marker. The native pin is unchanged.
+explicit incomplete marker.

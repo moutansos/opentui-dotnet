@@ -1,4 +1,5 @@
 using System.Text;
+using System.Runtime.InteropServices;
 using Bbt.OpenTui.Interop;
 using static Bbt.OpenTui.Interop.NativeConstants;
 
@@ -13,8 +14,34 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     private readonly NativeSessionState state;
     private readonly SessionOutput output; // The state/owner keep only a weak transport reference.
     private readonly bool ownsContext;
-    // Facade-only observer, never retained by the owner, ledger, pump or finalizer work.
-    internal Action? SceneLayoutCompleted { private get; set; }
+    // Facade-only scene and observer. The owner ledger, output pump and release mailbox never retain them.
+    private IDisposable? managedScene;
+    private Action? sceneLayoutCompleted;
+    internal IDisposable? ManagedScene => managedScene; // Context owner only.
+
+    internal T RegisterManagedScene<T>(IDisposable scene, Func<T> createRoot, Action layoutCompleted) => WithScene((_, _, _) =>
+    {
+        lock (admissionGate)
+        {
+            ObjectDisposedException.ThrowIf(ReferenceEquals(admission, CallerClosing), this);
+            if (managedScene is not null) throw new InvalidOperationException("This Session already has a managed scene.");
+            T root = createRoot();
+            managedScene = scene;
+            sceneLayoutCompleted = layoutCompleted;
+            return root;
+        }
+    });
+
+    internal void ClearManagedScene()
+    {
+        lock (admissionGate) { sceneLayoutCompleted = null; managedScene = null; }
+    }
+
+    internal IDisposable? BeginOwnedRendererClose()
+    {
+        AdmitCallerClose(); // Seals scene registration and rejects an executing borrower before cleanup.
+        return managedScene;
+    }
     public ResourceContext ResourceContext { get; }
     internal bool IsDestroyed => state.IsDestroyed || ResourceContext.Native.State.IsNativeDestroyed;
     internal bool AcceptsSceneOperations => state.AcceptsSceneOperations; // owner only
@@ -51,6 +78,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     private static unsafe Creation Create(ResourceContext owner, bool owns, int width, int height, SessionOutput? output,
         SessionOptions? options, SessionRendererOptions? renderer)
     {
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         ArgumentNullException.ThrowIfNull(owner); OptimizedBuffer.Dimensions(width, height);
         options ??= new(); options.Validate(); renderer ??= new(); output ??= SessionOutput.MemoryOutput();
         if (output.Kind == SessionOutput.OutputKind.StandardOutput && options.DrainMaxBytes < 4)
@@ -143,6 +171,19 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     public void DisableMouse() => SendControl(OT_CONTROL_MOUSE, 0, []);
     public void RestoreTerminalModes() => SendControl(OT_CONTROL_RESTORE_MODES, 0, []);
     public void SetKittyKeyboardFlags(uint flags) => SendControl(OT_CONTROL_KITTY_KEYBOARD_FLAGS, flags, []);
+    internal void SetCursor(int x, int y, bool visible)
+    {
+        ot_session_cursor_update update = new() { fields = OT_CURSOR_POSITION, x = x, y = y, visible = visible ? (byte)1 : (byte)0 };
+        SendControl(OT_CONTROL_CURSOR, 0, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref update, 1)).ToArray());
+    }
+
+    internal unsafe CursorState GetCursor() => WithHandle<CursorState>((owner, session) =>
+    {
+        ot_scene_cursor_state result = ot_scene_cursor_state.Init();
+        owner.Check(Native.ot_scene_get_cursor_state(owner.Pointer, &session, &result), "ot_scene_get_cursor_state", session);
+        return new(result.x, result.y, result.visible != 0);
+    });
+
     private void SendControl(uint kind, uint argument, byte[] bytes) => Invoke(core => { core.Control(kind, argument, bytes); return 0; });
     public void Write(ReadOnlySpan<byte> bytes) { byte[] copy = bytes.ToArray(); Invoke(core => { core.Write(copy); return 0; }); }
     public byte[] GetMemoryOutput() => Control(core => core.MemoryBytes());
@@ -215,7 +256,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
                 hostRequests, recordPaint, beforePlayback) is not { } draft) return null;
         try
         {
-            if (painted is null) SceneLayoutCompleted?.Invoke();
+            if (painted is null) sceneLayoutCompleted?.Invoke();
             else painted();
             return new FrameDraft(this, draft.Request, draft.Epoch);
         }
@@ -226,7 +267,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
             throw;
         }
     });
-    internal void MeasureScene() => Invoke(core => { core.MeasureScene(); SceneLayoutCompleted?.Invoke(); return 0; });
+    internal void MeasureScene() => Invoke(core => { core.MeasureScene(); sceneLayoutCompleted?.Invoke(); return 0; });
     public CellFrame CaptureFrame() => Invoke(core => core.Capture());
     internal unsafe void SetSceneDebugFlags(uint flags) => WithHandle((owner, handle) =>
     {
@@ -255,6 +296,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
 
     private async ValueTask CloseCoreAsync(TimeSpan timeout, CancellationToken cancellationToken, object? host)
     {
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         if (ResourceContext.CheckAccess() || NativeOwnerState.Current is not null)
             throw new InvalidOperationException("Session shutdown cannot join its owner or synchronously cross another owner.");
         if (timeout < TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1) throw new ArgumentOutOfRangeException(nameof(timeout));

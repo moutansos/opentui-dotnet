@@ -41,6 +41,8 @@ internal static class ContentsVerifier
         Check(Read("native/SOURCE-BUNDLE.json"), manifest.GetProperty("sourceBundle").GetProperty("manifest"), "source bundle manifest");
         foreach (string name in new[] { "api-coverage.md", "README.md", "GENERATED-ABI.md", "abi-policy.json", "yoga-policy.json", "yoga-abi.h" })
             Require(Read("native/" + name).SequenceEqual(File.ReadAllBytes(Path.Combine(root, "native", name))), "Stale packaged " + name);
+        foreach (string name in new[] { "README.md", "MIGRATION-0.2.md" })
+            Require(Read(name).SequenceEqual(File.ReadAllBytes(Path.Combine(root, name))), "Stale packaged " + name);
         string nuspecName = names.Single(n => n.EndsWith(".nuspec", StringComparison.Ordinal));
         using MemoryStream nuspec = new(Read(nuspecName));
         XElement metadata = XDocument.Load(nuspec).Root!.Elements().Single(e => e.Name.LocalName == "metadata");
@@ -48,7 +50,7 @@ internal static class ContentsVerifier
             && metadata.Elements().Single(e => e.Name.LocalName == "version").Value == PackageVersion(root), "Nuspec package identity/version mismatch");
         Require(metadata.Elements().Single(e => e.Name.LocalName == "license").Value == "MIT AND LGPL-2.1-or-later", "Nuspec native license expression mismatch");
 
-        // Read the selected DLL's actual embedded lock without loading/running its legacy imports.
+        // Read the selected DLL's embedded lock without loading the assembly.
         using MemoryStream assembly = new(Read("lib/net10.0/Bbt.OpenTui.dll"));
         using PEReader pe = new(assembly);
         MetadataReader reader = pe.GetMetadataReader();
@@ -70,7 +72,7 @@ internal static class ContentsVerifier
     internal static void TamperingChecks(string package, string root, string workspace)
     {
         Directory.CreateDirectory(workspace);
-        foreach (string entry in new[] { "native/opentui.h", "native/notices/LICENSE-FFMPEG", "native/opentui.lock.json", "native/SOURCE-BUNDLE.json", "native/SOURCE-RELINK.md", "lib/net10.0/Bbt.OpenTui.dll" })
+        foreach (string entry in new[] { "native/opentui.h", "native/notices/LICENSE-FFMPEG", "native/opentui.lock.json", "native/SOURCE-BUNDLE.json", "native/SOURCE-RELINK.md", "lib/net10.0/Bbt.OpenTui.dll", "MIGRATION-0.2.md" })
             Reject(entry, archive => { archive.GetEntry(entry)!.Delete(); using var writer = new StreamWriter(archive.CreateEntry(entry).Open()); writer.Write("tampered"); });
         Reject("stale", archive => { using var stream = archive.CreateEntry("native/notices/STALE").Open(); });
         Reject("duplicate", archive => { using var stream = archive.CreateEntry("native/opentui.h").Open(); });

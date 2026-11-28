@@ -1,9 +1,9 @@
 name: native-frame-driver-contract
 on:
   push:
-    branches: [native-0.8]
+    branches: [main, native-0.8]
   pull_request:
-    branches: [native-0.8]
+    branches: [main, native-0.8]
 jobs:
   frames:
     runs-on: ubuntu-24.04

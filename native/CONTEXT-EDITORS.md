@@ -20,7 +20,7 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
 - No managed `RenderSelf`, measure provider, frame update, clip walk, cursor
   geometry calculation or viewport resize loop. Geometry follows the pin's
   **border box** for the editor viewport and body origin, like text; use a padded
-  parent to inset the body. `PlaceCursor` remains a no-op compatibility call.
+  parent to inset the body. At cutover the no-op `PlaceCursor` is removed.
   `ShowCursor`, `CursorStyle` (shape and blink) and `CursorColor` write the complete
   checked `ot_scene_editor_options` record before publishing requested state. The
   focused native editor selects the text mouse pointer; the pin does not reset it

@@ -2,170 +2,170 @@
 
 Exact commit `d4a2af24ba50636da5f222367f91746a1bf89644`; generated from the hashed ELF, matching header and source.
 
-**Acquisition only, not implemented binding coverage.** The 0.5.11 production wrappers are incompatible. All public operations below are deferred to subsequent integration issues; surviving legacy symbol names do not establish signature or behavior compatibility.
+This is the binary/signature inventory. See [managed parity](../Bbt.OpenTui/Renderables/README.md#upstream-parity) for supported behavior and [generated ABI](GENERATED-ABI.md) for declaration coverage. A declared native function or surviving legacy name does not establish a supported managed operation.
 
 Checked functions are exported through header-driven `@export` in context-abi.zig, not necessarily `export fn`. Return types are recorded individually: clipboard domain codes and ABI-version queries are not ot_status. Standalone Yoga uses a separate reviewed bridge; neither YG nor yoga/otYoga exports are covered by Context ABI v2. Span feeds remain inventoried even though their wrapper is excluded by ADR004. Transitive linker symbols are not OpenTUI operations.
 
-| Export | Classification | Return / coverage |
+| Export | Classification | Return / declaration provenance |
 | --- | --- | --- |
-| `YGAlignToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGBoxSizingToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigFree` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigGetContext` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigGetDefault` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigGetErrata` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigGetPointScaleFactor` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigGetUseWebDefaults` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigIsExperimentalFeatureEnabled` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigNew` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigSetCloneNodeFunc` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigSetContext` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigSetErrata` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigSetExperimentalFeatureEnabled` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigSetLogger` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigSetPointScaleFactor` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGConfigSetUseWebDefaults` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGDimensionToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGDirectionToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGDisplayToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGEdgeToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGErrataToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGExperimentalFeatureToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGFlexDirectionToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGFloatIsUndefined` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGGutterToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGJustifyToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGLogLevelToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGMeasureModeToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeCalculateLayout` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeCanUseCachedMeasurement` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeClone` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeCopyStyle` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeFinalize` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeFree` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeFreeRecursive` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetAlwaysFormsContainingBlock` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetChild` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetChildCount` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetConfig` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetContext` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetDirtiedFunc` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetHasNewLayout` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetNodeType` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetOwner` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeGetParent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeHasBaselineFunc` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeHasMeasureFunc` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeInsertChild` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeIsDirty` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeIsReferenceBaseline` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetBorder` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetBottom` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetDirection` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetHadOverflow` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetHeight` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetLeft` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetMargin` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetPadding` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetRight` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetTop` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeLayoutGetWidth` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeMarkDirty` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeNew` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeNewWithConfig` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeRemoveAllChildren` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeRemoveChild` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeReset` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetAlwaysFormsContainingBlock` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetBaselineFunc` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetChildren` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetConfig` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetContext` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetDirtiedFunc` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetHasNewLayout` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetIsReferenceBaseline` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetMeasureFunc` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSetNodeType` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetAlignContent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetAlignItems` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetAlignSelf` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetAspectRatio` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetBorder` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetBoxSizing` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetDirection` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetDisplay` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetFlex` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetFlexBasis` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetFlexDirection` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetFlexGrow` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetFlexShrink` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetFlexWrap` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetGap` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetHeight` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetJustifyContent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetMargin` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetMaxHeight` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetMaxWidth` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetMinHeight` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetMinWidth` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetOverflow` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetPadding` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetPosition` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetPositionType` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleGetWidth` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetAlignContent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetAlignItems` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetAlignSelf` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetAspectRatio` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetBorder` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetBoxSizing` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetDirection` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetDisplay` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetFlex` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetFlexBasis` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetFlexBasisAuto` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetFlexBasisPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetFlexDirection` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetFlexGrow` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetFlexShrink` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetFlexWrap` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetGap` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetGapPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetHeight` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetHeightAuto` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetHeightPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetJustifyContent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMargin` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMarginAuto` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMarginPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMaxHeight` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMaxHeightPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMaxWidth` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMaxWidthPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMinHeight` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMinHeightPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMinWidth` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetMinWidthPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetOverflow` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetPadding` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetPaddingPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetPosition` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetPositionAuto` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetPositionPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetPositionType` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetWidth` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetWidthAuto` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeStyleSetWidthPercent` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeSwapChild` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGNodeTypeToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGOverflowToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGPositionTypeToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGRoundValueToPixelGrid` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGUnitToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGValueAuto` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGValueUndefined` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGValueZero` | upstream Yoga C API | separate signature/ownership audit — deferred |
-| `YGWrapToString` | upstream Yoga C API | separate signature/ownership audit — deferred |
+| `YGAlignToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGBoxSizingToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigFree` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigGetContext` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigGetDefault` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigGetErrata` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigGetPointScaleFactor` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigGetUseWebDefaults` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigIsExperimentalFeatureEnabled` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigNew` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigSetCloneNodeFunc` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigSetContext` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigSetErrata` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigSetExperimentalFeatureEnabled` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigSetLogger` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigSetPointScaleFactor` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGConfigSetUseWebDefaults` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGDimensionToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGDirectionToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGDisplayToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGEdgeToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGErrataToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGExperimentalFeatureToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGFlexDirectionToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGFloatIsUndefined` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGGutterToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGJustifyToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGLogLevelToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGMeasureModeToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeCalculateLayout` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeCanUseCachedMeasurement` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeClone` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeCopyStyle` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeFinalize` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeFree` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeFreeRecursive` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetAlwaysFormsContainingBlock` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetChild` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetChildCount` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetConfig` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetContext` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetDirtiedFunc` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetHasNewLayout` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetNodeType` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetOwner` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeGetParent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeHasBaselineFunc` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeHasMeasureFunc` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeInsertChild` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeIsDirty` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeIsReferenceBaseline` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetBorder` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetBottom` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetDirection` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetHadOverflow` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetHeight` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetLeft` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetMargin` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetPadding` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetRight` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetTop` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeLayoutGetWidth` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeMarkDirty` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeNew` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeNewWithConfig` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeRemoveAllChildren` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeRemoveChild` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeReset` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetAlwaysFormsContainingBlock` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetBaselineFunc` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetChildren` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetConfig` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetContext` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetDirtiedFunc` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetHasNewLayout` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetIsReferenceBaseline` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetMeasureFunc` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSetNodeType` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetAlignContent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetAlignItems` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetAlignSelf` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetAspectRatio` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetBorder` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetBoxSizing` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetDirection` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetDisplay` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetFlex` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetFlexBasis` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetFlexDirection` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetFlexGrow` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetFlexShrink` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetFlexWrap` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetGap` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetHeight` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetJustifyContent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetMargin` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetMaxHeight` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetMaxWidth` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetMinHeight` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetMinWidth` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetOverflow` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetPadding` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetPosition` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetPositionType` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleGetWidth` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetAlignContent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetAlignItems` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetAlignSelf` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetAspectRatio` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetBorder` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetBoxSizing` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetDirection` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetDisplay` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetFlex` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetFlexBasis` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetFlexBasisAuto` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetFlexBasisPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetFlexDirection` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetFlexGrow` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetFlexShrink` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetFlexWrap` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetGap` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetGapPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetHeight` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetHeightAuto` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetHeightPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetJustifyContent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMargin` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMarginAuto` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMarginPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMaxHeight` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMaxHeightPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMaxWidth` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMaxWidthPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMinHeight` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMinHeightPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMinWidth` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetMinWidthPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetOverflow` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetPadding` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetPaddingPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetPosition` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetPositionAuto` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetPositionPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetPositionType` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetWidth` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetWidthAuto` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeStyleSetWidthPercent` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeSwapChild` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGNodeTypeToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGOverflowToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGPositionTypeToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGRoundValueToPixelGrid` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGUnitToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGValueAuto` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGValueUndefined` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGValueZero` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
+| `YGWrapToString` | upstream Yoga C API | outside opentui.h; separate signature/ownership audit required |
 | `_ZN8facebook4yoga11assertFatalEbPKc` | transitive implementation | internal; not binding scope |
 | `_ZN8facebook4yoga14StyleValuePool10storeValueERNS0_16StyleValueHandleEfNS2_4TypeE` | transitive implementation | internal; not binding scope |
 | `_ZN8facebook4yoga15calculateLayoutEPNS0_4NodeEffNS0_9DirectionE` | transitive implementation | internal; not binding scope |
@@ -323,57 +323,57 @@ Checked functions are exported through header-driven `@export` in context-abi.zi
 | `_ZnamSt11align_val_t` | transitive implementation | internal; not binding scope |
 | `_Znwm` | transitive implementation | internal; not binding scope |
 | `_ZnwmSt11align_val_t` | transitive implementation | internal; not binding scope |
-| `attachNativeSpanFeed` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioClearCaptureDeviceSelection` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioClearPlaybackDeviceSelection` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioCloseStream` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioCreateGroup` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioCreateStream` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioEnableTap` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioEndStream` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioGetCaptureDeviceCount` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioGetCaptureDeviceName` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioGetCaptureStats` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioGetPlaybackDeviceCount` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioGetPlaybackDeviceName` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioGetStats` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioGetStreamStats` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioIsCaptureDeviceDefault` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioIsCaptureRunning` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioIsPlaybackDeviceDefault` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioLoad` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioMixToBuffer` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioPlay` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioReadCapture` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioReadTap` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioRefreshCaptureDevices` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioRefreshPlaybackDevices` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioRestartStream` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioSelectCaptureDevice` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioSelectPlaybackDevice` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioSetGroupVolume` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioSetMasterVolume` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioSetStreamGroup` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioSetStreamPan` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioSetStreamVolume` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioSetVoiceGroup` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioStart` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioStartCapture` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioStartMixer` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioStop` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioStopCapture` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioStopVoice` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioUnload` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `audioWriteStream` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `createAudioEngine` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `createNativeSpanFeed` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `destroyNativeSpanFeed` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `getAllocatorStats` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `getArenaAllocatedBytes` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `getBuildOptions` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `imageReleaseIccCache` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `imageRetainIccCache` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `imageTestFailIccProfileCopyAllocationOnce` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
+| `attachNativeSpanFeed` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioClearCaptureDeviceSelection` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioClearPlaybackDeviceSelection` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioCloseStream` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioCreateGroup` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioCreateStream` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioEnableTap` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioEndStream` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioGetCaptureDeviceCount` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioGetCaptureDeviceName` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioGetCaptureStats` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioGetPlaybackDeviceCount` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioGetPlaybackDeviceName` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioGetStats` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioGetStreamStats` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioIsCaptureDeviceDefault` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioIsCaptureRunning` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioIsPlaybackDeviceDefault` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioLoad` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioMixToBuffer` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioPlay` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioReadCapture` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioReadTap` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioRefreshCaptureDevices` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioRefreshPlaybackDevices` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioRestartStream` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioSelectCaptureDevice` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioSelectPlaybackDevice` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioSetGroupVolume` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioSetMasterVolume` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioSetStreamGroup` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioSetStreamPan` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioSetStreamVolume` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioSetVoiceGroup` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioStart` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioStartCapture` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioStartMixer` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioStop` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioStopCapture` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioStopVoice` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioUnload` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `audioWriteStream` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `createAudioEngine` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `createNativeSpanFeed` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `destroyNativeSpanFeed` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `getAllocatorStats` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `getArenaAllocatedBytes` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `getBuildOptions` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `imageReleaseIccCache` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `imageRetainIccCache` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `imageTestFailIccProfileCopyAllocationOnce` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
 | `ma_aligned_free` | transitive implementation | internal; not binding scope |
 | `ma_aligned_malloc` | transitive implementation | internal; not binding scope |
 | `ma_apply_volume_factor_f32` | transitive implementation | internal; not binding scope |
@@ -1542,408 +1542,408 @@ Checked functions are exported through header-driven `@export` in context-abi.zi
 | `ma_waveform_uninit` | transitive implementation | internal; not binding scope |
 | `ma_wcscpy_s` | transitive implementation | internal; not binding scope |
 | `ma_wfopen` | transitive implementation | internal; not binding scope |
-| `otYogaConfigCreate` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaConfigSetRoundsPositionsFromAbsoluteEdges` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaFormatLog` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeCalculateLayout` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeCopyStyle` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeCreate` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeForgetMeasurements` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeFree` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeGetComputedLayout` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeInsertChild` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeInvalidateMeasure` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeLayoutGetEdge` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeMarkDirty` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeMoveChild` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeRemoveAllChildren` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeRemoveChild` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeReset` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeSetFlag` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeSetMeasureFunc` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStorageBytes` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleGetBorder` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleGetEnum` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleGetFloat` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleGetValue` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleSetBorder` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleSetDimension` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleSetEnum` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleSetFloat` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleSetPositions` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `otYogaNodeStyleSetValue` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `ot_audio_create` | checked ABI v2 | ot_status — deferred |
-| `ot_audio_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_audio_load` | checked ABI v2 | ot_status — deferred |
-| `ot_audio_mix` | checked ABI v2 | ot_status — deferred |
-| `ot_audio_play` | checked ABI v2 | ot_status — deferred |
-| `ot_audio_set_volume` | checked ABI v2 | ot_status — deferred |
-| `ot_audio_start` | checked ABI v2 | ot_status — deferred |
-| `ot_audio_stop` | checked ABI v2 | ot_status — deferred |
-| `ot_audio_stop_voice` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_acquire_lease` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_color_matrix` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_create` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_editor_view` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_grayscale` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_grid` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_image` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_packed` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_scene_body` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_supersample` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_text_view` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_draw_unicode` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_lease_get_real_char_size` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_lease_release` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_lease_validate` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_lease_write_resolved_chars` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_resize` | checked ABI v2 | ot_status — deferred |
-| `ot_buffer_stack` | checked ABI v2 | ot_status — deferred |
-| `ot_clipboard_clear_operation_start` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_cancel` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_destroy` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_poll` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_result_data_copy` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_result_data_length` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_result_diagnostic_copy` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_result_diagnostic_length` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_result_error_code` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_result_mime_copy` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_operation_result_mime_length` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_read_operation_start` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_service_begin_shutdown` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_service_create` | checked ABI v2 | int32_t — deferred |
-| `ot_clipboard_service_destroy` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_service_drain` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_service_poll_shutdown` | checked ABI v2 | uint8_t — deferred |
-| `ot_clipboard_write_operation_start` | checked ABI v2 | uint8_t — deferred |
-| `ot_context_abi_version` | checked ABI v2 | uint32_t — deferred |
-| `ot_context_create` | checked ABI v2 | ot_status — deferred |
-| `ot_context_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_context_drain_diagnostics` | checked ABI v2 | ot_status — deferred |
-| `ot_context_get_last_error` | checked ABI v2 | ot_status — deferred |
-| `ot_context_get_link_url` | checked ABI v2 | ot_status — deferred |
-| `ot_context_set_edit_event_callback` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_command` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_create` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_delete_range` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_get_highlights` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_get_info` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_get_position` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_get_range` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_get_text` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_highlight` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_history` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_insert_text` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_measure_text` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_set_cursor` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_set_defaults` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_set_syntax_style` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_set_tab_width` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_buffer_set_text` | checked ABI v2 | ot_status — deferred |
-| `ot_edit_measure_text` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_command` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_create` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_get_info` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_get_lines` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_get_position` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_get_selected_text` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_get_selection` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_get_viewport` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_measure` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_replace_selection` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_select` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_set_placeholder` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_set_scroll_margin` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_set_tab_color` | checked ABI v2 | ot_status — deferred |
-| `ot_editor_view_set_viewport` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_command` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_compose` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_create` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_cursor_get` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_drain_responses` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_encode_focus` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_encode_key` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_encode_mouse` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_encode_paste` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_get_selected_text` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_resize` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_scrollbar_get` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_set_selection` | checked ABI v2 | ot_status — deferred |
-| `ot_embedded_terminal_write` | checked ABI v2 | ot_status — deferred |
-| `ot_image_clone` | checked ABI v2 | ot_status — deferred |
-| `ot_image_composite` | checked ABI v2 | ot_status — deferred |
-| `ot_image_copy_pixels` | checked ABI v2 | ot_status — deferred |
-| `ot_image_copy_png` | checked ABI v2 | ot_status — deferred |
-| `ot_image_create_pixels` | checked ABI v2 | ot_status — deferred |
-| `ot_image_decode` | checked ABI v2 | ot_status — deferred |
-| `ot_image_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_image_extend` | checked ABI v2 | ot_status — deferred |
-| `ot_image_extract` | checked ABI v2 | ot_status — deferred |
-| `ot_image_get_info` | checked ABI v2 | ot_status — deferred |
-| `ot_image_inspect` | checked ABI v2 | ot_status — deferred |
-| `ot_image_pixels_release` | checked ABI v2 | ot_status — deferred |
-| `ot_image_resize` | checked ABI v2 | ot_status — deferred |
-| `ot_image_retain` | checked ABI v2 | ot_status — deferred |
-| `ot_image_take_pixels` | checked ABI v2 | ot_status — deferred |
-| `ot_image_transform` | checked ABI v2 | ot_status — deferred |
-| `ot_image_update_pixels` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_create_node` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_destroy_node` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_flush` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_frame_acquire_buffer_lease` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_frame_cancel` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_frame_commit` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_frame_copy_buffer` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_frame_draw_buffer` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_frame_get_paint_slots` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_frame_step_with_geometry` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_cursor_state` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_layout` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_scroll` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_selected_text` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_slider_thumb` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_stats` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_style` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_text` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_text_info` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_text_lines` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_get_text_selection` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_has_measure` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_hit_test` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_mark_dirty` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_measure_layout` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_move_node` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_paint` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_reaches_hooks` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_scroll_request` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_scroll_to` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_arrow` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_box_details` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_crop` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_debug_flags` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_editor_options` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_editor_view` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_focus` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_hooks` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_image` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_measure` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_paint` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_scroll` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_scroll_arrow` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_slider` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_style` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_styled_text` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_surface` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_text` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_text_options` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_text_selection` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_text_view` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_text_view_paint` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_video` | checked ABI v2 | ot_status — deferred |
-| `ot_scene_set_viewport` | checked ABI v2 | ot_status — deferred |
-| `ot_session_acquire_buffer_lease` | checked ABI v2 | ot_status — deferred |
-| `ot_session_attach_renderer` | checked ABI v2 | ot_status — deferred |
-| `ot_session_attach_renderer_with_env` | checked ABI v2 | ot_status — deferred |
-| `ot_session_cancel` | checked ABI v2 | ot_status — deferred |
-| `ot_session_cancel_kitty_image_transport` | checked ABI v2 | ot_status — deferred |
-| `ot_session_clipboard` | checked ABI v2 | ot_status — deferred |
-| `ot_session_close` | checked ABI v2 | ot_status — deferred |
-| `ot_session_complete_output` | checked ABI v2 | ot_status — deferred |
-| `ot_session_control` | checked ABI v2 | ot_status — deferred |
-| `ot_session_create` | checked ABI v2 | ot_status — deferred |
-| `ot_session_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_session_drain_output` | checked ABI v2 | ot_status — deferred |
-| `ot_session_drain_stdout` | checked ABI v2 | ot_status — deferred |
-| `ot_session_draw_buffer` | checked ABI v2 | ot_status — deferred |
-| `ot_session_drop_output` | checked ABI v2 | ot_status — deferred |
-| `ot_session_dump_hit_grid` | checked ABI v2 | ot_status — deferred |
-| `ot_session_get_capabilities` | checked ABI v2 | ot_status — deferred |
-| `ot_session_get_kitty_image_transport` | checked ABI v2 | ot_status — deferred |
-| `ot_session_get_link_id` | checked ABI v2 | ot_status — deferred |
-| `ot_session_get_renderer_state` | checked ABI v2 | ot_status — deferred |
-| `ot_session_get_state` | checked ABI v2 | ot_status — deferred |
-| `ot_session_get_terminal_state` | checked ABI v2 | ot_status — deferred |
-| `ot_session_get_write_limit` | checked ABI v2 | ot_status — deferred |
-| `ot_session_input_expect` | checked ABI v2 | ot_status — deferred |
-| `ot_session_input_feed` | checked ABI v2 | ot_status — deferred |
-| `ot_session_input_reset` | checked ABI v2 | ot_status — deferred |
-| `ot_session_notification` | checked ABI v2 | ot_status — deferred |
-| `ot_session_poll_kitty_image_transport` | checked ABI v2 | ot_status — deferred |
-| `ot_session_post_stdout` | checked ABI v2 | ot_status — deferred |
-| `ot_session_process_kitty_image_reply` | checked ABI v2 | ot_status — deferred |
-| `ot_session_pump` | checked ABI v2 | ot_status — deferred |
-| `ot_session_pump_exit` | checked ABI v2 | ot_status — deferred |
-| `ot_session_read_output` | checked ABI v2 | ot_status — deferred |
-| `ot_session_render` | checked ABI v2 | ot_status — deferred |
-| `ot_session_render_split` | checked ABI v2 | ot_status — deferred |
-| `ot_session_resize_renderer` | checked ABI v2 | ot_status — deferred |
-| `ot_session_resume` | checked ABI v2 | ot_status — deferred |
-| `ot_session_set_debug_overlay` | checked ABI v2 | ot_status — deferred |
-| `ot_session_set_image_resolution` | checked ABI v2 | ot_status — deferred |
-| `ot_session_set_kitty_image_transport` | checked ABI v2 | ot_status — deferred |
-| `ot_session_set_palette_state` | checked ABI v2 | ot_status — deferred |
-| `ot_session_set_screen` | checked ABI v2 | ot_status — deferred |
-| `ot_session_setup_terminal` | checked ABI v2 | ot_status — deferred |
-| `ot_session_split_control` | checked ABI v2 | ot_status — deferred |
-| `ot_session_start_kitty_file_probe` | checked ABI v2 | ot_status — deferred |
-| `ot_session_suspend` | checked ABI v2 | ot_status — deferred |
-| `ot_session_sync_detached` | checked ABI v2 | ot_status — deferred |
-| `ot_session_update_memory_stats` | checked ABI v2 | ot_status — deferred |
-| `ot_session_update_stats` | checked ABI v2 | ot_status — deferred |
-| `ot_session_write` | checked ABI v2 | ot_status — deferred |
-| `ot_syntax_style_create` | checked ABI v2 | ot_status — deferred |
-| `ot_syntax_style_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_syntax_style_get_count` | checked ABI v2 | ot_status — deferred |
-| `ot_syntax_style_register` | checked ABI v2 | ot_status — deferred |
-| `ot_syntax_style_resolve` | checked ABI v2 | ot_status — deferred |
-| `ot_terminal_flush_input` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_append` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_clear` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_create` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_get_highlights` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_get_info` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_get_range` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_get_text` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_highlight` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_replace_styled_batch` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_set_defaults` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_set_styled_text` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_set_syntax_style` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_set_tab_width` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_set_text` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_command` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_create` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_get_info` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_get_lines` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_get_selected_text` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_measure` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_select` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_set_tab_color` | checked ABI v2 | ot_status — deferred |
-| `ot_text_buffer_view_set_viewport` | checked ABI v2 | ot_status — deferred |
-| `ot_unicode_create` | checked ABI v2 | ot_status — deferred |
-| `ot_unicode_destroy` | checked ABI v2 | ot_status — deferred |
-| `ot_unicode_get` | checked ABI v2 | ot_status — deferred |
-| `ot_video_get_error` | checked ABI v2 | ot_status — deferred |
-| `ot_video_get_state` | checked ABI v2 | ot_status — deferred |
-| `ot_video_open` | checked ABI v2 | ot_status — deferred |
-| `ot_video_pause` | checked ABI v2 | ot_status — deferred |
-| `ot_video_play` | checked ABI v2 | ot_status — deferred |
-| `ot_video_seek` | checked ABI v2 | ot_status — deferred |
-| `ot_video_set_av_sync_offset` | checked ABI v2 | ot_status — deferred |
-| `ot_video_set_loop` | checked ABI v2 | ot_status — deferred |
-| `ot_video_set_max_fps` | checked ABI v2 | ot_status — deferred |
-| `ot_video_set_muted` | checked ABI v2 | ot_status — deferred |
-| `ot_video_set_volume` | checked ABI v2 | ot_status — deferred |
-| `setLogCallback` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamClose` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamCommit` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamCommitReserved` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamDrainSpans` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamGetStats` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamReleaseSpan` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamReserve` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamSetCallback` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamSetOptions` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `streamWrite` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigClearCallbacks` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigCreate` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigCreateChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigFree` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigFreeChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigGetErrata` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigGetPointScaleFactor` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigGetUseWebDefaults` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigIsExperimentalFeatureEnabled` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigIsExperimentalFeatureEnabledChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetCallbacks` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetErrata` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetErrataChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetExperimentalFeatureEnabled` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetExperimentalFeatureEnabledChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetPointScaleFactor` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetPointScaleFactorChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetUseWebDefaults` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaConfigSetUseWebDefaultsChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCalculateLayout` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCalculateLayoutChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCopyStyle` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCopyStyleChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCreate` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCreateForOpenTUI` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCreateForOpenTUIChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCreateWithConfig` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeCreateWithConfigChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeFree` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeFreeChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeFreeRecursive` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeFreeRecursiveChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetAlwaysFormsContainingBlock` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetAlwaysFormsContainingBlockChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetChild` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetChildChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetChildCount` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetComputedLayout` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetComputedLayoutChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetConfig` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetHasNewLayout` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetHasNewLayoutChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeGetParent` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeHasMeasureFunc` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeInsertChild` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeInsertChildChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeIsDirty` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeIsDirtyChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeIsReferenceBaseline` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeIsReferenceBaselineChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeLayoutGetEdge` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeLayoutGetEdgeChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeMarkDirty` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeMarkDirtyChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeMoveChildChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeRemoveAllChildren` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeRemoveAllChildrenChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeRemoveChild` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeRemoveChildChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeReset` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeResetChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetAlwaysFormsContainingBlock` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetAlwaysFormsContainingBlockChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetDirtiedFunc` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetDirtiedFuncChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetHasNewLayout` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetHasNewLayoutChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetIsReferenceBaseline` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetIsReferenceBaselineChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetMeasureFunc` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeSetMeasureFuncChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleGetBorder` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleGetBorderChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleGetEnum` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleGetEnumChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleGetFloat` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleGetFloatChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleGetValue` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleGetValueChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetBorder` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetBorderChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetDimensionChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetEnum` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetEnumChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetFloat` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetFloatChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetPositionsChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetValue` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeStyleSetValueChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeUnsetDirtiedFunc` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeUnsetDirtiedFuncChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeUnsetMeasureFunc` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaNodeUnsetMeasureFuncChecked` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
-| `yogaStoreMeasureResult` | OpenTUI legacy / standalone | separate signature/ownership audit — deferred |
+| `otYogaConfigCreate` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaConfigSetRoundsPositionsFromAbsoluteEdges` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaFormatLog` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeCalculateLayout` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeCopyStyle` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeCreate` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeForgetMeasurements` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeFree` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeGetComputedLayout` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeInsertChild` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeInvalidateMeasure` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeLayoutGetEdge` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeMarkDirty` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeMoveChild` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeRemoveAllChildren` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeRemoveChild` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeReset` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeSetFlag` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeSetMeasureFunc` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStorageBytes` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleGetBorder` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleGetEnum` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleGetFloat` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleGetValue` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleSetBorder` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleSetDimension` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleSetEnum` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleSetFloat` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleSetPositions` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `otYogaNodeStyleSetValue` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `ot_audio_create` | checked ABI v2 | ot_status |
+| `ot_audio_destroy` | checked ABI v2 | ot_status |
+| `ot_audio_load` | checked ABI v2 | ot_status |
+| `ot_audio_mix` | checked ABI v2 | ot_status |
+| `ot_audio_play` | checked ABI v2 | ot_status |
+| `ot_audio_set_volume` | checked ABI v2 | ot_status |
+| `ot_audio_start` | checked ABI v2 | ot_status |
+| `ot_audio_stop` | checked ABI v2 | ot_status |
+| `ot_audio_stop_voice` | checked ABI v2 | ot_status |
+| `ot_buffer_acquire_lease` | checked ABI v2 | ot_status |
+| `ot_buffer_color_matrix` | checked ABI v2 | ot_status |
+| `ot_buffer_create` | checked ABI v2 | ot_status |
+| `ot_buffer_destroy` | checked ABI v2 | ot_status |
+| `ot_buffer_draw` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_editor_view` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_grayscale` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_grid` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_image` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_packed` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_scene_body` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_supersample` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_text_view` | checked ABI v2 | ot_status |
+| `ot_buffer_draw_unicode` | checked ABI v2 | ot_status |
+| `ot_buffer_lease_get_real_char_size` | checked ABI v2 | ot_status |
+| `ot_buffer_lease_release` | checked ABI v2 | ot_status |
+| `ot_buffer_lease_validate` | checked ABI v2 | ot_status |
+| `ot_buffer_lease_write_resolved_chars` | checked ABI v2 | ot_status |
+| `ot_buffer_resize` | checked ABI v2 | ot_status |
+| `ot_buffer_stack` | checked ABI v2 | ot_status |
+| `ot_clipboard_clear_operation_start` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_cancel` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_destroy` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_poll` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_result_data_copy` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_result_data_length` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_result_diagnostic_copy` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_result_diagnostic_length` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_result_error_code` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_result_mime_copy` | checked ABI v2 | uint8_t |
+| `ot_clipboard_operation_result_mime_length` | checked ABI v2 | uint8_t |
+| `ot_clipboard_read_operation_start` | checked ABI v2 | uint8_t |
+| `ot_clipboard_service_begin_shutdown` | checked ABI v2 | uint8_t |
+| `ot_clipboard_service_create` | checked ABI v2 | int32_t |
+| `ot_clipboard_service_destroy` | checked ABI v2 | uint8_t |
+| `ot_clipboard_service_drain` | checked ABI v2 | uint8_t |
+| `ot_clipboard_service_poll_shutdown` | checked ABI v2 | uint8_t |
+| `ot_clipboard_write_operation_start` | checked ABI v2 | uint8_t |
+| `ot_context_abi_version` | checked ABI v2 | uint32_t |
+| `ot_context_create` | checked ABI v2 | ot_status |
+| `ot_context_destroy` | checked ABI v2 | ot_status |
+| `ot_context_drain_diagnostics` | checked ABI v2 | ot_status |
+| `ot_context_get_last_error` | checked ABI v2 | ot_status |
+| `ot_context_get_link_url` | checked ABI v2 | ot_status |
+| `ot_context_set_edit_event_callback` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_command` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_create` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_delete_range` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_destroy` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_get_highlights` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_get_info` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_get_position` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_get_range` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_get_text` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_highlight` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_history` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_insert_text` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_measure_text` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_set_cursor` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_set_defaults` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_set_syntax_style` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_set_tab_width` | checked ABI v2 | ot_status |
+| `ot_edit_buffer_set_text` | checked ABI v2 | ot_status |
+| `ot_edit_measure_text` | checked ABI v2 | ot_status |
+| `ot_editor_view_command` | checked ABI v2 | ot_status |
+| `ot_editor_view_create` | checked ABI v2 | ot_status |
+| `ot_editor_view_destroy` | checked ABI v2 | ot_status |
+| `ot_editor_view_get_info` | checked ABI v2 | ot_status |
+| `ot_editor_view_get_lines` | checked ABI v2 | ot_status |
+| `ot_editor_view_get_position` | checked ABI v2 | ot_status |
+| `ot_editor_view_get_selected_text` | checked ABI v2 | ot_status |
+| `ot_editor_view_get_selection` | checked ABI v2 | ot_status |
+| `ot_editor_view_get_viewport` | checked ABI v2 | ot_status |
+| `ot_editor_view_measure` | checked ABI v2 | ot_status |
+| `ot_editor_view_replace_selection` | checked ABI v2 | ot_status |
+| `ot_editor_view_select` | checked ABI v2 | ot_status |
+| `ot_editor_view_set_placeholder` | checked ABI v2 | ot_status |
+| `ot_editor_view_set_scroll_margin` | checked ABI v2 | ot_status |
+| `ot_editor_view_set_tab_color` | checked ABI v2 | ot_status |
+| `ot_editor_view_set_viewport` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_command` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_compose` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_create` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_cursor_get` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_destroy` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_drain_responses` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_encode_focus` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_encode_key` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_encode_mouse` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_encode_paste` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_get_selected_text` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_resize` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_scrollbar_get` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_set_selection` | checked ABI v2 | ot_status |
+| `ot_embedded_terminal_write` | checked ABI v2 | ot_status |
+| `ot_image_clone` | checked ABI v2 | ot_status |
+| `ot_image_composite` | checked ABI v2 | ot_status |
+| `ot_image_copy_pixels` | checked ABI v2 | ot_status |
+| `ot_image_copy_png` | checked ABI v2 | ot_status |
+| `ot_image_create_pixels` | checked ABI v2 | ot_status |
+| `ot_image_decode` | checked ABI v2 | ot_status |
+| `ot_image_destroy` | checked ABI v2 | ot_status |
+| `ot_image_extend` | checked ABI v2 | ot_status |
+| `ot_image_extract` | checked ABI v2 | ot_status |
+| `ot_image_get_info` | checked ABI v2 | ot_status |
+| `ot_image_inspect` | checked ABI v2 | ot_status |
+| `ot_image_pixels_release` | checked ABI v2 | ot_status |
+| `ot_image_resize` | checked ABI v2 | ot_status |
+| `ot_image_retain` | checked ABI v2 | ot_status |
+| `ot_image_take_pixels` | checked ABI v2 | ot_status |
+| `ot_image_transform` | checked ABI v2 | ot_status |
+| `ot_image_update_pixels` | checked ABI v2 | ot_status |
+| `ot_scene_create_node` | checked ABI v2 | ot_status |
+| `ot_scene_destroy_node` | checked ABI v2 | ot_status |
+| `ot_scene_flush` | checked ABI v2 | ot_status |
+| `ot_scene_frame_acquire_buffer_lease` | checked ABI v2 | ot_status |
+| `ot_scene_frame_cancel` | checked ABI v2 | ot_status |
+| `ot_scene_frame_commit` | checked ABI v2 | ot_status |
+| `ot_scene_frame_copy_buffer` | checked ABI v2 | ot_status |
+| `ot_scene_frame_draw_buffer` | checked ABI v2 | ot_status |
+| `ot_scene_frame_get_paint_slots` | checked ABI v2 | ot_status |
+| `ot_scene_frame_step_with_geometry` | checked ABI v2 | ot_status |
+| `ot_scene_get_cursor_state` | checked ABI v2 | ot_status |
+| `ot_scene_get_layout` | checked ABI v2 | ot_status |
+| `ot_scene_get_scroll` | checked ABI v2 | ot_status |
+| `ot_scene_get_selected_text` | checked ABI v2 | ot_status |
+| `ot_scene_get_slider_thumb` | checked ABI v2 | ot_status |
+| `ot_scene_get_stats` | checked ABI v2 | ot_status |
+| `ot_scene_get_style` | checked ABI v2 | ot_status |
+| `ot_scene_get_text` | checked ABI v2 | ot_status |
+| `ot_scene_get_text_info` | checked ABI v2 | ot_status |
+| `ot_scene_get_text_lines` | checked ABI v2 | ot_status |
+| `ot_scene_get_text_selection` | checked ABI v2 | ot_status |
+| `ot_scene_has_measure` | checked ABI v2 | ot_status |
+| `ot_scene_hit_test` | checked ABI v2 | ot_status |
+| `ot_scene_mark_dirty` | checked ABI v2 | ot_status |
+| `ot_scene_measure_layout` | checked ABI v2 | ot_status |
+| `ot_scene_move_node` | checked ABI v2 | ot_status |
+| `ot_scene_paint` | checked ABI v2 | ot_status |
+| `ot_scene_reaches_hooks` | checked ABI v2 | ot_status |
+| `ot_scene_scroll_request` | checked ABI v2 | ot_status |
+| `ot_scene_scroll_to` | checked ABI v2 | ot_status |
+| `ot_scene_set_arrow` | checked ABI v2 | ot_status |
+| `ot_scene_set_box_details` | checked ABI v2 | ot_status |
+| `ot_scene_set_crop` | checked ABI v2 | ot_status |
+| `ot_scene_set_debug_flags` | checked ABI v2 | ot_status |
+| `ot_scene_set_editor_options` | checked ABI v2 | ot_status |
+| `ot_scene_set_editor_view` | checked ABI v2 | ot_status |
+| `ot_scene_set_focus` | checked ABI v2 | ot_status |
+| `ot_scene_set_hooks` | checked ABI v2 | ot_status |
+| `ot_scene_set_image` | checked ABI v2 | ot_status |
+| `ot_scene_set_measure` | checked ABI v2 | ot_status |
+| `ot_scene_set_paint` | checked ABI v2 | ot_status |
+| `ot_scene_set_scroll` | checked ABI v2 | ot_status |
+| `ot_scene_set_scroll_arrow` | checked ABI v2 | ot_status |
+| `ot_scene_set_slider` | checked ABI v2 | ot_status |
+| `ot_scene_set_style` | checked ABI v2 | ot_status |
+| `ot_scene_set_styled_text` | checked ABI v2 | ot_status |
+| `ot_scene_set_surface` | checked ABI v2 | ot_status |
+| `ot_scene_set_text` | checked ABI v2 | ot_status |
+| `ot_scene_set_text_options` | checked ABI v2 | ot_status |
+| `ot_scene_set_text_selection` | checked ABI v2 | ot_status |
+| `ot_scene_set_text_view` | checked ABI v2 | ot_status |
+| `ot_scene_set_text_view_paint` | checked ABI v2 | ot_status |
+| `ot_scene_set_video` | checked ABI v2 | ot_status |
+| `ot_scene_set_viewport` | checked ABI v2 | ot_status |
+| `ot_session_acquire_buffer_lease` | checked ABI v2 | ot_status |
+| `ot_session_attach_renderer` | checked ABI v2 | ot_status |
+| `ot_session_attach_renderer_with_env` | checked ABI v2 | ot_status |
+| `ot_session_cancel` | checked ABI v2 | ot_status |
+| `ot_session_cancel_kitty_image_transport` | checked ABI v2 | ot_status |
+| `ot_session_clipboard` | checked ABI v2 | ot_status |
+| `ot_session_close` | checked ABI v2 | ot_status |
+| `ot_session_complete_output` | checked ABI v2 | ot_status |
+| `ot_session_control` | checked ABI v2 | ot_status |
+| `ot_session_create` | checked ABI v2 | ot_status |
+| `ot_session_destroy` | checked ABI v2 | ot_status |
+| `ot_session_drain_output` | checked ABI v2 | ot_status |
+| `ot_session_drain_stdout` | checked ABI v2 | ot_status |
+| `ot_session_draw_buffer` | checked ABI v2 | ot_status |
+| `ot_session_drop_output` | checked ABI v2 | ot_status |
+| `ot_session_dump_hit_grid` | checked ABI v2 | ot_status |
+| `ot_session_get_capabilities` | checked ABI v2 | ot_status |
+| `ot_session_get_kitty_image_transport` | checked ABI v2 | ot_status |
+| `ot_session_get_link_id` | checked ABI v2 | ot_status |
+| `ot_session_get_renderer_state` | checked ABI v2 | ot_status |
+| `ot_session_get_state` | checked ABI v2 | ot_status |
+| `ot_session_get_terminal_state` | checked ABI v2 | ot_status |
+| `ot_session_get_write_limit` | checked ABI v2 | ot_status |
+| `ot_session_input_expect` | checked ABI v2 | ot_status |
+| `ot_session_input_feed` | checked ABI v2 | ot_status |
+| `ot_session_input_reset` | checked ABI v2 | ot_status |
+| `ot_session_notification` | checked ABI v2 | ot_status |
+| `ot_session_poll_kitty_image_transport` | checked ABI v2 | ot_status |
+| `ot_session_post_stdout` | checked ABI v2 | ot_status |
+| `ot_session_process_kitty_image_reply` | checked ABI v2 | ot_status |
+| `ot_session_pump` | checked ABI v2 | ot_status |
+| `ot_session_pump_exit` | checked ABI v2 | ot_status |
+| `ot_session_read_output` | checked ABI v2 | ot_status |
+| `ot_session_render` | checked ABI v2 | ot_status |
+| `ot_session_render_split` | checked ABI v2 | ot_status |
+| `ot_session_resize_renderer` | checked ABI v2 | ot_status |
+| `ot_session_resume` | checked ABI v2 | ot_status |
+| `ot_session_set_debug_overlay` | checked ABI v2 | ot_status |
+| `ot_session_set_image_resolution` | checked ABI v2 | ot_status |
+| `ot_session_set_kitty_image_transport` | checked ABI v2 | ot_status |
+| `ot_session_set_palette_state` | checked ABI v2 | ot_status |
+| `ot_session_set_screen` | checked ABI v2 | ot_status |
+| `ot_session_setup_terminal` | checked ABI v2 | ot_status |
+| `ot_session_split_control` | checked ABI v2 | ot_status |
+| `ot_session_start_kitty_file_probe` | checked ABI v2 | ot_status |
+| `ot_session_suspend` | checked ABI v2 | ot_status |
+| `ot_session_sync_detached` | checked ABI v2 | ot_status |
+| `ot_session_update_memory_stats` | checked ABI v2 | ot_status |
+| `ot_session_update_stats` | checked ABI v2 | ot_status |
+| `ot_session_write` | checked ABI v2 | ot_status |
+| `ot_syntax_style_create` | checked ABI v2 | ot_status |
+| `ot_syntax_style_destroy` | checked ABI v2 | ot_status |
+| `ot_syntax_style_get_count` | checked ABI v2 | ot_status |
+| `ot_syntax_style_register` | checked ABI v2 | ot_status |
+| `ot_syntax_style_resolve` | checked ABI v2 | ot_status |
+| `ot_terminal_flush_input` | checked ABI v2 | ot_status |
+| `ot_text_buffer_append` | checked ABI v2 | ot_status |
+| `ot_text_buffer_clear` | checked ABI v2 | ot_status |
+| `ot_text_buffer_create` | checked ABI v2 | ot_status |
+| `ot_text_buffer_destroy` | checked ABI v2 | ot_status |
+| `ot_text_buffer_get_highlights` | checked ABI v2 | ot_status |
+| `ot_text_buffer_get_info` | checked ABI v2 | ot_status |
+| `ot_text_buffer_get_range` | checked ABI v2 | ot_status |
+| `ot_text_buffer_get_text` | checked ABI v2 | ot_status |
+| `ot_text_buffer_highlight` | checked ABI v2 | ot_status |
+| `ot_text_buffer_replace_styled_batch` | checked ABI v2 | ot_status |
+| `ot_text_buffer_set_defaults` | checked ABI v2 | ot_status |
+| `ot_text_buffer_set_styled_text` | checked ABI v2 | ot_status |
+| `ot_text_buffer_set_syntax_style` | checked ABI v2 | ot_status |
+| `ot_text_buffer_set_tab_width` | checked ABI v2 | ot_status |
+| `ot_text_buffer_set_text` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_command` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_create` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_destroy` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_get_info` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_get_lines` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_get_selected_text` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_measure` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_select` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_set_tab_color` | checked ABI v2 | ot_status |
+| `ot_text_buffer_view_set_viewport` | checked ABI v2 | ot_status |
+| `ot_unicode_create` | checked ABI v2 | ot_status |
+| `ot_unicode_destroy` | checked ABI v2 | ot_status |
+| `ot_unicode_get` | checked ABI v2 | ot_status |
+| `ot_video_get_error` | checked ABI v2 | ot_status |
+| `ot_video_get_state` | checked ABI v2 | ot_status |
+| `ot_video_open` | checked ABI v2 | ot_status |
+| `ot_video_pause` | checked ABI v2 | ot_status |
+| `ot_video_play` | checked ABI v2 | ot_status |
+| `ot_video_seek` | checked ABI v2 | ot_status |
+| `ot_video_set_av_sync_offset` | checked ABI v2 | ot_status |
+| `ot_video_set_loop` | checked ABI v2 | ot_status |
+| `ot_video_set_max_fps` | checked ABI v2 | ot_status |
+| `ot_video_set_muted` | checked ABI v2 | ot_status |
+| `ot_video_set_volume` | checked ABI v2 | ot_status |
+| `setLogCallback` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamClose` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamCommit` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamCommitReserved` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamDrainSpans` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamGetStats` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamReleaseSpan` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamReserve` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamSetCallback` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamSetOptions` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `streamWrite` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigClearCallbacks` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigCreate` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigCreateChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigFree` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigFreeChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigGetErrata` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigGetPointScaleFactor` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigGetUseWebDefaults` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigIsExperimentalFeatureEnabled` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigIsExperimentalFeatureEnabledChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetCallbacks` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetErrata` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetErrataChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetExperimentalFeatureEnabled` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetExperimentalFeatureEnabledChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetPointScaleFactor` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetPointScaleFactorChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetUseWebDefaults` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaConfigSetUseWebDefaultsChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCalculateLayout` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCalculateLayoutChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCopyStyle` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCopyStyleChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCreate` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCreateForOpenTUI` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCreateForOpenTUIChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCreateWithConfig` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeCreateWithConfigChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeFree` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeFreeChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeFreeRecursive` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeFreeRecursiveChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetAlwaysFormsContainingBlock` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetAlwaysFormsContainingBlockChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetChild` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetChildChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetChildCount` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetComputedLayout` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetComputedLayoutChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetConfig` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetHasNewLayout` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetHasNewLayoutChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeGetParent` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeHasMeasureFunc` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeInsertChild` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeInsertChildChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeIsDirty` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeIsDirtyChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeIsReferenceBaseline` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeIsReferenceBaselineChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeLayoutGetEdge` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeLayoutGetEdgeChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeMarkDirty` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeMarkDirtyChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeMoveChildChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeRemoveAllChildren` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeRemoveAllChildrenChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeRemoveChild` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeRemoveChildChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeReset` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeResetChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetAlwaysFormsContainingBlock` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetAlwaysFormsContainingBlockChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetDirtiedFunc` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetDirtiedFuncChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetHasNewLayout` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetHasNewLayoutChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetIsReferenceBaseline` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetIsReferenceBaselineChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetMeasureFunc` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeSetMeasureFuncChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleGetBorder` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleGetBorderChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleGetEnum` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleGetEnumChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleGetFloat` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleGetFloatChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleGetValue` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleGetValueChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetBorder` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetBorderChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetDimensionChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetEnum` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetEnumChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetFloat` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetFloatChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetPositionsChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetValue` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeStyleSetValueChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeUnsetDirtiedFunc` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeUnsetDirtiedFuncChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeUnsetMeasureFunc` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaNodeUnsetMeasureFuncChecked` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |
+| `yogaStoreMeasureResult` | OpenTUI legacy / standalone | outside opentui.h; separate signature/ownership audit required |

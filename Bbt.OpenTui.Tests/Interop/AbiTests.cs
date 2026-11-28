@@ -23,9 +23,10 @@ public sealed class AbiTests
     [TestMethod]
     public void CursorStateMatchesPinnedExternStructAndNativeRoundTrip()
     {
-        Assert.AreEqual(28, Marshal.SizeOf<NativeCursorState>());
-        Assert.AreEqual(8, (int)Marshal.OffsetOf<NativeCursorState>(nameof(NativeCursorState.Visible)));
-        Assert.AreEqual(12, (int)Marshal.OffsetOf<NativeCursorState>(nameof(NativeCursorState.Red)));
+        Assert.AreEqual(48, Marshal.SizeOf<ot_scene_cursor_state>());
+        Assert.AreEqual(16, (int)Marshal.OffsetOf<ot_scene_cursor_state>(nameof(ot_scene_cursor_state.visible)));
+        Assert.AreEqual(32, (int)Marshal.OffsetOf<ot_scene_cursor_state>(nameof(ot_scene_cursor_state.r)));
+        Assert.AreEqual(24, Marshal.SizeOf<ot_session_cursor_update>());
         using Renderer renderer = new(10, 5);
         renderer.SetCursor(3, 4, true);
         Assert.AreEqual(new CursorState(3, 4, true), renderer.Cursor);
@@ -36,16 +37,14 @@ public sealed class AbiTests
     [TestMethod]
     public void LayoutsMatchExactSourceProbe()
     {
-        // All complete header records, fields, actual managed alignment and
-        // version initializers. The standalone ABI consumer links this exact
-        // production code while legacy public wrappers await migration.
+        // All complete header records, fields, actual managed alignment and version initializers.
         GeneratedLayoutChecks.Verify();
     }
 
     [TestMethod]
     public void NativeDiagnosticsDescribeTheLoadedAsset()
     {
-        Assert.AreEqual("0.5.11", NativeDiagnostics.Version);
+        Assert.AreEqual("0.8.4", NativeDiagnostics.Version);
         string assetPath = NativeDiagnostics.AssetPath;
         Assert.AreEqual("libopentui.so", Path.GetFileName(assetPath));
         using FileStream file = File.OpenRead(assetPath);
@@ -57,11 +56,12 @@ public sealed class AbiTests
     [TestMethod]
     public void PinnedIdentityAndNativeColorRoundTrip()
     {
-        Assert.AreEqual("0.5.11", NativeDiagnostics.Version);
-        Assert.AreEqual("0896d55007790716b136db1d4e7f889a17b189b120c8f0d319b68ed7bd72d776", NativeDiagnostics.Sha256);
+        Assert.AreEqual("0.8.4", NativeDiagnostics.Version);
+        Assert.AreEqual("11236ed3b21d3e7ea3d3f41d84ffdfc6b1082c41f8cb413438b15b9ed8af683f", NativeDiagnostics.Sha256);
         Assert.AreEqual(8, Marshal.SizeOf<Color>()); // native ansi.zig: [4]u16
 
-        using OptimizedBuffer b = new(3, 2);
+        using ResourceContext owner = new();
+        using OptimizedBuffer b = new(owner, 3, 2);
         Color color = new(0x010c, 0x0122, 56, 255);
         b.Clear(color);
 

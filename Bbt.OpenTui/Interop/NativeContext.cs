@@ -15,6 +15,7 @@ internal sealed class NativeContext
     internal NativeOwnerState State { get; }
     internal NativeContext(ResourceContextOptions options, TimeProvider? clock = null)
     {
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         if (options.ObjectCapacity == 0) throw new ArgumentOutOfRangeException(nameof(options.ObjectCapacity));
         if (options.RenderCellsMax == 0) throw new ArgumentOutOfRangeException(nameof(options.RenderCellsMax));
         State = new(options, clock ?? TimeProvider.System);

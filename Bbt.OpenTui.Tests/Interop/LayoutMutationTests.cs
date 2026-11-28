@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Rendering;
 using System.Runtime.CompilerServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -115,6 +116,82 @@ public sealed class LayoutMutationTests
 
         Assert.AreEqual(4f, child.Layout.Width);
         Assert.AreEqual(1f, child.Layout.Height);
+    }
+
+    [TestMethod]
+    public void StyledRootAndFractionalEdgesUseTheOwnedNativeConfiguration()
+    {
+        using LayoutTree tree = new(new() { UseWebDefaults = true, PointScaleFactor = 0, Errata = LayoutErrata.Classic });
+        tree.Root.Apply(new() { Width = 14.5f, Height = 6.5f, Padding = new(1.25f), Margin = new(0.25f) });
+        tree.Root.SetBorder(LayoutEdge.Left, 0.75f);
+        LayoutNode contents = tree.Root.AddChild();
+        contents.Display = LayoutDisplay.Contents;
+        LayoutNode child = contents.AddChild();
+        child.Apply(new() { Width = 4.5f, Height = 2.5f });
+        child.IsReferenceBaseline = true;
+        child.AlwaysFormsContainingBlock = true;
+        tree.SetExperimentalFeatureEnabled(LayoutExperimentalFeature.WebFlexBasis, true);
+
+        tree.Calculate(20, 10);
+
+        Assert.AreEqual(LayoutErrata.Classic, tree.Errata);
+        Assert.AreEqual(0f, tree.PointScaleFactor);
+        Assert.IsTrue(tree.IsExperimentalFeatureEnabled(LayoutExperimentalFeature.WebFlexBasis));
+        Assert.AreEqual(14.5f, tree.Root.Layout.Width);
+        Assert.AreEqual(6.5f, tree.Root.Layout.Height);
+        Assert.AreEqual(0.25f, tree.Root.GetComputedMargin(LayoutEdge.Right));
+        Assert.AreEqual(1.25f, tree.Root.GetComputedPadding(LayoutEdge.Left));
+        Assert.AreEqual(0.75f, tree.Root.GetComputedBorder(LayoutEdge.Left));
+        Assert.AreEqual(LayoutDisplay.Contents, contents.Display);
+        Assert.AreEqual(0f, contents.Layout.Width);
+        Assert.AreEqual(4.5f, child.Layout.Width);
+        Assert.IsTrue(child.IsReferenceBaseline);
+        Assert.IsTrue(child.AlwaysFormsContainingBlock);
+    }
+
+    [TestMethod]
+    public void CallbacksReadOnTheOwnerAndAFailedMeasureCanRetryWithoutReplacement()
+    {
+        using LayoutTree tree = new();
+        using LayoutTree other = new();
+        using NativeSession session = new(4, 2);
+        LayoutNode leaf = tree.Root.AddChild();
+        leaf.Apply(new() { AlignSelf = Align.FlexStart });
+        int applicationThread = Environment.CurrentManagedThreadId;
+        int ownerThread = applicationThread;
+        int dirtied = 0;
+        bool reject = false;
+        leaf.SetMeasureFunc((_, _, _, _) =>
+        {
+            ownerThread = Environment.CurrentManagedThreadId;
+            _ = leaf.Layout;
+            Assert.ThrowsExactly<InvalidOperationException>(() => other.Calculate(20, 10));
+            Assert.ThrowsExactly<InvalidOperationException>(tree.Dispose);
+            Assert.ThrowsExactly<InvalidOperationException>(session.Dispose);
+            if (reject) throw new IOException("provider error");
+            return new(5, 3);
+        });
+        leaf.SetDirtiedFunc(node =>
+        {
+            Assert.AreSame(leaf, node);
+            Assert.AreEqual(ownerThread, Environment.CurrentManagedThreadId);
+            Assert.ThrowsExactly<InvalidOperationException>(() => node.SetVisible(false));
+            dirtied++;
+        });
+        tree.Calculate(20, 10);
+        Assert.AreNotEqual(applicationThread, ownerThread);
+        reject = true;
+        leaf.MarkDirty();
+        Assert.AreEqual(1, dirtied);
+        Assert.AreEqual("provider error", Assert.ThrowsExactly<IOException>(() => tree.Calculate(20, 10)).Message);
+        Assert.IsTrue(leaf.IsDirty);
+        reject = false;
+        tree.Calculate(20, 10);
+        Assert.AreEqual(5f, leaf.Layout.Width);
+        Assert.AreEqual(3f, leaf.Layout.Height);
+        Assert.IsFalse(leaf.IsDirty);
+        using FrameDraft draft = session.BeginFrame();
+        Assert.AreEqual(4, draft.Capture().Width, "Rejected cross-owner close must not consume Session admission");
     }
 
     [TestMethod]

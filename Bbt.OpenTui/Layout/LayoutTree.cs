@@ -2,394 +2,227 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using Bbt.OpenTui.Interop;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Layout;
 
-/// <summary>Owns one authoritative Yoga tree, including detached nodes. Use on one application thread.</summary>
+/// <summary>Owns an isolated Yoga config and all its nodes, including detached nodes.</summary>
 public sealed unsafe class LayoutTree : IDisposable
 {
-    private sealed class TreeHandle : SafeHandle
-    {
-        internal readonly HashSet<nint> Nodes = [];
+    // Only the synchronous native call boundary roots the facade on its owner thread.
+    [ThreadStatic] private static LayoutTree? activeTree;
+    private readonly YogaOwner owner;
+    private readonly Dictionary<nint, LayoutNode> nodes = [];
+    private List<ExceptionDispatchInfo>? callbackErrors;
+    private HashSet<LayoutNode>? failedMeasurements;
 
-        internal TreeHandle() : base(0, true) { SetHandle(1); }
-
-        public override bool IsInvalid => handle == 0;
-
-        protected override bool ReleaseHandle()
-        {
-            lock (NativeRuntime.Gate)
-                foreach (nint node in Nodes) { Measured.Remove(node); Native.YogaFreeSingle(node); }
-
-            return true;
-        }
-    }
-
-    private readonly TreeHandle handle = new();
-
-    // Weak routing avoids making every measured tree a permanent GC root.
-    private static readonly Dictionary<nint, WeakReference<LayoutNode>> Measured = [];
-    [ThreadStatic] private static bool calculating;
-    [ThreadStatic] private static ExceptionDispatchInfo? measureError;
     public LayoutNode Root { get; }
 
-    public LayoutTree()
+    public LayoutTree() : this(new LayoutTreeOptions()) { }
+
+    public LayoutTree(LayoutTreeOptions options)
     {
-        lock (NativeRuntime.Gate)
+        ArgumentNullException.ThrowIfNull(options);
+        LayoutOptions.ValidateSize(options.PointScaleFactor);
+        ValidateErrata(options.Errata);
+        CheckDispatch();
+        owner = new(options);
+        try { Root = CreateNode(); }
+        catch (Exception primary)
         {
-            NativeRuntime.EnsureLoaded();
-            Native.YogaMeasureCallback((nint)(delegate* unmanaged[Cdecl]<nint, float, uint, float, uint, void>)&Measure);
-            Root = CreateNode();
+            try { owner.Close(); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
         }
     }
 
-    internal bool IsDisposed => handle.IsClosed;
-    internal void Check() => ObjectDisposedException.ThrowIf(IsDisposed, this);
-
-    internal void CheckMutable()
+    public float PointScaleFactor
     {
-        Check();
-        if (calculating) throw new InvalidOperationException("Layout cannot be mutated or recalculated during measurement.");
-    }
-
-    public LayoutNode CreateNode()
-    {
-        lock (NativeRuntime.Gate)
+        get => Invoke(false, () => Native.yogaConfigGetPointScaleFactor(owner.Config));
+        set
         {
-            CheckMutable();
-            nint pointer = Native.YogaCreate();
-            if (pointer == 0) throw new InvalidOperationException("Yoga allocation failed.");
-            handle.Nodes.Add(pointer);
-            return new(this, pointer);
+            LayoutOptions.ValidateSize(value);
+            Mutate(() => Check(Native.yogaConfigSetPointScaleFactorChecked(owner.Config, value)));
         }
     }
 
-    internal void Free(nint pointer)
+    public LayoutErrata Errata
     {
-        Measured.Remove(pointer); handle.Nodes.Remove(pointer); Native.YogaFreeSingle(pointer);
+        get => Invoke(false, () => (LayoutErrata)Native.yogaConfigGetErrata(owner.Config));
+        set
+        {
+            ValidateErrata(value);
+            Mutate(() => Check(Native.yogaConfigSetErrataChecked(owner.Config, (uint)value)));
+        }
     }
 
-    internal static void Route(LayoutNode node, bool enabled)
+    private static void ValidateErrata(LayoutErrata value)
     {
-        if (enabled) Measured[node.Pointer] = new(node);
-        else Measured.Remove(node.Pointer);
-        Native.YogaSetMeasure(node.Pointer, enabled ? (byte)1 : (byte)0);
+        const LayoutErrata named = LayoutErrata.StretchFlexBasis | LayoutErrata.AbsolutePositionWithoutInsetsExcludesPadding
+            | LayoutErrata.AbsolutePercentAgainstInnerSize;
+        if (value is not (LayoutErrata.All or LayoutErrata.Classic) && (value & ~named) != 0)
+            throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    public bool IsExperimentalFeatureEnabled(LayoutExperimentalFeature feature)
+    {
+        if (!Enum.IsDefined(feature)) throw new ArgumentOutOfRangeException(nameof(feature));
+        return Invoke(false, () =>
+        {
+            uint value;
+            Check(Native.yogaConfigIsExperimentalFeatureEnabledChecked(owner.Config, (uint)feature, &value));
+            return value != 0;
+        });
+    }
+
+    public void SetExperimentalFeatureEnabled(LayoutExperimentalFeature feature, bool enabled)
+    {
+        if (!Enum.IsDefined(feature)) throw new ArgumentOutOfRangeException(nameof(feature));
+        Mutate(() => Check(Native.yogaConfigSetExperimentalFeatureEnabledChecked(owner.Config, (uint)feature, Flag(enabled))));
+    }
+
+    public LayoutNode CreateNode() => Invoke(true, CreateNodeCore);
+
+    private LayoutNode CreateNodeCore()
+    {
+        nodes.EnsureCapacity(checked(nodes.Count + 1));
+        LayoutNode node = new(this);
+        nint address = owner.CreateNode();
+        node.Initialize(address);
+        nodes.Add(address, node);
+        return node;
+    }
+
+    public void Calculate(float width, float height) => Calculate(width, height, LayoutDirection.LeftToRight);
+
+    public void Calculate(float width, float height, LayoutDirection direction)
+    {
+        LayoutOptions.ValidateSize(width);
+        LayoutOptions.ValidateSize(height);
+        if (!Enum.IsDefined(direction)) throw new ArgumentOutOfRangeException(nameof(direction));
+        Mutate(() =>
+        {
+            try
+            {
+                Check(Native.yogaNodeCalculateLayoutChecked(Root.Pointer, width, height, (uint)direction));
+                // Yoga returned normally with the managed fallback. Invalidate the failed sizes so
+                // retrying the same solve can call the same provider without replacing it.
+                if (failedMeasurements is { } failed)
+                    foreach (LayoutNode node in failed) node.MarkDirtyCore();
+            }
+            finally { failedMeasurements = null; }
+        });
+    }
+
+    internal LayoutNode NodeAt(ot_yoga_node* pointer) => nodes[(nint)pointer];
+
+    internal void Free(ot_yoga_node* pointer)
+    {
+        owner.FreeNode((nint)pointer);
+        nodes.Remove((nint)pointer);
+    }
+
+    internal static uint Flag(bool value) => value ? 1u : 0u;
+
+    internal static void Check(uint status, [CallerArgumentExpression(nameof(status))] string call = "")
+    {
+        if (status == OT_YOGA_OK) return;
+        string operation = call.Split('(', 2)[0];
+        throw new InvalidOperationException($"{operation} returned Yoga status {(NativeYogaStatus)status} ({status}).");
+    }
+
+    internal bool IsClosed => owner.IsClosed;
+
+    internal T Invoke<T>(bool mutation, Func<T> action)
+    {
+        if (activeTree == this)
+        {
+            if (mutation && NativeRuntime.InStandaloneLayoutCallback)
+                throw new InvalidOperationException("Layout cannot be mutated, recalculated or disposed during a Yoga callback.");
+            return action();
+        }
+
+        CheckDispatch();
+        return owner.Invoke(() =>
+        {
+            activeTree = this;
+            T result = default!;
+            ExceptionDispatchInfo? primary = null;
+            try { result = action(); }
+            catch (Exception error) { primary = ExceptionDispatchInfo.Capture(error); }
+            finally { activeTree = null; }
+
+            List<ExceptionDispatchInfo>? errors = callbackErrors;
+            callbackErrors = null;
+            if (errors is null) primary?.Throw();
+            else
+            {
+                if (primary is not null) errors.Insert(0, primary);
+                if (errors.Count == 1) errors[0].Throw();
+                throw new AggregateException(errors.Select(error => error.SourceException));
+            }
+            return result;
+        });
+    }
+
+    internal void Mutate(Action action) => Invoke(true, () => { action(); return true; });
+
+    private static void CheckDispatch()
+    {
+        if (activeTree is not null || NativeOwnerState.Current is not null)
+            throw new InvalidOperationException("Synchronous dispatch between native owners is forbidden.");
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void Measure(nint pointer, float width, uint widthMode, float height, uint heightMode)
+    internal static void Measure(void* pointer, float width, uint widthMode, float height, uint heightMode)
     {
+        if (activeTree is not { } tree) return;
+        NativeRuntime.InStandaloneLayoutCallback = true;
+        LayoutNode? node = null;
         try
         {
-            if (!Measured.TryGetValue(pointer, out WeakReference<LayoutNode>? reference) || !reference.TryGetTarget(out LayoutNode? node))
-                throw new InvalidOperationException("The measured node is unavailable.");
-            LayoutSize size = node.Measure!(width, (MeasureMode)widthMode, height, (MeasureMode)heightMode);
-            LayoutNode.ValidateSize(size.Width); LayoutNode.ValidateSize(size.Height);
-            Native.YogaMeasureResult(size.Width, size.Height);
+            node = tree.NodeAt((ot_yoga_node*)pointer);
+            if (tree.failedMeasurements?.Contains(node) == true)
+            {
+                Native.yogaStoreMeasureResult(tree.owner.Config, 0, 0);
+                return;
+            }
+            LayoutSize size = node.MeasureCore(width, (MeasureMode)widthMode, height, (MeasureMode)heightMode);
+            LayoutOptions.ValidateSize(size.Width);
+            LayoutOptions.ValidateSize(size.Height);
+            Native.yogaStoreMeasureResult(tree.owner.Config, size.Width, size.Height);
         }
         catch (Exception error)
         {
-            measureError ??= ExceptionDispatchInfo.Capture(error);
-            Native.YogaMeasureResult(0, 0);
+            (tree.callbackErrors ??= []).Add(ExceptionDispatchInfo.Capture(error));
+            if (node is not null) (tree.failedMeasurements ??= []).Add(node);
+            Native.yogaStoreMeasureResult(tree.owner.Config, 0, 0);
         }
+        finally { NativeRuntime.InStandaloneLayoutCallback = false; }
     }
 
-    public void Calculate(float width, float height)
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    internal static void Dirtied(void* pointer)
     {
-        LayoutNode.ValidateSize(width); LayoutNode.ValidateSize(height);
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable(); calculating = true; measureError = null;
-            try { Native.YogaCalculate(Root.Pointer, width, height, YogaDirection.LeftToRight); }
-            finally { calculating = false; GC.KeepAlive(this); }
-            ExceptionDispatchInfo? error = measureError; measureError = null;
-            if (error is not null)
-            {
-                // Failed callbacks must not leave a cached successful zero measurement.
-                foreach (WeakReference<LayoutNode> node in Measured.Values)
-                    if (node.TryGetTarget(out LayoutNode? target) && target.Tree == this) target.MarkDirty();
-                error.Throw();
-            }
-        }
+        if (activeTree is not { } tree) return;
+        NativeRuntime.InStandaloneLayoutCallback = true;
+        try { tree.NodeAt((ot_yoga_node*)pointer).NotifyDirtied(); }
+        catch (Exception error) { (tree.callbackErrors ??= []).Add(ExceptionDispatchInfo.Capture(error)); }
+        finally { NativeRuntime.InStandaloneLayoutCallback = false; }
     }
 
     public void Dispose()
     {
-        lock (NativeRuntime.Gate)
+        if (owner.IsClosed) return;
+        CheckDispatch();
+        owner.Close();
+        lock (nodes)
         {
-            if (handle.IsClosed) return;
-            CheckMutable();
-            handle.Dispose();
+            foreach (LayoutNode node in nodes.Values) node.Forget();
+            nodes.Clear();
         }
-    }
-}
-
-/// <summary>A tree-owned Yoga node. Dispose removes and frees its subtree; detached nodes remain owned by the tree.</summary>
-public sealed class LayoutNode : IDisposable
-{
-    internal LayoutTree Tree { get; }
-    private readonly nint pointer;
-    private readonly List<LayoutNode> children = [];
-    private LayoutNode? parent;
-    private bool disposed;
-    internal Func<float, MeasureMode, float, MeasureMode, LayoutSize>? Measure { get; private set; }
-
-    internal LayoutNode(LayoutTree tree, nint pointer)
-    {
-        Tree = tree;
-        this.pointer = pointer;
+        GC.SuppressFinalize(this);
     }
 
-    internal nint Pointer
-    {
-        get
-        {
-            Check();
-            return pointer;
-        }
-    }
-
-    private void Check()
-    {
-        Tree.Check();
-        ObjectDisposedException.ThrowIf(disposed, this);
-    }
-
-    private void CheckMutable()
-    {
-        Check();
-        Tree.CheckMutable();
-    }
-
-    public LayoutNode AddChild()
-    {
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            if (Measure is not null) throw new InvalidOperationException("Measured nodes cannot have children.");
-
-            LayoutNode child = Tree.CreateNode();
-            InsertChild(child, children.Count);
-            return child;
-        }
-    }
-
-    public void InsertChild(LayoutNode child, int index)
-    {
-        ArgumentNullException.ThrowIfNull(child);
-
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            child.Check();
-
-            if (Tree != child.Tree || child == Tree.Root)
-                throw new ArgumentException("Child must be a non-root node from this tree.", nameof(child));
-            if (Measure is not null) throw new InvalidOperationException("Measured nodes cannot have children.");
-            if (index < 0 || index > children.Count) throw new ArgumentOutOfRangeException(nameof(index));
-
-            for (LayoutNode? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
-                if (ancestor == child) throw new InvalidOperationException("Layout trees cannot contain cycles.");
-
-            if (child.parent == this && children.IndexOf(child) < index) index--;
-
-            child.parent?.RemoveChild(child);
-            Native.YogaInsert(pointer, child.pointer, (uint)index);
-            children.Insert(index, child);
-            child.parent = this;
-        }
-    }
-
-    public bool RemoveChild(LayoutNode child)
-    {
-        ArgumentNullException.ThrowIfNull(child);
-
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            if (!children.Remove(child)) return false;
-
-            Native.YogaRemove(pointer, child.pointer);
-            child.parent = null;
-            return true;
-        }
-    }
-
-    public LayoutRect Layout
-    {
-        get
-        {
-            lock (NativeRuntime.Gate)
-            {
-                Native.YogaLayout(Pointer, out LayoutRect layout);
-                return layout;
-            }
-        }
-    }
-
-    public float GetComputedPadding(LayoutEdge edge)
-    {
-        if (!Enum.IsDefined(edge)) throw new ArgumentOutOfRangeException(nameof(edge));
-
-        lock (NativeRuntime.Gate) return Native.YogaLayoutEdge(Pointer, 1, edge);
-    }
-
-    public void SetFlexDirection(FlexDirection direction)
-    {
-        if (!Enum.IsDefined(direction)) throw new ArgumentOutOfRangeException(nameof(direction));
-
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            Native.YogaEnum(pointer, YogaStyleEnum.FlexDirection, (uint)direction);
-        }
-    }
-
-    internal static void ValidateSize(float value)
-    {
-        if (!float.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(nameof(value));
-    }
-
-    public void SetWidth(float value, LayoutUnit unit = LayoutUnit.Point) => SetSize(YogaDimension.Width, value, unit);
-    public void SetHeight(float value, LayoutUnit unit = LayoutUnit.Point) => SetSize(YogaDimension.Height, value, unit);
-
-    private void SetSize(YogaDimension kind, float value, LayoutUnit unit)
-    {
-        ValidateSize(value);
-        if (!Enum.IsDefined(unit)) throw new ArgumentOutOfRangeException(nameof(unit));
-
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            Native.YogaValue(pointer, kind, YogaEdge.Unused, (uint)unit, value);
-        }
-    }
-
-    public void SetBorder(LayoutEdge edge, float value)
-    {
-        if (!Enum.IsDefined(edge)) throw new ArgumentOutOfRangeException(nameof(edge));
-        ValidateSize(value);
-
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            Native.YogaBorder(pointer, edge, value);
-        }
-    }
-
-    public void SetVisible(bool visible)
-    {
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            Native.YogaEnum(pointer, YogaStyleEnum.Display, visible ? 0u : 1u);
-        }
-    }
-
-    public void SetMeasureFunc(Func<float, MeasureMode, float, MeasureMode, LayoutSize>? measure)
-    {
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            if (measure is not null && children.Count > 0)
-                throw new InvalidOperationException("Only leaf nodes can be measured.");
-
-            // The pinned Yoga unset operation does not invalidate cached measurements.
-            // Explicit dirtying is legal only while the old measure function is installed.
-            if (Measure is not null && measure is null) Native.YogaMarkDirty(pointer);
-
-            Measure = measure;
-            LayoutTree.Route(this, measure is not null);
-
-            if (measure is not null) Native.YogaMarkDirty(pointer);
-        }
-    }
-
-    public void MarkDirty()
-    {
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-            if (Measure is null) throw new InvalidOperationException("Only measured nodes can be explicitly marked dirty.");
-            Native.YogaMarkDirty(pointer);
-        }
-    }
-
-    public void Apply(LayoutOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        options.Validate();
-
-        lock (NativeRuntime.Gate)
-        {
-            CheckMutable();
-
-            Value(YogaDimension.Width, options.Width);
-            Value(YogaDimension.Height, options.Height);
-            Value(YogaDimension.MinWidth, options.MinWidth);
-            Value(YogaDimension.MinHeight, options.MinHeight);
-            Value(YogaDimension.MaxWidth, options.MaxWidth);
-            Value(YogaDimension.MaxHeight, options.MaxHeight);
-            Value(YogaDimension.FlexBasis, options.FlexBasis);
-
-            Native.YogaFloat(pointer, 1, options.FlexGrow);
-            Native.YogaFloat(pointer, 2, options.FlexShrink ?? (options.Width.Unit == LayoutUnit.Point || options.Height.Unit == LayoutUnit.Point ? 0 : 1));
-            Native.YogaEnum(pointer, YogaStyleEnum.FlexDirection, (uint)options.FlexDirection);
-            Native.YogaEnum(pointer, YogaStyleEnum.Wrap, (uint)options.FlexWrap);
-            Native.YogaEnum(pointer, YogaStyleEnum.AlignItems, (uint)options.AlignItems);
-            Native.YogaEnum(pointer, YogaStyleEnum.AlignSelf, (uint)options.AlignSelf);
-            Native.YogaEnum(pointer, YogaStyleEnum.AlignContent, (uint)options.AlignContent);
-            Native.YogaEnum(pointer, YogaStyleEnum.JustifyContent, (uint)options.JustifyContent);
-            Native.YogaEnum(pointer, YogaStyleEnum.Position, (uint)options.Position);
-            Native.YogaEnum(pointer, YogaStyleEnum.Overflow, (uint)options.Overflow);
-
-            foreach ((LayoutEdge edge, LayoutValue value) in options.Inset.Values()) Value(YogaDimension.Position, value, (uint)edge);
-            // The standalone Yoga API shares requested options, not hosted scene nodes.
-            Value(YogaDimension.Margin, options.MarginHorizontal, 6);
-            Value(YogaDimension.Margin, options.MarginVertical, 7);
-            foreach ((LayoutEdge edge, LayoutValue value) in options.Margin.Values()) Value(YogaDimension.Margin, value, (uint)edge);
-            Value(YogaDimension.Padding, options.PaddingHorizontal, 6);
-            Value(YogaDimension.Padding, options.PaddingVertical, 7);
-            foreach ((LayoutEdge edge, LayoutValue value) in options.Padding.Values()) Value(YogaDimension.Padding, value, (uint)edge);
-
-            Value(YogaDimension.Gap, options.Gap, 2);
-            Value(YogaDimension.Gap, options.ColumnGap, 0);
-            Value(YogaDimension.Gap, options.RowGap, 1);
-        }
-    }
-
-    private void Value(YogaDimension kind, LayoutValue value, uint edge = 0) => Native.YogaValue(pointer, kind, (YogaEdge)edge, (uint)value.Unit, value.Value);
-
-    public void Dispose()
-    {
-        lock (NativeRuntime.Gate)
-        {
-            if (disposed) return;
-
-            if (Tree.IsDisposed)
-            {
-                disposed = true;
-                Measure = null;
-                return;
-            }
-
-            CheckMutable();
-
-            if (this == Tree.Root)
-            {
-                Tree.Dispose();
-                disposed = true;
-                return;
-            }
-
-            parent?.RemoveChild(this);
-
-            foreach (LayoutNode child in children.ToArray())
-                child.Dispose();
-
-            Tree.Free(pointer);
-            Measure = null;
-            disposed = true;
-        }
-    }
+    ~LayoutTree() => owner?.Abandon();
 }

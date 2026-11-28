@@ -41,13 +41,19 @@ root.SetAction(result =>
         }
         else if (b || t || p || c || result.GetValue(restore)) Stage("Native restore", () => Acquisition.Restore(rootPath, result.GetValue(rid) ?? Acquisition.HostRid(), result.GetValue(all) || p || c, off).GetAwaiter().GetResult());
         else throw new ArgumentException("Select --native-restore, --native-pin, --native-ci, --build, --test, --pack or --ci.");
+        if (p || c)
+            Stage("Matched native source bundle", () => Acquisition.Pin(rootPath, Acquisition.Version, "linux-x64", off, verifyOnly: true).GetAwaiter().GetResult());
         if (b || c) Stage("Build", () => Run("dotnet", "build", "Bbt.OpenTui.slnx", "-c", "Release"));
         if (t || c) Stage("Native tests", () => Run("dotnet", "test", "Bbt.OpenTui.Tests", "-c", "Release"));
         // Headless render of every demo; the interactive menu is verified by hand.
         if (t || c) Stage("Sandbox demos", () => Run("dotnet", "run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", "--", "--check"));
         if (t || c) Stage("Hosted tree", () => Run("dotnet", "run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", "--", "--host-check"));
         if (t || c) Stage("Host terminal lifecycle", () => Run("python3", "native/verify-host.py", "Bbt.OpenTui.Sandbox/bin/Release/net10.0/Bbt.OpenTui.Sandbox"));
-        if (c) Stage("Acquisition checks", () => Run("dotnet", "script", "native/AcquisitionTests.csx"));
+        if (c)
+        {
+            Stage("Acquisition checks", () => Run("dotnet", "script", "--disable-isolated-load-context", "native/AcquisitionTests.csx"));
+            Stage("Read-only native asset verification", () => Run("dotnet", "script", "--disable-isolated-load-context", "native/VerifyNativeAssets.csx"));
+        }
         if (p || c)
         {
             Stage("Pack", () => Run("dotnet", "pack", "Bbt.OpenTui", "-c", "Release", "-o", ".build_output/packages"));

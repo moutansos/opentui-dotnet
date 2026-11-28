@@ -179,16 +179,20 @@ public sealed partial class RenderContext : IDisposable
     public RenderContext(int width, int height) : this(new NativeSession(width, height)) { }
     /// <summary>Own a separate Session, sharing the specified Context and its owner thread.</summary>
     public RenderContext(ResourceContext owner, int width, int height) : this(new NativeSession(owner, width, height)) { }
-    internal RenderContext(NativeSession session)
+    internal RenderContext(NativeSession session) : this(session, closeOnFailure: true) { }
+
+    internal static RenderContext ForSession(NativeSession session) => session.WithScene((_, _, _) =>
+        (RenderContext?)session.ManagedScene ?? new RenderContext(session, closeOnFailure: false));
+
+    private RenderContext(NativeSession session, bool closeOnFailure)
     {
         Session = session;
         Selection = new(this);
         try
         {
-            Root = new(this, "root", OT_SCENE_ROOT);
-            Session.SceneLayoutCompleted = ObserveCompletedLayout;
+            Root = session.RegisterManagedScene(this, () => new Renderable(this, "root", OT_SCENE_ROOT), ObserveCompletedLayout);
         }
-        catch (Exception primary)
+        catch (Exception primary) when (closeOnFailure)
         {
             try { session.Dispose(); }
             catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
@@ -898,6 +902,7 @@ public sealed partial class RenderContext : IDisposable
     private void DisposeCore(object? host)
     {
         if (disposed) return;
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         if (NativeOwnerState.Current is not null) throw new InvalidOperationException("Scene shutdown cannot join a native owner thread.");
         if (host is null) Session.AdmitCallerClose();
         else Session.VerifyTerminalHost(host);
@@ -931,7 +936,7 @@ public sealed partial class RenderContext : IDisposable
         // The Session also bulk-destroys any native nodes not explicitly retired above.
         bool sessionClosed = false;
         TryCleanup(() => { if (host is null) Session.Dispose(); else Session.DisposeFromHost(host); sessionClosed = true; }, failures);
-        if (Session.IsDestroyed) Session.SceneLayoutCompleted = null;
+        if (Session.IsDestroyed) Session.ClearManagedScene();
         if (ResourceContext.Native.State.IsNativeDestroyed)
         {
             // If the entire owner has exited, no thread remains on which to run application cleanup.

@@ -9,15 +9,16 @@ public sealed class CliRendererTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
+    private static CliRenderer MemoryHost(Func<IHostInput>? input = null) => new(new RenderContext(10, 2), null, true, null, input);
+
     [TestMethod]
     public async Task InputEofStopsHostAndReleasesResourcesDuringStartupOrWhileIdle()
     {
         foreach (bool immediate in new[] { true, false })
         {
             FakeInput input = new();
-            Renderer? backend = null;
             if (immediate) input.End.SetResult();
-            await using CliRenderer host = new(() => backend = new(10, 2), null, () => input, true);
+            await using CliRenderer host = MemoryHost(() => input);
             Task run = host.RunAsync();
             if (!immediate)
             {
@@ -27,9 +28,9 @@ public sealed class CliRendererTests
             await run.WaitAsync(Timeout);
             Assert.IsTrue(input.Finished);
             Assert.IsTrue(input.Disposed);
-            if (immediate) Assert.IsNull(backend);
-            else Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
+            Assert.ThrowsExactly<ObjectDisposedException>(() => host.Backend.CaptureFrame());
             host.Root.Visible = false;
+            Assert.AreEqual(10, host.Context.Session.RendererState.Width, "Memory Session survives the run");
         }
     }
 
@@ -38,18 +39,20 @@ public sealed class CliRendererTests
     {
         foreach (bool failHandler in new[] { false, true })
         {
-            Renderer? backend = null;
             FakeInput input = new();
             await using CliRenderer next = new(10, 2);
             Task? nextRun = null;
-            // A new terminal host can acquire ownership at input disposal. Check that
-            // no old native renderer remains to restore terminal modes underneath it.
+            TaskCompletionSource nextPresented = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            next.FrameRendered += (_, _) => nextPresented.TrySetResult();
+            await using CliRenderer host = CliRenderer.CreateTerminal(SessionOutput.MemoryOutput(), () => input, true,
+                new() { Input = new() { CapabilityTimeout = TimeSpan.Zero } }, width: 10, height: 2);
+            // The next host can start at input disposal. Old restoration must already have settled.
             input.OnDispose = () =>
             {
-                Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
+                Assert.AreEqual(TerminalState.Restored, host.Context.Session.TerminalState);
+                Assert.ThrowsExactly<ObjectDisposedException>(() => host.Backend.CaptureFrame());
                 nextRun = next.RunAsync();
             };
-            await using CliRenderer host = new(() => backend = new(10, 2), null, () => input, true);
             if (failHandler) host.Resized += (_, _) => throw new IOException("handler failure");
             Task run = host.RunAsync();
             if (failHandler)
@@ -63,6 +66,7 @@ public sealed class CliRendererTests
             Assert.IsTrue(input.Finished);
             Assert.IsTrue(input.Disposed);
             Assert.IsNotNull(nextRun);
+            await nextPresented.Task.WaitAsync(Timeout);
             await next.InvokeAsync(() => next.CaptureFrame()).WaitAsync(Timeout);
             next.Stop();
             await nextRun.WaitAsync(Timeout);
@@ -72,18 +76,19 @@ public sealed class CliRendererTests
     [TestMethod]
     public async Task PaintAndInputStartupFailuresReleaseOwnership()
     {
-        Renderer? backend = null;
-        await using CliRenderer host = new(() => backend = new(10, 2), null, null, true);
-        host.Root.BeforeRender += (_, _) => throw new IOException("paint failure");
+        await using CliRenderer host = MemoryHost();
+        Renderable painter = new(host.Context);
+        painter.BeforeRender += (_, _) => throw new IOException("paint failure");
+        host.Root.Add(painter);
         await Assert.ThrowsExactlyAsync<IOException>(() => host.RunAsync().WaitAsync(Timeout));
-        Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
+        Assert.ThrowsExactly<ObjectDisposedException>(() => host.Backend.CaptureFrame());
         host.Root.Visible = false;
 
         FailingInput input = new();
-        await using CliRenderer failedInput = new(() => throw new AssertFailedException("Backend created before input startup"),
-            null, () => input, true);
+        await using CliRenderer failedInput = MemoryHost(() => input);
         await Assert.ThrowsExactlyAsync<IOException>(() => failedInput.RunAsync().WaitAsync(Timeout));
         Assert.IsTrue(input.Disposed);
+        Assert.IsFalse(failedInput.Context.Session.RendererState.FramePending);
         failedInput.Root.Visible = false;
     }
 
@@ -93,22 +98,28 @@ public sealed class CliRendererTests
         await using CliRenderer host = new(20, 3);
         TextRenderable text = new(host.Context) { Content = "initial" };
         host.Root.Add(text);
-        Task run = host.RunAsync();
         CellFrame? frame = null;
+        TaskCompletionSource initial = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource updated = new(TaskCreationOptions.RunContinuationsAsynchronously);
         host.FrameRendered += (_, args) =>
         {
+            initial.TrySetResult();
             if (args.Status == FrameStatus.Rendered && host.CaptureFrame().GetText(0, 0, 7) == "updated") updated.TrySetResult();
         };
+        Task run = host.RunAsync();
+        await initial.Task.WaitAsync(Timeout);
         int uiThread = 0;
         await host.InvokeAsync(() => { uiThread = Environment.CurrentManagedThreadId; frame = host.CaptureFrame(); }).WaitAsync(Timeout);
         Assert.AreEqual("initial", frame!.GetText(0, 0, 7));
-        Assert.ThrowsExactly<InvalidOperationException>(() => text.Content = "wrong thread");
-        Assert.ThrowsExactly<InvalidOperationException>(() => _ = text.Content);
-        Assert.ThrowsExactly<InvalidOperationException>(() => host.Root.Add(new(host.Context)));
-        Assert.ThrowsExactly<InvalidOperationException>(host.Context.RequestRender);
+        text.Content = "marshaled";
+        Assert.AreEqual("marshaled", text.Content);
+        Renderable child = new(host.Context);
+        child.AttachmentChanged += (_, _) => Assert.AreEqual(uiThread, Environment.CurrentManagedThreadId);
+        host.Root.Add(child);
+        host.Context.RequestRender();
         Assert.ThrowsExactly<InvalidOperationException>(host.Context.Dispose);
-        Assert.ThrowsExactly<InvalidOperationException>(() => _ = host.Root.Children);
+        CollectionAssert.Contains(host.Root.Children.ToArray(), child);
+        Assert.ThrowsExactly<InvalidOperationException>(() => host.CaptureFrame());
 
         await Task.Run(async () =>
         {
@@ -137,8 +148,7 @@ public sealed class CliRendererTests
     public async Task InvocationFailureIsObservedAndPostedFailureStopsAndJoinsInput()
     {
         FakeInput input = new();
-        Renderer? backend = null;
-        await using CliRenderer host = new(() => backend = new(10, 2), null, () => input, true);
+        await using CliRenderer host = MemoryHost(() => input);
         Task run = host.RunAsync();
         InvalidOperationException failure = new("callback failed");
         Exception observed = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
@@ -150,16 +160,16 @@ public sealed class CliRendererTests
         Assert.AreSame(failure, observed);
         Assert.IsTrue(input.Finished);
         Assert.IsTrue(input.Disposed);
-        Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
+        Assert.ThrowsExactly<ObjectDisposedException>(() => host.Backend.CaptureFrame());
     }
 
     [TestMethod]
     public async Task CancellationStopsInputButPreservesBorrowedResources()
     {
-        using Renderer backend = new(10, 2);
-        using RenderContext context = new();
+        using RenderContext context = new(10, 2);
+        using Renderer backend = new(context.Session);
         FakeInput input = new();
-        await using CliRenderer host = new(() => backend, context, () => input, false);
+        await using CliRenderer host = new(context, backend, false, null, () => input);
         using CancellationTokenSource cancellation = new();
         Task run = host.RunAsync(cancellation.Token);
         await host.InvokeAsync(() => { }).WaitAsync(Timeout);
@@ -175,19 +185,44 @@ public sealed class CliRendererTests
     }
 
     [TestMethod]
-    public async Task StartupAndInitialHandlerFailuresCleanUpInputAndNativeBackend()
+    public async Task RendererAloneBorrowsItsCanonicalSceneAndRejectsAForeignSession()
     {
-        foreach (bool failFactory in new[] { true, false })
+        await using Renderer renderer = new(12, 2);
+        using (RenderContext foreignScene = new(renderer.ResourceContext, 12, 2))
+            Assert.ThrowsExactly<InvalidOperationException>(() => new CliRenderer(renderer, foreignScene));
+
+        await using CliRenderer first = new(renderer);
+        await using CliRenderer second = new(renderer);
+        Assert.AreSame(first.Context, second.Context);
+        Assert.AreSame(renderer.Session, first.Context.Session);
+        Renderable node = new TextRenderable(first.Context) { Content = "same scene" };
+        first.Root.Add(node);
+        TaskCompletionSource presented = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.FrameRendered += (_, _) => presented.TrySetResult();
+        Task run = first.RunAsync();
+        await presented.Task.WaitAsync(Timeout);
+        await first.InvokeAsync(() => Assert.AreEqual("same scene", first.CaptureFrame().GetText(0, 0, 10)));
+        first.Stop();
+        await run.WaitAsync(Timeout);
+        await first.DisposeAsync();
+        Assert.IsFalse(node.IsDisposed);
+        await renderer.DisposeAsync();
+        Assert.IsTrue(node.IsDisposed);
+    }
+
+    [TestMethod]
+    public async Task InputReservationAndInitialHandlerFailuresReleaseExecution()
+    {
+        foreach (bool failReservation in new[] { true, false })
         {
-            FakeInput input = new();
-            Renderer? backend = null;
-            await using CliRenderer host = new(() => failFactory ? throw new IOException("startup") : backend = new(10, 2),
-                null, () => input, true);
+            FakeInput input = new() { FailReservation = failReservation };
+            await using CliRenderer host = MemoryHost(() => input);
             host.Resized += (_, _) => throw new IOException("handler");
-            await Assert.ThrowsExactlyAsync<IOException>(() => host.RunAsync().WaitAsync(Timeout));
-            Assert.IsTrue(input.Finished);
+            IOException error = await Assert.ThrowsExactlyAsync<IOException>(() => host.RunAsync().WaitAsync(Timeout));
+            Assert.AreEqual(failReservation ? "reserve" : "handler", error.Message);
+            Assert.AreEqual(!failReservation, input.Finished);
             Assert.IsTrue(input.Disposed);
-            if (backend is not null) Assert.ThrowsExactly<ObjectDisposedException>(backend.CaptureFrame);
+            Assert.ThrowsExactly<ObjectDisposedException>(() => host.Backend.CaptureFrame());
             host.Root.Add(new(host.Context)); // Execution ownership released even after startup failure.
         }
     }
@@ -196,7 +231,7 @@ public sealed class CliRendererTests
     public async Task InputFailureAndDisposalJoinTheReader()
     {
         FakeInput input = new();
-        await using CliRenderer host = new(() => new(10, 2), null, () => input, true);
+        await using CliRenderer host = MemoryHost(() => input);
         Task run = host.RunAsync();
         await host.InvokeAsync(() => { }).WaitAsync(Timeout);
         input.End.SetException(new IOException("input failed"));
@@ -205,7 +240,7 @@ public sealed class CliRendererTests
         Assert.IsTrue(input.Disposed);
 
         FakeInput second = new();
-        CliRenderer another = new(() => new(10, 2), null, () => second, true);
+        CliRenderer another = MemoryHost(() => second);
         Task secondRun = another.RunAsync();
         await another.InvokeAsync(() => { }).WaitAsync(Timeout);
         await another.DisposeAsync().AsTask().WaitAsync(Timeout);
@@ -218,17 +253,20 @@ public sealed class CliRendererTests
     public async Task InputAndResizeAreDeliveredInOrderOnUiThread()
     {
         FakeInput input = new();
-        await using CliRenderer host = new(() => new(10, 2), null, () => input, true);
+        await using CliRenderer host = MemoryHost(() => input);
         List<TerminalSize> sizes = [];
         List<byte> received = [];
+        TaskCompletionSource resizedFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
         host.Resized += (_, size) => { Assert.IsTrue(host.CheckAccess()); sizes.Add(size); };
         host.InputReceived += bytes => { Assert.IsTrue(host.CheckAccess()); received.AddRange(bytes.ToArray()); };
+        host.FrameRendered += (_, _) => { if (host.CaptureFrame().Width == 14) resizedFrame.TrySetResult(); };
         Task run = host.RunAsync();
         await host.InvokeAsync(() => { }).WaitAsync(Timeout);
         byte[] bytes = [1, 2, 3];
         await input.Input!(bytes);
         bytes[0] = 99; // Producers can reuse their read buffer immediately.
         input.Resize!(new(14, 4));
+        await resizedFrame.Task.WaitAsync(Timeout);
         await host.InvokeAsync(() =>
         {
             CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, received);
@@ -244,8 +282,8 @@ public sealed class CliRendererTests
     public async Task ShutdownCancelsQueuedInvocationsAndSecondHostCannotAcquireContext()
     {
         using RenderContext context = new();
-        await using CliRenderer host = new(() => new(10, 2), context, null, true);
-        await using CliRenderer other = new(() => new(10, 2), context, null, true);
+        await using CliRenderer host = new(context, null, false, null);
+        await using CliRenderer other = new(context, null, false, null);
         Task run = host.RunAsync();
         Assert.ThrowsExactly<InvalidOperationException>(() => other.RunAsync());
         using ManualResetEventSlim entered = new(), release = new();
@@ -262,13 +300,17 @@ public sealed class CliRendererTests
     }
 
     [TestMethod]
-    public async Task PrecancelledRunAndDisposalBeforeRunDoNotCreateBackend()
+    public async Task PrecancelledRunAndDisposalBeforeRunDoNotStartInputOrPresent()
     {
-        await using CliRenderer host = new(() => throw new AssertFailedException("Backend created"), null, null, true);
+        await using CliRenderer host = MemoryHost(() => throw new AssertFailedException("Input created"));
+        host.FrameRendered += (_, _) => Assert.Fail("Frame presented");
         await host.RunAsync(new CancellationToken(true)).WaitAsync(Timeout);
-        CliRenderer neverRun = new(() => throw new AssertFailedException("Backend created"), null, null, true);
+        Assert.AreEqual(0, host.Context.Session.GetMemoryOutput().Length);
+        CliRenderer neverRun = MemoryHost(() => throw new AssertFailedException("Input created"));
+        neverRun.FrameRendered += (_, _) => Assert.Fail("Frame presented");
         await neverRun.DisposeAsync();
         Assert.ThrowsExactly<ObjectDisposedException>(() => neverRun.RunAsync());
+        Assert.IsTrue(neverRun.Root.IsDisposed);
     }
 
     private sealed class FakeInput : IHostInput
@@ -277,7 +319,13 @@ public sealed class CliRendererTests
         public Func<ReadOnlyMemory<byte>, Task>? Input;
         public Action<TerminalSize>? Resize;
         public bool Finished, Disposed;
+        public bool FailReservation;
         public Action? OnDispose;
+
+        public void Reserve()
+        {
+            if (FailReservation) throw new IOException("reserve");
+        }
 
         public async Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
         {
@@ -289,7 +337,7 @@ public sealed class CliRendererTests
 
         public void Dispose()
         {
-            Assert.IsTrue(Finished, "Dispose must follow the reader's completion.");
+            Assert.IsTrue(FailReservation || Finished, "Dispose must follow a started reader's completion.");
             OnDispose?.Invoke();
             Disposed = true;
         }

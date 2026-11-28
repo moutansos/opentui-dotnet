@@ -1,9 +1,8 @@
 # Generated native ABI — #84
 
-Integration-only, **not a usable 0.8 NuGet package**. Exact upstream 0.8.4,
-`d4a2af24ba50636da5f222367f91746a1bf89644`, linux-x64/glibc, checked ABI 2.
-The public Context owner and legacy wrapper migrations belong to subsequent
-issues. No compatibility backend, exception/no-op shim or mock geometry exists.
+Exact upstream 0.8.4, `d4a2af24ba50636da5f222367f91746a1bf89644`,
+linux-x64/glibc, checked ABI 2. This documents the generated binding layer
+introduced in #84. See [native CI and packaging](README.md) for the full 0.2 gate.
 
 ## Generator decision
 
@@ -132,8 +131,8 @@ Measure and edit callbacks are retained until replacement/clear or owning
 node/Context destruction; the writer and user data are borrowed **only for one
 drain**. Callback exceptions never cross native frames: the verifier captures
 them, provides finite nonnegative measurement fallback or writer `-1`, and
-reports after native return. Production safe subscription/resource ownership is
-later work; these declarations do not pretend to implement it.
+reports after native return. Production checked ownership is described in
+[CONTEXT-OWNERSHIP.md](CONTEXT-OWNERSHIP.md).
 
 Standalone review covers exact `src/yoga.zig`, `yoga-bridge.h/.cpp`,
 `yoga-vocabulary.h`, public Yoga headers and Core `src/yoga.ts`, with member
@@ -158,10 +157,10 @@ Busy/rejected operations do not authorize freeing a still-live pointer. Pure
 unchecked getters still require a valid owned pointer; “Checked” is not forged-
 pointer validation. Callback registration is owned by its measure-pointer
 identity; clearing a different identity fails and clearing is not idempotent.
-Future safe wrappers must enforce owner-thread, same-owner placement and
-read-only application callback reentry, retain state until successful clear,
-and report captured host errors after return. This slice does not infer a
-universal invalidation/retention rule or expose scene-internal Yoga pointers.
+The standalone `LayoutTree` wrapper enforces owner-thread, same-owner placement
+and read-only callback reentry, retains state through cleanup, and reports any
+captured application error after return. It does not expose scene-internal Yoga
+pointers or apply the Context status/retention rules to standalone Yoga.
 
 There were **no legacy managed audio imports** to preserve. The nine checked
 `ot_audio_*` declarations are generated from the whole header. Broader raw audio
@@ -236,12 +235,8 @@ scratch and retains/prints failure diagnostics. Large NuGet/AOT caches default t
 For a single JIT run use `dotnet run --project native/AbiVerifier -c Release
 --artifacts-path /tmp/opencode/opentui-abi-jit`.
 
-Integration CI has separately named **acquisition** and **generated ABI** gates.
-Full `--ci`, all legacy test methods/demos/PTYS and the default package consumer
-remain intact. Gone imports have been removed, so unmigrated public wrappers
-intentionally fail compilation. Fresh-pack contents proof introduced in #83 is
-therefore held for #104 alongside complete package/runtime compatibility, not
-replaced with a stub DLL or advertised as a pass. Do not publish this branch.
+The **acquisition** and **generated ABI** workflows are separately named.
+Full `--ci` also builds the library and verifies the actual NuGet consumer.
 
 ## Observed #84 evidence (2026-11-17)
 

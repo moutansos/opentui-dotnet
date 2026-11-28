@@ -1,9 +1,9 @@
 name: native-acquisition-contract
 on:
   push:
-    branches: [native-0.8]
+    branches: [main, native-0.8]
   pull_request:
-    branches: [native-0.8]
+    branches: [main, native-0.8]
 jobs:
   acquisition:
     runs-on: ubuntu-24.04
@@ -14,10 +14,6 @@ jobs:
           global-json-file: global.json
       - run: dotnet tool restore
       - run: python3 native/AbiGenerator/toolchain.py
-      # Deliberately narrower than full --ci. No legacy tests are skipped to
-      # report this as runtime migration completion; #104 still requires full CI.
+      # Check acquisition independently of the runtime and package CI job.
       - run: dotnet script --disable-isolated-load-context build.csx -- --native-ci
       - run: dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline
-      # #84 removes gone imports; legacy wrappers intentionally do not compile
-      # until later native-0.8 slices. Fresh NuGet contents/consumer proof is held
-      # for #104, not replaced with a fake package or skipped full-CI tests.
