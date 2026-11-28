@@ -7,15 +7,28 @@ namespace Bbt.OpenTui.Interop;
 
 internal sealed record NativeLoad(nint Module, string Version, string AssetPath, string Sha256);
 
-internal static class NativeRuntime
+internal static unsafe class NativeRuntime
 {
-    // All native entry points, including finalizers and snapshot copies, use this gate.
-    internal static readonly object Gate = new();
+    [ThreadStatic] private static bool inStandaloneLayoutCallback;
+    internal static bool InStandaloneLayoutCallback
+    {
+        get => inStandaloneLayoutCallback;
+        set => inStandaloneLayoutCallback = value;
+    }
+
+    internal static void VerifyOutsideStandaloneLayoutCallback()
+    {
+        if (inStandaloneLayoutCallback)
+            throw new InvalidOperationException("Context operations are forbidden during a standalone Yoga callback.");
+    }
+    // Serializes image initialization only; it does NOT satisfy Context thread affinity.
+    // Resource operations and destruction must run on the creating OS thread.
+    private static readonly object initializationGate = new();
     private static NativeLoad? loaded;
 
     internal static NativeLoad EnsureLoaded()
     {
-        lock (Gate)
+        lock (initializationGate)
         {
             if (loaded is not null) return loaded;
 
@@ -49,12 +62,20 @@ internal static class NativeRuntime
 
             try
             {
+                // Bootstrap from this exact hash-verified module, before installing
+                // a resolver or publishing a module that any resource could use.
+                if (!NativeLibrary.TryGetExport(module, "ot_context_abi_version", out nint query))
+                    throw new EntryPointNotFoundException("Pinned native asset lacks ot_context_abi_version.");
+                uint abi = ((delegate* unmanaged[Cdecl]<uint>)query)();
+                if (abi != NativeConstants.OT_CONTEXT_ABI_VERSION)
+                    throw new InvalidDataException($"OpenTUI ABI version mismatch at {selected}: generated bindings require {NativeConstants.OT_CONTEXT_ABI_VERSION}, native returned {abi}. Install the exact matching pinned header/library; ABI-only compatibility is not supported.");
+
                 foreach (JsonElement export in manifest.RootElement.GetProperty("requiredExports").EnumerateArray())
                     if (!NativeLibrary.TryGetExport(module, export.GetString()!, out _))
                         throw new EntryPointNotFoundException($"Pinned native asset lacks {export.GetString()}.");
 
                 NativeLoad result = new(module, version, selected, sha256);
-                // Prepare all state before registering the resolver, then publish exactly once under Gate.
+                // Prepare all state before registering the resolver, then publish exactly once.
                 NativeLibrary.SetDllImportResolver(typeof(NativeRuntime).Assembly, Resolve);
                 loaded = result; // Intentionally process-lifetime: global pools and resource finalizers depend on it.
                 return result;

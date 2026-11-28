@@ -34,14 +34,17 @@ public sealed class HostedInputTests
     }
 
     [TestMethod]
-    public async Task EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts()
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    public async Task EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts(TerminalInputParserMode mode)
     {
-        await using HostedRuntimeDriver driver = new();
+        await using HostedRuntimeDriver driver = new(input: new() { ParserMode = mode });
+        int timeout = mode == TerminalInputParserMode.Native ? 20 : 25;
         List<string> keys = [];
         driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
         await driver.StartAsync();
         await driver.InputAsync(new byte[] { 27 });
-        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(24));
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(timeout - 1));
         Assert.AreEqual(0, keys.Count);
         await driver.AdvanceAsync(TimeSpan.FromMilliseconds(1));
         CollectionAssert.AreEqual(new[] { "escape" }, keys);
@@ -49,11 +52,13 @@ public sealed class HostedInputTests
         await driver.DispatchAsync(() =>
         {
             driver.Host.InjectInput(new byte[] { 27 });
-            driver.Clock.Advance(TimeSpan.FromMilliseconds(25)); // Queues a timeout behind this callback.
+            driver.Clock.Advance(TimeSpan.FromMilliseconds(timeout)); // Queues a timeout behind this callback.
             driver.Host.InjectInput("[A"u8.ToArray());
         });
         await driver.DispatchAsync(() => { });
-        CollectionAssert.AreEqual(new[] { "up" }, keys);
+        // Native expires on the next feed's timestamp even before the queued callback. That
+        // invalidated callback must not emit again. Managed keeps its dispatcher-order policy.
+        CollectionAssert.AreEqual(mode == TerminalInputParserMode.Native ? new[] { "escape", "[", "a" } : new[] { "up" }, keys);
         Assert.AreEqual(0, driver.Clock.PendingTimers);
     }
 
@@ -84,12 +89,16 @@ public sealed class HostedInputTests
     }
 
     [TestMethod]
-    public async Task EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup()
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup(TerminalInputParserMode mode)
     {
         foreach (byte[] bytes in new[] { "a\x1b"u8.ToArray(), "\x1b[200~界\x1b[20"u8.ToArray(), new byte[] { 0xe7, 0x95 } })
         {
             EofInput input = new(bytes);
-            await using CliRenderer host = new(() => new(20, 3), null, () => input, true);
+            await using CliRenderer host = CliRenderer.CreateTerminal(SessionOutput.MemoryOutput(), () => input, true,
+                new() { Input = new() { ParserMode = mode } }, width: 20, height: 3);
             List<InputEventArgs> events = [];
             host.KeyDown += (_, key) => events.Add(key);
             host.Paste += (_, paste) => events.Add(paste);
@@ -107,14 +116,17 @@ public sealed class HostedInputTests
     }
 
     [TestMethod]
-    public async Task CancellationDiscardsPartialPasteAndCancelsEscapeTimer()
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task CancellationDiscardsPartialPasteAndCancelsEscapeTimer(TerminalInputParserMode mode)
     {
-        await using HostedRuntimeDriver driver = new();
+        await using HostedRuntimeDriver driver = new(input: new() { ParserMode = mode });
         driver.Host.KeyDown += (_, _) => Assert.Fail("Canceled partial key");
         driver.Host.Paste += (_, _) => Assert.Fail("Canceled partial paste");
         await driver.StartAsync();
         await driver.InputAsync(new byte[] { 27 });
-        Assert.AreEqual(1, driver.Clock.PendingTimers);
+        Assert.AreEqual(mode == TerminalInputParserMode.Shadow ? 2 : 1, driver.Clock.PendingTimers);
         await driver.InputAsync("[200~partial"u8.ToArray());
         await driver.StopAsync();
         Assert.AreEqual(0, driver.Clock.PendingTimers);
@@ -125,27 +137,30 @@ public sealed class HostedInputTests
     public async Task RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup()
     {
         HoldingInput input = new();
-        Renderer? backend = null;
-        await using CliRenderer host = new(() => backend = new(20, 3), null, () => input, true);
+        await using CliRenderer host = CliRenderer.CreateTerminal(SessionOutput.MemoryOutput(), () => input, true, null, width: 20, height: 3);
+        Renderer backend = host.Backend;
         host.KeyDown += (_, _) => throw new IOException("input handler failure");
         Task run = host.RunAsync();
         await host.InvokeAsync(() => { }).WaitAsync(Timeout);
-        input.Send!("x"u8.ToArray());
+        await input.Send!("x"u8.ToArray());
         await Assert.ThrowsExactlyAsync<IOException>(() => run.WaitAsync(Timeout));
         Assert.IsTrue(input.Finished && input.Disposed);
-        Assert.ThrowsExactly<ObjectDisposedException>(() => backend!.CaptureFrame());
+        Assert.ThrowsExactly<ObjectDisposedException>(() => backend.CaptureFrame());
     }
 
     [TestMethod]
-    public async Task StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow()
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow(TerminalInputParserMode mode)
     {
         foreach (bool cancel in new[] { false, true })
         foreach (string tail in new[] { "\x1b[" + new string('1', 300), "\x1b[200~" + new string('x', 300) })
         {
             HoldingInput input = new();
             using CancellationTokenSource cancellation = new();
-            await using CliRenderer host = new(() => new(20, 3), null, () => input, true,
-                new() { Input = new() { MaxPasteBytes = 8 } });
+            await using CliRenderer host = CliRenderer.CreateTerminal(SessionOutput.MemoryOutput(), () => input, true,
+                new() { Input = new() { MaxPasteBytes = 8, ParserMode = mode } }, width: 20, height: 3);
             int events = 0;
             host.KeyDown += (_, key) =>
             {
@@ -156,29 +171,26 @@ public sealed class HostedInputTests
             host.Paste += (_, _) => Assert.Fail("Paste after Stop must not be consumed");
             Task run = host.RunAsync(cancellation.Token);
             await host.InvokeAsync(() => { }).WaitAsync(Timeout);
-            input.Send!(Encoding.UTF8.GetBytes("\x03" + tail));
+            await input.Send!(Encoding.UTF8.GetBytes("\x03" + tail));
             await run.WaitAsync(Timeout);
             Assert.AreEqual(1, events);
             Assert.IsTrue(input.Finished && input.Disposed);
+            Assert.IsEmpty(host.DrainInputParserDifferences().Differences);
         }
     }
 
     private sealed class EofInput(byte[] bytes) : IHostInput
     {
         internal bool Disposed;
-        public Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken token)
-        {
-            input(bytes);
-            return Task.CompletedTask;
-        }
+        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken token) => input(bytes);
         public void Dispose() => Disposed = true;
     }
 
     private sealed class HoldingInput : IHostInput
     {
-        internal Action<ReadOnlyMemory<byte>>? Send;
+        internal Func<ReadOnlyMemory<byte>, Task>? Send;
         internal bool Finished, Disposed;
-        public async Task RunAsync(Action<ReadOnlyMemory<byte>> input, Action<TerminalSize> resize, CancellationToken token)
+        public async Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken token)
         {
             Send = input;
             try { await Task.Delay(System.Threading.Timeout.Infinite, token); }

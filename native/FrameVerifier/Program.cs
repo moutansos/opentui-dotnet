@@ -1,0 +1,672 @@
+using Bbt.OpenTui.Tests.Integration;
+using Bbt.OpenTui.Tests.Input;
+using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Tests.Rendering;
+using Bbt.OpenTui.Sandbox;
+using Bbt.OpenTui.Sandbox.Demos;
+
+if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.RunAsync(mode); return; }
+if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParserStartupCheck.RunAsync(Enum.Parse<TerminalInputParserMode>(parserMode)); return; }
+if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
+if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
+if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
+if (args is ["--sandbox", .. var sandboxArgs]) { OptionDemoChecks.RunSandbox(sandboxArgs); return; }
+if (args is ["--text-demo-snapshot", var demoName])
+{
+    IDemo demo = demoName switch { "styled-text" => new StyledTextDemo(), "text-nodes" => new TextNodesDemo(), _ => throw new ArgumentException("Unknown text demo.") };
+    using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+    demo.Run(host);
+    Console.WriteLine(new Bbt.OpenTui.Tests.Harness.FrameSnapshot(host.Capture()).Serialize());
+    return;
+}
+if (args.Contains("--drag-pty"))
+{
+    using (DemoHost host = DemoHost.CreateTerminal()) new DragDemo().Run(host);
+    Console.WriteLine("DRAG-DEMO-RESTORED");
+    return;
+}
+if (args is ["--selection-pty"])
+{
+    using (DemoHost host = DemoHost.CreateTerminal())
+    {
+        bool ready = false;
+        var runtime = host.Runtime!;
+        runtime.FrameRendered += (_, _) =>
+        {
+            if (ready || runtime.Root.FindDescendantById("selection-badge") is not { } badge) return;
+            var bounds = badge.Bounds;
+            if (!ReferenceEquals(runtime.Context.HitTest(new(bounds.X + 1, bounds.Y)), badge)) return;
+            ready = true;
+            Console.Error.WriteLine($"SELECTION-DEMO-READY {bounds.X + 2} {bounds.Y + 1}");
+        };
+        new TextSelectionDemo().Run(host);
+    }
+    Console.WriteLine("SELECTION-DEMO-RESTORED");
+    return;
+}
+
+var frames = new FrameSchedulingTests();
+var headless = new HeadlessDriverTests();
+var box = new NativeBoxTests();
+var golden = new GoldenTests();
+var styled = new StyledTextRenderableTests();
+var text = new NativeTextRenderableTests();
+var lifecycle = new LifecycleTests();
+var recorded = new RecordedPaintTests();
+var drawing = new BufferDrawingTests();
+var pointer = new PointerRoutingTests();
+var focus = new FocusDispatchTests();
+var renderer = new RendererTests();
+var protocol = new HostedProtocolTests();
+var input = new HostedInputTests();
+var terminal = new HostedTerminalLifecycleTests();
+var parser = new TerminalInputParserTests();
+var protocolParser = new TerminalProtocolParserTests();
+var parserHost = new HostedInputParserModeTests();
+var editor = new EditBufferRenderableTests();
+var field = new InputRenderableTests();
+var slider = new SliderRenderableTests();
+var bar = new ScrollBarRenderableTests();
+var scroll = new ScrollBoxRenderableTests();
+var scrollLifecycle = new ScrollLifecycleTests();
+var selection = new SelectionTests();
+(string Name, Func<Task> Run)[] cases =
+[
+    Test($"BufferDrawing/{nameof(drawing.ColorValuesKeepPinnedSnapshotsAndIntent)}", drawing.ColorValuesKeepPinnedSnapshotsAndIntent),
+    Test($"BufferDrawing/{nameof(drawing.CellsFittedTextAndOwnedSpansFollowNativeGlyphsAndStacks)}", drawing.CellsFittedTextAndOwnedSpansFollowNativeGlyphsAndStacks),
+    Test($"BufferDrawing/{nameof(drawing.GridPixelsAndGrayscaleDrawThroughNativeNarrowClips)}", drawing.GridPixelsAndGrayscaleDrawThroughNativeNarrowClips),
+    Test($"BufferDrawing/{nameof(drawing.AlphaModeCompositionRegionsAndMatricesObserveExactNativeState)}", drawing.AlphaModeCompositionRegionsAndMatricesObserveExactNativeState),
+    Test($"BufferDrawing/{nameof(drawing.RejectedDrawsLeaveCellsAndOwnerUsable)}", drawing.RejectedDrawsLeaveCellsAndOwnerUsable),
+    Test($"Selection/{nameof(selection.DirectedRangesUseTreeOrderAndNativeUnicodeExtraction)}", selection.DirectedRangesUseTreeOrderAndNativeUnicodeExtraction),
+    Test($"Selection/{nameof(selection.ReflowMutationAndRemovedEndpointsReconcileRanges)}", selection.ReflowMutationAndRemovedEndpointsReconcileRanges),
+    Test($"Selection/{nameof(selection.InsertionAndReorderingUseTheExistingTreeNotCachedMembership)}", selection.InsertionAndReorderingUseTheExistingTreeNotCachedMembership),
+    Test($"Selection/{nameof(selection.EndpointOwnershipVisibilityAndEditorBoundariesAreExplicit)}", selection.EndpointOwnershipVisibilityAndEditorBoundariesAreExplicit),
+    Test($"Selection/{nameof(selection.EditorKeyboardSelectionRetainsOneAnchorAndAdoptsDirectViewChanges)}", selection.EditorKeyboardSelectionRetainsOneAnchorAndAdoptsDirectViewChanges),
+    ($"Selection/{nameof(selection.PointerDragCrossesWrappedNodesAndReversesWithoutUtf16Offsets)}", selection.PointerDragCrossesWrappedNodesAndReversesWithoutUtf16Offsets),
+    ($"Selection/{nameof(selection.PreventDefaultAndClippingBlockSelectionStarts)}", selection.PreventDefaultAndClippingBlockSelectionStarts),
+    ($"Selection/{nameof(selection.EditorPointerUsesItsNativeScrolledViewportAndKeyboardContinuesTheRange)}", selection.EditorPointerUsesItsNativeScrolledViewportAndKeyboardContinuesTheRange),
+    ($"Selection/{nameof(selection.BoundedAutoscrollExtendsThroughTheViewportAndStopsAtTheEnd)}", selection.BoundedAutoscrollExtendsThroughTheViewportAndStopsAtTheEnd),
+    ($"Selection/{nameof(selection.RemovingEndpointOrStoppingHostReleasesAutoscroll)}", selection.RemovingEndpointOrStoppingHostReleasesAutoscroll),
+    ($"Selection/{nameof(selection.StandaloneEditorAutoscrollIsBoundedAndReleaseReturnsTheHostToIdle)}", selection.StandaloneEditorAutoscrollIsBoundedAndReleaseReturnsTheHostToIdle),
+    ($"Selection/{nameof(selection.SelectionEnteringAScrollboxCanAutoscrollAndHidingItCancelsTheGesture)}", selection.SelectionEnteringAScrollboxCanAutoscrollAndHidingItCancelsTheGesture),
+    ($"Selection/{nameof(selection.HorizontalAutoscrollUsesNativeDisplayColumnsAndClampsAtTheBoundary)}", selection.HorizontalAutoscrollUsesNativeDisplayColumnsAndClampsAtTheBoundary),
+    ($"Selection/{nameof(selection.UnicodeContinuationCellsExtractWholeClustersAtTheNativePaintOrigin)}", selection.UnicodeContinuationCellsExtractWholeClustersAtTheNativePaintOrigin),
+    Test($"Selection/{nameof(selection.ReparentingSelectedNodesAndShrinkingEditorsPreserveValidEndpoints)}", selection.ReparentingSelectedNodesAndShrinkingEditorsPreserveValidEndpoints),
+    ($"Selection/{nameof(selection.FocusAndSelectionObserversCannotResurrectDisposedDragOwners)}", selection.FocusAndSelectionObserversCannotResurrectDisposedDragOwners),
+    ($"Selection/{nameof(selection.OtherButtonsDoNotExtendOrEndTheGestureAndPreventedReleaseStillCleansUp)}", selection.OtherButtonsDoNotExtendOrEndTheGestureAndPreventedReleaseStillCleansUp),
+    Test($"Selection/{nameof(selection.CollapsedEditorSelectionResetsToTheCaretAfterTypingWithOrWithoutAPaint)}", selection.CollapsedEditorSelectionResetsToTheCaretAfterTypingWithOrWithoutAPaint),
+    ($"Selection/{nameof(selection.StationaryClicksAndDragsKeepTheTopmostTextTargetAcrossCaptureFrames)}", selection.StationaryClicksAndDragsKeepTheTopmostTextTargetAcrossCaptureFrames),
+    Test($"Selection/{nameof(selection.ScrollboxContentAndSiblingWidgetsParticipateInSelectionTreeOrder)}", selection.ScrollboxContentAndSiblingWidgetsParticipateInSelectionTreeOrder),
+    ($"Selection/{nameof(selection.ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText)}", selection.ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText),
+    Test($"Selection/{nameof(selection.UnchangedEditorProjectionsDoNotReplayNativeSelectionCallbacks)}", selection.UnchangedEditorProjectionsDoNotReplayNativeSelectionCallbacks),
+    Test($"Selection/{nameof(selection.TextRebuildsReapplyProjectionsWithoutChangingDocumentEndpoints)}", selection.TextRebuildsReapplyProjectionsWithoutChangingDocumentEndpoints),
+    ($"Selection/{nameof(selection.NativeClickRepeatSelectsThePaintedWordAndLogicalLine)}", selection.NativeClickRepeatSelectsThePaintedWordAndLogicalLine),
+    ($"Selection/{nameof(selection.BoundOccupancyAndOwnedOffsetRestrictionsAreObservable)}", selection.BoundOccupancyAndOwnedOffsetRestrictionsAreObservable),
+    ($"Selection/{nameof(selection.EditorClicksWhitespaceAndSelectsNativeWordAndLine)}", selection.EditorClicksWhitespaceAndSelectsNativeWordAndLine),
+    ($"Selection/{nameof(selection.DirectEditorViewResetClearsEvenAStationaryClick)}", selection.DirectEditorViewResetClearsEvenAStationaryClick),
+    ($"Selection/{nameof(selection.HostAndContextShareSnapshotsAndNotifyCustomContributorsOnce)}", selection.HostAndContextShareSnapshotsAndNotifyCustomContributorsOnce),
+    ($"Selection/{nameof(selection.ReentrantHostNotificationSuppressesSupersededDeliveryAndCapture)}", selection.ReentrantHostNotificationSuppressesSupersededDeliveryAndCapture),
+    .. new[] { "extend", "finish", "replace" }.Select(action =>
+        ($"Selection/{nameof(selection.ReentrantSelectionStartCapturesOnlyTheOriginalActiveGesture)}/{action}", (Func<Task>)(() => selection.ReentrantSelectionStartCapturesOnlyTheOriginalActiveGesture(action)))),
+    ($"Selection/{nameof(selection.NestedAutoscrollUsesTheVisibleNativeViewportEdge)}", selection.NestedAutoscrollUsesTheVisibleNativeViewportEdge),
+    .. new[] { "hide", "detach", "dispose" }.Select(action =>
+        ($"Selection/{nameof(selection.CustomHooksCanRetireTheGestureWithoutResurrectingCapture)}/{action}", (Func<Task>)(() => selection.CustomHooksCanRetireTheGestureWithoutResurrectingCapture(action)))),
+    ($"Selection/{nameof(selection.CustomGestureContinuesOnPresentedGeometryAfterResize)}", selection.CustomGestureContinuesOnPresentedGeometryAfterResize),
+    ($"Selection/{nameof(selection.ShouldStartAndRecordingCallbacksCannotStartObsoleteGestures)}", selection.ShouldStartAndRecordingCallbacksCannotStartObsoleteGestures),
+    ($"Selection/{nameof(selection.PendingDraftDoesNotUseUnpresentedSelectionGeometry)}", selection.PendingDraftDoesNotUseUnpresentedSelectionGeometry),
+    .. new[] { false, true }.Select(finish =>
+        ($"Selection/{nameof(selection.ProgrammaticSelectionReplaysTheLatestPendingUpdateAfterPresentation)}/{finish}", (Func<Task>)(() => selection.ProgrammaticSelectionReplaysTheLatestPendingUpdateAfterPresentation(finish)))),
+    .. new (bool First, bool Latest)[] { (false, true), (true, true), (true, false) }.Select(finish =>
+        ($"Selection/{nameof(selection.ReentrantPresentationCompletesOnlyTheLatestResolvedUpdate)}/{finish.First}/{finish.Latest}", (Func<Task>)(() => selection.ReentrantPresentationCompletesOnlyTheLatestResolvedUpdate(finish.First, finish.Latest)))),
+    Test($"Selection/{nameof(selection.ReentrantSameCellUpdateCanSupersedeAnImmediateFinish)}", selection.ReentrantSameCellUpdateCanSupersedeAnImmediateFinish),
+    Test($"Selection/{nameof(selection.StandaloneSelectionAppliesAFinalUpdateAfterTheNewFrame)}", selection.StandaloneSelectionAppliesAFinalUpdateAfterTheNewFrame),
+    Test($"Selection/{nameof(selection.RejectedNativeMoveDoesNotFinishThePendingUpdateOrTheNextGesture)}", selection.RejectedNativeMoveDoesNotFinishThePendingUpdateOrTheNextGesture),
+    ($"Selection/{nameof(selection.EditorWheelRemapsAnActiveSelectionAtTheSameFocusCell)}", selection.EditorWheelRemapsAnActiveSelectionAtTheSameFocusCell),
+    Test($"Selection/{nameof(selection.WrappedDocumentProjectionRejectsGapsAtomicallyAndAllowsNativeGraphemeSnapping)}", selection.WrappedDocumentProjectionRejectsGapsAtomicallyAndAllowsNativeGraphemeSnapping),
+    .. from scene in new[] { false, true } from independent in new[] { false, true }
+        select Test($"Selection/{nameof(selection.BorrowedViewRetirementClearsOnlyTheSceneProjection)}/{scene}/{independent}", () => selection.BorrowedViewRetirementClearsOnlyTheSceneProjection(scene, independent)),
+    .. new[] { false, true }.Select(bound =>
+        ($"Selection/{nameof(selection.AcceptedTextChangesFenceSelectionUntilTheNewCellsPresent)}/{bound}", (Func<Task>)(() => selection.AcceptedTextChangesFenceSelectionUntilTheNewCellsPresent(bound)))),
+    .. new[] { false, true }.Select(direct =>
+        ($"Selection/{nameof(selection.AcceptedEditorEditsFenceOldHitsBeforeAnyEditSubscriberCanSelect)}/{direct}", (Func<Task>)(() => selection.AcceptedEditorEditsFenceOldHitsBeforeAnyEditSubscriberCanSelect(direct)))),
+    .. new[] { false, true }.Select(replace =>
+        ($"Selection/{nameof(selection.DirectBorrowedViewWritesRetireTheIdleSharedSnapshotImmediately)}/{replace}", (Func<Task>)(() => selection.DirectBorrowedViewWritesRetireTheIdleSharedSnapshotImmediately(replace)))),
+    .. new[] { "edit", "widget-edit", "viewport", "rejected-viewport", "reattach", "disable", "restyle" }.Select(action =>
+        Test($"Selection/{nameof(selection.ReplacementGestureRevalidatesAfterClearingThePreviousParticipant)}/{action}", () => selection.ReplacementGestureRevalidatesAfterClearingThePreviousParticipant(action))),
+    .. new[] { false, true }.Select(finish =>
+        ($"Selection/{nameof(selection.DirectBorrowedOccupancyAdoptsTheNativeRangeWithoutRetiringTheGesture)}/{finish}", (Func<Task>)(() => selection.DirectBorrowedOccupancyAdoptsTheNativeRangeWithoutRetiringTheGesture(finish)))),
+    Test($"Selection/{nameof(selection.DirectBorrowedSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks)}", selection.DirectBorrowedSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks),
+    Test($"Selection/{nameof(selection.BoundEditorSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks)}", selection.BoundEditorSelectionWritesRejectBeforeNativeAdmissionInsideSelectionHooks),
+    .. new[] { "view-caret", "document-text", "view-viewport", "shared-document-view" }.Select(operation =>
+        Test($"Selection/{nameof(selection.ProjectedEditorRejectsRawMutationsBeforeTheyChangeItsSelection)}/{operation}", () => selection.ProjectedEditorRejectsRawMutationsBeforeTheyChangeItsSelection(operation))),
+    .. new[] { false, true }.Select(bound => Test($"Selection/{nameof(selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately)}/{bound}", () => selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately(bound))),
+    ($"Selection/{nameof(selection.EditorOccupancyChangesKeepTheActiveNativeGesture)}", selection.EditorOccupancyChangesKeepTheActiveNativeGesture),
+    ($"Selection/{nameof(selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll)}", selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll),
+    Test("Selection/Sandbox/custom-badge", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new TextSelectionDemo().Run(host);
+        CellFrame frame = host.Capture();
+        StringAssert.Contains(frame.ToPlainText(), "Selected: [custom badge]");
+        Assert.IsTrue(frame.Cells.Any(cell => cell.Text == "[" && cell.Background == Palette.Selection));
+    }),
+    .. OptionDemoChecks.Cases(),
+    ($"ScrollBox/{nameof(scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether)}", scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether),
+    ($"ScrollBox/{nameof(scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary)}", scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary),
+    ($"ScrollBox/{nameof(scroll.KeysRouteToOuterScrollboxAtBoundaryAndRespectModifiersCancellationAndReleases)}", scroll.KeysRouteToOuterScrollboxAtBoundaryAndRespectModifiersCancellationAndReleases),
+    ($"ScrollBox/{nameof(scroll.TrackPagingAndThumbDraggingUseSharedCaptureEvenOutsideTheBar)}", scroll.TrackPagingAndThumbDraggingUseSharedCaptureEvenOutsideTheBar),
+    ($"ScrollBox/{nameof(scroll.StickyBottomFollowsOnlyWhilePinnedAndResumesAfterReturningToEdge)}", scroll.StickyBottomFollowsOnlyWhilePinnedAndResumesAfterReturningToEdge),
+    ($"ScrollBox/{nameof(scroll.HorizontalWheelStickyRightAndVisibilityChangesReflowTheViewport)}", scroll.HorizontalWheelStickyRightAndVisibilityChangesReflowTheViewport),
+    ($"ScrollBox/{nameof(scroll.VisibleChildHitsAndFocusedEditorCursorUseTheScrolledClippedCoordinates)}", scroll.VisibleChildHitsAndFocusedEditorCursorUseTheScrolledClippedCoordinates),
+    Test($"ScrollBox/{nameof(scroll.ContentFacadeForwardsTreeOperationsAndPartsHaveNoSceneIdentity)}", scroll.ContentFacadeForwardsTreeOperationsAndPartsHaveNoSceneIdentity),
+    Test($"ScrollBox/{nameof(scroll.StandaloneScrollbarClampsNotifiesAndValidatesPublicOperations)}", scroll.StandaloneScrollbarClampsNotifiesAndValidatesPublicOperations),
+    ($"ScrollBox/{nameof(scroll.PressCapturesThumbBeforeFirstMotionAndHidingReleasesItsState)}", scroll.PressCapturesThumbBeforeFirstMotionAndHidingReleasesItsState),
+    ($"ScrollBox/{nameof(scroll.ScrollbarCaptureCleanupAndChordedButtonsUseTheSharedRouter)}", scroll.ScrollbarCaptureCleanupAndChordedButtonsUseTheSharedRouter),
+    ($"ScrollBox/{nameof(scroll.StickyResizeClampsManualOffsetsAndFollowsOnlyTheConfiguredAxis)}", scroll.StickyResizeClampsManualOffsetsAndFollowsOnlyTheConfiguredAxis),
+    ($"ScrollBox/{nameof(scroll.StickyStartEdgesCancelOnManualMovementAndReengageOnReturn)}/top", () => scroll.StickyStartEdgesCancelOnManualMovementAndReengageOnReturn(StickyEdge.Top)),
+    ($"ScrollBox/{nameof(scroll.StickyStartEdgesCancelOnManualMovementAndReengageOnReturn)}/left", () => scroll.StickyStartEdgesCancelOnManualMovementAndReengageOnReturn(StickyEdge.Left)),
+    ($"ScrollBox/{nameof(scroll.WheelCancellationRawInputAndSuspensionUseTheSharedPipeline)}", scroll.WheelCancellationRawInputAndSuspensionUseTheSharedPipeline),
+    ($"ScrollBox/{nameof(scroll.NewRowsAndSameTurnEndRequestsSettleBeforeLayoutCallbacksAndPaint)}", scroll.NewRowsAndSameTurnEndRequestsSettleBeforeLayoutCallbacksAndPaint),
+    ($"ScrollBox/{nameof(scroll.AnchorReleaseAndNewChildRevealUseTheNativeContentLayout)}", scroll.AnchorReleaseAndNewChildRevealUseTheNativeContentLayout),
+    ($"ScrollBox/{nameof(scroll.ThousandRowStickyAppendUsesOneNativeScrollRequestAndNoPerRowHostBoundsReads)}", scroll.ThousandRowStickyAppendUsesOneNativeScrollRequestAndNoPerRowHostBoundsReads),
+    ($"ScrollBox/{nameof(scroll.SameTurnRevealSurvivesUnchangedStickyTopUntilNativeLayout)}", scroll.SameTurnRevealSurvivesUnchangedStickyTopUntilNativeLayout),
+    Test($"ScrollBox/{nameof(scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands)}/reveal", () => scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands("reveal")),
+    Test($"ScrollBox/{nameof(scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands)}/move", () => scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands("move")),
+    Test($"ScrollBox/{nameof(scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands)}/replace", () => scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands("replace")),
+    Test($"ScrollBox/{nameof(scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands)}/remove", () => scroll.PendingRevealWaitsThroughHiddenFrameAndRespectsLaterCommands("remove")),
+    Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/relative-hidden", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(true, true)),
+    Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/removed-hidden", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(false, true)),
+    Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/relative-visible", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(true, false)),
+    Test($"ScrollBox/{nameof(scroll.AReleasedAnchorDoesNotSuppressTheNextReveal)}/removed-visible", () => scroll.AReleasedAnchorDoesNotSuppressTheNextReveal(false, false)),
+    Test($"ScrollBox/{nameof(scroll.AStillHeldReplacementAnchorWinsOverReplayUntilReleased)}", scroll.AStillHeldReplacementAnchorWinsOverReplayUntilReleased),
+    .. new (bool Horizontal, string Next)[] { (false, "orthogonal-absolute"), (true, "orthogonal-relative"), (false, "zero"),
+        (true, "zero"), (false, "no-write"), (true, "same-relative"), (false, "both-absolute"), (true, "after-done"),
+        (false, "sticky-satisfied"), (false, "rounds-to-end") }
+        .Select(row => Test($"ScrollBox/{nameof(scroll.PendingEndCanReleaseAnAnchorOnlyWhileTheNativeTargetIsStillQueued)}/{(row.Horizontal ? "horizontal" : "vertical")}/{row.Next}",
+            () => scroll.PendingEndCanReleaseAnAnchorOnlyWhileTheNativeTargetIsStillQueued(row.Horizontal, row.Next))),
+    Test($"ScrollBox/{nameof(scroll.ReparentingKeepsTheOldNativeBoundsUntilTheOrdinaryParentPaints)}", scroll.ReparentingKeepsTheOldNativeBoundsUntilTheOrdinaryParentPaints),
+    ($"ScrollBox/{nameof(scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange)}/padding", () => scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange(true)),
+    ($"ScrollBox/{nameof(scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange)}/layout", () => scroll.HeldOverlayArrowReleasesWhenPaddingOrLayoutRemovesItsRange(false)),
+    ($"ScrollBox/{nameof(scroll.NativeArrowPaintAndRepeatUseTheScrollBoxCaptureAndManualClock)}", scroll.NativeArrowPaintAndRepeatUseTheScrollBoxCaptureAndManualClock),
+    Test($"ScrollBox/{nameof(scroll.MacOSPolicyUsesMonotonicBurstsAndResetsWithoutTimers)}", scroll.MacOSPolicyUsesMonotonicBurstsAndResetsWithoutTimers),
+    Test($"ScrollBox/{nameof(scroll.PartOptionsAndCullingUseTheNativeViewportAndContentStyles)}", scroll.PartOptionsAndCullingUseTheNativeViewportAndContentStyles),
+    Test($"ScrollBox/{nameof(scroll.OrdinaryBoxCanSetAndClearASameSessionCullingViewport)}", scroll.OrdinaryBoxCanSetAndClearASameSessionCullingViewport),
+    Test("ScrollBox/Sandbox/scrollbox", () => ScrollDemo(new ScrollBoxDemo(), "Clickable row 05", "Outer scrollbox")),
+    Test("ScrollBox/Sandbox/sticky", () => ScrollDemo(new StickyScrollDemo(), "0041  streamed event", "Following · top")),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation)}/top", () => scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation("top")),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation)}/left", () => scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation("left")),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation)}/to", () => scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation("to")),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation)}/by", () => scrollLifecycle.DisposingFromProgrammaticScrollEndsTheOperation("by")),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromStickyLayoutNotificationDoesNotFaultTheHost)}", scrollLifecycle.DisposingFromStickyLayoutNotificationDoesNotFaultTheHost),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.DisposingFromLayoutClampWhenScrollbarDisappearsDoesNotFaultTheHost)}", scrollLifecycle.DisposingFromLayoutClampWhenScrollbarDisappearsDoesNotFaultTheHost),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget)}/hide", () => scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget("hide")),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget)}/detach", () => scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget("detach")),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget)}/dispose", () => scrollLifecycle.ThumbFocusHandlersCannotLeaveCaptureOnAnIneligibleWidget("dispose")),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing)}/bottom-0", () => scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing(StickyEdge.Bottom, 0)),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing)}/bottom-3", () => scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing(StickyEdge.Bottom, 3)),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing)}/right-0", () => scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing(StickyEdge.Right, 0)),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing)}/right-3", () => scrollLifecycle.PreLayoutProgrammaticPositionCancelsInitialStickyFollowing(StickyEdge.Right, 3)),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.RelativeRequestCanReplaceTheExplicitStartBeforeFirstLayout)}", scrollLifecycle.RelativeRequestCanReplaceTheExplicitStartBeforeFirstLayout),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.HookFreePaintWorksBeforeAndAfterScrollSubscriptionsAndLayoutCallbacks)}", scrollLifecycle.HookFreePaintWorksBeforeAndAfterScrollSubscriptionsAndLayoutCallbacks),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.AutomaticGuttersResolveWhenBothAxesFitTheCurrentViewport)}", scrollLifecycle.AutomaticGuttersResolveWhenBothAxesFitTheCurrentViewport),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.WrappedTextShrinkConvergesOnceItFitsTheCurrentInsetViewport)}", scrollLifecycle.WrappedTextShrinkConvergesOnceItFitsTheCurrentInsetViewport),
+    ($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.AutomaticGutterMeasurementDoesNotChurnFocusOrCapture)}", scrollLifecycle.AutomaticGutterMeasurementDoesNotChurnFocusOrCapture),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.StandaloneScrollbarAllowsDisposalDuringAutomaticBlur)}", scrollLifecycle.StandaloneScrollbarAllowsDisposalDuringAutomaticBlur),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.FailedNativeMeasurementDoesNotPresentAndCanBeRetried)}", scrollLifecycle.FailedNativeMeasurementDoesNotPresentAndCanBeRetried),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.FailedPreflushKeepsAcceptedPrefixWithoutApplyingScrollAndCallbackWaitsWhileHidden)}", scrollLifecycle.FailedPreflushKeepsAcceptedPrefixWithoutApplyingScrollAndCallbackWaitsWhileHidden),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ARejectedScrollOptionOrTargetKeepsPreviouslyAcceptedOptionsAndPosition)}", scrollLifecycle.ARejectedScrollOptionOrTargetKeepsPreviouslyAcceptedOptionsAndPosition),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ReentrantVerticalChangeSupersedesOnlyVerticalNotification)}/normal", () => scrollLifecycle.ReentrantVerticalChangeSupersedesOnlyVerticalNotification(false)),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.ReentrantVerticalChangeSupersedesOnlyVerticalNotification)}/error", () => scrollLifecycle.ReentrantVerticalChangeSupersedesOnlyVerticalNotification(true)),
+    Test($"ScrollBox/Lifecycle/{nameof(scrollLifecycle.StickyMovementAndOrthogonalClampPublishDifferentAxisReasons)}", scrollLifecycle.StickyMovementAndOrthogonalClampPublishDifferentAxisReasons),
+    Test($"Slider/{nameof(slider.DefaultsValidationAndLeafOwnership)}", slider.DefaultsValidationAndLeafOwnership),
+    Test($"Slider/{nameof(slider.ValuesSnapRelativeToMinWithHigherTiesAndAssignableEndpoints)}", slider.ValuesSnapRelativeToMinWithHigherTiesAndAssignableEndpoints),
+    Test($"Slider/{nameof(slider.RuntimeRangeAndStepUpdatesResnapOnceAndAllowCollapsedRanges)}", slider.RuntimeRangeAndStepUpdatesResnapOnceAndAllowCollapsedRanges),
+    Test($"Slider/{nameof(slider.IntegralIndicesAroundTwoToThe52RemainExactAndCanMoveInEitherDirection)}", slider.IntegralIndicesAroundTwoToThe52RemainExactAndCanMoveInEitherDirection),
+    Test($"Slider/{nameof(slider.ReentrantNotificationsKeepSnapshotsAndDisposalStopsLaterListeners)}", slider.ReentrantNotificationsKeepSnapshotsAndDisposalStopsLaterListeners),
+    ($"Slider/{nameof(slider.FocusedRawKeysUseStepsPagesEndpointsAliasesAndExactModifiers)}/horizontal", () => slider.FocusedRawKeysUseStepsPagesEndpointsAliasesAndExactModifiers(SliderOrientation.Horizontal)),
+    ($"Slider/{nameof(slider.FocusedRawKeysUseStepsPagesEndpointsAliasesAndExactModifiers)}/vertical", () => slider.FocusedRawKeysUseStepsPagesEndpointsAliasesAndExactModifiers(SliderOrientation.Vertical)),
+    ($"Slider/{nameof(slider.KeyInterceptionOverridesAndOwnedAliasCopiesUseTheSharedPipeline)}", slider.KeyInterceptionOverridesAndOwnedAliasCopiesUseTheSharedPipeline),
+    ($"Slider/{nameof(slider.TrackClicksReachBothEndpointsAndCompleteOnceWithoutDuplicateChanges)}", slider.TrackClicksReachBothEndpointsAndCompleteOnceWithoutDuplicateChanges),
+    ($"Slider/{nameof(slider.ThumbGrabOffsetAndOutsideDragReleaseUseSharedCapture)}/horizontal", () => slider.ThumbGrabOffsetAndOutsideDragReleaseUseSharedCapture(SliderOrientation.Horizontal)),
+    ($"Slider/{nameof(slider.ThumbGrabOffsetAndOutsideDragReleaseUseSharedCapture)}/vertical", () => slider.ThumbGrabOffsetAndOutsideDragReleaseUseSharedCapture(SliderOrientation.Vertical)),
+    ($"Slider/{nameof(slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures)}/hide", () => slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures("hide")),
+    ($"Slider/{nameof(slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures)}/detach", () => slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures("detach")),
+    ($"Slider/{nameof(slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures)}/dispose", () => slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures("dispose")),
+    ($"Slider/{nameof(slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures)}/unfocusable", () => slider.AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures("unfocusable")),
+    ($"Slider/{nameof(slider.PointerAndFocusCallbacksCannotRestoreCancelledCaptureOrNotifyAfterDisposal)}", slider.PointerAndFocusCallbacksCannotRestoreCancelledCaptureOrNotifyAfterDisposal),
+    ($"Slider/{nameof(slider.PreventedReleaseCancelsTheGestureEvenWhenTheRouterLaterRecapturesThisSlider)}", slider.PreventedReleaseCancelsTheGestureEvenWhenTheRouterLaterRecapturesThisSlider),
+    ($"Slider/{nameof(slider.ChordedButtonsDoNotMoveOrCompleteTheLeftDragAndX10ReleaseStillWorks)}", slider.ChordedButtonsDoNotMoveOrCompleteTheLeftDragAndX10ReleaseStillWorks),
+    ($"Slider/{nameof(slider.NativeThumbAndTrackColorsHonorInheritedOpacity)}/horizontal", () => slider.NativeThumbAndTrackColorsHonorInheritedOpacity(SliderOrientation.Horizontal)),
+    ($"Slider/{nameof(slider.NativeThumbAndTrackColorsHonorInheritedOpacity)}/vertical", () => slider.NativeThumbAndTrackColorsHonorInheritedOpacity(SliderOrientation.Vertical)),
+    ($"Slider/{nameof(slider.HalfCellRenderingFocusAndTinyTracksUseProductionBuffers)}/horizontal", () => slider.HalfCellRenderingFocusAndTinyTracksUseProductionBuffers(SliderOrientation.Horizontal, "▌", "▐")),
+    ($"Slider/{nameof(slider.HalfCellRenderingFocusAndTinyTracksUseProductionBuffers)}/vertical", () => slider.HalfCellRenderingFocusAndTinyTracksUseProductionBuffers(SliderOrientation.Vertical, "▀", "▄")),
+    ($"Slider/{nameof(slider.ResizeRangeAndViewportChangesDuringCaptureStayClampedWithoutLayoutNotifications)}", slider.ResizeRangeAndViewportChangesDuringCaptureStayClampedWithoutLayoutNotifications),
+    ($"Slider/{nameof(slider.PaddingClippingOpacityAndOffscreenThumbsStayInsideTheNativeFrame)}", slider.PaddingClippingOpacityAndOffscreenThumbsStayInsideTheNativeFrame),
+    ($"Slider/{nameof(slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays)}/horizontal-thin", () => slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays(SliderOrientation.Horizontal, 0, 50, .5, 25, 1, 1)),
+    ($"Slider/{nameof(slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays)}/horizontal-thick", () => slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays(SliderOrientation.Horizontal, 0, 200, 5, 100, 50, 3)),
+    ($"Slider/{nameof(slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays)}/vertical-thin", () => slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays(SliderOrientation.Vertical, -10, 10, 1, 0, 1, 1)),
+    ($"Slider/{nameof(slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays)}/vertical-thick", () => slider.PortedHorizontalAndVerticalExamplesUpdateApplicationOwnedValueDisplays(SliderOrientation.Vertical, -50, 50, 2, 0, 5, 3)),
+    ($"Slider/{nameof(slider.RejectedNativeOptionsPreserveRangeValueAndPresentedCells)}", slider.RejectedNativeOptionsPreserveRangeValueAndPresentedCells),
+    ($"Slider/{nameof(slider.StopDuringFinalValueChangeCancelsCompletion)}", slider.StopDuringFinalValueChangeCancelsCompletion),
+    ($"Slider/{nameof(slider.MeasureOnlyLayoutDoesNotInventANativeThumbObservation)}", slider.MeasureOnlyLayoutDoesNotInventANativeThumbObservation),
+    ($"Slider/{nameof(slider.FractionallyTranslatedThumbUsesThePaintedCellsForBoundsAndDrag)}/horizontal", () => slider.FractionallyTranslatedThumbUsesThePaintedCellsForBoundsAndDrag(SliderOrientation.Horizontal)),
+    ($"Slider/{nameof(slider.FractionallyTranslatedThumbUsesThePaintedCellsForBoundsAndDrag)}/vertical", () => slider.FractionallyTranslatedThumbUsesThePaintedCellsForBoundsAndDrag(SliderOrientation.Vertical)),
+    ($"Slider/{nameof(slider.UnfocusableSliderCannotRecaptureAnOldDrag)}", slider.UnfocusableSliderCannotRecaptureAnOldDrag),
+    Test("Slider/Sandbox/slider", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new SliderDemo().Run(host);
+        var cells = host.Capture();
+        string screen = string.Join('\n', Enumerable.Range(0, cells.Height).Select(y => cells.GetText(0, y, cells.Width)));
+        StringAssert.Contains(screen, "H1: 25.5 | H2: 50 | V1: 1 | V2: -2");
+        StringAssert.Contains(screen, "vertical-2: Programmatic -> -2");
+        Assert.IsTrue(screen.Contains('▌') || screen.Contains('▐'));
+        Assert.IsTrue(screen.Contains('▀') || screen.Contains('▄'));
+        Assert.IsTrue(Enumerable.Range(0, cells.Height).Any(y => cells.GetText(1, y, 78) is ['◀', .., '▶']));
+    }),
+    ($"ScrollBar/{nameof(bar.NativeTrackAndArrowsPaintHitAndReset)}/vertical", () => bar.NativeTrackAndArrowsPaintHitAndReset(ScrollOrientation.Vertical)),
+    ($"ScrollBar/{nameof(bar.NativeTrackAndArrowsPaintHitAndReset)}/horizontal", () => bar.NativeTrackAndArrowsPaintHitAndReset(ScrollOrientation.Horizontal)),
+    ($"ScrollBar/{nameof(bar.HeldArrowUsesHostClockAndLatestPositionAndStep)}", bar.HeldArrowUsesHostClockAndLatestPositionAndStep),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/hide", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("hide")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/detach", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("detach")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/disable", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("disable")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/unfocusable", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("unfocusable")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/dispose", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("dispose")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/arrows", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("arrows")),
+    ($"ScrollBar/{nameof(bar.EligibilityAndRepeatSwitchCancelTheOldHold)}/repeat", () => bar.EligibilityAndRepeatSwitchCancelTheOldHold("repeat")),
+    ($"ScrollBar/{nameof(bar.StopDuringRepeatCancelsTimerAndCapture)}", bar.StopDuringRepeatCancelsTimerAndCapture),
+    ($"ScrollBar/{nameof(bar.BorrowedSceneRestartsWithOnlyTheNewHostClock)}", bar.BorrowedSceneRestartsWithOnlyTheNewHostClock),
+    ($"ScrollBar/{nameof(bar.MouseDisableCancelsTheHeldArrowBeforeAnOutsideRelease)}", bar.MouseDisableCancelsTheHeldArrowBeforeAnOutsideRelease),
+    ($"ScrollBar/{nameof(bar.AnInFlightArrowPressCannotOutliveAMouseToggle)}/pointer-off", () => bar.AnInFlightArrowPressCannotOutliveAMouseToggle("pointer", false)),
+    ($"ScrollBar/{nameof(bar.AnInFlightArrowPressCannotOutliveAMouseToggle)}/pointer-off-on", () => bar.AnInFlightArrowPressCannotOutliveAMouseToggle("pointer", true)),
+    ($"ScrollBar/{nameof(bar.AnInFlightArrowPressCannotOutliveAMouseToggle)}/focus-off", () => bar.AnInFlightArrowPressCannotOutliveAMouseToggle("focus", false)),
+    ($"ScrollBar/{nameof(bar.AnInFlightArrowPressCannotOutliveAMouseToggle)}/focus-off-on", () => bar.AnInFlightArrowPressCannotOutliveAMouseToggle("focus", true)),
+    ($"ScrollBar/{nameof(bar.AnInFlightArrowPressCannotOutliveAMouseToggle)}/position-off-on", () => bar.AnInFlightArrowPressCannotOutliveAMouseToggle("position", true)),
+    ($"ScrollBar/{nameof(bar.AFrameCallbackCanInvalidateTheRawPressWaitingForPresentation)}", bar.AFrameCallbackCanInvalidateTheRawPressWaitingForPresentation),
+    ($"ScrollBar/{nameof(bar.NativeThumbCapturesAndUsesHalfCellTravelWithoutStartingARepeat)}", bar.NativeThumbCapturesAndUsesHalfCellTravelWithoutStartingARepeat),
+    ($"ScrollBar/{nameof(bar.FractionallyTranslatedTrackCapturesItsPaintedThumb)}/horizontal", () => bar.FractionallyTranslatedTrackCapturesItsPaintedThumb(ScrollOrientation.Horizontal)),
+    ($"ScrollBar/{nameof(bar.FractionallyTranslatedTrackCapturesItsPaintedThumb)}/vertical", () => bar.FractionallyTranslatedTrackCapturesItsPaintedThumb(ScrollOrientation.Vertical)),
+    ($"ScrollBar/{nameof(bar.ReentrantRevealDoesNotKeepAnAcceptedHiddenHold)}", bar.ReentrantRevealDoesNotKeepAnAcceptedHiddenHold),
+    ($"ScrollBar/{nameof(bar.ReentrantVisibilityListenerSeesAcceptedMetricsWithoutAStaleClampEvent)}", bar.ReentrantVisibilityListenerSeesAcceptedMetricsWithoutAStaleClampEvent),
+    Test($"Editor/{nameof(editor.LayoutResizeAndFocusShareOneNativeEditor)}", editor.LayoutResizeAndFocusShareOneNativeEditor),
+    Test($"Editor/{nameof(editor.TerminalCursorFollowsFocusAndClipping)}", editor.TerminalCursorFollowsFocusAndClipping),
+    Test($"Editor/{nameof(editor.ContentChangesDrainNativeEventsAndDisposalReleasesOnce)}", editor.ContentChangesDrainNativeEventsAndDisposalReleasesOnce),
+    ($"Editor/{nameof(editor.HostedEditorWrapsScrollsAndPaintsTheCaret)}", editor.HostedEditorWrapsScrollsAndPaintsTheCaret),
+    ($"Editor/{nameof(editor.PlaceholderSelectionCannotSurviveTheFirstAcceptedEdit)}", editor.PlaceholderSelectionCannotSurviveTheFirstAcceptedEdit),
+    ($"Editor/{nameof(editor.NativeScrollCullingHidesTheFocusedEditorWithoutMovingFocus)}", editor.NativeScrollCullingHidesTheFocusedEditorWithoutMovingFocus),
+    ($"Editor/{nameof(editor.TenThousandLinesTypeThroughNativeEditorWithoutManagedPreparation)}", editor.TenThousandLinesTypeThroughNativeEditorWithoutManagedPreparation),
+    ($"Editor/{nameof(editor.OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells)}", editor.OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells),
+    Test($"Editor/{nameof(editor.RejectedConstructorReleasesNativeSlotsWithoutCallingSubclassCleanup)}", editor.RejectedConstructorReleasesNativeSlotsWithoutCallingSubclassCleanup),
+    Test("Editor/Sandbox/input", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new InputDemo().Run(host);
+        var cells = host.Capture();
+        string screen = string.Join('\n', Enumerable.Range(0, cells.Height).Select(y => cells.GetText(0, y, cells.Width)));
+        StringAssert.Contains(screen, "Ada 界");
+        StringAssert.Contains(screen, "ada@example.net");
+        StringAssert.Contains(screen, "A multilinepaste 👩‍💻 becomes one line.");
+    }),
+    Test($"Editor/Input/{nameof(field.DefaultsAndConstraintsApplyThroughBaseReferences)}", field.DefaultsAndConstraintsApplyThroughBaseReferences),
+    Test($"Editor/Input/{nameof(field.ValueReplacementPlacesTheNativeCaretAndClearsSelectionAndHistory)}", field.ValueReplacementPlacesTheNativeCaretAndClearsSelectionAndHistory),
+    Test($"Editor/Input/{nameof(field.LimitsCountWholeGraphemesAtInclusiveBoundaries)}", field.LimitsCountWholeGraphemesAtInclusiveBoundaries),
+    Test($"Editor/Input/{nameof(field.InsertionCountsTheSplicedValueAndKeepsSelectionForRejectedText)}", field.InsertionCountsTheSplicedValueAndKeepsSelectionForRejectedText),
+    Test($"Editor/Input/{nameof(field.EverySharedEditingActionReportsOnlyEffectiveInputChanges)}", field.EverySharedEditingActionReportsOnlyEffectiveInputChanges),
+    Test($"Editor/Input/{nameof(field.ReducingMaxLengthCannotBeUndoneEvenWhenTheCurrentValueFits)}", field.ReducingMaxLengthCannotBeUndoneEvenWhenTheCurrentValueFits),
+    ($"Editor/Input/{nameof(field.RawTypingPasteAndEnterUseTheSharedPipelineAndDistinctTypedEvents)}", field.RawTypingPasteAndEnterUseTheSharedPipelineAndDistinctTypedEvents),
+    ($"Editor/Input/{nameof(field.BindingsAliasesRepeatsAndPreventDefaultRemainComposable)}", field.BindingsAliasesRepeatsAndPreventDefaultRemainComposable),
+    ($"Editor/Input/{nameof(field.InputPasteStillStripsAnsiControlStringsAndKeepsMalformedPayload)}", field.InputPasteStillStripsAnsiControlStringsAndKeepsMalformedPayload),
+    ($"Editor/Input/{nameof(field.MultiFieldFormOwnsTabTraversalAndApplicationValidation)}", field.MultiFieldFormOwnsTabTraversalAndApplicationValidation),
+    ($"Editor/Input/{nameof(field.AttachedEditorEditsNotifyIndividuallyBeforeNativeChanges)}", field.AttachedEditorEditsNotifyIndividuallyBeforeNativeChanges),
+    Test($"Editor/Input/{nameof(field.BlurCommitUsesTheContextLifecycleAndDoesNotValidateOrRepeat)}", field.BlurCommitUsesTheContextLifecycleAndDoesNotValidateOrRepeat),
+    Test($"Editor/Input/{nameof(field.ReentrantHandlersReceiveSnapshotsAndDisposalStopsFurtherNotifications)}", field.ReentrantHandlersReceiveSnapshotsAndDisposalStopsFurtherNotifications),
+    ($"Editor/Input/{nameof(field.OneRowRenderingScrollsResizesAndShowsPlaceholderAndFocusColors)}", field.OneRowRenderingScrollsResizesAndShowsPlaceholderAndFocusColors),
+    ($"Editor/Input/{nameof(field.TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit)}", field.TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit),
+    Test($"Editor/Input/{nameof(field.HundredsOfReplacementsReuseNativeStorageAndKeepTheEditorAndViewAlive)}", field.HundredsOfReplacementsReuseNativeStorageAndKeepTheEditorAndViewAlive),
+    Test($"Editor/Input/{nameof(field.ZeroColumnCharactersAreIncludedInLengthChecksWithoutBeingLost)}", field.ZeroColumnCharactersAreIncludedInLengthChecksWithoutBeingLost),
+    Test($"Editor/Input/{nameof(field.SegmentationChangingDeletesAndHistoryCannotExceedMaximum)}", field.SegmentationChangingDeletesAndHistoryCannotExceedMaximum),
+    Test($"Editor/Input/{nameof(field.LargeRejectedPasteAllocationsAreBoundedByAvailableCapacity)}", field.LargeRejectedPasteAllocationsAreBoundedByAvailableCapacity),
+    Test($"Editor/Input/{nameof(field.ReentrantNativeChangedHandlersSeeEveryCompletedInputSnapshotInEveryVisibilityState)}", field.ReentrantNativeChangedHandlersSeeEveryCompletedInputSnapshotInEveryVisibilityState),
+    Test($"Editor/Input/{nameof(field.PlaceholderBackgroundIsCompositedOnlyOnceUnderInheritedOpacity)}", field.PlaceholderBackgroundIsCompositedOnlyOnceUnderInheritedOpacity),
+    Test($"Editor/Input/{nameof(field.SharedEditorReplacementNormalizesMixedNativeLineEndingsWithoutFailingPublication)}", field.SharedEditorReplacementNormalizesMixedNativeLineEndingsWithoutFailingPublication),
+    Test($"Editor/Input/{nameof(field.SeparatelyInsertedTrailingZeroColumnChunksPreserveSuffixesAndSafeHistory)}", field.SeparatelyInsertedTrailingZeroColumnChunksPreserveSuffixesAndSafeHistory),
+    Test($"Editor/Input/{nameof(field.SelectedAndExplicitSuffixDeletionsKeepUnselectedZeroColumnBytesAndHistory)}", field.SelectedAndExplicitSuffixDeletionsKeepUnselectedZeroColumnBytesAndHistory),
+    Test($"Editor/Input/{nameof(field.DeletingOrReplacingTheLastVisibleSelectionKeepsBothUnselectedChunks)}", field.DeletingOrReplacingTheLastVisibleSelectionKeepsBothUnselectedChunks),
+    Test($"Editor/Input/{nameof(field.DeletingAtTheCaretProtectsTerminalBytesWithoutDuplicatingAnInteriorTail)}", field.DeletingAtTheCaretProtectsTerminalBytesWithoutDuplicatingAnInteriorTail),
+    Test($"Editor/Input/{nameof(field.PartialSuffixDeletesKeepBytesOmittedAtBothDisplayRangeEdges)}", field.PartialSuffixDeletesKeepBytesOmittedAtBothDisplayRangeEdges),
+    Test($"Editor/Input/{nameof(field.LimitedReplacementAndCombiningInsertionUseTheProvenTrailingBytes)}", field.LimitedReplacementAndCombiningInsertionUseTheProvenTrailingBytes),
+    ($"Editor/Input/{nameof(field.HorizontalWheelBubblesWhenNativeCaretCancelsItAndConsumesPresentedMotion)}", field.HorizontalWheelBubblesWhenNativeCaretCancelsItAndConsumesPresentedMotion),
+    Test($"Editor/Input/{nameof(field.InputChangedReentryKeepsOneFacadeNotificationPerEditAndRawOrder)}", field.InputChangedReentryKeepsOneFacadeNotificationPerEditAndRawOrder),
+    Test($"Editor/Input/{nameof(field.FocusAppearanceAndIncomingBaselineAreAcceptedBeforeCommitCallbacks)}", field.FocusAppearanceAndIncomingBaselineAreAcceptedBeforeCommitCallbacks),
+    Test($"Editor/Input/{nameof(field.InvalidPackedColorCannotBeStoredForALaterFocusTransition)}", field.InvalidPackedColorCannotBeStoredForALaterFocusTransition),
+    Test($"Editor/Input/{nameof(field.FocusAndCommitCompareTheSameProjectedInputValue)}", field.FocusAndCommitCompareTheSameProjectedInputValue),
+    Test($"Editor/Input/{nameof(field.ProjectedValueGetterCanRejectOrSupersedeFocusBeforeNativeGain)}", field.ProjectedValueGetterCanRejectOrSupersedeFocusBeforeNativeGain),
+    Test($"Editor/Input/{nameof(field.NativeChunkBoundariesDoNotRequireManagedDisplayColumnSpliceGuesses)}", field.NativeChunkBoundariesDoNotRequireManagedDisplayColumnSpliceGuesses),
+    Test($"Editor/Input/{nameof(field.RejectedTrialsDoNotDestroyValidUndoHistoryOrPublishIntermediateValues)}", field.RejectedTrialsDoNotDestroyValidUndoHistoryOrPublishIntermediateValues),
+    Test($"Editor/Input/{nameof(field.CheckedSelectionCannotSplitJoinedGraphemesAndRejectedInsertionHistoryIsSafe)}", field.CheckedSelectionCannotSplitJoinedGraphemesAndRejectedInsertionHistoryIsSafe),
+    ($"Text/Styled/{nameof(styled.LaterLifecycleMutationsUploadBeforeLayoutEvenWhenYogaSkipsMeasurement)}", styled.LaterLifecycleMutationsUploadBeforeLayoutEvenWhenYogaSkipsMeasurement),
+    ($"Text/Styled/{nameof(styled.InlineInheritanceWrapsAsOneFlowAndMutationsReflowThroughTheHostedRuntime)}", styled.InlineInheritanceWrapsAsOneFlowAndMutationsReflowThroughTheHostedRuntime),
+    Test($"Text/Styled/{nameof(styled.InlineTreeMovesDetachesValidatesAndDisposesWithExplicitOwnership)}", styled.InlineTreeMovesDetachesValidatesAndDisposesWithExplicitOwnership),
+    ($"Text/Styled/{nameof(styled.StyledAssignmentPlainReplacementInsetsAndTruncationUseNativeMeasurement)}", styled.StyledAssignmentPlainReplacementInsetsAndTruncationUseNativeMeasurement),
+    ($"Text/Styled/{nameof(styled.GraphemesSplitAcrossChunksAreNotSplitIntoIndependentLayoutRuns)}", styled.GraphemesSplitAcrossChunksAreNotSplitIntoIndependentLayoutRuns),
+    ($"Text/Styled/{nameof(styled.NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown)}", styled.NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown),
+    ($"Text/{nameof(text.OwnedAndBoundNativeMetadataAlignmentScrollingAndSelection)}", text.OwnedAndBoundNativeMetadataAlignmentScrollingAndSelection),
+    ($"Text/{nameof(text.NativeInvalidationDistinguishesPaintIdenticalBytesAndChangedBytes)}", text.NativeInvalidationDistinguishesPaintIdenticalBytesAndChangedBytes),
+    ($"Text/{nameof(text.BoundViewOwnershipAndNativeTabWidth)}", text.BoundViewOwnershipAndNativeTabWidth),
+    ($"Text/{nameof(text.BoundHorizontalOffsetsKeepNativePaintAndSelectionInAgreement)}", text.BoundHorizontalOffsetsKeepNativePaintAndSelectionInAgreement),
+    ($"Text/{nameof(text.RejectedBoundOffsetResetDoesNotPublishTheNewMode)}", text.RejectedBoundOffsetResetDoesNotPublishTheNewMode),
+    ($"Text/{nameof(text.RejectedBoundConstructorDoesNotRunSubclassCleanupOrDisturbTheOriginalBinding)}", text.RejectedBoundConstructorDoesNotRunSubclassCleanupOrDisturbTheOriginalBinding),
+    ($"Text/{nameof(text.RejectedOwnedConstructorCleansUpWithoutCallingSubclass)}", text.RejectedOwnedConstructorCleansUpWithoutCallingSubclass),
+    ($"Text/{nameof(text.RecordingPhasesSurroundNativeTextWithoutLeakingTheScope)}", text.RecordingPhasesSurroundNativeTextWithoutLeakingTheScope),
+    ($"Text/{nameof(text.StyledCompositionKeepsTypesColorsLinksAndTransparency)}", text.StyledCompositionKeepsTypesColorsLinksAndTransparency),
+    ("Text/Sandbox/styled-text", TextDemoChecks.StyledText),
+    ("Text/Sandbox/text-nodes", TextDemoChecks.TextNodes),
+    ($"Box/{nameof(box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing)}", box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing),
+    ($"Box/{nameof(box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides)}", box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides),
+    ($"Box/{nameof(box.TitleFitsByNativeColumnsAndCanBeClearedIndependently)}", box.TitleFitsByNativeColumnsAndCanBeClearedIndependently),
+    ($"Box/{nameof(box.RejectedBoxDetailsAndPaintLeavePublishedStateAndAcceptedCellsIntact)}", box.RejectedBoxDetailsAndPaintLeavePublishedStateAndAcceptedCellsIntact),
+    ($"Box/Golden/{nameof(golden.TransparentNativeBoxBorderComposesOverVisibleGlyphs)}", golden.TransparentNativeBoxBorderComposesOverVisibleGlyphs),
+    Test($"Golden/{nameof(golden.UnicodeFrameMatchesReviewedGolden)}", golden.UnicodeFrameMatchesReviewedGolden),
+    Test($"Golden/{nameof(golden.ReviewedNativeUnicodeCellBoundaries)}", golden.ReviewedNativeUnicodeCellBoundaries),
+    ($"Headless/{nameof(headless.StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically)}", headless.StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically),
+    ($"Headless/{nameof(headless.RunUntilIdleDistinguishesNoPendingWorkFromABoundedLiveLoop)}", headless.RunUntilIdleDistinguishesNoPendingWorkFromABoundedLiveLoop),
+    ($"Headless/{nameof(headless.WorkAlreadyDueRunsWithinTheOperationThatCausedIt)}", headless.WorkAlreadyDueRunsWithinTheOperationThatCausedIt),
+    ($"Headless/{nameof(headless.BoundedBusyLoopsThatAreNotLiveAreReported)}", headless.BoundedBusyLoopsThatAreNotLiveAreReported),
+    ($"Headless/{nameof(headless.RunUntilIdleResolvesInputAndCapabilityTimersAtTheirDueTime)}", headless.RunUntilIdleResolvesInputAndCapabilityTimersAtTheirDueTime),
+    ($"Headless/{nameof(headless.RunUntilIdleDrivesNativeSuspendDeadlinesWithoutProbingOutput)}", headless.RunUntilIdleDrivesNativeSuspendDeadlinesWithoutProbingOutput),
+    ("Headless/RestoreDeadlinesStayPassiveWhenCaptureAdmissionIsRejected", () => headless.StateAndCaptureDuringStopDoNotDriveNativeRestoreDeadlines(false)),
+    ("Headless/RestoreDeadlinesStayPassiveWhenQueuedCaptureIsCancelled", () => headless.StateAndCaptureDuringStopDoNotDriveNativeRestoreDeadlines(true)),
+    ($"Headless/{nameof(headless.IdleObservesFinalRunCompletionAfterTheOwnerSample)}", headless.IdleObservesFinalRunCompletionAfterTheOwnerSample),
+    ($"Headless/{nameof(headless.IdlePropagatesWriterFailureInsteadOfReportingBackpressureDuringTeardown)}", headless.IdlePropagatesWriterFailureInsteadOfReportingBackpressureDuringTeardown),
+    ($"Headless/{nameof(headless.CaptureObservesOnlyDeliveredFramesEvenWithLaterOutputBlocked)}", headless.CaptureObservesOnlyDeliveredFramesEvenWithLaterOutputBlocked),
+    ($"Headless/{nameof(headless.InFlightFlushWithoutPendingFramePreventsIdle)}", headless.InFlightFlushWithoutPendingFramePreventsIdle),
+    ($"Headless/{nameof(headless.IdleDoesNotPollAnAcceptedFlushAfterTerminalStop)}", headless.IdleDoesNotPollAnAcceptedFlushAfterTerminalStop),
+    ($"Headless/{nameof(headless.FailedEncodeNeverReplacesTheRememberedPresentation)}", headless.FailedEncodeNeverReplacesTheRememberedPresentation),
+    ($"Headless/{nameof(headless.NativeVerifyDefaultUsesRetainedBandsAndSkipsNotForcedFullPath)}", headless.NativeVerifyDefaultUsesRetainedBandsAndSkipsNotForcedFullPath),
+    ($"Headless/{nameof(headless.CaptureDoesNotDrainOrAdvanceQueuedLiveWork)}", headless.CaptureDoesNotDrainOrAdvanceQueuedLiveWork),
+    ($"Headless/{nameof(headless.IdleIncludesQueuedLeaseReleaseButNotAnUnchangedOffscreenLease)}", headless.IdleIncludesQueuedLeaseReleaseButNotAnUnchangedOffscreenLease),
+    ("Headless/RawInputFailure", () => headless.InputFailureFaultsTheRunAfterCleanupWhileDispatchFailuresAreObserved(false)),
+    ("Headless/NormalizedInputFailure", () => headless.InputFailureFaultsTheRunAfterCleanupWhileDispatchFailuresAreObserved(true)),
+    ($"Headless/{nameof(headless.PaintFrameCallbackAndResizeFailuresSurfaceTheRunFailure)}", headless.PaintFrameCallbackAndResizeFailuresSurfaceTheRunFailure),
+    ($"Headless/{nameof(headless.EndOfInputFlushesPendingInputThenStopsThroughTheInputSource)}", headless.EndOfInputFlushesPendingInputThenStopsThroughTheInputSource),
+    ($"Headless/{nameof(headless.HandlerStopCompletesTheTriggeringInputAndLaterOperationsFail)}", headless.HandlerStopCompletesTheTriggeringInputAndLaterOperationsFail),
+    ($"Headless/{nameof(headless.DisposalJoinsTheRunAndReleasesTheOwnedTreeLeasesAndTimers)}", headless.DisposalJoinsTheRunAndReleasesTheOwnedTreeLeasesAndTimers),
+    ($"Headless/{nameof(headless.DisposalRethrowsAnUnobservedRunFailureOnce)}", headless.DisposalRethrowsAnUnobservedRunFailureOnce),
+    .. new[] { TerminalInputParserMode.Managed, TerminalInputParserMode.Native }.SelectMany(mode => new[]
+    {
+        Test($"Parser/{mode}/EverySplitAndSingleByteReads", () => parser.EverySplitAndSingleByteReadsProduceIdenticalKeysAndPaste(mode)),
+        Test($"Parser/{mode}/LegacyKeys", () => parser.LegacyKeysAndModifiersAreNormalizedWithoutInventingReleases(mode)),
+        Test($"Parser/{mode}/RxvtAndDa1", () => parser.RxvtShiftArrowsRemainKeysAlongsideDeviceAttributeRepliesAtEverySplit(mode)),
+        Test($"Parser/{mode}/TimeoutAndEof", () => parser.TimeoutAndEofResolveEscapeAndIncompleteSequencesDeterministically(mode)),
+        Test($"Parser/{mode}/IncompleteUtf8", () => parser.IncompleteUtf8DoesNotTimeOutOrSplitAndEofReplacesIt(mode)),
+        Test($"Parser/{mode}/MalformedUtf8AndTruncatedPaste", () => parser.MalformedUtf8AndTruncatedPastePreserveRawBytesWithoutSyntheticKeys(mode)),
+        Test($"Parser/{mode}/BoundsAndCancellation", () => parser.BufferLimitsFailExplicitlyAndCancellationDiscardsPartialInput(mode)),
+        Test($"Parser/{mode}/EmptyPasteAndReplies", () => parser.EmptyPasteRepeatedDelimitersAndProtocolRepliesAreNotKeys(mode)),
+        Test($"Parser/{mode}/InterleavedAtEverySplit", () => protocolParser.InterleavedKeyMouseFocusPasteAndRepliesRouteIdenticallyAtEverySplit(mode)),
+        Test($"Parser/{mode}/ModifyOtherKeys", () => protocolParser.TraditionalTerminalsKeepLegacyKeysAndOnlyDecodeModifyOtherKeys(mode)),
+        Test($"Parser/{mode}/Kitty", () => protocolParser.KittyKeysReportEventKindsModifiersAndText(mode)),
+        Test($"Parser/{mode}/LateCprModifierLimit", () => protocolParser.LateRowOneCursorReportsKeepTheLegacyModifierLimit(mode)),
+        Test($"Parser/{mode}/Mouse", () => protocolParser.MouseReportsTrackButtonsAndDropUnsupportedOrMalformedReports(mode)),
+        Test($"Parser/{mode}/CursorExpectations", () => protocolParser.CursorReportsAreRepliesOnlyWhileExpected(mode)),
+    }),
+    Test(nameof(parser.PayloadsOwnBytesAndCancellationFlagsAreIndependent), parser.PayloadsOwnBytesAndCancellationFlagsAreIndependent),
+    Test("Parser/Native/UnitLimitsAndOwnedDrains", parser.NativeUnitExhaustionFaultsAndBoundedDrainsOwnTheirBytes),
+    .. new[] { TerminalInputParserMode.Managed, TerminalInputParserMode.Native }.SelectMany(mode => new (string, Func<Task>)[]
+    {
+        ($"ParserHost/{mode}/EscapeTimer", () => input.EscapeTimerUsesManualClockAndIgnoresStaleQueuedTimeouts(mode)),
+        ($"ParserHost/{mode}/OutputFailsBeforeQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(false, false, mode)),
+        ($"ParserHost/{mode}/DeliveredFrameBeforeLaterFailureAndQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(true, false, mode)),
+        ($"ParserHost/{mode}/DeliveredFrameBeforeCancelAndQueuedInput", () => pointer.OwnerFifoOutputInterruptionPrecedesInput(true, true, mode)),
+    }),
+    .. Enum.GetValues<TerminalInputParserMode>().SelectMany(mode => new (string, Func<Task>)[]
+    {
+        ($"ParserHost/{mode}/Da1SlowAndCombined", () => parserHost.Da1EndsSlowStartupBeforeTheNextSequenceInTheSameRead(mode)),
+        ($"ParserHost/{mode}/Da1FreshTyping", () => parserHost.DelayedStartupContinuationsDoNotConsumeFreshTyping(mode)),
+        ($"ParserHost/{mode}/Da1BackstopCoDue", () => protocol.StartupCursorReportsAreConsumedUntilAnsweredOrTimedOut(mode)),
+        ($"ParserHost/{mode}/Da1BackstopNotYetDue", () => protocol.StartupBackstopDoesNotExpireAJustReceivedPrefix(mode)),
+        ($"ParserHost/{mode}/OptionAndKittyUnicode", () => parserHost.LegacyOptionAndKittyUnicodeCompatibilityIsObservable(mode)),
+        ($"ParserHost/{mode}/PixelExtendedAndHits", () => parserHost.PixelAndExtendedMouseReportsUsePresentedCellHits(mode)),
+        ($"ParserHost/{mode}/SuspendReset", () => parserHost.SuspendAndResumeClearPartialParserUnitsAndStaleTimers(mode)),
+        ($"ParserHost/{mode}/StartupEof", () => input.EofFlushesQueuedBytesBeforeStoppingEvenDuringStartup(mode)),
+        ($"ParserHost/{mode}/RecoveredReplyEof", () => parserHost.EofDoesNotTypeAReplyRecoveredAfterALoneEscape(mode)),
+        ($"ParserHost/{mode}/CancellationResets", () => input.CancellationDiscardsPartialPasteAndCancelsEscapeTimer(mode)),
+        ($"ParserHost/{mode}/StopBeforeOverflow", () => input.StopOrCancellationDuringFirstKeyDiscardsRemainingBatchBeforeOverflow(mode)),
+        ($"ParserHost/{mode}/ControlBackpressure", () => protocol.LateReplyAndFocusRestoreRetryInOrderOnlyAfterOutputProgress(mode)),
+        ($"ParserHost/{mode}/TransportLossInBatch", () => pointer.TransportLossDuringInputAbortsRemainingReports(mode)),
+    }),
+    ("ParserHost/Shadow/CompareOrderedOnly", parserHost.ShadowComparesOrderedEventsWithoutADuplicateApplicationOrControlLane),
+    ("ParserHost/NativeAndShadow/AssociatedTextLimit", parserHost.NativeAssociatedTextLimitFaultsButShadowDoesNotChangeManagedDelivery),
+    ("ParserHost/NativeAndShadow/BorrowedSessionRehost", parserHost.BorrowedSessionResetsAFailedShadowBeforeNativeRehosting),
+    ("ParserHost/Native/EarlyTimerAndRehost", parserHost.EarlyNativeTimerRearmsWithoutAdvancingBorrowedSessionClock),
+    ("ParserHost/Native/EarlyTimerAndEof", parserHost.EarlyNativeTimerDoesNotReplaceRealEof),
+    ("ParserHost/Managed/EarlyTimerDeadline", () => parserHost.EarlyManagedTimerPreservesTheOriginalEscapeDeadline(TerminalInputParserMode.Managed)),
+    ("ParserHost/Shadow/EarlyTimerDeadline", () => parserHost.EarlyManagedTimerPreservesTheOriginalEscapeDeadline(TerminalInputParserMode.Shadow)),
+    ("ParserHost/Shadow/EofStopDiscardsSpeculation", parserHost.ShadowEofStopDoesNotReportSpeculativeSuffix),
+    (nameof(protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection), protocol.CapabilityRepliesNegotiateKittyKeyboardThroughNativeDetection),
+    (nameof(protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled), protocol.MouseAndTerminalFocusReachHostListenersAndMouseCanBeDisabled),
+    (nameof(protocol.MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning), protocol.MouseSettingIsConfigurableBeforeRunAndUiThreadOnlyWhileRunning),
+    (nameof(protocol.StartupRepliesSplitBySlowDeliveryAreNotTyping), protocol.StartupRepliesSplitBySlowDeliveryAreNotTyping),
+    (nameof(protocol.LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput), protocol.LateRepliesAreAppliedOnceAndInvalidRepliesDoNotDropFollowingInput),
+    (nameof(protocol.ReentrantKittyChangeSuppressesSupersededCapabilityNotification), protocol.ReentrantKittyChangeSuppressesSupersededCapabilityNotification),
+    (nameof(protocol.ReentrantCapabilityListenerFailureStopsWithOriginalError), protocol.ReentrantCapabilityListenerFailureStopsWithOriginalError),
+    (nameof(protocol.SynchronizedOutputUsesNativePolicyAndForwardedEnvironment), protocol.SynchronizedOutputUsesNativePolicyAndForwardedEnvironment),
+    (nameof(protocol.BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers), protocol.BorrowedTerminalRendererIsNotReprobedAndStopReleasesTimers),
+    Test(nameof(protocol.MouseEventPayloadValidatesScrollDirectionAndCoordinates), protocol.MouseEventPayloadValidatesScrollDirectionAndCoordinates),
+    (nameof(input.RawAndNormalizedInjectionDriveTheSameProductionTree), input.RawAndNormalizedInjectionDriveTheSameProductionTree),
+    (nameof(input.ListenerSnapshotsAndIndependentFlagsApplyToKeysReleasesAndPaste), input.ListenerSnapshotsAndIndependentFlagsApplyToKeysReleasesAndPaste),
+    (nameof(input.RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup), input.RuntimeEventFailureFaultsRunAfterReaderAndBackendCleanup),
+    (nameof(terminal.SuspensionWaitsForDeliveryAndQuiescesInputAndFrames), terminal.SuspensionWaitsForDeliveryAndQuiescesInputAndFrames),
+    (nameof(terminal.StopRevokesUnsentSetupAndDoesNotReleaseAcceptedStreamFlush), terminal.StopRevokesUnsentSetupAndDoesNotReleaseAcceptedStreamFlush),
+    (nameof(terminal.OwnerCallbackCanQueueSuspendAndStopWinsWithoutReacquiringInput), terminal.OwnerCallbackCanQueueSuspendAndStopWinsWithoutReacquiringInput),
+    (nameof(terminal.ResumeFencesMouseCorrectionAndCancellationDoesNotReleaseTheFence), terminal.ResumeFencesMouseCorrectionAndCancellationDoesNotReleaseTheFence),
+    (nameof(terminal.SuspendEndsCaptureAndHoverUntilFreshPointerInput), terminal.SuspendEndsCaptureAndHoverUntilFreshPointerInput),
+    (nameof(terminal.RevocationFromFrameCallbackAbandonsAttemptWithoutFaultingRun), terminal.RevocationFromFrameCallbackAbandonsAttemptWithoutFaultingRun),
+    (nameof(terminal.RevocationDoesNotSwallowAnApplicationHandlerFailure), terminal.RevocationDoesNotSwallowAnApplicationHandlerFailure),
+    (nameof(terminal.CancelledBeforeSetupOwnedTerminalStillRejectsBorrowersWithOwnerParked), terminal.CancelledBeforeSetupOwnedTerminalStillRejectsBorrowersWithOwnerParked),
+    Test(nameof(terminal.SessionAdmissionOnlyReleasesTheMatchingRunAndNeverCallerClose), terminal.SessionAdmissionOnlyReleasesTheMatchingRunAndNeverCallerClose),
+    (nameof(terminal.ResumeFencesModeChangesMadeByTheResizeCallback), terminal.ResumeFencesModeChangesMadeByTheResizeCallback),
+    (nameof(KeyboardDiagnosticWaitsForSubmittedPresentation), KeyboardDiagnosticWaitsForSubmittedPresentation),
+    (nameof(pointer.OverlayWinsAndClippedChildrenMiss), pointer.OverlayWinsAndClippedChildrenMiss),
+    (nameof(pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds), pointer.DragStaysOnTheCaptureOwnerOutsideItsBounds),
+    (nameof(pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo), pointer.OtherButtonReleasesDoNotEndLeftCaptureButUnidentifiedReleasesDo),
+    (nameof(pointer.RemovingTheCaptureOwnerEndsTheDrag), pointer.RemovingTheCaptureOwnerEndsTheDrag),
+    (nameof(pointer.HidingTheCaptureOwnerReleasesHover), pointer.HidingTheCaptureOwnerReleasesHover),
+    (nameof(pointer.ScrollHitsTheNodeOrFallsBackToFocus), pointer.ScrollHitsTheNodeOrFallsBackToFocus),
+    (nameof(pointer.ResizeRepublishesHitsAndASkippedCommitKeepsThePreviousHits), pointer.ResizeRepublishesHitsAndASkippedCommitKeepsThePreviousHits),
+    (nameof(pointer.HostMouseSenderIsTheRenderer), pointer.HostMouseSenderIsTheRenderer),
+    (nameof(pointer.AncestorStopAndDefaultAreIndependent), pointer.AncestorStopAndDefaultAreIndependent),
+    ("DeliveredHoverAndFocusPrecedeQueuedMouse", () => pointer.DeliveredHoverAndFocusPrecedeQueuedMouseAndResize(false)),
+    ("DeliveredHoverAndFocusPrecedeQueuedMouseAndResize", () => pointer.DeliveredHoverAndFocusPrecedeQueuedMouseAndResize(true)),
+    ("CancelDuringDueHover", () => pointer.HoverInterruptionDuringDuePublication(false)),
+    ("HandlerErrorDuringDueHover", () => pointer.HoverInterruptionDuringDuePublication(true)),
+    ("PostEncodeSkipAdvancesLinks", () => pointer.PostEncodeRejectionAdvancesLinksButNotDeliveredHitsOrCapture(false)),
+    ("OversizeFailedEncodeAdvancesLinks", () => pointer.PostEncodeRejectionAdvancesLinksButNotDeliveredHitsOrCapture(true)),
+    (nameof(pointer.PreventedDragAndSelfHidingDoNotCaptureAndDetachReleasesOnce), pointer.PreventedDragAndSelfHidingDoNotCaptureAndDetachReleasesOnce),
+    (nameof(pointer.EncoderLinksCanLeadPresentedHitsAndCopiesOutliveTheLink), pointer.EncoderLinksCanLeadPresentedHitsAndCopiesOutliveTheLink),
+    Test(nameof(pointer.HitFiltersDetachedHiddenAndUnmappedTargetsWithoutFallingThrough), pointer.HitFiltersDetachedHiddenAndUnmappedTargetsWithoutFallingThrough),
+    (nameof(focus.OnlyTheFocusedControlReceivesKeyAndPasteDefaults), focus.OnlyTheFocusedControlReceivesKeyAndPasteDefaults),
+    (nameof(focus.GlobalAndWidgetHandlersCancelDefaultAndPropagationIndependently), focus.GlobalAndWidgetHandlersCancelDefaultAndPropagationIndependently),
+    (nameof(focus.FocusChangeDuringDispatchDoesNotDeliverTheSameKeyTwice), focus.FocusChangeDuringDispatchDoesNotDeliverTheSameKeyTwice),
+    (nameof(focus.HidingDetachingOrDisposingTheFocusedSubtreeLeavesNoFocus), focus.HidingDetachingOrDisposingTheFocusedSubtreeLeavesNoFocus),
+    (nameof(focus.FocusRequestsDuringNotificationsAreQueuedAndRevalidated), focus.FocusRequestsDuringNotificationsAreQueuedAndRevalidated),
+    (nameof(focus.ReparentingKeepsFocusAndAncestorFlags), focus.ReparentingKeepsFocusAndAncestorFlags),
+    (nameof(focus.HostFocusSubscribersDoNotSeeASupersededGain), focus.HostFocusSubscribersDoNotSeeASupersededGain),
+    Test(nameof(focus.RemovingOrDisposingClearsAncestorFocusFlags), focus.RemovingOrDisposingClearsAncestorFocusFlags),
+    Test(nameof(focus.DisposingTheNewTargetDuringLostFocusDoesNotStickFocus), focus.DisposingTheNewTargetDuringLostFocusDoesNotStickFocus),
+    Test(nameof(focus.BlurInvalidatesEvenWithoutAnAncestorFlagChange), focus.BlurInvalidatesEvenWithoutAnAncestorFlagChange),
+    Test(nameof(focus.IneligibleFocusIsANoOpBeforeTheHostStarts), focus.IneligibleFocusIsANoOpBeforeTheHostStarts),
+    Test(nameof(focus.AncestorHidingSuspendsDescendantCleanup), focus.AncestorHidingSuspendsDescendantCleanup),
+    Test(nameof(focus.NativeEditorPlacesCursorAndPointerAndReleasesFocusOnTreeChanges), focus.NativeEditorPlacesCursorAndPointerAndReleasesFocusOnTreeChanges),
+    Test(nameof(focus.QueuedHiddenLossClearsNativeFocusBeforeReentrantPaint), focus.QueuedHiddenLossClearsNativeFocusBeforeReentrantPaint),
+    Test("AncestorCleanupCannotRestoreSupersededEditorFocus", () => focus.AncestorCleanupCannotRestoreSupersededEditorFocus(false)),
+    Test("ThrowingAncestorCleanupCannotRestoreSupersededEditorFocus", () => focus.AncestorCleanupCannotRestoreSupersededEditorFocus(true)),
+    Test("OrdinaryDisposalPreservesLatchedLoss", () => focus.DisposalDuringAncestorCleanupPreservesLatchedLoss(false, false)),
+    Test("RecordedDisposalPreservesLatchedLoss", () => focus.DisposalDuringAncestorCleanupPreservesLatchedLoss(true, false)),
+    Test("ThrowingOrdinaryDisposalPreservesLatchedLoss", () => focus.DisposalDuringAncestorCleanupPreservesLatchedLoss(false, true)),
+    Test("ThrowingRecordedDisposalPreservesLatchedLoss", () => focus.DisposalDuringAncestorCleanupPreservesLatchedLoss(true, true)),
+    Test(nameof(focus.TransportFailureDuringLossSuppressesRemainingAndQueuedGainsButAllowsBlur), focus.TransportFailureDuringLossSuppressesRemainingAndQueuedGainsButAllowsBlur),
+    Test(nameof(focus.RecordedEditorRetirementClearsCursorBeforeQueuedRefocus), focus.RecordedEditorRetirementClearsCursorBeforeQueuedRefocus),
+    Test(nameof(focus.BorrowedContextSurvivesQueuedFocusAndSessionRetirement), focus.BorrowedContextSurvivesQueuedFocusAndSessionRetirement),
+    Test(nameof(renderer.CurrentFrameCommitResetAndResize), renderer.CurrentFrameCommitResetAndResize),
+    Test(nameof(renderer.DoubleDisposeOwnerInvalidatesLiveAndStaleBorrowers), renderer.DoubleDisposeOwnerInvalidatesLiveAndStaleBorrowers),
+    Test(nameof(renderer.CommitReportsFrameStatus), renderer.CommitReportsFrameStatus),
+    Test(nameof(renderer.NativeHitsArePresentedWithFrame), renderer.NativeHitsArePresentedWithFrame),
+    (nameof(recorded.SlotsUseNativeOrderAndResetStacksPerPhase), recorded.SlotsUseNativeOrderAndResetStacksPerPhase),
+    Test(nameof(recorded.OptedInSelfReplacesNativeBodyAndDisablingRestoresIt), recorded.OptedInSelfReplacesNativeBodyAndDisablingRestoresIt),
+    (nameof(recorded.RenderRequestsSurviveRecordedPhaseAndFrameReadsAreUnavailable), recorded.RenderRequestsSurviveRecordedPhaseAndFrameReadsAreUnavailable),
+    Test(nameof(recorded.DrawRecordsPlaybackAndNativeValidationRecover), recorded.DrawRecordsPlaybackAndNativeValidationRecover),
+    (nameof(recorded.RecordedPrimitivesFollowFocusAndOwnTheirPayloads), recorded.RecordedPrimitivesFollowFocusAndOwnTheirPayloads),
+    Test(nameof(recorded.RejectedRecordedPixelDrawKeepsPresentedFrameAndCanRecover), recorded.RejectedRecordedPixelDrawKeepsPresentedFrameAndCanRecover),
+    Test(nameof(recorded.IndexedAndDefaultColorIntentsRoundTripThroughCaptureAndAnsiEncoder), recorded.IndexedAndDefaultColorIntentsRoundTripThroughCaptureAndAnsiEncoder),
+    Test(nameof(recorded.RecordSizesAndRealBoundedOverflow), recorded.RecordSizesAndRealBoundedOverflow),
+    Test(nameof(recorded.ManagedDisposalCancelsIfUncaughtAndRootedResourcesDraw), recorded.ManagedDisposalCancelsIfUncaughtAndRootedResourcesDraw),
+    Test(nameof(recorded.QueuedRetirementSkipsSubtreeAndEarlierCompositionButPresentsSurvivor), recorded.QueuedRetirementSkipsSubtreeAndEarlierCompositionButPresentsSurvivor),
+    Test(nameof(recorded.RetirementAbortDropsIntentsButPlaybackAndNotificationFailuresKeepAcceptedState), recorded.RetirementAbortDropsIntentsButPlaybackAndNotificationFailuresKeepAcceptedState),
+    Test(nameof(recorded.BorrowedRendererDisposalRejectsDuringRecordingAndMeasure), recorded.BorrowedRendererDisposalRejectsDuringRecordingAndMeasure),
+    Test(nameof(recorded.PostCommitCleanupFailureDoesNotUndoSubmissionOrRetirement), recorded.PostCommitCleanupFailureDoesNotUndoSubmissionOrRetirement),
+    (nameof(recorded.RetirementResizePreservesHostedAttemptAndDeliveredSurvivor), recorded.RetirementResizePreservesHostedAttemptAndDeliveredSurvivor),
+    (nameof(recorded.HostedRetirementFailureReportsAfterAcceptedPresentation), recorded.HostedRetirementFailureReportsAfterAcceptedPresentation),
+    Test(nameof(recorded.RetirementAllowsLowLevelResizeOnceTheDraftIsConsumed), recorded.RetirementAllowsLowLevelResizeOnceTheDraftIsConsumed),
+    Test("RetirementFocusLossPrecedesAttachmentRefocus", () => recorded.RetirementFocusLossPrecedesRefocus(false)),
+    Test("RetirementFocusLossPrecedesLostFocusRefocus", () => recorded.RetirementFocusLossPrecedesRefocus(true)),
+    Test(nameof(recorded.QueuedSurfaceReleaseDoesNotLetEarlierCompositionDraw), recorded.QueuedSurfaceReleaseDoesNotLetEarlierCompositionDraw),
+    Test(nameof(recorded.PinnedPlaybackSkipsRawDestroyedMemberAndSource), recorded.PinnedPlaybackSkipsRawDestroyedMemberAndSource),
+    (nameof(recorded.BufferedSandboxSurfaceReadsItsOwnCellsAndResizesNatively), recorded.BufferedSandboxSurfaceReadsItsOwnCellsAndResizesNatively),
+    Test(nameof(recorded.CustomMeasurementPreflushesSiblingAndRecoversAfterNativeReturns), recorded.CustomMeasurementPreflushesSiblingAndRecoversAfterNativeReturns),
+    Test(nameof(MigratedSandboxHeadlessDemos), MigratedSandboxHeadlessDemos),
+    (nameof(frames.CaptureReleasedInUpdateUsesLatestExclusionWithoutExtraFrame), frames.CaptureReleasedInUpdateUsesLatestExclusionWithoutExtraFrame),
+    ("FailureAfterEndpoint", () => frames.FailureOnlySuppressesUndeliveredFrames(true)),
+    ("FailureBeforeEndpoint", () => frames.FailureOnlySuppressesUndeliveredFrames(false)),
+    ("CoalesceResizeWhilePaused", () => frames.PendingResizeCoalescesAndAppliesWhilePausedOrIsDiscardedOnStop(false)),
+    ("DiscardResizeOnStop", () => frames.PendingResizeCoalescesAndAppliesWhilePausedOrIsDiscardedOnStop(true)),
+    (nameof(frames.ResizeWaitsForHostedPresentationPublication), frames.ResizeWaitsForHostedPresentationPublication),
+    (nameof(frames.ResizeBehindAnExternalFrameAppliesBeforeTheFirstHostedAttempt), frames.ResizeBehindAnExternalFrameAppliesBeforeTheFirstHostedAttempt),
+    ("ResizeDuringNativeUpdate", () => frames.ResizeDuringNativeUpdateWaitsForPreparation(false, false)),
+    ("ResizeDuringNativeUpdateThenPause", () => frames.ResizeDuringNativeUpdateWaitsForPreparation(true, false)),
+    ("ResizeDuringNativeUpdateThenStop", () => frames.ResizeDuringNativeUpdateWaitsForPreparation(false, true)),
+    (nameof(frames.RetainedDraftRejectsStartupAndCannotCommitThroughHostReservation), frames.RetainedDraftRejectsStartupAndCannotCommitThroughHostReservation),
+    (nameof(frames.HostScopedDemandAndCallbacksBelongOnlyToTheirRun), frames.HostScopedDemandAndCallbacksBelongOnlyToTheirRun),
+    ("DisposeTerminalDeadlines", () => frames.TerminalShutdownDrivesExactNativeDeadlines(false)),
+    ("EofTerminalDeadlines", () => frames.TerminalShutdownDrivesExactNativeDeadlines(true)),
+    (nameof(frames.TerminalWriterTimeoutCancelsBeforeReleasingInputAndNeverReplaysRestoration), frames.TerminalWriterTimeoutCancelsBeforeReleasingInputAndNeverReplaysRestoration),
+    (nameof(frames.TerminalStreamTimeoutKeepsInputUntilAcceptedWriteSettles), frames.TerminalStreamTimeoutKeepsInputUntilAcceptedWriteSettles),
+    Test("GeometryDetachedSibling", () => lifecycle.GeometryBatchDoesNotPublishSupersededPlacement(false)),
+    Test("GeometryReparentedSibling", () => lifecycle.GeometryBatchDoesNotPublishSupersededPlacement(true)),
+    Test("GeometryDelegatesLayoutDetach", () => lifecycle.GeometryDelegatesStopAfterPlacementChanges(false, false)),
+    Test("GeometryDelegatesLayoutReparent", () => lifecycle.GeometryDelegatesStopAfterPlacementChanges(false, true)),
+    Test("GeometryDelegatesResizeDetach", () => lifecycle.GeometryDelegatesStopAfterPlacementChanges(true, false)),
+    Test("GeometryDelegatesResizeReparent", () => lifecycle.GeometryDelegatesStopAfterPlacementChanges(true, true)),
+    Test(nameof(lifecycle.CaptureReleasedAtDoneDirtiesPaintForHitRepair), lifecycle.CaptureReleasedAtDoneDirtiesPaintForHitRepair),
+    Test(nameof(lifecycle.WholeFrameRecordInstalledInPreparationPlaysAndIsBounded), lifecycle.WholeFrameRecordInstalledInPreparationPlaysAndIsBounded),
+    Test(nameof(lifecycle.FeedbackPreflushFailureKeepsAcceptedPrefixAndCancelsOutstandingTicket), lifecycle.FeedbackPreflushFailureKeepsAcceptedPrefixAndCancelsOutstandingTicket),
+    (nameof(frames.MutationsCoalesceAtTargetRateAndStaticSceneHasNoTimer), frames.MutationsCoalesceAtTargetRateAndStaticSceneHasNoTimer),
+    (nameof(frames.CallbacksMutateBeforeLayoutAndRemovalReturnsToIdle), frames.CallbacksMutateBeforeLayoutAndRemovalReturnsToIdle),
+    (nameof(frames.PauseRetainsDirtyStateAndResumeExcludesPausedTime), frames.PauseRetainsDirtyStateAndResumeExcludesPausedTime),
+    ("PauseResumeInsidePreparation", () => frames.PauseResumeInsideActiveFrameResetsNextCallbackElapsedTime(false)),
+    ("PauseResumeAtPresentation", () => frames.PauseResumeInsideActiveFrameResetsNextCallbackElapsedTime(true)),
+    (nameof(frames.StartKeepsFramesLiveAndStopEndsRunWithoutDisposingTree), frames.StartKeepsFramesLiveAndStopEndsRunWithoutDisposingTree),
+    (nameof(frames.NodeLeasesSuspendForHiddenDetachedAncestorsAndReleaseOnDisposal), frames.NodeLeasesSuspendForHiddenDetachedAncestorsAndReleaseOnDisposal),
+    (nameof(frames.CallbackRemovalAndNodeDisposalDuringCallbacksSkipLaterDelivery), frames.CallbackRemovalAndNodeDisposalDuringCallbacksSkipLaterDelivery),
+    (nameof(frames.SkippedCommitRetainsDirtyStateAndRetriesOnDeliveryAtTargetRate), frames.SkippedCommitRetainsDirtyStateAndRetriesOnDeliveryAtTargetRate),
+    (nameof(frames.InvalidationDuringPreparationAndAfterPresentationSurvivesToNextFrame), frames.InvalidationDuringPreparationAndAfterPresentationSurvivesToNextFrame),
+    (nameof(frames.OneShotAndLiveTransitionsDoNotLoseDirtyWorkOrDuplicateQueuedTicks), frames.OneShotAndLiveTransitionsDoNotLoseDirtyWorkOrDuplicateQueuedTicks),
+    (nameof(frames.NativePreparationAndPostedMutationsShareTheResourceOwner), frames.NativePreparationAndPostedMutationsShareTheResourceOwner),
+    (nameof(frames.CallbackFailureStopsHostAndReleasesTimersAndHostLeases), frames.CallbackFailureStopsHostAndReleasesTimersAndHostLeases),
+    (nameof(frames.SkippedInitialCommitAndInvalidationDuringAttemptObservationScheduleRetries), frames.SkippedInitialCommitAndInvalidationDuringAttemptObservationScheduleRetries),
+    (nameof(frames.PauseCancelsAlreadyQueuedTickWithoutLosingDirtyState), frames.PauseCancelsAlreadyQueuedTickWithoutLosingDirtyState),
+    (nameof(frames.HostLeasesEndWithRunWhileBorrowedNodeLeasesSurviveForNextHost), frames.HostLeasesEndWithRunWhileBorrowedNodeLeasesSurviveForNextHost),
+    (nameof(frames.SameBorderedTreePresentsHelloThenReadyAndUnchangedFrameEmitsNoBytes), frames.SameBorderedTreePresentsHelloThenReadyAndUnchangedFrameEmitsNoBytes),
+    (nameof(frames.PendingPresentationKeepsDirtyWorkAndDoesNotWaitForLaterOutput), frames.PendingPresentationKeepsDirtyWorkAndDoesNotWaitForLaterOutput),
+    ("PauseNativeUpdate", () => frames.PauseOrStopDuringNativeUpdateCancelsAndRetainsMutation(false)),
+    ("StopNativeUpdate", () => frames.PauseOrStopDuringNativeUpdateCancelsAndRetainsMutation(true)),
+    (nameof(frames.FailedCommitIsObservedButNotPresentedOrRetried), frames.FailedCommitIsObservedButNotPresentedOrRetried),
+    (nameof(frames.NativeRequestLimitStopsAndReleasesHostForRecovery), frames.NativeRequestLimitStopsAndReleasesHostForRecovery),
+    (nameof(frames.StreamFlushIsOffOwnerAndPresentationIsOnOwner), frames.StreamFlushIsOffOwnerAndPresentationIsOnOwner),
+    (nameof(frames.StopDiscardsQueuedInvocationsWithoutRecursivelyPumpingTheOwner), frames.StopDiscardsQueuedInvocationsWithoutRecursivelyPumpingTheOwner),
+    Test(nameof(lifecycle.AttachmentVisibilityAndDisposalFollowTheTreeMutation), lifecycle.AttachmentVisibilityAndDisposalFollowTheTreeMutation),
+    Test(nameof(lifecycle.NativePreparationPublishesGeometryAndUpdatesOncePerAttempt), lifecycle.NativePreparationPublishesGeometryAndUpdatesOncePerAttempt),
+    Test(nameof(lifecycle.GeometryFollowUpIsBoundedAndViewportAgreesBeforePaint), lifecycle.GeometryFollowUpIsBoundedAndViewportAgreesBeforePaint),
+    Test(nameof(lifecycle.RegistrationsCleanUpOnceAcrossHideDetachAndDispose), lifecycle.RegistrationsCleanUpOnceAcrossHideDetachAndDispose),
+    Test(nameof(lifecycle.HiddenAncestorsAndReattachmentKeepVisibilityAndCleanupHonest), lifecycle.HiddenAncestorsAndReattachmentKeepVisibilityAndCleanupHonest),
+    Test(nameof(lifecycle.OwnerJoinDuringGeometryRejectsAndNativeBoxPaddingRefreshesTheViewport), lifecycle.OwnerJoinDuringGeometryRejectsAndNativeBoxPaddingRefreshesTheViewport),
+    Test(nameof(lifecycle.NativeLayoutLoopFailsWithLimitAndRecoversWithoutReplacingTheTree), lifecycle.NativeLayoutLoopFailsWithLimitAndRecoversWithoutReplacingTheTree),
+    Test(nameof(lifecycle.FeedbackStepPreflushesSiblingBeforeRepeatedNativeMeasurement), lifecycle.FeedbackStepPreflushesSiblingBeforeRepeatedNativeMeasurement),
+];
+bool report = args.Contains("--report");
+string? selector = args.FirstOrDefault(arg => !arg.StartsWith("--", StringComparison.Ordinal));
+int passed = 0;
+List<Exception> errors = [];
+foreach (var test in cases)
+{
+    if (selector is not null && !test.Name.Contains(selector, StringComparison.OrdinalIgnoreCase)) continue;
+    try
+    {
+        await test.Run();
+        passed++;
+        if (report) Console.WriteLine($"PASS {test.Name}");
+    }
+    catch (Exception error) { errors.Add(new InvalidOperationException(test.Name, error)); }
+}
+if (errors.Count != 0) throw new AggregateException(errors);
+if (passed == 0) throw new InvalidOperationException("No cases selected.");
+if (report) Console.WriteLine($"{passed} real native frame cases passed.");
+Console.WriteLine("OK");
+
+static (string, Func<Task>) Test(string name, Action action) => (name, () => { action(); return Task.CompletedTask; });
+
+static void ScrollDemo(IDemo demo, string body, string heading)
+{
+    using DemoHost host = DemoHost.CreateHeadless(90, 24, 2);
+    demo.Run(host);
+    var cells = host.Capture();
+    string screen = string.Join('\n', Enumerable.Range(0, cells.Height).Select(y => cells.GetText(0, y, cells.Width)));
+    StringAssert.Contains(screen, body);
+    StringAssert.Contains(screen, heading);
+}
+
+static async Task KeyboardDiagnosticWaitsForSubmittedPresentation()
+{
+    TimeSpan timeout = TimeSpan.FromSeconds(10);
+    var clock = new Bbt.OpenTui.Tests.Harness.ManualTimeProvider();
+    bool writable = false;
+    TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    using RenderContext scene = new(new NativeSession(40, 3, SessionOutput.ToWriter(bytes =>
+    {
+        if (!writable) { blocked.TrySetResult(); return 0; }
+        return bytes.Length;
+    }), timeProvider: clock));
+    using Renderer renderer = new(scene.Session);
+    await using CliRenderer host = new(renderer, scene, new() { TimeProvider = clock });
+    TaskCompletionSource stale = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    host.FrameRendered += (_, frame) =>
+    {
+        if (frame.FrameId != 1) return;
+        Assert.IsFalse(host.CaptureFrame().ToPlainText().Contains("paste", StringComparison.Ordinal));
+        stale.TrySetResult();
+    };
+    Task<int> diagnostic = KeyboardScreenCheck.RunAsync(host);
+    await blocked.Task.WaitAsync(timeout);
+    await host.InvokeAsync(() =>
+    {
+        host.InjectInput("A界\x1b[1;2B\x1b[200~paste😀\x1b[201~\r"u8.ToArray());
+        writable = true;
+        scene.Session.NotifyWritable();
+    }).WaitAsync(timeout);
+    await stale.Task.WaitAsync(timeout);
+    // The first delivery cannot verify the submission. Advancing the pacing clock
+    // releases the actual submitted frame; the real diagnostic must then succeed.
+    await host.InvokeAsync(() => clock.Advance(TimeSpan.FromMilliseconds(100))).WaitAsync(timeout);
+    Assert.AreEqual(0, await diagnostic.WaitAsync(timeout));
+}
+
+static void MigratedSandboxHeadlessDemos()
+{
+    using DemoHost host = DemoHost.CreateHeadless(60, 16, 2);
+    new DragDemo().Run(host);
+    StringAssert.Contains(host.Capture().GetText(0, 0, 60), "Pointer drag");
+    StringAssert.Contains(host.Capture().GetText(4, 3, 16), "drag");
+    new RenderablesDemo().Run(host);
+    StringAssert.Contains(host.Capture().ToPlainText(), "Property update #2");
+    Assert.AreEqual(60, host.Capture().Width);
+    Assert.AreEqual(16, host.Capture().Height);
+}

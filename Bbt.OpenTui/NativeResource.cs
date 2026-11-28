@@ -1,64 +1,46 @@
-using System.Runtime.InteropServices;
 using Bbt.OpenTui.Interop;
 
 namespace Bbt.OpenTui;
 
-internal sealed class ResourceHandle : SafeHandle
-{
-    private readonly Action<uint>? release;
-
-    internal ResourceHandle(uint value, Action<uint>? release) : base(0, true)
-    {
-        if (value == 0) throw new InvalidOperationException("Native resource creation failed.");
-        this.release = release;
-        SetHandle((nint)value);
-    }
-
-    public override bool IsInvalid => handle == 0;
-    internal uint Id => (uint)handle;
-
-    protected override bool ReleaseHandle()
-    {
-        lock (NativeRuntime.Gate) release?.Invoke((uint)handle);
-        return true;
-    }
-}
-
-/// <summary>Deterministically disposed native resource. Operations are serialized across this library.</summary>
+/// <summary>A Context-owned resource. Native identity is a complete 16-byte checked handle, never an IntPtr.
+/// Locally disposed wrappers throw ObjectDisposedException; native identity errors remain typed failures.</summary>
 public abstract class NativeResource : IDisposable
 {
-    private readonly ResourceHandle handle;
-    private readonly NativeResource? owner;
-    private readonly int ownerGeneration;
-    internal int Generation { get; private set; }
+    private readonly NativeRegistration registration;
+    public ResourceContext ResourceContext { get; }
 
-    internal NativeResource(uint id, Action<uint>? release, NativeResource? owner = null)
+    internal NativeResource(ResourceContext owner, NativeRegistration registration)
     {
-        handle = new(id, release);
-        this.owner = owner;
-        ownerGeneration = owner?.Generation ?? 0;
+        if (!registration.BelongsTo(owner.Native.State))
+            throw new ArgumentException("The resource must retain its registration's canonical ResourceContext.", nameof(owner));
+        ResourceContext = owner;
+        this.registration = registration;
     }
 
-    internal uint Id
-    {
-        get
+    internal T Use<T>(NativeOperation operation, Func<NativeOwnerState, ot_handle, T> action) =>
+        ResourceContext.Native.Invoke(operation, state =>
         {
-            ObjectDisposedException.ThrowIf(handle.IsClosed, this);
-            if (owner is not null)
-            {
-                _ = owner.Id; // Check liveness before epoch currency so disposal throws ObjectDisposedException.
-                if (owner.Generation != ownerGeneration) throw new InvalidOperationException("Native borrowed view was invalidated. Obtain a new view.");
-            }
-            return handle.Id;
-        }
-    }
+            try { return action(state, registration.GetHandle(state)); }
+            finally { GC.KeepAlive(this); }
+        });
 
-    // Renderer is the only producer of borrowed-view epoch changes; ResourceHandle owns liveness.
-    internal void InvalidateViews() => Generation++;
+    internal bool IsLive => registration.IsLive;
 
-    public void Dispose()
+    // Used on the owner when encoding a borrowed argument, without entering native or dispatching.
+    internal ot_handle BorrowHandle(NativeOwnerState state)
     {
-        lock (NativeRuntime.Gate) handle.Dispose();
-        GC.SuppressFinalize(this);
+        state.VerifyOwner();
+        return registration.GetHandle(state);
     }
+
+    internal void RequireSameContext(NativeResource other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        if (!ReferenceEquals(ResourceContext, other.ResourceContext))
+            throw ResourceContext.Native.State.Error(NativeConstants.OT_WRONG_CONTEXT, "managed same-Context check", other.registration.Record.Handle, query: false);
+    }
+
+    public void Dispose() => registration.Dispose();
+
+    internal void RetireFromRecording(bool coalesceBufferRelease = false) => registration.RetireFromRecording(coalesceBufferRelease);
 }

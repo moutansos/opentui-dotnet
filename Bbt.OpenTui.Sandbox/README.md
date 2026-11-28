@@ -3,6 +3,11 @@
 An interactive playground for the pinned native engine. Every demo draws through the same
 public wrappers a consumer would use.
 
+The sandbox uses the pinned OpenTUI 0.8.4 checked Session and scene. Full CI runs
+every demo headlessly and exercises the host, input and restoration under a PTY.
+`native-flex-layout` computes standalone Yoga rectangles before submitting them
+to `DemoPaintSurface` as drawing input.
+
 ```sh
 dotnet run --project Bbt.OpenTui.Sandbox                       # interactive menu
 dotnet run --project Bbt.OpenTui.Sandbox -- --list             # demo ids
@@ -32,7 +37,9 @@ host's persistent tree: the widget owns rows, scrolling and navigation; the menu
 using immutable typed chunks that wrap as one flow. Space updates values; T toggles native middle
 truncation. `text-nodes` ports nested composition and dynamic mutations with inherited colors and
 accumulated attributes, Unicode and tab markers. Space changes a leaf, C changes its ancestor color,
-and W switches wrapping. Both use the public tree APIs and script the same mutations headlessly.
+and W switches wrapping. Both use the public tree APIs and script their initial updates headlessly.
+The [native text slice](../native/CONTEXT-TEXT-NODES.md) checks both demos via the hosted headless
+driver and explains the pinned two-cell tab in `text-nodes`.
 
 `text-selection` spans wrapped Unicode paragraphs, a scrollable viewport and a multiline editor.
 Drag across read-only nodes, hold outside the viewport for bounded autoscroll, or click the editor
@@ -69,10 +76,10 @@ namespace Bbt.OpenTui.Sandbox.Demos;
 
 public sealed class MyDemo : IDemo
 {
-    public override string Title => "My demo";
-    public override string Description => "Shown under the menu list.";
+    public string Title => "My demo";
+    public string Description => "Shown under the menu list.";
 
-    public override void Run(DemoHost host)
+    public void Run(DemoHost host)
     {
         host.Render(buffer =>
         {
@@ -88,8 +95,8 @@ public sealed class MyDemo : IDemo
 
 | Member | Purpose |
 | --- | --- |
-| `Render(draw)` | clears the next buffer, runs `draw`, commits one native frame |
-| `Render(context)` | lays out and paints a persistent renderable tree, including terminal resize; the demo owns/disposes the context |
+| `Render(draw)` | clears an owned `DemoPaintSurface`, runs `draw` synchronously on the owner in local cells, and waits for native presentation |
+| `Render(context)` | presents a caller-owned headless tree at the demo size; interactive trees use `RunTree` |
 | `RunTree(build)` | shows a persistent tree on the host's own context until the screen calls `Exit`; see below |
 | `Capture()` | immutable `CellFrame` copy of the committed frame |
 | `WaitForKey()` / `PollKey()` | blocking and non-blocking input; both return null headlessly |
@@ -121,9 +128,14 @@ Rules that keep a demo working in both modes:
   calls headlessly, as `EditorDemo` does.
 - Dispose native resources you create (`using`), including buffers, editors and layout trees.
 
-`RenderablesDemo` constructs nested boxes and wrapped text once, updates properties in its
-frame loop, and calls `host.Render(context)`. Its `using var context = new RenderContext()`
-disposes the whole tree when the demo ends. See the [renderable API and parity guide](../Bbt.OpenTui/Renderables/README.md).
+`RenderablesDemo` constructs nested boxes and wrapped text once. Interactive runs use the
+host Session and update through a frame callback; headless runs advance the same properties
+and present the caller-owned scene. `DemoPaintSurface` is a custom `BufferedRenderable`
+child used by the interactive and headless buffer demos. Its callback may read the owned
+surface, not the renderer cells. Use absolute coordinates in `BeforeRender` / `AfterRender`
+recordings, but local coordinates in `DrawSurface`. Do not register a paint hook on the root
+or dispose or resize an owned surface from a callback. Schedule tree/style changes outside
+recording. See the [renderable guide](../Bbt.OpenTui/Renderables/README.md).
 
 Interactive widgets need the host's focus and key routing, so they run with `RunTree`. The build
 callback runs on the host UI thread; create nodes with `session.Context` under `session.Screen`,

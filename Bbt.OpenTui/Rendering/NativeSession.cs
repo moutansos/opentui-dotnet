@@ -1,0 +1,380 @@
+using System.Text;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+using Bbt.OpenTui.Interop;
+using static Bbt.OpenTui.Interop.NativeConstants;
+
+namespace Bbt.OpenTui.Rendering;
+
+/// <summary>Checked Session/scene/renderer/output ownership. Memory construction is inert: no
+/// stdin, terminal setup, mode changes, geometry ioctls or output. Transport is fixed for life.</summary>
+public sealed class NativeSession : IDisposable, IAsyncDisposable
+{
+    internal const uint DefaultLayoutRounds = 8, DefaultHostRequests = 65_536;
+    private readonly NativeRegistration registration;
+    private readonly NativeSessionState state;
+    private readonly SessionOutput output; // The state/owner keep only a weak transport reference.
+    private readonly bool ownsContext;
+    // Facade-only scene and observer. The owner ledger, output pump and release mailbox never retain them.
+    private sealed record SceneRegistration(object Scene, Action LayoutCompleted, Action Retire, Action Discard);
+    private SceneRegistration? managedScene;
+    // Kept by the facade until an explicit closer observes it, even if the first wait expires.
+    private ExceptionDispatchInfo? sceneRetirementFailure;
+    internal object? ManagedScene => managedScene?.Scene; // Context owner only.
+
+    internal T RegisterManagedScene<T>(object scene, Func<T> createRoot, Action layoutCompleted, Action retire, Action discard) => WithScene((_, _, _) =>
+    {
+        lock (admissionGate)
+        {
+            ObjectDisposedException.ThrowIf(ReferenceEquals(admission, CallerClosing), this);
+            if (managedScene is not null) throw new InvalidOperationException("This Session already has a managed scene.");
+            T root = createRoot();
+            Volatile.Write(ref managedScene, new(scene, layoutCompleted, retire, discard));
+            return root;
+        }
+    });
+
+    public ResourceContext ResourceContext { get; }
+    internal bool IsDestroyed => state.IsDestroyed || ResourceContext.Native.State.IsNativeDestroyed;
+    internal bool AcceptsSceneOperations => state.AcceptsSceneOperations; // owner only
+
+    /// <summary>Own one complete resource group; never an ambient owner or one owner per buffer.</summary>
+    public NativeSession(int width, int height, SessionOutput? output = null, SessionOptions? options = null,
+        SessionRendererOptions? renderer = null, TimeProvider? timeProvider = null)
+        : this(CreateOwned(width, height, output, options, renderer, timeProvider)) { }
+
+    /// <summary>Borrow the canonical owner. Disposing this Session restores/destroys only its group,
+    /// never the borrowed ResourceContext or unrelated buffers/documents.</summary>
+    public NativeSession(ResourceContext owner, int width, int height, SessionOutput? output = null,
+        SessionOptions? options = null, SessionRendererOptions? renderer = null)
+        : this(Create(owner, false, width, height, output, options, renderer)) { }
+
+    private sealed record Creation(ResourceContext Owner, bool Owns, NativeRegistration Registration, NativeSessionState State, SessionOutput Output);
+    private NativeSession(Creation created)
+    {
+        ResourceContext = created.Owner; ownsContext = created.Owns; registration = created.Registration;
+        state = created.State; output = created.Output;
+    }
+    private static Creation CreateOwned(int width, int height, SessionOutput? output, SessionOptions? options,
+        SessionRendererOptions? renderer, TimeProvider? clock)
+    {
+        ResourceContext owner = clock is null ? new() : new(clock);
+        try { return Create(owner, true, width, height, output, options, renderer); }
+        catch (Exception primary)
+        {
+            try { owner.Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
+    }
+    private static unsafe Creation Create(ResourceContext owner, bool owns, int width, int height, SessionOutput? output,
+        SessionOptions? options, SessionRendererOptions? renderer)
+    {
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
+        ArgumentNullException.ThrowIfNull(owner); OptimizedBuffer.Dimensions(width, height);
+        options ??= new(); options.Validate(); renderer ??= new(); output ??= SessionOutput.MemoryOutput();
+        if (output.Kind == SessionOutput.OutputKind.StandardOutput && options.DrainMaxBytes < 4)
+            throw new ArgumentOutOfRangeException(nameof(options), "Native stdout drain requires at least four bytes; byte writers only require a positive budget.");
+        byte[]? environment = renderer.EncodeEnvironment();
+        uint entries = checked((uint)(renderer.Environment?.Count ?? 0));
+        // Everything retained after attachment is copied native truth; no borrowed environment.
+        output.Bind();
+        return owner.Native.CreateResource<Creation>(NativeResourceKind.Session, (ot_context* context, ot_handle* result) =>
+        {
+            ot_session_options native = ot_session_options.Init();
+            native.chunk_size = options.ChunkSize; native.max_bytes = options.MaxBytes;
+            native.span_capacity = options.SpanCapacity; native.control_capacity = options.ControlCapacity;
+            return Native.ot_session_create(context, &native, result);
+        }, registration =>
+        {
+            NativeOwnerState worker = owner.Native.State;
+            NativeSessionState state = new(worker, registration.GetHandle(worker), output, options);
+            state.Attach(width, height, renderer, environment, entries);
+            return new(owner, owns, registration, state, output);
+        });
+    }
+
+    internal T Invoke<T>(Func<NativeSessionState, T> action) => ResourceContext.Native.Invoke(NativeOperation.Mutation, owner =>
+    { registration.GetHandle(owner); state.Verify(); return action(state); });
+    internal T Control<T>(Func<NativeSessionState, T> action) => ResourceContext.Native.Control(_ => action(state));
+    internal T WithHandle<T>(Func<NativeOwnerState, ot_handle, T> action) => Invoke(core => core.WithHandle(action));
+    internal ot_input_drain FeedInputOnOwner(ReadOnlySpan<byte> bytes, ulong now, ot_input_event[] records, byte[] payload)
+    {
+        NativeOwnerState owner = ResourceContext.Native.State;
+        owner.VerifyOperation(NativeOperation.Mutation);
+        registration.GetHandle(owner);
+        return state.FeedInput(bytes, now, records, payload);
+    }
+    internal T WithScene<T>(Func<NativeOwnerState, ot_handle, ot_handle, T> action, NativeOperation operation = NativeOperation.Mutation) =>
+        ResourceContext.Native.Invoke(operation, owner =>
+        { registration.GetHandle(owner); return state.WithScene(action, operation); });
+    internal ScenePropertyStream SceneProperties => state.Properties;
+    internal ulong DeliveryVersion => state.DeliveryVersion; // owner only
+    internal bool OutputIdle => state.OutputIdle; // owner only
+    internal (bool Pending, bool InFlight, TimeSpan? PumpDelay, SessionPumpStatus LastPump, Exception? Failure) OutputWork => state.OutputWork;
+    internal CellFrame? PresentedFrame => state.PresentedFrame; // Owner-side diagnostics; no probing of native buffers.
+    internal Exception? OutputFailure => state.OutputFailure;
+    internal void ObserveOutput(Action? observer) => state.ObserveOutput(observer); // owner only
+    public SessionState State => Control(core => core.State());
+    /// <summary>The checked terminal phase, including the last observed phase after Session retirement.</summary>
+    public TerminalState TerminalState
+    {
+        get
+        {
+            if (state.IsDestroyed) return state.RetiredTerminalState;
+            try { return Control(core => core.Terminal()); }
+            catch (ObjectDisposedException) when (state.IsDestroyed) { return state.RetiredTerminalState; }
+        }
+    }
+    public RendererState RendererState => Control(core => core.RendererState());
+    public TerminalCapabilities Capabilities => Invoke(core => core.Capabilities());
+    public WidthMethod WidthMethod => Invoke(core => core.WidthMethod);
+    public void ResizeRenderer(int width, int height)
+    { OptimizedBuffer.Dimensions(width, height); Invoke(core => { core.Resize(width, height); return 0; }); }
+    public void SetupTerminal(TerminalOptions options = TerminalOptions.AlternateScreen, uint kittyKeyboardFlags = 5) =>
+        Invoke(core => { core.Setup(options, kittyKeyboardFlags); return 0; });
+    internal void ClaimHostTerminal(object host) => Invoke(core =>
+    {
+        lock (admissionGate)
+        {
+            if (terminalHost is not null || admission is not null)
+                throw new InvalidOperationException("A Session already claimed by a host or closing cannot be made an owned terminal.");
+            core.ClaimHostTerminal();
+            terminalHost = host;
+        }
+        return 0;
+    });
+    internal void SetupHostTerminal(object host, TerminalOptions options, uint kittyKeyboardFlags) =>
+        Invoke(core => { VerifyTerminalHost(host); core.Setup(options, kittyKeyboardFlags, fromHost: true); return 0; });
+    internal void SuspendTerminal() => Invoke(core => { core.ChangeTerminal(resume: false); return 0; });
+    internal void ResumeTerminal() => Invoke(core => { core.ChangeTerminal(resume: true); return 0; });
+    internal void SetScreen(bool alternate, int width, int height) =>
+        Invoke(core => { core.SetScreen(alternate, width, height); return 0; });
+    public Task TerminalReady => state.TerminalReady;
+    public Task SetupTerminalAsync(TerminalOptions options = TerminalOptions.AlternateScreen, uint kittyKeyboardFlags = 5, CancellationToken cancellationToken = default)
+    {
+        SetupTerminal(options, kittyKeyboardFlags);
+        return TerminalReady.WaitAsync(cancellationToken);
+    }
+    public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => ProcessOwnedCapabilityResponse(response.ToArray());
+    internal void ProcessOwnedCapabilityResponse(byte[] response) => SendControl(OT_CONTROL_CAPABILITY_RESPONSE, 0, response);
+    public void SetTitle(string title) { ArgumentNullException.ThrowIfNull(title); SendControl(OT_CONTROL_TITLE, 0, Encoding.UTF8.GetBytes(title)); }
+    public void EnableMouse(bool movement = true) => SendControl(OT_CONTROL_MOUSE, movement ? 2u : 1, []);
+    public void DisableMouse() => SendControl(OT_CONTROL_MOUSE, 0, []);
+    public void RestoreTerminalModes() => SendControl(OT_CONTROL_RESTORE_MODES, 0, []);
+    public void SetKittyKeyboardFlags(uint flags) => SendControl(OT_CONTROL_KITTY_KEYBOARD_FLAGS, flags, []);
+    internal void SetCursor(int x, int y, bool visible)
+    {
+        ot_session_cursor_update update = new() { fields = OT_CURSOR_POSITION, x = x, y = y, visible = visible ? (byte)1 : (byte)0 };
+        SendControl(OT_CONTROL_CURSOR, 0, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref update, 1)).ToArray());
+    }
+
+    internal unsafe CursorState GetCursor() => WithHandle<CursorState>((owner, session) =>
+    {
+        ot_scene_cursor_state result = ot_scene_cursor_state.Init();
+        owner.Check(Native.ot_scene_get_cursor_state(owner.Pointer, &session, &result), "ot_scene_get_cursor_state", session);
+        return new(result.x, result.y, result.visible != 0);
+    });
+
+    private void SendControl(uint kind, uint argument, byte[] bytes) => Invoke(core => { core.Control(kind, argument, bytes); return 0; });
+    public void Write(ReadOnlySpan<byte> bytes) { byte[] copy = bytes.ToArray(); Invoke(core => { core.Write(copy); return 0; }); }
+    public byte[] GetMemoryOutput() => Control(core => core.MemoryBytes());
+    /// <summary>Take an owned transcript and clear the bounded memory sink. This is not a native
+    /// manual-drain strategy and cannot ACK/replay bytes: memory delivery has already completed.</summary>
+    public byte[] TakeMemoryOutput() => Control(core => core.MemoryBytes(clear: true));
+    /// <summary>Maximum atomic ordinary write in an EMPTY queue, not current free capacity.</summary>
+    public unsafe ulong WriteLimit => WithHandle((owner, session) =>
+    {
+        ulong limit = 0;
+        owner.Check(Native.ot_session_get_write_limit(owner.Pointer, &session, &limit), "ot_session_get_write_limit", session);
+        return limit;
+    });
+
+    // Admission does not dispatch to the Context thread. Identity tokens have no reference to the host.
+    private static readonly object CallerClosing = new();
+    private readonly object admissionGate = new();
+    private object? admission, terminalHost;
+    internal bool Hosted
+    {
+        get { lock (admissionGate) return admission is not null && !ReferenceEquals(admission, CallerClosing); }
+    }
+    internal bool TryAcquireHost(object host)
+    {
+        lock (admissionGate)
+        {
+            if (terminalHost is not null && !ReferenceEquals(terminalHost, host))
+                throw new InvalidOperationException("An owned terminal Session cannot be rehosted or run by a borrower.");
+            if (admission is not null) return false;
+            admission = host;
+            return true;
+        }
+    }
+    internal void ReleaseHost(object host)
+    {
+        lock (admissionGate)
+            if (ReferenceEquals(admission, host)) admission = null;
+    }
+    internal void AdmitCallerClose()
+    {
+        lock (admissionGate)
+        {
+            if (admission is not null && !ReferenceEquals(admission, CallerClosing))
+                throw new InvalidOperationException("Stop and join the active host before closing its Session.");
+            admission = CallerClosing;
+        }
+    }
+    internal void VerifyTerminalHost(object host)
+    {
+        lock (admissionGate)
+            if (!ReferenceEquals(admission, host) || !ReferenceEquals(terminalHost, host))
+                throw new InvalidOperationException("This run does not own the active terminal Session reservation.");
+    }
+    internal bool PreparingScene { get; set; } // Canonical owner only.
+    internal ulong LastSceneDoneFrame => state.LastSceneDoneFrame; // Owner only; includes a DONE draft later cancelled.
+    internal void RequireNoRetainedDraft() => Invoke(core => core.HasRetainedFrame
+        ? throw new InvalidOperationException("Dispose or commit the existing frame draft before starting a host.") : 0);
+    public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => Invoke(_ =>
+    {
+        if (Hosted || PreparingScene) throw new InvalidOperationException("The scene already owns frame submission.");
+        return BeginSceneFrame(background, useMouse)!;
+    });
+    internal FrameDraft? BeginSceneFrame(Color? background, bool useMouse, Func<uint>? getExcludedHitNumber = null,
+        Func<ot_scene_frame_request, ot_scene_frame_geometry, bool>? handleRequest = null,
+        uint layoutRounds = DefaultLayoutRounds, uint hostRequests = DefaultHostRequests, Action? painted = null,
+        Func<SceneRecording, ot_scene_paint_slot[], bool>? recordPaint = null,
+        Func<bool>? beforePlayback = null) => Invoke(core =>
+    {
+        if (core.Begin(background ?? Color.Black, useMouse, getExcludedHitNumber, handleRequest, layoutRounds,
+                hostRequests, recordPaint, beforePlayback) is not { } draft) return null;
+        try
+        {
+            if (painted is null) managedScene?.LayoutCompleted();
+            else painted();
+            return new FrameDraft(this, draft.Request, draft.Epoch);
+        }
+        catch (Exception primary)
+        {
+            try { core.CancelDraft(draft.Request); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
+    });
+    internal void MeasureScene() => Invoke(core => { core.MeasureScene(); managedScene?.LayoutCompleted(); return 0; });
+    public CellFrame CaptureFrame() => Invoke(core => core.Capture());
+    internal unsafe void SetSceneDebugFlags(uint flags) => WithHandle((owner, handle) =>
+    {
+        owner.Check(Native.ot_scene_set_debug_flags(owner.Pointer, &handle, flags), "ot_scene_set_debug_flags", handle);
+        return 0;
+    });
+    internal unsafe ot_scene_stats GetSceneStats() => WithHandle((owner, handle) =>
+    {
+        ot_scene_stats stats = ot_scene_stats.Init();
+        owner.Check(Native.ot_scene_get_stats(owner.Pointer, &handle, &stats), "ot_scene_get_stats", handle);
+        return stats;
+    });
+    public SessionPumpResult Pump() => Control(core => core.Drive());
+    /// <summary>After a zero/partial synchronous writer or nonblocking stdout becomes writable,
+    /// request a fair bounded owner turn. No active polling or recursive pumping.</summary>
+    public void NotifyWritable() => Control(core => { core.Verify(false); core.Schedule(); return 0; });
+    /// <summary>Explicit deadline policy. Preserves any outstanding copied prefix and restoration;
+    /// it does NOT acknowledge that prefix or imply restoration completed.</summary>
+    public void DropOutput() => Control(core => { AdmitCallerClose(); core.DropOutput(); return 0; });
+    /// <summary>Explicit transport-loss/abandon-restoration policy. Never reports restoration.</summary>
+    public void CancelTransport() => Control(core => { core.Cancel(); return 0; });
+    /// <summary>Process exit fallback ONLY. Still requires ordered delivery; normal disposal uses close/pump.</summary>
+    public SessionPumpStatus PumpProcessExit() => Control(core => { AdmitCallerClose(); return core.PumpExit(); });
+
+    public ValueTask CloseAsync(TimeSpan timeout, CancellationToken cancellationToken = default) => CloseCoreAsync(timeout, cancellationToken, host: null);
+
+    private async ValueTask CloseCoreAsync(TimeSpan timeout, CancellationToken cancellationToken, object? host)
+    {
+        NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
+        if (ResourceContext.CheckAccess() || NativeOwnerState.Current is not null)
+            throw new InvalidOperationException("Session shutdown cannot join its owner or synchronously cross another owner.");
+        if (timeout < TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1) throw new ArgumentOutOfRangeException(nameof(timeout));
+        if (host is null) AdmitCallerClose();
+        else VerifyTerminalHost(host);
+        TimeProvider clock = ResourceContext.Native.State.Clock;
+        long started = clock.GetTimestamp();
+        try
+        {
+            if (!state.IsDestroyed || Volatile.Read(ref managedScene) is not null)
+            {
+                // Bound waiting for the dispatched close as well as its later native pumps.
+                Task close = await RequestCloseTurn().WaitAsync(timeout, clock, cancellationToken).ConfigureAwait(false);
+                await close.WaitAsync(Remaining(), clock, cancellationToken).ConfigureAwait(false);
+            }
+            if (ownsContext) await ResourceContext.CloseAsync(Remaining(), cancellationToken).ConfigureAwait(false);
+            GC.SuppressFinalize(this);
+        }
+        catch (Exception error) when (error is not (TimeoutException or OperationCanceledException))
+        {
+            if (Interlocked.Exchange(ref sceneRetirementFailure, null) is { } sceneFailure)
+                throw new AggregateException(sceneFailure.SourceException, error);
+            throw;
+        }
+        finally { GC.KeepAlive(output); }
+        cancellationToken.ThrowIfCancellationRequested();
+        Interlocked.Exchange(ref sceneRetirementFailure, null)?.Throw();
+
+        TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, (timeout - clock.GetElapsedTime(started)).Ticks));
+    }
+
+    // After a terminal host's bounded graceful attempt fails, wait for explicit abandonment
+    // and retirement before releasing its input lease. A copied Stream write may still be in flight.
+    internal async Task AbandonTransportAndWaitAsync(object host)
+    {
+        VerifyTerminalHost(host);
+        Task close = await RequestCloseTurn(cancelTransport: true).ConfigureAwait(false);
+        try { await close.ConfigureAwait(false); }
+        finally { GC.KeepAlive(output); }
+    }
+
+    private async Task<Task> RequestCloseTurn(bool cancelTransport = false)
+    {
+        bool entered = false;
+        try
+        {
+            return await ResourceContext.Native.ControlAsync(_ =>
+            {
+                entered = true;
+                // Emergency transport retirement is also used after a graceful timeout.
+                // The host's explicit close owns managed teardown and its error reporting.
+                if (!cancelTransport) RetireManagedScene();
+                else if (!state.IsDestroyed) state.Cancel();
+                return state.BeginClose();
+            }).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException) when (!entered && ResourceContext.Native.State.IsNativeDestroyed)
+        {
+            // A whole-Context close overtook this queued turn. Do not touch owner-only
+            // managed state until the owner's last work has finished, and never run app cleanup here.
+            await ResourceContext.Native.State.ThreadExited.ConfigureAwait(false);
+            lock (admissionGate)
+            {
+                managedScene?.Discard();
+                Volatile.Write(ref managedScene, null);
+            }
+            return Task.CompletedTask;
+        }
+    }
+
+    private void RetireManagedScene()
+    {
+        if (managedScene is not { } scene) return;
+        try { scene.Retire(); }
+        catch (Exception error) { Volatile.Write(ref sceneRetirementFailure, ExceptionDispatchInfo.Capture(error)); }
+        finally { Volatile.Write(ref managedScene, null); }
+    }
+    public void Dispose() => CloseAsync(TimeSpan.FromSeconds(5)).AsTask().GetAwaiter().GetResult();
+    public ValueTask DisposeAsync() => CloseAsync(TimeSpan.FromSeconds(5));
+    internal void DisposeFromHost(object host) => CloseCoreAsync(TimeSpan.FromSeconds(5), default, host).AsTask().GetAwaiter().GetResult();
+
+    internal void PostCancel(ot_scene_frame_request ticket)
+    {
+        NativeSessionState core = state;
+        try { _ = ResourceContext.Native.State.InvokeAsync(NativeOperation.Control, _ => { core.CancelDraft(ticket); return 0; }, control: true, defer: true); }
+        catch (ObjectDisposedException) { }
+    }
+    ~NativeSession() => state?.CloseRequestedFromFinalizer();
+}

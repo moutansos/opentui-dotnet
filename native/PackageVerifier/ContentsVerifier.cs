@@ -1,0 +1,273 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+
+internal static class ContentsVerifier
+{
+    private const string RepositoryUrl = "https://github.com/moutansos/opentui-dotnet";
+    private const string NuspecPath = "Bbt.OpenTui.nuspec";
+    private const string AssemblyPath = "lib/net10.0/Bbt.OpenTui.dll";
+    private const string LibraryPath = "runtimes/linux-x64/native/libopentui.so";
+    private const string RelationshipsPath = "_rels/.rels";
+    private const string CorePropertiesPrefix = "package/services/metadata/core-properties/";
+    private const string CorePropertiesExtension = ".psmdcp";
+    private const string DeterministicCoreProperties = CorePropertiesPrefix + "nuget.psmdcp";
+    private const string ManifestRelationship = "http://schemas.microsoft.com/packaging/2010/07/manifest";
+    private const string CorePropertiesRelationship = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+    private static readonly XNamespace RelationshipNamespace = "http://schemas.openxmlformats.org/package/2006/relationships";
+    private static readonly XNamespace CorePropertiesNamespace = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+
+    internal static string PackageVersion(string root) => XDocument.Load(Path.Combine(root, "Bbt.OpenTui/Bbt.OpenTui.csproj"))
+        .Descendants("Version").Single().Value;
+
+    internal static string SourceCommit(string root)
+    {
+        string gitMarker = Path.Combine(root, ".git");
+        Require(File.Exists(gitMarker) || Directory.Exists(gitMarker), $"Package provenance requires a Git checkout at {root}");
+        ProcessStartInfo info = new("git") { WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string arg in new[] { "rev-parse", "--verify", "HEAD^{commit}" }) info.ArgumentList.Add(arg);
+        using Process git = Process.Start(info) ?? throw new InvalidOperationException("Could not run Git to identify the source checkout.");
+        string commit = git.StandardOutput.ReadToEnd().Trim();
+        string error = git.StandardError.ReadToEnd().Trim();
+        git.WaitForExit();
+        Require(git.ExitCode == 0 && commit.Length == 40 && commit.All(char.IsAsciiHexDigitLower),
+            $"Package provenance requires a Git checkout and a full source commit at {root}: {error}");
+        return commit;
+    }
+
+    internal static void Verify(string package, string root, string sourceCommit)
+    {
+        byte[] locked = File.ReadAllBytes(Path.Combine(root, "native/opentui.lock.json"));
+        using JsonDocument document = JsonDocument.Parse(locked);
+        JsonElement manifest = document.RootElement;
+        JsonElement asset = manifest.GetProperty("artifacts").GetProperty("linux-x64");
+        using ZipArchive archive = ZipFile.OpenRead(package);
+        var names = archive.Entries.Select(e => e.FullName).ToArray();
+        Require(names.Length == names.Distinct(StringComparer.OrdinalIgnoreCase).Count(), "Duplicate or case-conflicting package entry");
+        foreach (string name in names)
+            Require(!name.Contains('\\') && !name.Contains(':') && !name.Split('/').Any(p => p is "" or ".." or "."), "Unsafe package entry: " + name);
+        var expected = new HashSet<string>(StringComparer.Ordinal)
+        {
+            NuspecPath, AssemblyPath, LibraryPath, "README.md", "MIGRATION-0.2.md", RelationshipsPath, "[Content_Types].xml",
+            "native/opentui.h", "native/opentui.lock.json", "native/api-coverage.md", "native/README.md",
+            "native/GENERATED-ABI.md", "native/abi-policy.json", "native/yoga-policy.json", "native/yoga-abi.h", "native/SOURCE-RELINK.md", "native/SOURCE-BUNDLE.json"
+        };
+        using MemoryStream relations = new(Read(RelationshipsPath));
+        XElement? relationships = XDocument.Load(relations).Root;
+        Require(relationships?.Name == RelationshipNamespace + "Relationships", "Invalid NuGet package relationships root");
+        string coreProperties = RelationshipTarget(relationships!, CorePropertiesRelationship);
+        Require(coreProperties == DeterministicCoreProperties || HasGuidCorePropertiesName(coreProperties),
+            $"Unexpected NuGet core-properties path: {coreProperties}");
+        Require(RelationshipTarget(relationships!, ManifestRelationship) == NuspecPath, "NuGet manifest relationship must target " + NuspecPath);
+        expected.Add(coreProperties);
+        if (names.Contains(".signature.p7s", StringComparer.Ordinal)) expected.Add(".signature.p7s");
+        foreach (JsonElement notice in manifest.GetProperty("notices").EnumerateArray())
+        {
+            string name = "native/" + notice.GetProperty("path").GetString()!;
+            Require(expected.Add(name), "Duplicate locked notice: " + name);
+            Check(Read(name), notice, name);
+        }
+        Require(expected.SetEquals(names), "Package asset set mismatch. Unexpected: " + string.Join(", ", names.Except(expected, StringComparer.Ordinal))
+            + "; missing: " + string.Join(", ", expected.Except(names, StringComparer.Ordinal)));
+        using MemoryStream core = new(Read(coreProperties));
+        Require(XDocument.Load(core).Root?.Name == CorePropertiesNamespace + "coreProperties", "Invalid NuGet core-properties XML root");
+        Check(Read(LibraryPath), asset, "library");
+        Check(Read("native/opentui.h"), asset.GetProperty("header"), "header");
+        Require(Read("native/opentui.lock.json").SequenceEqual(locked), "Packaged lock mismatch");
+        Check(Read("native/SOURCE-RELINK.md"), manifest.GetProperty("sourceBundle").GetProperty("guide"), "relink guide");
+        Check(Read("native/SOURCE-BUNDLE.json"), manifest.GetProperty("sourceBundle").GetProperty("manifest"), "source bundle manifest");
+        foreach (string name in new[] { "api-coverage.md", "README.md", "GENERATED-ABI.md", "abi-policy.json", "yoga-policy.json", "yoga-abi.h" })
+            Require(Read("native/" + name).SequenceEqual(File.ReadAllBytes(Path.Combine(root, "native", name))), "Stale packaged " + name);
+        foreach (string name in new[] { "README.md", "MIGRATION-0.2.md" })
+            Require(Read(name).SequenceEqual(File.ReadAllBytes(Path.Combine(root, name))), "Stale packaged " + name);
+        using MemoryStream nuspec = new(Read(NuspecPath));
+        XElement metadata = XDocument.Load(nuspec).Root!.Elements().Single(e => e.Name.LocalName == "metadata");
+        string version = PackageVersion(root);
+        Require(metadata.Elements().Single(e => e.Name.LocalName == "id").Value == "Bbt.OpenTui"
+            && metadata.Elements().Single(e => e.Name.LocalName == "version").Value == version, "Nuspec package identity/version mismatch");
+        Require(metadata.Elements().Single(e => e.Name.LocalName == "license").Value == "MIT AND LGPL-2.1-or-later", "Nuspec native license expression mismatch");
+        XElement? repository = metadata.Elements().SingleOrDefault(e => e.Name.LocalName == "repository");
+        Require((string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl,
+            $"Nuspec repository URL/type mismatch: expected git {RepositoryUrl}");
+        Require((string?)repository?.Attribute("commit") == sourceCommit,
+            $"Nuspec repository commit mismatch: expected {sourceCommit}, got {(string?)repository?.Attribute("commit") ?? "(missing)"}");
+
+        // Read the selected DLL's embedded lock without loading the assembly.
+        using MemoryStream assembly = new(Read(AssemblyPath));
+        using PEReader pe = new(assembly);
+        MetadataReader reader = pe.GetMetadataReader();
+        string expectedVersion = version + "+" + sourceCommit;
+        string? assemblyVersion = ReadAssemblyInformationalVersion(reader);
+        Require(assemblyVersion == expectedVersion,
+            $"Packaged DLL source revision mismatch: expected {expectedVersion}, got {assemblyVersion ?? "(missing)"}");
+        var resource = reader.ManifestResources.Select(h => reader.GetManifestResource(h))
+            .Single(r => reader.GetString(r.Name) == "opentui.lock.json");
+        var data = pe.GetSectionData(pe.PEHeaders.CorHeader!.ResourcesDirectory.RelativeVirtualAddress).GetContent();
+        int offset = checked((int)resource.Offset);
+        int length = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
+        Require(data.AsSpan(offset + 4, length).SequenceEqual(locked), "DLL embedded lock mismatch (stale build)");
+        Console.WriteLine($"Package contents verified: {Path.GetFullPath(package)} (source commit {sourceCommit}; runtime checked separately)");
+
+        byte[] Read(string name)
+        {
+            using Stream stream = archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing package entry: " + name);
+            using MemoryStream memory = new(); stream.CopyTo(memory); return memory.ToArray();
+        }
+    }
+
+    private static string RelationshipTarget(XElement relationships, string type)
+    {
+        XElement[] matches = relationships.Elements(RelationshipNamespace + "Relationship")
+            .Where(link => (string?)link.Attribute("Type") == type).ToArray();
+        Require(matches.Length == 1, $"Expected exactly one NuGet package relationship of type {type}");
+        XElement link = matches[0];
+        string? target = (string?)link.Attribute("Target");
+        Require(!string.IsNullOrEmpty(target) && (string?)link.Attribute("TargetMode") is null or "Internal",
+            $"Expected an internal NuGet package relationship target for {type}");
+        // Both root-relative forms identify the same ZIP name. Do not normalize aliases,
+        // dot segments, encodings or case into an entry that would otherwise be rejected.
+        return target![0] == '/' ? target[1..] : target;
+    }
+
+    private static bool HasGuidCorePropertiesName(string path) => path.StartsWith(CorePropertiesPrefix, StringComparison.Ordinal)
+        && path.Length == CorePropertiesPrefix.Length + 32 + CorePropertiesExtension.Length
+        && path.EndsWith(CorePropertiesExtension, StringComparison.Ordinal)
+        && Guid.TryParseExact(path.AsSpan(CorePropertiesPrefix.Length, 32), "N", out _);
+
+    private static string? ReadAssemblyInformationalVersion(MetadataReader reader)
+    {
+        string? version = null;
+        foreach (CustomAttributeHandle handle in reader.GetAssemblyDefinition().GetCustomAttributes())
+        {
+            CustomAttribute attribute = reader.GetCustomAttribute(handle);
+            if (attribute.Constructor.Kind != HandleKind.MemberReference) continue;
+            MemberReference constructor = reader.GetMemberReference((MemberReferenceHandle)attribute.Constructor);
+            if (constructor.Parent.Kind != HandleKind.TypeReference || !reader.StringComparer.Equals(constructor.Name, ".ctor")) continue;
+            TypeReference type = reader.GetTypeReference((TypeReferenceHandle)constructor.Parent);
+            if (!reader.StringComparer.Equals(type.Namespace, "System.Reflection") ||
+                !reader.StringComparer.Equals(type.Name, "AssemblyInformationalVersionAttribute")) continue;
+            Require(version is null, "Duplicate packaged DLL informational version attribute");
+            BlobReader value = reader.GetBlobReader(attribute.Value);
+            Require(value.ReadUInt16() == 1, "Malformed packaged DLL informational version attribute");
+            version = value.ReadSerializedString();
+            Require(version is not null && value.ReadUInt16() == 0 && value.RemainingBytes == 0,
+                "Malformed packaged DLL informational version attribute");
+        }
+        return version;
+    }
+
+    internal static void TamperingChecks(string package, string root, string sourceCommit, string workspace)
+    {
+        Directory.CreateDirectory(workspace);
+        // CI's NuGet 7.9 writes the deterministic name; older SDK packs write a GUID.
+        // Test both shapes on every SDK, with the matching root OPC relationship.
+        foreach (string target in new[] { DeterministicCoreProperties, CorePropertiesPrefix + "00112233445566778899aabbccddeeff.psmdcp" })
+        {
+            string copy = ModifyCopy(archive => MoveCoreProperties(archive, target));
+            Verify(copy, root, sourceCommit);
+            File.Delete(copy);
+        }
+        Console.WriteLine("Deterministic and GUID NuGet core-properties entries passed");
+
+        foreach (string entry in new[] { "native/opentui.h", "native/notices/LICENSE-FFMPEG", "native/opentui.lock.json", "native/SOURCE-BUNDLE.json", "native/SOURCE-RELINK.md", "lib/net10.0/Bbt.OpenTui.dll", "MIGRATION-0.2.md" })
+            Reject(entry, archive => { archive.GetEntry(entry)!.Delete(); using var writer = new StreamWriter(archive.CreateEntry(entry).Open()); writer.Write("tampered"); });
+        Reject("stale", archive => { using var stream = archive.CreateEntry("native/notices/STALE").Open(); });
+        Reject("duplicate", archive => { using var stream = archive.CreateEntry("native/opentui.h").Open(); });
+        Reject("case conflict", archive => CopyEntry(archive, "native/opentui.h", "Native/opentui.h"), "case-conflicting package entry");
+        Reject("extra assembly", archive => CopyEntry(archive, AssemblyPath, "ref/net10.0/Bbt.OpenTui.dll"), "Package asset set mismatch");
+        Reject("version", archive => ChangeMetadata(archive, m => Member(m, "version").Value = "99.0.0"), "Nuspec package identity/version mismatch");
+        Reject("repository URL", archive => ChangeMetadata(archive, m => Member(m, "repository").SetAttributeValue("url", RepositoryUrl + ".git")),
+            "Nuspec repository URL/type mismatch");
+        Reject("repository commit", archive => ChangeMetadata(archive, m => Member(m, "repository").SetAttributeValue("commit", new string('0', 40))),
+            "Nuspec repository commit mismatch");
+        Reject("unrecognized core-properties name", archive => MoveCoreProperties(archive, CorePropertiesPrefix + "extra.psmdcp"), "Unexpected NuGet core-properties path");
+        Reject("unlinked core-properties part", archive => EditXml(archive, RelationshipsPath,
+            relationships => CoreLink(relationships).Remove()), "Expected exactly one NuGet package relationship");
+        Reject("external core-properties relationship", archive => EditXml(archive, RelationshipsPath,
+            relationships => CoreLink(relationships).SetAttributeValue("TargetMode", "External")), "Expected an internal NuGet package relationship");
+        Reject("second core-properties part", archive =>
+        {
+            MoveCoreProperties(archive, DeterministicCoreProperties);
+            CopyEntry(archive, DeterministicCoreProperties, CorePropertiesPrefix + "0123456789abcdef0123456789abcdef.psmdcp");
+        }, "Package asset set mismatch");
+        Reject("stale assembly with matching native lock and nuspec", archive =>
+        {
+            ZipArchiveEntry entry = archive.GetEntry(AssemblyPath)!;
+            using MemoryStream copy = new();
+            using (Stream input = entry.Open()) input.CopyTo(copy);
+            byte[] bytes = copy.ToArray();
+            byte[] version = Encoding.UTF8.GetBytes(PackageVersion(root) + "+" + sourceCommit);
+            int offset = bytes.AsSpan().IndexOf(version);
+            Require(offset >= 0 && bytes.AsSpan(offset + version.Length).IndexOf(version) < 0, "Expected one source revision in the test DLL");
+            // Change only the managed revision to simulate substituting a DLL built from an
+            // earlier commit at the same native pin. Its embedded lock and package metadata stay intact.
+            bytes.AsSpan(offset + version.Length - 40, 40).Fill((byte)'0');
+            entry.Delete();
+            using Stream output = archive.CreateEntry(AssemblyPath).Open();
+            output.Write(bytes);
+        }, "Packaged DLL source revision mismatch");
+        Console.WriteLine("Package header/notice/lock/manifest/guide/DLL provenance/version/asset-set/OPC tampering checks passed");
+
+        static XElement Member(XElement metadata, string name) => metadata.Elements().Single(e => e.Name.LocalName == name);
+        static void ChangeMetadata(ZipArchive archive, Action<XElement> change) =>
+            EditXml(archive, NuspecPath, root => change(Member(root, "metadata")));
+
+        static void EditXml(ZipArchive archive, string path, Action<XElement> change)
+        {
+            ZipArchiveEntry entry = archive.GetEntry(path)!;
+            XDocument xml;
+            using (Stream input = entry.Open()) xml = XDocument.Load(input);
+            change(xml.Root!);
+            entry.Delete();
+            using Stream output = archive.CreateEntry(path).Open();
+            xml.Save(output);
+        }
+
+        static XElement CoreLink(XElement root) => root.Elements(RelationshipNamespace + "Relationship")
+            .Single(link => (string?)link.Attribute("Type") == CorePropertiesRelationship);
+
+        static void MoveCoreProperties(ZipArchive archive, string target) => EditXml(archive, RelationshipsPath, root =>
+        {
+            string original = RelationshipTarget(root, CorePropertiesRelationship);
+            if (original == target) return;
+            CopyEntry(archive, original, target);
+            archive.GetEntry(original)!.Delete();
+            CoreLink(root).SetAttributeValue("Target", "/" + target);
+        });
+
+        static void CopyEntry(ZipArchive archive, string source, string destination)
+        {
+            using MemoryStream bytes = new();
+            using (Stream input = archive.GetEntry(source)!.Open()) input.CopyTo(bytes);
+            using Stream output = archive.CreateEntry(destination).Open();
+            bytes.Position = 0;
+            bytes.CopyTo(output);
+        }
+
+        void Reject(string label, Action<ZipArchive> mutate, string? reason = null)
+        {
+            string copy = ModifyCopy(mutate);
+            try { Verify(copy, root, sourceCommit); }
+            catch (Exception error) when ((error is InvalidDataException or BadImageFormatException or InvalidOperationException or JsonException)
+                && (reason is null || error.Message.Contains(reason, StringComparison.Ordinal))) { File.Delete(copy); return; }
+            throw new Exception("Tampered package accepted: " + label);
+        }
+
+        string ModifyCopy(Action<ZipArchive> mutate)
+        {
+            string copy = Path.Combine(workspace, Guid.NewGuid().ToString("N") + ".nupkg");
+            File.Copy(package, copy);
+            using (var archive = ZipFile.Open(copy, ZipArchiveMode.Update)) mutate(archive);
+            return copy;
+        }
+    }
+    private static void Check(byte[] bytes, JsonElement record, string name) => Require(
+        bytes.LongLength == record.GetProperty("bytes").GetInt64()
+        && Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() == record.GetProperty("sha256").GetString(), "Package checksum/length mismatch: " + name);
+    private static void Require(bool valid, string message) { if (!valid) throw new InvalidDataException(message); }
+}

@@ -3,228 +3,480 @@ using System.Net.Http;
 using System.IO.Compression;
 using System.Formats.Tar;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 
 static class Acquisition
 {
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
+    internal const string Version = "0.8.4";
+    internal const string Commit = "d4a2af24ba50636da5f222367f91746a1bf89644";
+    internal const string SourceHash = "58226a31d3ef1efaf2ad1319bc6843a64a6d7d7ce1c91c734aa448084dbc8917";
+    internal const string LibraryHash = "11236ed3b21d3e7ea3d3f41d84ffdfc6b1082c41f8cb413438b15b9ed8af683f";
+    internal const string HeaderHash = "fc4890b313b4dc16a964e48688f60582fd74ddb74c760bcbba88b8c070132edb";
+    internal const string DependenciesHash = "3c8e264a56157afdaca85c70e27af3838e6be77f38f9b926e10b3e5be03e6385";
+    // Reviewed trust roots, not values learned from a cache or a previous lock.
+    internal const string CoreIntegrity = "sha512-s2z2FFEWxsQ6IPVEiAjlHHY5yssnCI+dIltL54+ZhVz1EWxylaB0HER+ypPL2goot0DKwKqrM57rnomh19/2rQ==";
+    internal const string PlatformIntegrity = "sha512-N/uxyaPpWkCZlDXz3fgHMfMuj1L3IVZ/xZ4JifUc4NW9bwa/CYWFJ5J5jBoy2QsAIqoqo8/OD3iFpXR4o12mNQ==";
+    internal const string ReceiptHash = "da5a10bdbc348efac82c2b445fb9a412ff0779d9d7faa3ae2affed74883269e6";
+    internal static readonly string[] PlatformNotices = { "AUTHORS-LIBWEBP", "FFMPEG-SOURCE.md", "LICENSE", "LICENSE-FFMPEG", "LICENSE-GHOSTTY", "LICENSE-LCMS2", "LICENSE-LIBWEBP", "LICENSE-STB", "LICENSE-WUFFS", "LICENSE-ZLIB", "PATENTS-LIBWEBP" };
+    internal static readonly string[] BuildInputs = { ".zig-version", "bun.lock", "package.json", "packages/native/build.zig", "packages/native/build.zig.zon", "packages/native/package.json", "packages/native/scripts/build-ffmpeg.ts", "packages/native/scripts/prepare-zig-deps.sh", "packages/native/src/video-shim.c", "packages/native/src/vendor/ffmpeg/README.md", "packages/native/src/vendor/update-zig-deps.sh" };
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(10) };
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
-    public static string HostRid()
+    internal static string S(JsonNode node, string key) => node[key]!.GetValue<string>();
+    internal static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
+    internal static byte[] Serialize(JsonNode node) => Bytes(node.ToJsonString(Json) + "\n");
+    internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    static JsonArray Strings(IEnumerable<string> names) => new(names.OrderBy(n => n, StringComparer.Ordinal).Select(n => (JsonNode)JsonValue.Create(n)).ToArray());
+    internal static void Require(bool valid, string message) { if (!valid) throw new InvalidDataException(message); }
+    public static string HostRid() => RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
+        ? "linux" + (RuntimeInformation.RuntimeIdentifier.Contains("musl") ? "-musl" : "") + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+        : RuntimeInformation.RuntimeIdentifier;
+
+    // All archive/manifest paths are relative, canonical POSIX paths. Never follow a link on disk.
+    static void RelativePath(string relative)
     {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-            return "linux" + (RuntimeInformation.RuntimeIdentifier.Contains("musl") ? "-musl" : "") + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
-        return (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "win-" : "osx-") + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+        Require(relative.Length > 0 && !relative.Contains('\\') && !relative.Contains(':') && !relative.StartsWith('/')
+            && relative.Split('/').All(p => p.Length > 0 && p != "." && p != ".."), "Unsafe destination/member: " + relative);
     }
-    static string S(JsonNode node, string key) => node[key]!.GetValue<string>();
-    static async Task<JsonNode> Metadata(string package, string version) => JsonNode.Parse(await Http.GetStringAsync($"https://registry.npmjs.org/{package}/{version}"))!;
-    static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-    static void Atomic(string path, byte[] bytes)
+    internal static string SafePath(string root, string relative)
+    {
+        RelativePath(relative);
+        string path = Path.GetFullPath(root);
+        Require(!File.Exists(path), "Destination root is not a directory: " + path);
+        Require(!new DirectoryInfo(path).Exists || new DirectoryInfo(path).LinkTarget == null, "Linked destination: " + path);
+        string[] parts = relative.Split('/');
+        for (int i = 0; i < parts.Length; i++)
+        {
+            path = Path.Combine(path, parts[i]);
+            Require(new FileInfo(path).LinkTarget == null && new DirectoryInfo(path).LinkTarget == null, "Linked destination: " + path);
+            if (i + 1 < parts.Length) Require(!File.Exists(path), "Destination parent is not a directory: " + path);
+        }
+        return path;
+    }
+    internal static void Atomic(string path, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try { File.WriteAllBytes(temp, bytes); File.Move(temp, path, true); }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
-    internal static async Task<byte[]> Archive(string root, string url, string integrity)
+    internal static async Task<byte[]> Download(string root, string url, string digest, bool sha512, bool offline, HttpClient? client = null)
     {
-        if (!integrity.StartsWith("sha512-")) throw new InvalidDataException("Expected SHA-512 npm integrity.");
-        byte[] expected = Convert.FromBase64String(integrity.Substring(7));
-        string cache = Path.Combine(root, ".build_output/cache", Convert.ToHexString(expected).ToLowerInvariant() + ".tgz");
+        byte[] expected = sha512 ? Convert.FromBase64String(digest.StartsWith("sha512-") ? digest.Substring(7) : throw new InvalidDataException("Expected SHA-512 integrity")) : Convert.FromHexString(digest);
+        string cache = SafePath(root, ".build_output/cache/" + Convert.ToHexString(expected).ToLowerInvariant() + (sha512 ? ".tgz" : ".source"));
         byte[] bytes;
         if (File.Exists(cache)) bytes = await File.ReadAllBytesAsync(cache);
         else
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
-            string temporary = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                using (Stream response = await Http.GetStreamAsync(url))
-                using (FileStream destination = File.Create(temporary)) await response.CopyToAsync(destination);
-                bytes = await File.ReadAllBytesAsync(temporary);
-                if (!CryptographicOperations.FixedTimeEquals(expected, SHA512.HashData(bytes))) throw new InvalidDataException("Downloaded archive integrity mismatch: " + url);
-                File.Move(temporary, cache, true);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            if (offline) throw new InvalidDataException("Offline cache missing: " + cache + " (" + url + ")");
+            bytes = await (client ?? Http).GetByteArrayAsync(url);
         }
-        if (!CryptographicOperations.FixedTimeEquals(expected, SHA512.HashData(bytes))) throw new InvalidDataException($"Archive integrity mismatch: {url}; remove corrupt cache {cache} and restore again.");
+        Require(CryptographicOperations.FixedTimeEquals(expected, sha512 ? SHA512.HashData(bytes) : SHA256.HashData(bytes)), "Archive checksum mismatch: " + cache + " (" + url + "); remove only the named corrupt cache and retry.");
+        if (!File.Exists(cache)) Atomic(cache, bytes);
         return bytes;
     }
-    internal static Dictionary<string, byte[]> Members(byte[] archive)
+    internal static Task<byte[]> Archive(string root, string url, string integrity, bool offline = false, HttpClient? client = null) => Download(root, url, integrity, true, offline, client);
+    internal static Dictionary<string, byte[]> Members(byte[] archive, Func<string, bool>? select = null, bool source = false)
     {
-        Dictionary<string, byte[]> files = new();
-        using MemoryStream stream = new(archive);
-        using GZipStream gzip = new(stream, CompressionMode.Decompress);
+        Dictionary<string, byte[]> files = new(StringComparer.Ordinal);
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        using MemoryStream memory = new(archive);
+        using GZipStream gzip = new(memory, CompressionMode.Decompress);
         using TarReader tar = new(gzip);
         TarEntry? entry;
         while ((entry = tar.GetNextEntry()) != null)
         {
-            string name = entry.Name.Replace('\\', '/');
-            if (name.StartsWith("/") || name.Split('/').Any(p => p == "..") || name.Contains(':')) throw new InvalidDataException("Unsafe archive member: " + name);
-            if (entry.EntryType == TarEntryType.SymbolicLink || entry.EntryType == TarEntryType.HardLink) throw new InvalidDataException("Archive links are not supported.");
-            if (entry.DataStream == null) continue;
-            using MemoryStream data = new(); entry.DataStream.CopyTo(data);
-            if (!files.TryAdd(name, data.ToArray())) throw new InvalidDataException("Duplicate archive member: " + name);
+            if (entry.EntryType == TarEntryType.GlobalExtendedAttributes) continue;
+            string name = entry.EntryType == TarEntryType.Directory ? entry.Name.TrimEnd('/') : entry.Name;
+            RelativePath(name); // Lexical checks only; nothing is extracted.
+            Require(seen.Add(name), "Duplicate archive member: " + name);
+            bool selected = select == null || select(name);
+            bool regular = entry.EntryType == TarEntryType.RegularFile || entry.EntryType == TarEntryType.V7RegularFile;
+            if (entry.EntryType == TarEntryType.Directory) continue;
+            if (!regular)
+            {
+                Require(source && !selected && (entry.EntryType == TarEntryType.SymbolicLink || entry.EntryType == TarEntryType.HardLink), "Nonregular archive member: " + name);
+                continue;
+            }
+            if (!selected) continue;
+            Require(entry.DataStream != null, "Missing member data: " + name);
+            using MemoryStream data = new(); entry.DataStream!.CopyTo(data); files.Add(name, data.ToArray());
         }
         return files;
     }
-    public static async Task Restore(string root, string rid, bool all)
+    internal static void CheckBytes(byte[] bytes, JsonNode description, string name)
     {
-        JsonNode manifest = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(root, "native/opentui.lock.json")))!;
-        if (manifest["schemaVersion"]!.GetValue<int>() != 1) throw new InvalidDataException("Unsupported native lock schema.");
-        JsonObject assets = manifest["artifacts"]!.AsObject();
-        if (assets.Count != 1 || !assets.ContainsKey("linux-x64")) throw new InvalidDataException("This package project declares only linux-x64. Update packaging and runner verification together before expanding the lock matrix.");
-        if (!all && !assets.ContainsKey(rid)) throw new PlatformNotSupportedException($"RID {rid} is not verified. Supported: {string.Join(", ", assets.Select(a => a.Key))}");
-        foreach (KeyValuePair<string, JsonNode?> pair in assets.Where(a => all || a.Key == rid))
+        Require(Hash(bytes) == S(description, "sha256") && bytes.LongLength == description["bytes"]!.GetValue<long>(), "Checksum/length mismatch: " + name);
+    }
+    static JsonObject FileRecord(byte[] bytes) => new() { ["sha256"] = Hash(bytes), ["bytes"] = bytes.LongLength };
+    internal static void ValidatePair(JsonNode core, JsonNode platform, string version, string commit)
+    {
+        Require(S(core, "name") == "@opentui/core" && S(platform, "name") == "@opentui/core-linux-x64", "Package identity mismatch");
+        Require(S(core, "version") == version && S(platform, "version") == version, "Package version mismatch");
+        Require(S(core, "gitHead") == commit && S(platform, "gitHead") == commit, "Package source commit mismatch");
+        foreach (JsonNode item in new[] { core, platform })
         {
-            JsonNode asset = pair.Value!;
-            string destination = Path.Combine(root, ".build_output/native", S(manifest, "version"), pair.Key, S(asset, "filename"));
-            if (File.Exists(destination))
-            {
-                if (Hash(await File.ReadAllBytesAsync(destination)) != S(asset, "sha256")) throw new InvalidDataException("Native library checksum mismatch: " + destination);
-                Console.WriteLine("Verified " + destination); continue;
-            }
-            Dictionary<string, byte[]> files = Members(await Archive(root, S(asset, "url"), S(asset, "integrity")));
-            byte[] library = files[S(asset, "member")];
-            if (Hash(library) != S(asset, "sha256")) throw new InvalidDataException("Extracted native checksum mismatch.");
-            Atomic(destination, library);
-            Console.WriteLine("Installed " + destination);
+            string name = S(item, "name"), leaf = name.Split('/').Last();
+            Require(S(item["dist"]!, "tarball") == $"https://registry.npmjs.org/{name}/-/{leaf}-{version}.tgz", "Package URL identity mismatch");
+            Require(S(item["dist"]!, "integrity") == (name == "@opentui/core" ? CoreIntegrity : PlatformIntegrity), "Unreviewed npm archive integrity: " + name);
         }
     }
-    public static async Task Pin(string root, string version, string rid)
+    static JsonNode CompactMetadata(JsonNode metadata) => new JsonObject { ["name"] = S(metadata, "name"), ["version"] = S(metadata, "version"), ["gitHead"] = S(metadata, "gitHead"), ["dist"] = new JsonObject { ["tarball"] = S(metadata["dist"]!, "tarball"), ["integrity"] = S(metadata["dist"]!, "integrity") } };
+    internal static void PackageIdentity(Dictionary<string, byte[]> files, string package, string version)
     {
-        if (!Regex.IsMatch(version, @"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")) throw new ArgumentException("An exact published version is required.");
-        if (rid != "linux-x64") throw new PlatformNotSupportedException("Only linux-x64 has a verified artifact recipe and runner.");
-        JsonNode core = await Metadata("@opentui/core", version);
-        JsonNode platform = await Metadata("@opentui/core-linux-x64", version);
-        string commit = S(core, "gitHead");
-        if (!Regex.IsMatch(commit, "^[0-9a-f]{40}$") || S(platform, "gitHead") != commit) throw new InvalidDataException("Source provenance mismatch.");
-        if (S(core, "version") != version || S(platform, "version") != version) throw new InvalidDataException("Version mismatch.");
-        JsonNode dist = platform["dist"]!;
-        Dictionary<string, byte[]> files = Members(await Archive(root, S(dist, "tarball"), S(dist, "integrity")));
-        string sourceUrl = $"https://codeload.github.com/anomalyco/opentui/tar.gz/{commit}";
-        string sourceCache = Path.Combine(root, ".build_output/cache", commit + ".tgz");
-        byte[] sourceBytes = File.Exists(sourceCache) ? await File.ReadAllBytesAsync(sourceCache) : await Http.GetByteArrayAsync(sourceUrl);
-        string existingLock = Path.Combine(root, "native/opentui.lock.json");
-        if (File.Exists(existingLock))
+        JsonNode json = JsonNode.Parse(files["package/package.json"])!;
+        Require(S(json, "name") == package && S(json, "version") == version, "Archive package identity/version mismatch: " + package);
+    }
+    internal static SortedDictionary<string, string> HeaderFunctions(byte[] header)
+    {
+        string text = Regex.Replace(Encoding.UTF8.GetString(header), @"/\*.*?\*/", "", RegexOptions.Singleline);
+        SortedDictionary<string, string> functions = new(StringComparer.Ordinal);
+        foreach (Match match in Regex.Matches(text, @"(?m)^\s*(\w+)\s+(ot_\w+)\s*\([^;{}]*\)\s*;"))
+            Require(functions.TryAdd(match.Groups[2].Value, match.Groups[1].Value), "Duplicate header function");
+        Require(functions.Count > 0, "Empty checked header inventory");
+        return functions;
+    }
+    internal static void MatchChecked(IEnumerable<string> symbols, IEnumerable<string> declarations) => Require(
+        symbols.Where(n => n.StartsWith("ot_", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal).SetEquals(declarations), "Checked header/export inventory mismatch");
+    internal static async Task<string> Tool(string command, params string[] arguments)
+    {
+        ProcessStartInfo info = new(command) { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string arg in arguments) info.ArgumentList.Add(arg);
+        using Process process = Process.Start(info) ?? throw new Exception("Could not start " + command);
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync(), stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync(); string output = await stdout, errors = await stderr;
+        if (process.ExitCode != 0) throw new InvalidDataException(command + " failed: " + errors);
+        return output;
+    }
+    internal static async Task<JsonObject> Inspect(byte[] library)
+    {
+        Directory.CreateDirectory("/tmp/opencode");
+        string temporary = SafePath("/tmp/opencode", "opentui-inspect-" + Guid.NewGuid().ToString("N") + ".so");
+        try
         {
-            JsonNode existing = JsonNode.Parse(await File.ReadAllTextAsync(existingLock))!;
-            if (S(existing, "sourceCommit") == commit && S(existing, "sourceSha256") != Hash(sourceBytes)) throw new InvalidDataException("Source archive checksum mismatch.");
+            await File.WriteAllBytesAsync(temporary, library);
+            string nm = await Tool("nm", "-D", "--defined-only", temporary);
+            string elf = await Tool("readelf", "--version-info", "--dynamic", temporary);
+            string[] symbols = nm.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Last()).ToArray();
+            string[] needed = Regex.Matches(elf, @"\(NEEDED\).*\[([^\]]+)\]").Cast<Match>().Select(m => m.Groups[1].Value).ToArray();
+            string[] allowed = { "libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "ld-linux-x86-64.so.2" };
+            Require(needed.ToHashSet().SetEquals(allowed), "Unreviewed ELF dependencies: " + string.Join(", ", needed));
+            string glibc = Regex.Matches(elf, @"GLIBC_(\d+\.\d+(?:\.\d+)?)").Cast<Match>().Select(m => System.Version.Parse(m.Groups[1].Value)).Max()!.ToString();
+            Require(glibc == "2.17", "Unreviewed glibc requirement: " + glibc);
+            return new() { ["exports"] = Strings(symbols), ["systemDependencies"] = Strings(needed), ["minimumGlibc"] = glibc };
         }
-        if (!File.Exists(sourceCache)) Atomic(sourceCache, sourceBytes);
-        // Source contains legitimate symlinks. Read only regular Zig source members, never extract paths.
-        SortedSet<string> exports = new(StringComparer.Ordinal);
-        string miniaudioNotice = null;
-        byte[] dependencyArchive = null;
-        string minimumZig = "unknown";
-        using (MemoryStream memory = new(sourceBytes))
-        using (GZipStream gzip = new(memory, CompressionMode.Decompress))
-        using (TarReader tar = new(gzip))
+        finally { File.Delete(temporary); }
+    }
+    static Dictionary<string, byte[]> ReadSource(byte[] archive)
+    {
+        string prefix = "opentui-" + Commit + "/";
+        var members = Members(archive, name => name.StartsWith(prefix, StringComparison.Ordinal) &&
+            (BuildInputs.Contains(name.Substring(prefix.Length)) || name.EndsWith(".zig", StringComparison.Ordinal) || name.EndsWith("/yoga-bridge.h", StringComparison.Ordinal)
+            || name.EndsWith("/include/opentui.h", StringComparison.Ordinal) || name.EndsWith("/src/vendor/miniaudio/miniaudio.h", StringComparison.Ordinal)
+            || name.EndsWith("/src/vendor/zig-deps.tar.gz", StringComparison.Ordinal) || name == prefix + "packages/core/package.json"), true);
+        return members.ToDictionary(p => p.Key.Substring(prefix.Length), p => p.Value, StringComparer.Ordinal);
+    }
+    static byte[] NoticeBytes(byte[] origin, string? transform)
+    {
+        if (transform == null) return origin;
+        Require(transform == "miniaudio-license-tail", "Unknown notice transformation");
+        string text = Encoding.UTF8.GetString(origin); int start = text.LastIndexOf("ALTERNATIVE 1", StringComparison.Ordinal);
+        Require(start >= 0, "Miniaudio license missing"); return Bytes(text.Substring(start));
+    }
+    internal static async Task Pin(string root, string version, string rid, bool offline = false, HttpClient? client = null, bool verifyOnly = false)
+    {
+        if (version != Version || rid != "linux-x64") throw new ArgumentException("Only reviewed exact recipe 0.8.4 / linux-x64 is supported; review a new recipe before another pin.");
+        string lockPath = SafePath(root, "native/opentui.lock.json");
+        ValidateOutputPaths(root, new[] { "native/opentui.lock.json" });
+        JsonNode? previous = File.Exists(lockPath) ? JsonNode.Parse(File.ReadAllBytes(lockPath)) : null;
+        string receiptPath = SafePath(root, ".build_output/cache/metadata-" + version + ".json");
+        byte[] receipt;
+        if (File.Exists(receiptPath)) receipt = await File.ReadAllBytesAsync(receiptPath);
+        else
         {
-            TarEntry? entry;
-            while ((entry = tar.GetNextEntry()) != null)
-                if (entry.Name.EndsWith("/packages/native/build.zig.zon") && entry.DataStream != null)
-                {
-                    using StreamReader reader = new(entry.DataStream);
-                    Match match = Regex.Match(reader.ReadToEnd(), "minimum_zig_version\\s*=\\s*\"([^\"]+)\"");
-                    if (match.Success) minimumZig = match.Groups[1].Value;
-                }
-                else if (entry.Name.EndsWith("/src/vendor/zig-deps.tar.gz") && entry.DataStream != null)
-                {
-                    using MemoryStream data = new(); entry.DataStream.CopyTo(data); dependencyArchive = data.ToArray();
-                }
-                else if (entry.Name.EndsWith("/src/vendor/miniaudio/miniaudio.h") && entry.DataStream != null)
-                {
-                    using StreamReader reader = new(entry.DataStream);
-                    string header = reader.ReadToEnd();
-                    int license = header.LastIndexOf("ALTERNATIVE 1", StringComparison.Ordinal);
-                    if (license >= 0) miniaudioNotice = header.Substring(license);
-                }
+            if (offline) throw new InvalidDataException("Offline cache missing: " + receiptPath);
+            async Task<JsonNode> Metadata(string package) => CompactMetadata(JsonNode.Parse(await (client ?? Http).GetStringAsync($"https://registry.npmjs.org/{package}/{version}"))!);
+            receipt = Serialize(new JsonObject { ["core"] = await Metadata("@opentui/core"), ["platform"] = await Metadata("@opentui/core-linux-x64") });
+        }
+        // First online discovery and cache replay use the same reviewed canonical
+        // receipt. A legacy or absent lock must never turn this into TOFU.
+        Require(Hash(receipt) == ReceiptHash, "Reviewed metadata receipt checksum mismatch");
+        if (previous?["version"]?.GetValue<string>() == version && previous?["metadataReceiptSha256"] != null)
+            Require(Hash(receipt) == S(previous!, "metadataReceiptSha256"), "Cached exact-version metadata receipt checksum mismatch");
+        JsonNode discovery = JsonNode.Parse(receipt)!;
+        JsonNode core = discovery["core"]!, platform = discovery["platform"]!;
+        ValidatePair(core, platform, version, Commit);
+        Dictionary<string, byte[]> platformFiles = Members(await Archive(root, S(platform["dist"]!, "tarball"), S(platform["dist"]!, "integrity"), offline, client));
+        Dictionary<string, byte[]> coreFiles = Members(await Archive(root, S(core["dist"]!, "tarball"), S(core["dist"]!, "integrity"), offline, client));
+        PackageIdentity(platformFiles, "@opentui/core-linux-x64", version); PackageIdentity(coreFiles, "@opentui/core", version);
+        string sourceUrl = "https://codeload.github.com/anomalyco/opentui/tar.gz/" + Commit;
+        byte[] sourceArchive = await Download(root, sourceUrl, SourceHash, false, offline, client);
+        Dictionary<string, byte[]> source = ReadSource(sourceArchive);
+        JsonNode sourcePackage = JsonNode.Parse(source["packages/core/package.json"])!;
+        Require(S(sourcePackage, "name") == "@opentui/core" && S(sourcePackage, "version") == version, "Source package identity/version mismatch");
+        byte[] header = platformFiles["package/opentui.h"], library = platformFiles["package/libopentui.so"];
+        Require(Hash(header) == HeaderHash && Hash(library) == LibraryHash, "Unreviewed library/header hash");
+        CheckHeaders(header, source["packages/native/include/opentui.h"]);
+        byte[] dependencyArchive = source["packages/native/src/vendor/zig-deps.tar.gz"];
+        Require(Hash(dependencyArchive) == DependenciesHash, "Source dependency archive mismatch");
+        var dependencies = Members(dependencyArchive, n => new[] { "yoga/LICENSE", "uucode-opentui/LICENSE.md", "uucode-ghostty/LICENSE.md" }.Contains(n), true);
+        JsonObject inspection = await Inspect(library);
+        string[] binaryExports = inspection["exports"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
+        var functions = HeaderFunctions(header); Require(functions.Count == 270, "Unreviewed header inventory"); MatchChecked(binaryExports, functions.Keys);
+        SortedSet<string> sourceExports = new(StringComparer.Ordinal);
+        foreach (var entry in source.Where(p => p.Key.EndsWith(".zig", StringComparison.Ordinal)))
+            foreach (Match match in Regex.Matches(Encoding.UTF8.GetString(entry.Value), @"(?:pub\s+)?export\s+fn\s+(\w+)")) sourceExports.Add(match.Groups[1].Value);
+        foreach (Match match in Regex.Matches(Encoding.UTF8.GetString(source["packages/native/src/yoga-bridge.h"]), @"\b(otYoga\w+)\s*\(")) sourceExports.Add(match.Groups[1].Value);
+        // Unlike export fn, the standalone span-feed ABI exports an explicit
+        // comptime name table through @export(&@field(...), .{ .name = name }).
+        foreach (Match match in Regex.Matches(Encoding.UTF8.GetString(source["packages/native/src/native-span-feed-abi.zig"]), "\"(\\w+)\"")) sourceExports.Add(match.Groups[1].Value);
+        string[] legacy = binaryExports.Where(n => !n.StartsWith("ot_", StringComparison.Ordinal) && (sourceExports.Contains(n) || n.StartsWith("YG", StringComparison.Ordinal))).ToArray();
+        // Historical comparison stays reproducible after #84 deletes the old
+        // declarations. It is NOT a signature inventory for current bindings.
+        SortedSet<string> oldImports = new(JsonNode.Parse(File.ReadAllBytes(SafePath(root, "native/legacy-imports-0.5.11.json")))!.AsArray().Select(n => n!.GetValue<string>()), StringComparer.Ordinal);
+
+        // Prepare every output in memory. No committed/staged output is changed until all validation succeeds.
+        SortedDictionary<string, byte[]> outputs = new(StringComparer.Ordinal);
+        var bindings = await GenerateBindings(root, header, sourceArchive);
+        string generatedDirectory = SafePath(root, "Bbt.OpenTui/Interop/Generated");
+        if (Directory.Exists(generatedDirectory))
+            foreach (string file in Directory.EnumerateFileSystemEntries(generatedDirectory))
+                Require(File.Exists(file) && bindings.ContainsKey(Path.GetFileName(file)), "Unexpected generated ABI output: " + file);
+        foreach (var binding in bindings) outputs.Add("Bbt.OpenTui/Interop/Generated/" + binding.Key, binding.Value);
+        JsonNode abiModel = JsonNode.Parse(bindings["abi-model.json"])!;
+        Require(abiModel["functions"]!.AsObject().Select(p => p.Key).ToHashSet(StringComparer.Ordinal).SetEquals(functions.Keys), "Compiler/header function inventory mismatch");
+        string[] yogaFunctions = abiModel["yoga"]!["functions"]!.AsObject().Select(p => p.Key).ToArray();
+        Require(yogaFunctions.All(binaryExports.Contains), "Reviewed standalone Yoga export missing");
+        JsonArray notices = new();
+        void Notice(string filename, string origin, string member, byte[] original, string? transform = null)
+        {
+            byte[] bytes = NoticeBytes(original, transform); string path = "notices/" + filename;
+            JsonObject record = FileRecord(bytes); record["path"] = path; record["origin"] = origin; record["member"] = member;
+            record["originSha256"] = Hash(original); record["originBytes"] = original.LongLength;
+            if (transform != null) record["transform"] = transform;
+            notices.Add(record); outputs.Add("native/" + path, bytes);
+        }
+        foreach (string name in PlatformNotices) Notice(name, "platform", "package/" + name, platformFiles["package/" + name]);
+        Notice("LICENSE-MINIAUDIO", "source", "packages/native/src/vendor/miniaudio/miniaudio.h", source["packages/native/src/vendor/miniaudio/miniaudio.h"], "miniaudio-license-tail");
+        foreach (string name in new[] { "uucode-ghostty", "uucode-opentui", "yoga" })
+        {
+            string member = name + (name == "yoga" ? "/LICENSE" : "/LICENSE.md");
+            Notice("LICENSE-" + name.ToUpperInvariant(), "sourceDependencies", member, dependencies[member]);
+        }
+        notices = new JsonArray(notices.OrderBy(n => S(n!, "path"), StringComparer.Ordinal).Select(n => n!.DeepClone()).ToArray());
+        byte[] guide = await File.ReadAllBytesAsync(SafePath(root, "native/SOURCE-RELINK.md"));
+        var bundle = new SortedDictionary<string, byte[]>(StringComparer.Ordinal) { ["opentui-" + Commit + ".tar.gz"] = sourceArchive, ["SOURCE-RELINK.md"] = guide };
+        JsonArray external = new();
+        string ffmpegScript = Encoding.UTF8.GetString(source["packages/native/scripts/build-ffmpeg.ts"]);
+        foreach (var item in new[] {
+            new[] { "ffmpeg-9.0.2.tar.xz", "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz", "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e" },
+            // The fossils URL returned bytes that failed CI checksum checks; the official release asset matches the same pin.
+            new[] { "zlib-1.3.2.tar.gz", "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz", "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16" },
+            new[] { "nasm-3.02.tar.xz", "https://www.nasm.us/pub/nasm/releasebuilds/3.02/nasm-3.02.tar.xz", "87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d" } })
+        {
+            Require(ffmpegScript.Contains(item[2], StringComparison.Ordinal), "Source builder dependency pin mismatch");
+            byte[] bytes = await Download(root, item[1], item[2], false, offline, client); bundle.Add(item[0], bytes);
+            JsonObject record = FileRecord(bytes); record["filename"] = item[0]; record["url"] = item[1]; external.Add(record);
+        }
+        JsonArray entries = new();
+        foreach (var entry in bundle) { JsonObject record = FileRecord(entry.Value); record["filename"] = entry.Key; entries.Add(record); }
+        JsonArray inputs = new();
+        foreach (string member in BuildInputs.OrderBy(n => n, StringComparer.Ordinal)) { JsonObject record = FileRecord(source[member]); record["member"] = member; inputs.Add(record); }
+        string bundleName = "opentui-" + version + "-corresponding-source.tar";
+        JsonObject bundleManifest = new() { ["schemaVersion"] = 1, ["sourceCommit"] = Commit, ["bundleFilename"] = bundleName, ["entries"] = entries, ["buildInputs"] = inputs };
+        byte[] bundleManifestBytes = Serialize(bundleManifest); bundle.Add("SOURCE-BUNDLE.json", bundleManifestBytes);
+        byte[] bundleBytes = MakeBundle(bundle);
+        outputs.Add("native/SOURCE-BUNDLE.json", bundleManifestBytes);
+        outputs.Add(".build_output/source/" + bundleName, bundleBytes);
+        JsonObject headerRecord = FileRecord(header); headerRecord["member"] = "package/opentui.h"; headerRecord["filename"] = "opentui.h"; headerRecord["sourceMember"] = "packages/native/include/opentui.h";
+        JsonObject asset = FileRecord(library);
+        asset["package"] = "@opentui/core-linux-x64"; asset["version"] = version; asset["gitHead"] = Commit; asset["url"] = S(platform["dist"]!, "tarball"); asset["integrity"] = S(platform["dist"]!, "integrity");
+        asset["member"] = "package/libopentui.so"; asset["filename"] = "libopentui.so"; asset["companions"] = new JsonArray(); asset["header"] = headerRecord;
+        JsonObject bundleRecord = FileRecord(bundleBytes); bundleRecord["filename"] = bundleName; bundleRecord["manifest"] = FileRecord(bundleManifestBytes); bundleRecord["guide"] = FileRecord(guide);
+        JsonObject manifest = new() {
+            ["schemaVersion"] = 2, ["version"] = version, ["abiVersion"] = 2, ["sourceCommit"] = Commit,
+            ["sourceUrl"] = sourceUrl, ["sourceSha256"] = SourceHash, ["sourceBytes"] = sourceArchive.LongLength,
+            ["metadataReceiptSha256"] = Hash(receipt), ["core"] = core.DeepClone(),
+            ["artifacts"] = new JsonObject { [rid] = asset },
+            ["toolchain"] = "Official npm prebuild; pinned source .zig-version and build.zig.zon require Zig 0.17.0. Build flags/scripts are in the corresponding-source bundle; bit-identical rebuild not attested.",
+            ["minimumGlibc"] = S(inspection, "minimumGlibc"), ["systemDependencies"] = inspection["systemDependencies"]!.DeepClone(),
+            ["exports"] = Strings(binaryExports), ["checkedFunctions"] = new JsonObject(functions.Select(p => new KeyValuePair<string, JsonNode?>(p.Key, JsonValue.Create(p.Value)))),
+            ["legacyExports"] = Strings(legacy), ["requiredExports"] = Strings(functions.Keys.Concat(yogaFunctions)), ["requiredExportsFile"] = "api-coverage.md",
+            ["generatedAbi"] = new JsonObject { ["fingerprint"] = S(abiModel, "fingerprint"), ["target"] = S(abiModel, "target"), ["headerFunctions"] = functions.Count, ["headerRecords"] = abiModel["records"]!.AsObject().Count, ["standaloneYogaFunctions"] = Strings(yogaFunctions) },
+            ["survivingLegacyImports"] = Strings(oldImports.Intersect(binaryExports)), ["removedLegacyImports"] = Strings(oldImports.Except(binaryExports)),
+            ["sourceDependencies"] = new JsonObject { ["member"] = "packages/native/src/vendor/zig-deps.tar.gz", ["sha256"] = DependenciesHash, ["bytes"] = dependencyArchive.LongLength },
+            ["notices"] = notices, ["externalSources"] = external, ["sourceBundle"] = bundleRecord };
+        outputs.Add("native/api-coverage.md", Inventory(manifest));
+        outputs.Add("native/NativeVersion.props", Bytes("<Project>\n  <!-- Generated from opentui.lock.json by the reviewed pin recipe. -->\n  <PropertyGroup><NativeVersion>" + version + "</NativeVersion></PropertyGroup>\n</Project>\n"));
+        outputs.Add(".build_output/native/" + version + "/" + rid + "/libopentui.so", library);
+        outputs.Add(".build_output/native/" + version + "/" + rid + "/opentui.h", header);
+        outputs.Add(".build_output/cache/metadata-" + version + ".json", receipt);
+        ValidateOutputPaths(root, outputs.Keys);
+        ValidateNoticeSet(root, notices, allowMissing: true);
+        if (verifyOnly)
+        {
+            Require(Serialize(manifest).SequenceEqual(File.ReadAllBytes(lockPath)), "Committed native lock differs from reviewed acquisition inputs; explicit pin/review required");
+            foreach (var output in outputs)
+            {
+                string path = SafePath(root, output.Key);
+                if (output.Key.StartsWith("native/", StringComparison.Ordinal) || output.Key.StartsWith("Bbt.OpenTui/", StringComparison.Ordinal)) Require(File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(output.Value), "Committed acquisition output differs: " + path);
+                else if (File.Exists(path)) Require(File.ReadAllBytes(path).SequenceEqual(output.Value), "Cached/staged output differs: " + path);
+            }
+            foreach (var output in outputs.Where(p => p.Key.StartsWith(".build_output/", StringComparison.Ordinal)))
+                if (!File.Exists(SafePath(root, output.Key))) Atomic(SafePath(root, output.Key), output.Value);
+            Console.WriteLine("Verified immutable acquisition inputs and source bundle without changing committed outputs");
+            return;
+        }
+        if (previous?["version"]?.GetValue<string>() == version)
+            foreach (var output in outputs.Where(p => p.Key != "native/api-coverage.md" && !p.Key.StartsWith(".build_output/cache/", StringComparison.Ordinal) && !p.Key.StartsWith("Bbt.OpenTui/Interop/Generated/", StringComparison.Ordinal)))
+            {
+                string path = SafePath(root, output.Key);
+                if (!File.Exists(path)) continue;
+                if (output.Key == "native/SOURCE-BUNDLE.json") CheckBytes(File.ReadAllBytes(path), previous!["sourceBundle"]!["manifest"]!, path);
+                else if (output.Key.StartsWith(".build_output/source/", StringComparison.Ordinal)) CheckBytes(File.ReadAllBytes(path), previous!["sourceBundle"]!, path);
+                else Require(File.ReadAllBytes(path).SequenceEqual(output.Value), "Existing pinned output checksum mismatch: " + path);
+            }
+        string report = ChangeReport(previous, manifest);
+        foreach (var output in outputs) Atomic(SafePath(root, output.Key), output.Value);
+        Atomic(lockPath, Serialize(manifest)); // Publish the committed manifest last.
+        Console.WriteLine(report);
+        Console.WriteLine($"Pinned {version} / {Commit}: {binaryExports.Length} binary, {functions.Count} checked, {legacy.Length} legacy exports; {oldImports.Intersect(binaryExports).Count()} old imports survive (not compatibility proof).");
+    }
+    static async Task<SortedDictionary<string, byte[]>> GenerateBindings(string root, byte[] header, byte[] sourceArchive)
+    {
+        string candidate = Path.Combine("/tmp/opencode", "opentui-pin-abi-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(candidate);
+        try
+        {
+            string headerPath = Path.Combine(candidate, "opentui.h"), sourcePath = Path.Combine(candidate, "source.tar.gz"), output = Path.Combine(candidate, "generated");
+            await File.WriteAllBytesAsync(headerPath, header); await File.WriteAllBytesAsync(sourcePath, sourceArchive);
+            Console.Write(await Tool("python3", SafePath(root, "native/AbiGenerator/generate.py"), "--header", headerPath, "--source-archive", sourcePath, "--policy", SafePath(root, "native/abi-policy.json"), "--output", output));
+            return new SortedDictionary<string, byte[]>(Directory.GetFiles(output).ToDictionary(p => Path.GetFileName(p), File.ReadAllBytes), StringComparer.Ordinal);
+        }
+        finally { Directory.Delete(candidate, recursive: true); } // Only this run's owned candidate.
+    }
+    internal static string ChangeReport(JsonNode? previous, JsonNode current)
+    {
+        string[] Before(JsonNode? value) => value?["exports"]?.AsArray().Select(n => n!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
+        string[] oldExports = Before(previous), newExports = Before(current);
+        string oldHeader = previous == null ? "(no prior lock)"
+            : previous["artifacts"]?["linux-x64"]?["header"]?["sha256"]?.GetValue<string>() ?? "(not recorded in prior lock)";
+        string newHeader = S(current["artifacts"]!["linux-x64"]!["header"]!, "sha256");
+        string[] added = newExports.Except(oldExports, StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        string[] removed = oldExports.Except(newExports, StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        // Diagnostics only: never include prior-state diffs in generated files.
+        return "Header SHA-256: " + oldHeader + " -> " + newHeader + "\n"
+            + "Added exports (" + added.Length + "): " + (added.Length == 0 ? "(none)" : string.Join(", ", added)) + "\n"
+            + "Removed exports (" + removed.Length + "): " + (removed.Length == 0 ? "(none)" : string.Join(", ", removed));
+    }
+    internal static void ValidateOutputPaths(string root, IEnumerable<string> paths)
+    {
+        foreach (string path in paths) Require(!Directory.Exists(SafePath(root, path)), "Output destination is a directory: " + path);
+    }
+    internal static void CheckHeaders(byte[] published, byte[] source) => Require(published.SequenceEqual(source), "Source/package header mismatch");
+    internal static byte[] MakeBundle(SortedDictionary<string, byte[]> entries)
+    {
+        using MemoryStream memory = new();
+        using (TarWriter writer = new(memory, TarEntryFormat.Ustar, true))
+            foreach (var item in entries)
+            {
+                UstarTarEntry entry = new(TarEntryType.RegularFile, item.Key) { DataStream = new MemoryStream(item.Value), ModificationTime = DateTimeOffset.UnixEpoch, Uid = 0, Gid = 0, UserName = "", GroupName = "", Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead };
+                writer.WriteEntry(entry);
+            }
+        return memory.ToArray();
+    }
+    internal static byte[] Inventory(JsonNode manifest)
+    {
+        HashSet<string> legacy = manifest["legacyExports"]!.AsArray().Select(n => n!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+        var functions = manifest["checkedFunctions"]!.AsObject();
+        StringBuilder text = new($"# Native export inventory — OpenTUI {S(manifest, "version")}\n\nExact commit `{S(manifest, "sourceCommit")}`; generated from the hashed ELF, matching header and source.\n\nThis is the binary/signature inventory. See [managed parity](../Bbt.OpenTui/Renderables/README.md#upstream-parity) for supported behavior and [generated ABI](GENERATED-ABI.md) for declaration coverage. A declared native function or surviving legacy name does not establish a supported managed operation.\n\nChecked functions are exported through header-driven `@export` in context-abi.zig, not necessarily `export fn`. Return types are recorded individually: clipboard domain codes and ABI-version queries are not ot_status. Standalone Yoga uses a separate reviewed bridge; neither YG nor yoga/otYoga exports are covered by Context ABI v2. Span feeds remain inventoried even though their wrapper is excluded by ADR004. Transitive linker symbols are not OpenTUI operations.\n\n| Export | Classification | Return / declaration provenance |\n| --- | --- | --- |\n");
+        foreach (JsonNode? value in manifest["exports"]!.AsArray())
+        {
+            string name = value!.GetValue<string>();
+            string kind = functions.ContainsKey(name) ? "checked ABI v2" : legacy.Contains(name) ? (name.StartsWith("YG", StringComparison.Ordinal) ? "upstream Yoga C API" : "OpenTUI legacy / standalone") : "transitive implementation";
+            string status = functions.ContainsKey(name) ? functions[name]!.GetValue<string>() : legacy.Contains(name) ? "outside opentui.h; separate signature/ownership audit required" : "internal; not binding scope";
+            text.AppendLine($"| `{name}` | {kind} | {status} |");
+        }
+        return Bytes(text.ToString());
+    }
+    internal static void ValidateNoticeSet(string root, JsonArray notices, bool allowMissing = false)
+    {
+        string directory = SafePath(root, "native/notices");
+        var expected = notices.Select(n => SafePath(root, "native/" + S(n!, "path"))).ToHashSet(StringComparer.Ordinal);
+        if (Directory.Exists(directory))
+        {
+            foreach (string path in Directory.EnumerateFileSystemEntries(directory)) Require(expected.Contains(path) && File.Exists(path), "Unexpected notice: " + path);
+        }
+        if (!allowMissing) foreach (string path in expected) Require(File.Exists(path), "Missing notice: " + path);
+    }
+    internal static async Task Restore(string root, string rid, bool all, bool offline = false, HttpClient? client = null, bool verifyOnly = false)
+    {
+        JsonNode manifest = JsonNode.Parse(await File.ReadAllBytesAsync(SafePath(root, "native/opentui.lock.json")))!;
+        Require(manifest["schemaVersion"]!.GetValue<int>() == 2 && S(manifest, "version") == Version && S(manifest, "sourceCommit") == Commit && S(manifest, "sourceSha256") == SourceHash, "Unsupported/unreviewed native lock recipe");
+        JsonObject assets = manifest["artifacts"]!.AsObject();
+        Require(assets.Count == 1 && assets.ContainsKey("linux-x64"), "Only reviewed linux-x64 asset is supported");
+        if (!all && rid != "linux-x64") throw new PlatformNotSupportedException("RID " + rid + " is not verified; supported: linux-x64");
+        JsonNode asset = assets["linux-x64"]!;
+        Require(S(asset, "integrity") == PlatformIntegrity && S(manifest["core"]!["dist"]!, "integrity") == CoreIntegrity,
+            "Unreviewed locked npm archive integrity");
+        Require(S(asset, "sha256") == LibraryHash && S(asset["header"]!, "sha256") == HeaderHash, "Unreviewed locked artifact");
+        var expected = new SortedDictionary<string, JsonNode>(StringComparer.Ordinal);
+        string stage = ".build_output/native/" + Version + "/linux-x64/";
+        expected.Add(stage + S(asset, "filename"), asset); expected.Add(stage + S(asset["header"]!, "filename"), asset["header"]!);
+        foreach (JsonNode? notice in manifest["notices"]!.AsArray()) expected.Add("native/" + S(notice!, "path"), notice!);
+        expected.Add("native/SOURCE-RELINK.md", manifest["sourceBundle"]!["guide"]!); expected.Add("native/SOURCE-BUNDLE.json", manifest["sourceBundle"]!["manifest"]!);
+        ValidateNoticeSet(root, manifest["notices"]!.AsArray(), allowMissing: true);
+        // Validate every existing member first. A valid .so never bypasses other checks.
+        List<string> missing = new();
+        foreach (var item in expected)
+        {
+            string path = SafePath(root, item.Key);
+            if (File.Exists(path)) CheckBytes(await File.ReadAllBytesAsync(path), item.Value, path); else missing.Add(item.Key);
+        }
+        if (missing.Count > 0)
+        {
+            Require(!verifyOnly, "Missing locked files: " + string.Join(", ", missing));
+            Require(!missing.Contains("native/SOURCE-RELINK.md") && !missing.Contains("native/SOURCE-BUNDLE.json"), "Missing committed source/relink guide or manifest; restore from version control");
+            var files = Members(await Archive(root, S(asset, "url"), S(asset, "integrity"), offline, client)); PackageIdentity(files, S(asset, "package"), Version);
+            var source = ReadSource(await Download(root, S(manifest, "sourceUrl"), S(manifest, "sourceSha256"), false, offline, client));
+            CheckHeaders(files[S(asset["header"]!, "member")], source[S(asset["header"]!, "sourceMember")]);
+            var dependencies = Members(source[S(manifest["sourceDependencies"]!, "member")], n => new[] { "yoga/LICENSE", "uucode-opentui/LICENSE.md", "uucode-ghostty/LICENSE.md" }.Contains(n), true);
+            SortedDictionary<string, byte[]> prepared = new(StringComparer.Ordinal);
+            foreach (string name in missing)
+            {
+                JsonNode record = expected[name]; byte[] bytes;
+                if (name.StartsWith(stage, StringComparison.Ordinal)) bytes = files[S(record, "member")];
                 else
-                if (entry.Name.EndsWith(".zig") && entry.DataStream != null)
                 {
-                    using StreamReader reader = new(entry.DataStream);
-                    foreach (Match match in Regex.Matches(reader.ReadToEnd(), @"(?:pub\s+)?export\s+fn\s+(\w+)")) exports.Add(match.Groups[1].Value);
+                    var origin = S(record, "origin") == "platform" ? files : S(record, "origin") == "source" ? source : dependencies;
+                    byte[] original = origin[S(record, "member")];
+                    Require(Hash(original) == S(record, "originSha256") && original.LongLength == record["originBytes"]!.GetValue<long>(), "Notice source mismatch: " + name);
+                    bytes = NoticeBytes(original, record["transform"]?.GetValue<string>());
                 }
-        }
-        byte[] library = files["package/libopentui.so"];
-        SortedSet<string> bindings = new(StringComparer.Ordinal);
-        Dictionary<string, string> counterparts = new();
-        foreach (string file in Directory.GetFiles(Path.Combine(root, "Bbt.OpenTui/Interop"), "*.cs"))
-            foreach (Match match in Regex.Matches(File.ReadAllText(file), "EntryPoint = \"([^\"]+)\"[^\\n]+partial \\S+ (\\w+)\\("))
-            {
-                string export = match.Groups[1].Value, method = match.Groups[2].Value;
-                bindings.Add(export);
-                counterparts[export] = string.Join(", ", Directory.GetFiles(Path.Combine(root, "Bbt.OpenTui"), "*.cs", SearchOption.AllDirectories)
-                    .Where(f => !f.Contains("/Interop/") && !f.Contains("/obj/") && File.ReadAllText(f).Contains("Native." + method))
-                    .Select(f => "`" + Path.GetRelativePath(Path.Combine(root, "Bbt.OpenTui"), f) + "`"));
+                CheckBytes(bytes, record, name); prepared.Add(name, bytes);
             }
-        JsonObject asset = new() { ["package"] = "@opentui/core-linux-x64", ["version"] = version, ["url"] = S(dist, "tarball"), ["integrity"] = S(dist, "integrity"), ["member"] = "package/libopentui.so", ["sha256"] = Hash(library), ["filename"] = "libopentui.so", ["companions"] = new JsonArray() };
-        JsonObject manifest = new() { ["schemaVersion"] = 1, ["version"] = version, ["sourceCommit"] = commit, ["sourceUrl"] = sourceUrl, ["sourceSha256"] = Hash(sourceBytes), ["provenance"] = "npm core and platform gitHead agree; source archive at exact commit", ["artifacts"] = new JsonObject { [rid] = asset }, ["toolchain"] = $"Official npm prebuild; source build.zig.zon requires Zig >= {minimumZig}. Full build flags/compiler revision not attested in package metadata.", ["requiredExportsFile"] = "api-coverage.md" };
-        string oldPath = Path.Combine(root, "native/opentui.lock.json");
-        manifest["requiredExports"] = new JsonArray(bindings.Select(s => (JsonNode)JsonValue.Create(s)).ToArray());
-        manifest["licenses"] = new JsonArray(files.Keys.Where(s => Regex.IsMatch(s, @"package/(LICENSE.*|AUTHORS.*|PATENTS.*)$")).Select(s => (JsonNode)JsonValue.Create(s)).ToArray());
-        if (dependencyArchive != null) manifest["sourceDependencies"] = new JsonObject { ["member"] = "packages/native/src/vendor/zig-deps.tar.gz", ["sha256"] = Hash(dependencyArchive), ["pins"] = "packages/native/src/vendor/update-zig-deps.sh at sourceCommit" };
-        Console.WriteLine($"Pin {version} ({commit}), {rid}: {Hash(library)}");
-        Console.WriteLine($"Source declares {exports.Count} exports; review binary inventory and binding compatibility before release.");
-        Atomic(Path.Combine(root, ".build_output/native", version, rid, "libopentui.so"), library);
-        System.Diagnostics.ProcessStartInfo info = new("nm") { RedirectStandardOutput = true, RedirectStandardError = true };
-        info.ArgumentList.Add("-D"); info.ArgumentList.Add("--defined-only"); info.ArgumentList.Add(Path.Combine(root, ".build_output/native", version, rid, "libopentui.so"));
-        using System.Diagnostics.Process process = System.Diagnostics.Process.Start(info) ?? throw new Exception("Unable to start nm.");
-        Task<string> outputTask = process.StandardOutput.ReadToEndAsync(); Task<string> errorTask = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        string output = await outputTask; string error = await errorTask;
-        if (process.ExitCode != 0) throw new Exception("nm export inventory failed: " + error);
-        System.Diagnostics.ProcessStartInfo elfInfo = new("readelf") { RedirectStandardOutput = true, RedirectStandardError = true };
-        elfInfo.ArgumentList.Add("--version-info"); elfInfo.ArgumentList.Add("--dynamic"); elfInfo.ArgumentList.Add(Path.Combine(root, ".build_output/native", version, rid, "libopentui.so"));
-        using System.Diagnostics.Process elf = System.Diagnostics.Process.Start(elfInfo) ?? throw new Exception("Unable to start readelf.");
-        Task<string> elfOutput = elf.StandardOutput.ReadToEndAsync(); Task<string> elfError = elf.StandardError.ReadToEndAsync();
-        await elf.WaitForExitAsync();
-        string elfText = await elfOutput, elfErrors = await elfError;
-        if (elf.ExitCode != 0) throw new Exception("readelf failed: " + elfErrors);
-        Version? glibc = Regex.Matches(elfText, @"GLIBC_(\d+\.\d+(?:\.\d+)?)").Cast<Match>().Select(m => Version.Parse(m.Groups[1].Value)).OrderBy(v => v).LastOrDefault();
-        manifest["minimumOs"] = $"Linux glibc {glibc} (ELF version requirements); runtime verified on repository runner only";
-        string[] dependencies = Regex.Matches(elfText, @"\(NEEDED\).*\[([^\]]+)\]").Cast<Match>().Select(m => m.Groups[1].Value).ToArray();
-        string[] systemLibraries = new[] { "libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2", "libpthread.so.0", "libdl.so.2", "librt.so.1" };
-        if (dependencies.Except(systemLibraries).Any()) throw new InvalidDataException("Unreviewed companion dependencies: " + string.Join(", ", dependencies.Except(systemLibraries)));
-        manifest["systemDependencies"] = new JsonArray(dependencies.Select(s => (JsonNode)JsonValue.Create(s)).ToArray());
-        string[] binaryExports = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => s.Split(' ', StringSplitOptions.RemoveEmptyEntries).Last()).OrderBy(s => s, StringComparer.Ordinal).ToArray();
-        foreach (string binding in bindings) if (!binaryExports.Contains(binding)) throw new InvalidDataException("Binding export absent: " + binding);
-        JsonNode? previous = File.Exists(oldPath) ? JsonNode.Parse(File.ReadAllText(oldPath)) : null;
-        string[] oldExports = previous?["exports"]?.AsArray().Select(s => s.GetValue<string>()).ToArray() ?? Array.Empty<string>();
-        Console.WriteLine(oldExports.Length == 0 ? $"Initial export inventory: {binaryExports.Length} symbols" : "Added exports: " + string.Join(", ", binaryExports.Except(oldExports)));
-        Console.WriteLine("Removed exports: " + string.Join(", ", oldExports.Except(binaryExports)));
-        manifest["exports"] = new JsonArray(binaryExports.Select(s => (JsonNode)JsonValue.Create(s)).ToArray());
-        System.Text.StringBuilder inventory = new($"# Native API coverage\n\nOpenTUI {version}, commit `{commit}`. Generated by explicit pin from the actual ELF dynamic export table and LibraryImport declarations. Every exported symbol is listed below.\n\nImplemented rows use serialized production wrappers and SafeHandle ownership (u32 handles except Yoga pointers). Inspection pointers are copied while locked, never owned. Tests: `Bbt.OpenTui.Tests/Rendering`, `Text`, `Interop`, `Integration`. Deferred exports are scheduled after the core surface; see `native/README.md` for subsystem priorities and ABI notes.\n\n| Export | Status | Managed group / reason |\n| --- | --- | --- |\n");
-        foreach (string name in binaryExports)
-        {
-            if (!exports.Contains(name))
-            {
-                inventory.AppendLine($"| `{name}` | internal | Transitive C/C++ dependency symbol; not an OpenTUI ABI operation |");
-                continue;
-            }
-            string group = name.Contains("udio") ? "Audio: deferred device/mixer API" : name.Contains("lipboard") ? "Clipboard: deferred platform services" : name.Contains("mage") ? "Images: deferred codecs/terminal transport" : name.Contains("mbeddedTerminal") ? "Embedded terminal: deferred emulator integration" : name.Contains("oga") ? "Layout" : name.Contains("dit") ? "Editing" : name.Contains("ext") ? "Text" : name.Contains("uffer") || name.Contains("cissor") || name.Contains("Opacity") ? "Buffers" : "Renderer / native services";
-            inventory.AppendLine($"| `{name}` | {(bindings.Contains(name) ? "implemented" : "deferred")} | {group}{(bindings.Contains(name) ? " — " + counterparts[name] : " — follow-on surface and behavior verification")} |");
+            ValidateOutputPaths(root, prepared.Keys);
+            foreach (var item in prepared) Atomic(SafePath(root, item.Key), item.Value);
         }
-        Atomic(Path.Combine(root, "native/api-coverage.md"), System.Text.Encoding.UTF8.GetBytes(inventory.ToString()));
-        foreach (KeyValuePair<string, byte[]> file in files.Where(f => Regex.IsMatch(f.Key, @"package/(LICENSE.*|AUTHORS.*|PATENTS.*)$"))) Atomic(Path.Combine(root, "native/notices", Path.GetFileName(file.Key)), file.Value);
-        if (miniaudioNotice != null) Atomic(Path.Combine(root, "native/notices/LICENSE-MINIAUDIO"), System.Text.Encoding.UTF8.GetBytes(miniaudioNotice));
-        if (dependencyArchive != null)
-        {
-            using MemoryStream memory = new(dependencyArchive);
-            using GZipStream gzip = new(memory, CompressionMode.Decompress);
-            using TarReader tar = new(gzip);
-            TarEntry? entry;
-            while ((entry = tar.GetNextEntry()) != null)
-                if (new[] { "yoga/LICENSE", "uucode-opentui/LICENSE.md", "uucode-ghostty/LICENSE.md" }.Contains(entry.Name) && entry.DataStream != null)
-                {
-                    using MemoryStream data = new(); entry.DataStream.CopyTo(data);
-                    Atomic(Path.Combine(root, "native/notices", "LICENSE-" + entry.Name.Split('/')[0].ToUpperInvariant()), data.ToArray());
-                }
-        }
-        Atomic(Path.Combine(root, ".build_output/pin-source-exports.txt"), System.Text.Encoding.UTF8.GetBytes(string.Join("\n", exports) + "\n"));
-        Atomic(oldPath, System.Text.Encoding.UTF8.GetBytes(manifest.ToJsonString(Json) + "\n"));
+        ValidateNoticeSet(root, manifest["notices"]!.AsArray());
+        Console.WriteLine("Verified complete native asset/header/notices/source-manifest set: " + Version);
+    }
+    internal static async Task Verify(string root)
+    {
+        await Restore(root, "linux-x64", true, true, verifyOnly: true);
+        JsonNode manifest = JsonNode.Parse(File.ReadAllBytes(SafePath(root, "native/opentui.lock.json")))!;
+        byte[] library = File.ReadAllBytes(SafePath(root, ".build_output/native/" + Version + "/linux-x64/libopentui.so"));
+        JsonObject inspection = await Inspect(library);
+        foreach (string key in new[] { "exports", "systemDependencies", "minimumGlibc" }) Require(inspection[key]!.ToJsonString() == manifest[key]!.ToJsonString(), "Locked ELF inventory mismatch: " + key);
+        var functions = HeaderFunctions(File.ReadAllBytes(SafePath(root, ".build_output/native/" + Version + "/linux-x64/opentui.h")));
+        Require(functions.Count == 270, "Checked function count mismatch"); MatchChecked(inspection["exports"]!.AsArray().Select(n => n!.GetValue<string>()), functions.Keys);
+        Require(new JsonObject(functions.Select(p => new KeyValuePair<string, JsonNode?>(p.Key, JsonValue.Create(p.Value)))).ToJsonString() == manifest["checkedFunctions"]!.ToJsonString(), "Locked header inventory mismatch");
+        Require(Inventory(manifest).SequenceEqual(File.ReadAllBytes(SafePath(root, "native/api-coverage.md"))), "Stale export inventory");
+        CheckBytes(File.ReadAllBytes(SafePath(root, ".build_output/source/" + S(manifest["sourceBundle"]!, "filename"))), manifest["sourceBundle"]!, "corresponding-source bundle");
+        Console.WriteLine("Verified ELF exports/header/dependencies and corresponding-source bundle (not production ABI compatibility).");
     }
 }

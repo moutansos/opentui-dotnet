@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+
 namespace Bbt.OpenTui.Text;
 
 /// <summary>Null colors/link inherit; attributes accumulate with bitwise OR in inline nodes.</summary>
@@ -8,14 +11,9 @@ public readonly record struct TextStyle(Color? Foreground = null, Color? Backgro
         Background ?? parent.Background, Attributes | parent.Attributes, Link ?? parent.Link);
 }
 
-public sealed record StyledChunk(string Text, TextStyle Style = default);
-
-/// <summary>A style token belonging to one text buffer, not a transferable native handle.</summary>
-public sealed class TextHighlightStyle
+public sealed record StyledChunk(string Text, TextStyle Style = default)
 {
-    internal TextHighlightStyle(TextBuffer owner, uint id) { Owner = owner; Id = id; }
-    internal TextBuffer Owner { get; }
-    internal uint Id { get; }
+    public static implicit operator StyledChunk(string text) => new(text);
 }
 
 /// <summary>An immutable snapshot of chunks. Native text layout treats their concatenation as one flow.</summary>
@@ -37,4 +35,41 @@ public sealed class StyledText
 
     public IReadOnlyList<StyledChunk> Chunks { get; }
     public override string ToString() => string.Concat(Chunks.Select(chunk => chunk.Text));
+
+    /// <summary>Composes literal text, formatted values, styled chunks and other styled text without flattening their styles.</summary>
+    public static StyledText Compose(StyledTextInterpolatedStringHandler text) => text.Build();
+
+    public static StyledChunk Bold(StyledChunk chunk) => WithAttributes(TextAttributes.Bold, chunk);
+    public static StyledChunk WithAttributes(TextAttributes attributes, StyledChunk chunk) => Apply(chunk, new(Attributes: attributes));
+    public static StyledChunk Fg(Color color, StyledChunk chunk) => Apply(chunk, new(Foreground: color));
+    public static StyledChunk Fg(string name, StyledChunk chunk) => Fg(Color.FromName(name), chunk);
+    public static StyledChunk Bg(Color color, StyledChunk chunk) => Apply(chunk, new(Background: color));
+    public static StyledChunk Bg(string name, StyledChunk chunk) => Bg(Color.FromName(name), chunk);
+    public static StyledChunk Link(string url, StyledChunk chunk)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        return Apply(chunk, new(Link: url));
+    }
+
+    private static StyledChunk Apply(StyledChunk chunk, TextStyle style)
+    {
+        ArgumentNullException.ThrowIfNull(chunk);
+        return chunk with { Style = style.Inherit(chunk.Style) };
+    }
+}
+
+/// <summary>Compiler-facing handler used by <see cref="StyledText.Compose"/>.</summary>
+[InterpolatedStringHandler]
+public ref struct StyledTextInterpolatedStringHandler(int literalLength, int formattedCount)
+{
+    private readonly List<StyledChunk> chunks = new(formattedCount + (literalLength != 0 ? 1 : 0));
+
+    public void AppendLiteral(string text) => chunks.Add(new(text));
+    public void AppendFormatted(StyledChunk chunk) => chunks.Add(chunk);
+    public void AppendFormatted(StyledText text) => chunks.AddRange(text.Chunks);
+    public void AppendFormatted<T>(T value, string? format = null) => AppendLiteral(value is IFormattable formatted
+        ? formatted.ToString(format, CultureInfo.CurrentCulture) ?? ""
+        : value?.ToString() ?? "");
+
+    internal StyledText Build() => chunks is null ? new StyledText() : new StyledText(chunks);
 }

@@ -37,7 +37,7 @@ public sealed class GlyphWidthDemo : IDemo
 
         // Measure in a private buffer: a trailing marker reveals where the glyph ended.
         int[] widths = new int[Candidates.Length];
-        using (OptimizedBuffer probe = new(8, 1))
+        using (OptimizedBuffer probe = new(host.TextResourceOwner, 8, 1))
         {
             for (int i = 0; i < Candidates.Length; i++)
             {

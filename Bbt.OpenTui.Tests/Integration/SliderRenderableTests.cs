@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Tests.Harness;
@@ -309,6 +310,7 @@ public sealed class SliderRenderableTests
     [DataRow("hide")]
     [DataRow("detach")]
     [DataRow("dispose")]
+    [DataRow("unfocusable")]
     public async Task AncestorIneligibilityCancelsCaptureAndDoesNotResumeOrCompleteOldGestures(string operation)
     {
         await using HostedRuntimeDriver driver = new(30, 5);
@@ -324,10 +326,12 @@ public sealed class SliderRenderableTests
         {
             if (operation == "hide") parent.Visible = false;
             else if (operation == "detach") driver.Host.Root.Remove(parent);
+            else if (operation == "unfocusable") slider.Focusable = false;
             else parent.Dispose();
             Assert.IsNull(driver.Host.Context.Captured);
             if (operation == "hide") parent.Visible = true;
             if (operation == "detach") driver.Host.Root.Add(parent);
+            if (operation == "unfocusable") slider.Focusable = true;
         });
         await Settle(driver);
         await Mouse(driver, MouseEventKind.Drag, 15);
@@ -445,11 +449,15 @@ public sealed class SliderRenderableTests
     [TestMethod]
     [DataRow(SliderOrientation.Horizontal)]
     [DataRow(SliderOrientation.Vertical)]
-    public async Task ThumbAndTrackColorsHonorInheritedOpacityWithoutPaintingBackgroundTwice(SliderOrientation orientation)
+    public async Task NativeThumbAndTrackColorsHonorInheritedOpacity(SliderOrientation orientation)
     {
         await using HostedRuntimeDriver driver = new(20, 20);
-        driver.Host.Root.BeforeRender += (_, buffer) => buffer.Clear(Color.Black);
+        BoxRenderable backgroundBox = new(driver.Host.Context) { BackgroundColor = Color.Black, Layout = new() { Width = 20, Height = 20 } };
+        Renderable opacityGroup = new(driver.Host.Context) { Layout = new() { Width = 20, Height = 20 } };
+        driver.Host.Root.Add(backgroundBox);
+        backgroundBox.Add(opacityGroup);
         SliderRenderable slider = Attach(driver, orientation, length: 10, thickness: 2);
+        opacityGroup.Add(slider);
         slider.Value = 50;
         slider.ViewportSize = 100;
         slider.BackgroundColor = Color.Rgb(100, 0, 0);
@@ -460,23 +468,25 @@ public sealed class SliderRenderableTests
         FrameSnapshot full = await driver.CaptureAsync();
         Assert.AreEqual("█", full[x, y].Text);
         Assert.AreEqual(Color.Rgb(200, 50, 20), full[x, y].Foreground);
-        await driver.DispatchAsync(() => driver.Host.Root.Opacity = .5f);
+        await driver.DispatchAsync(() => opacityGroup.Opacity = .5f);
         FrameSnapshot half = await Settle(driver);
         Assert.AreEqual(Color.Rgb(50, 0, 0), half[0, 0].Background);
-        Assert.AreEqual(half[0, 0].Background, half[x, y].Background, "Thumb must preserve the already-blended track");
+        Assert.AreEqual(Color.Rgb(75, 0, 0), half[x, y].Background, "The pinned native thumb blends its own background over the track");
         Assert.AreNotEqual(full[x, y].Foreground, half[x, y].Foreground, "Glyph foreground must blend too");
         await driver.DispatchAsync(() => slider.Opacity = .5f);
         FrameSnapshot quarter = await Settle(driver);
-        Assert.AreEqual(Color.Rgb(25, 0, 0), quarter[x, y].Background);
+        Assert.AreEqual(Color.Rgb(25, 0, 0), quarter[0, 0].Background);
+        Assert.AreEqual(Color.Rgb(44, 0, 0), quarter[x, y].Background);
         Assert.AreNotEqual(half[x, y].Foreground, quarter[x, y].Foreground);
         await driver.DispatchAsync(() =>
         {
-            driver.Host.Root.Opacity = slider.Opacity = 1;
+            opacityGroup.Opacity = slider.Opacity = 1;
             slider.BackgroundColor = Color.Rgb(100, 0, 0, 128);
             slider.ForegroundColor = Color.Rgb(200, 50, 20, 128);
         });
         FrameSnapshot alpha = await Settle(driver);
-        Assert.AreEqual(alpha[0, 0].Background, alpha[x, y].Background, "A translucent track is painted only once under a glyph");
+        Assert.AreEqual(Color.Rgb(50, 0, 0), alpha[0, 0].Background);
+        Assert.AreEqual(Color.Rgb(75, 0, 0), alpha[x, y].Background);
         Assert.AreNotEqual(full[x, y].Foreground, alpha[x, y].Foreground);
     }
 
@@ -560,11 +570,12 @@ public sealed class SliderRenderableTests
         clip.Add(slider);
         driver.Host.Root.Add(clip);
         await driver.StartAsync();
-        Assert.AreEqual(new CellRect(1, 1, 10, 1), await driver.ReadAsync(() => slider.TrackBounds));
+        Assert.AreEqual(new CellRect(0, 0, 12, 3), await driver.ReadAsync(() => slider.TrackBounds),
+            "The native slider body uses its box even with requested node padding");
         FrameSnapshot frame = await driver.CaptureAsync();
         Assert.AreEqual(Color.Rgb(100, 0, 0), frame[0, 0].Background);
         Assert.AreEqual(" ", frame[5, 1].Text, "Thumb starts at column 6, outside ancestor clip");
-        Assert.AreEqual(Color.Transparent, frame[6, 1].Background);
+        Assert.AreEqual(Color.Black, frame[6, 1].Background);
         await driver.DispatchAsync(() =>
         {
             clip.Opacity = .5f;
@@ -572,9 +583,17 @@ public sealed class SliderRenderableTests
         });
         frame = await Settle(driver);
         Assert.AreEqual("█", frame[3, 0].Text);
-        Assert.AreNotEqual(Color.Rgb(100, 0, 0), frame[0, 0].Background);
-        Assert.AreNotEqual(Color.Transparent, frame[0, 0].Background);
-        Assert.AreEqual(Color.Transparent, frame[6, 0].Background);
+        Assert.AreEqual(Color.Rgb(50, 0, 0), frame[0, 0].Background);
+        Assert.AreEqual(Color.Black, frame[6, 0].Background);
+        await driver.DispatchAsync(() =>
+        {
+            clip.Layout = clip.Layout with { Padding = new(1) };
+            slider.Layout = new() { Width = 4, Height = 2, FlexShrink = 0 };
+        });
+        frame = await Settle(driver);
+        Assert.AreEqual(new CellRect(1, 1, 4, 2), await driver.ReadAsync(() => slider.TrackBounds));
+        Assert.AreSame(slider, await driver.ReadAsync(() => driver.Host.Context.HitTest(new(1, 1))));
+        Assert.AreSame(clip, await driver.ReadAsync(() => driver.Host.Context.HitTest(new(0, 0))));
     }
 
     [TestMethod]
@@ -606,5 +625,130 @@ public sealed class SliderRenderableTests
         frame = await Settle(driver);
         Assert.Contains($"Value: {initial}", frame.ToPlainText());
         Assert.AreEqual(0, completed, "Programmatic reset and keys must not masquerade as a completed drag");
+    }
+
+    [TestMethod]
+    public async Task RejectedNativeOptionsPreserveRangeValueAndPresentedCells()
+    {
+        await using HostedRuntimeDriver driver = new();
+        SliderRenderable slider = Attach(driver);
+        slider.ViewportSize = 1e308;
+        slider.Value = 50;
+        slider.Opacity = 1;
+        int events = 0;
+        slider.ValueChanged += (_, _) => events++;
+        await driver.StartAsync();
+        FrameSnapshot before = await driver.CaptureAsync();
+        await driver.DispatchAsync(() =>
+        {
+            // A finite span can still overflow the native range + viewport calculation.
+            NativeException error = Assert.ThrowsExactly<NativeException>(() => slider.SetRange(60, 1e308));
+            Assert.AreEqual("ot_scene_set_slider", error.Error.Operation);
+            Assert.AreEqual(0d, slider.Min);
+            Assert.AreEqual(100d, slider.Max);
+            Assert.AreEqual(50d, slider.Value);
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => slider.FocusedForegroundColor = new(0x100, 0, 0, 255));
+            Assert.AreEqual(Color.White, slider.FocusedForegroundColor);
+            slider.RequestRender();
+        });
+        Assert.AreEqual(0, before.Diff(await Settle(driver)).Count);
+        Assert.AreEqual(0, events);
+    }
+
+    [TestMethod]
+    public async Task StopDuringFinalValueChangeCancelsCompletion()
+    {
+        await using HostedRuntimeDriver driver = new(20, 4);
+        SliderRenderable slider = Attach(driver);
+        slider.DragCompleted += (_, _) => Assert.Fail("Stopping is not a completed release");
+        slider.ValueChanged += (_, args) =>
+        {
+            if (args.Reason == SliderChangeReason.Pointer) driver.Host.Stop();
+        };
+        await driver.StartAsync();
+        await Mouse(driver, MouseEventKind.Down, 0);
+        Assert.AreSame(slider, await driver.ReadAsync(() => driver.Host.Context.Captured));
+        await Mouse(driver, MouseEventKind.Up, 15);
+        await driver.JoinAsync();
+        Assert.IsNull(driver.Host.Context.Captured);
+    }
+
+    [TestMethod]
+    public async Task MeasureOnlyLayoutDoesNotInventANativeThumbObservation()
+    {
+        using RenderContext scene = new(20, 3);
+        SliderRenderable slider = new(scene) { Value = 50 };
+        scene.Root.Add(slider);
+        scene.MeasureLayout();
+        Assert.AreEqual(20, slider.TrackBounds.Width);
+        Assert.AreEqual(default(CellRect), slider.ThumbBounds);
+        await scene.Render().Presentation;
+        Assert.AreEqual(new CellRect(9, 0, 2, 1), slider.ThumbBounds);
+        slider.Layout = slider.Layout with { Width = 12 };
+        scene.MeasureLayout();
+        Assert.AreEqual(12, slider.TrackBounds.Width);
+        Assert.AreEqual(default(CellRect), slider.ThumbBounds, "Measure-only does not refresh the pin's public thumb dimensions");
+        await scene.Render().Presentation;
+        Assert.AreEqual(new CellRect(5, 0, 2, 1), slider.ThumbBounds);
+    }
+
+    [TestMethod]
+    [DataRow(SliderOrientation.Horizontal)]
+    [DataRow(SliderOrientation.Vertical)]
+    public async Task FractionallyTranslatedThumbUsesThePaintedCellsForBoundsAndDrag(SliderOrientation orientation)
+    {
+        await using HostedRuntimeDriver driver = new(16, 16);
+        SliderRenderable slider = Attach(driver, orientation, length: 10, thickness: 2);
+        slider.ViewportSize = 1;
+        slider.Value = 25;
+        bool horizontal = orientation == SliderOrientation.Horizontal;
+        CellPoint painted = horizontal ? new(1, 0) : new(0, 1);
+        CellPoint next = horizontal ? new(2, 0) : new(0, 2);
+        await driver.StartAsync();
+        CellRect unshiftedTrack = slider.TrackBounds;
+        await driver.DispatchAsync(() => slider.TranslateX = slider.TranslateY = -.5);
+        FrameSnapshot frame = await Settle(driver);
+        Assert.AreEqual(unshiftedTrack, slider.TrackBounds, "The subcell change only moves the painted thumb projection");
+        Assert.AreEqual(horizontal ? "▐" : "▄", frame[painted.X, painted.Y].Text);
+        Assert.AreEqual(" ", frame[next.X, next.Y].Text);
+        Assert.AreEqual(new CellRect(painted.X, painted.Y, 1, 1), slider.ThumbBounds);
+        Assert.AreSame(slider, driver.Host.Context.HitTest(painted));
+
+        await Mouse(driver, MouseEventKind.Down, painted.X, painted.Y);
+        Assert.AreEqual(25d, slider.Value, "A press on the painted thumb must not jump the track");
+        Assert.AreSame(slider, driver.Host.Context.Captured);
+        await Mouse(driver, MouseEventKind.Drag, next.X, next.Y);
+        await Mouse(driver, MouseEventKind.Up, next.X, next.Y);
+        Assert.AreEqual(32d, slider.Value, "Screen cell 2 maps to local cell 3 of the translated track");
+        await Settle(driver);
+        await Mouse(driver, MouseEventKind.Down, 0, 0);
+        await Mouse(driver, MouseEventKind.Up, 0, 0);
+        Assert.AreEqual(0d, slider.Value, "The first displayed track cell can still reach the minimum");
+    }
+
+    [TestMethod]
+    public async Task UnfocusableSliderCannotRecaptureAnOldDrag()
+    {
+        await using HostedRuntimeDriver driver = new(20, 4);
+        SliderRenderable slider = Attach(driver);
+        Renderable panel = new(driver.Host.Context) { Layout = new() { Width = 20, Height = 2 } };
+        driver.Host.Root.Add(panel);
+        await driver.StartAsync();
+        await Mouse(driver, MouseEventKind.Down, 0);
+        Assert.AreSame(slider, driver.Host.Context.Captured);
+        await driver.DispatchAsync(() => slider.Focusable = false);
+        await Settle(driver);
+        Assert.IsNull(driver.Host.Context.Captured);
+        Assert.AreSame(slider, driver.Host.Context.HitTest(new(5, 0)));
+
+        await Mouse(driver, MouseEventKind.Drag, 5);
+        Assert.IsNull(driver.Host.Context.Captured);
+        await Mouse(driver, MouseEventKind.Drag, 5, 1);
+        Assert.IsFalse(panel.Focusable);
+        Assert.AreSame(panel, driver.Host.Context.Captured, "An ordinary nonfocusable node can still capture");
+        await driver.DispatchAsync(() => driver.Host.Context.SetCaptured(slider));
+        Assert.AreSame(panel, driver.Host.Context.Captured, "A rejected capture leaves the current owner intact");
+        await Mouse(driver, MouseEventKind.Up, 5, 1);
+        Assert.IsNull(driver.Host.Context.Captured);
     }
 }

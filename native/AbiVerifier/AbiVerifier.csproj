@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AbiLockFile Condition="'$(AbiLockFile)' == ''">$(MSBuildThisFileDirectory)../opentui.lock.json</AbiLockFile>
+    <NativeRoot>$(MSBuildThisFileDirectory)../../.build_output/native/0.8.4/linux-x64</NativeRoot>
+  </PropertyGroup>
+  <!-- Deliberately NO ProjectReference: legacy wrappers are not migrated yet.
+       These are the exact production generated declarations and loader, not a
+       second handwritten binding or a test replacement resolver. -->
+  <ItemGroup>
+    <Compile Include="../../Bbt.OpenTui/Interop/Generated/*.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeRuntime.cs" Link="Production/NativeRuntime.cs" />
+    <EmbeddedResource Include="$(AbiLockFile)" LogicalName="opentui.lock.json" />
+    <None Include="$(NativeRoot)/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="../NativeAbi.targets" />
+</Project>

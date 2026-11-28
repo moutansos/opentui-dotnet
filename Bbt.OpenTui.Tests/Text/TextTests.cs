@@ -8,9 +8,61 @@ namespace Bbt.OpenTui.Tests.Text;
 public sealed class TextTests
 {
     [TestMethod]
-    public void RetainedTextBytesSurviveCompactingCollections()
+    public void NativeTextRangeAndHistoryWrappersUseDisplayColumnsAndWholeGraphemes()
     {
-        using TextBuffer text = new();
+        using ResourceContext owner = new();
+        using EditBuffer buffer = new(owner);
+        buffer.Text = "a界e\u0301👩‍💻";
+        Assert.AreEqual("界", buffer.GetTextRange(1, 3));
+        Assert.AreEqual("界", buffer.GetTextRange(1, 2), "End includes a grapheme starting before it");
+        Assert.AreEqual("界", buffer.GetTextRange(2, 3), "A range starting inside a wide cluster includes it whole");
+        Assert.AreEqual("e\u0301👩‍💻", buffer.GetTextRange(3, uint.MaxValue));
+        Assert.AreEqual("", buffer.GetTextRange(0, 0));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => buffer.GetTextRange(3, 1));
+        buffer.GotoLine(uint.MaxValue);
+        buffer.Insert("!");
+        Assert.IsTrue(buffer.CanUndo);
+        LogicalCursor caret = buffer.CursorPosition;
+        buffer.ClearHistory();
+        Assert.IsFalse(buffer.CanUndo);
+        Assert.IsFalse(buffer.CanRedo);
+        Assert.AreEqual(caret, buffer.CursorPosition);
+        buffer.Dispose();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => buffer.GetTextRange(0, 1));
+        Assert.ThrowsExactly<ObjectDisposedException>(buffer.ClearHistory);
+    }
+
+    [TestMethod]
+    public void NativeEditBufferReplacementSurvivesCollectionsAndHundredsOfUpdates()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer buffer = new(owner);
+        using EditorView view = buffer.CreateView(12, 2);
+        for (int i = 0; i < 400; i++)
+        {
+            buffer.Text = $"{i}界\n👩‍💻";
+            if (i % 50 == 0) GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            Assert.AreEqual($"{i}界\n👩‍💻", buffer.Text);
+            Assert.IsFalse(buffer.CanUndo);
+            buffer.GotoLine(uint.MaxValue);
+            buffer.Insert("!");
+            buffer.Undo();
+            Assert.AreEqual($"{i}界\n👩‍💻", buffer.Text);
+        }
+        buffer.Text = "";
+        Assert.AreEqual("", buffer.Text);
+        buffer.Insert("new");
+        Assert.AreEqual("new", buffer.Text);
+        buffer.Undo();
+        Assert.AreEqual("", buffer.Text);
+        _ = view.VisualCursor;
+    }
+
+    [TestMethod]
+    public void CopiedTextBytesSurviveCompactingCollections()
+    {
+        using ResourceContext owner = new();
+        using TextBuffer text = new(owner);
         string expected = new string('a', 4096) + "e\u0301界";
         text.Append(expected);
 
@@ -34,17 +86,17 @@ public sealed class TextTests
 
         text.Text = "";
 
-        for (int i = 0; i < 255; i++)
+        for (int i = 0; i < 700; i++)
             text.Append("a");
 
-        Assert.ThrowsExactly<InvalidOperationException>(() => text.Append("overflow"));
-        Assert.AreEqual(new string('a', 255), text.Text);
+        Assert.AreEqual(new string('a', 700), text.Text);
     }
 
     [TestMethod]
     public void StyledWrappedTextSelectionAndViewport()
     {
-        using TextBuffer text = new() { Text = "hello world" };
+        using ResourceContext owner = new();
+        using TextBuffer text = new(owner) { Text = "hello world" };
         text.SetStyle(Color.White, Color.Black, TextAttributes.Italic);
         using TextBufferView view = text.CreateView();
         view.SetWrapMode(WrapMode.Word);
@@ -52,7 +104,7 @@ public sealed class TextTests
 
         Assert.AreEqual(2, view.VirtualLineCount);
 
-        using BufferHarness h = new(6, 3);
+        using BufferHarness h = new(owner, 6, 3);
         FrameSnapshot frame = h.Draw(b =>
         {
             b.Clear(Color.Black);
@@ -90,7 +142,8 @@ public sealed class TextTests
     [TestMethod]
     public void CursorMovementStepsOverGraphemesNotColumns()
     {
-        using EditBuffer edit = new() { Text = "a界b\nsecond" };
+        using ResourceContext owner = new();
+        using EditBuffer edit = new(owner) { Text = "a界b\nsecond" };
         edit.Cursor = (0, 0);
 
         edit.MoveRight();
@@ -111,7 +164,8 @@ public sealed class TextTests
     [TestMethod]
     public void DisposedEditorRejectsTextAndStyleAccess()
     {
-        using EditBuffer edit = new() { Text = "Hello" };
+        using ResourceContext owner = new();
+        using EditBuffer edit = new(owner) { Text = "Hello" };
         edit.Dispose();
 
         Assert.ThrowsExactly<ObjectDisposedException>(() => _ = edit.Text);
@@ -121,7 +175,8 @@ public sealed class TextTests
     [TestMethod]
     public void EditsUndoRedoAndNativeEditorRendering()
     {
-        using EditBuffer edit = new() { Text = "Hello" };
+        using ResourceContext owner = new();
+        using EditBuffer edit = new(owner) { Text = "Hello" };
         edit.SetStyle(Color.White, Color.Black);
         edit.Cursor = (0, 5);
         edit.Insert(" 世界");
@@ -141,7 +196,7 @@ public sealed class TextTests
         using EditorView view = edit.CreateView(6, 3);
         view.SetWrapMode(WrapMode.Word);
 
-        using BufferHarness h = new(6, 3);
+        using BufferHarness h = new(owner, 6, 3);
         FrameSnapshot frame = h.Draw(b =>
         {
             b.Clear(Color.Black);
@@ -163,7 +218,8 @@ public sealed class TextTests
     [TestMethod]
     public void LogicalAndVisualPositionsMapWideAndWrappedText()
     {
-        using EditBuffer edit = new() { Text = "a界b wraps here" };
+        using ResourceContext owner = new();
+        using EditBuffer edit = new(owner) { Text = "a界b wraps here" };
         edit.Cursor = (0, 0);
         edit.MoveRight();
         edit.MoveRight();

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <Import Project="../SceneVerifier/ProductionSources.props" />
+  <ItemGroup>
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/BufferHarness.cs;../../Bbt.OpenTui.Tests/Harness/SceneHarness.cs" Link="Harness/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Text/*.cs" Link="Cases/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

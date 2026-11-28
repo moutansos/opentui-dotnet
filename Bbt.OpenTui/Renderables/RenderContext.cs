@@ -1,63 +1,85 @@
 using Bbt.OpenTui.Input;
-using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Rendering;
+using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Renderables;
 
-/// <summary>Owns one Yoga tree and all renderables created in it, including detached nodes. Does not own renderers.</summary>
-public sealed class RenderContext : IDisposable
+/// <summary>Owns one native Session scene and the identities of all of its nodes, including detached nodes.</summary>
+public sealed partial class RenderContext : IDisposable
 {
-    private readonly HashSet<Renderable> nodes = new(ReferenceEqualityComparer.Instance);
-    private readonly List<Renderable> lifecycle = [];
+    private readonly Dictionary<uint, Renderable> nodes = [];
+    private readonly HashSet<Renderable> lifecycle = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Renderable> geometrySubscribers = new(ReferenceEqualityComparer.Instance);
+    private readonly LinkedList<Renderable> eagerBounds = new();
+    private readonly LinkedList<Renderable> scrollLayout = new();
+    private int paintHookNodes, scrollHookNodes, bufferedNodes;
+    internal bool HasCompletedGeometry { get; private set; }
+    internal int LastFrameBoundsReads { get; private set; }
+    internal int LastFrameBoundsVisits { get; private set; }
+    internal long FrameAttempt { get; private set; }
     private readonly List<Registration> registrations = [];
-    private bool disposed, painting, synchronizing;
-    private int followUpPasses;
-    private bool followUpConsumed;
+    private volatile bool disposed;
+    private bool disposing;
+    private bool tearingDown;
     private long revision = 1;
     private long paintedRevision;
-    private Func<bool>? checkAccess;
+    private long requestedRevision, paintedRequest;
+    private long placementRevision;
+    private (Task<CellFrame?> Endpoint, long Revision, long Request, long SelectionGeometry)? pendingPaint;
+    private long selectionGeometry, presentedSelectionGeometry = -1;
     private readonly List<LiveRegistration> live = [];
-    private readonly Queue<FocusRequest> focusQueue = [];
+    private readonly LinkedList<FocusRequest> focusQueue = [];
+    private readonly HashSet<Renderable> focusAncestors = new(ReferenceEqualityComparer.Instance);
     private Renderable? focused;
     private Renderable? captured;
     private int focusDepth;
-    private Renderer? hitRenderer;
-    private readonly HitGrid hits = new();
-    internal HitGrid Hits => hits;
 
     internal event Action? Invalidated;
     internal event EventHandler<FocusChangedEventArgs>? WidgetFocusChanged;
-    internal bool HasLiveUpdates => live.Any(registration => registration.IsActive);
+    internal bool HasLiveUpdatesFor(object host) => live.Any(registration => registration.IsActiveFor(host));
 
-    /// <summary>Requests continuous hosted frames until the returned lease is disposed. Release on the UI thread while hosted.</summary>
-    public IDisposable RequestLive() => RegisterLive(null, null);
+    /// <summary>Registers demand for continuous hosted frames. The hook-free one-frame API does not drive pacing.</summary>
+    public IDisposable RequestLive() => Mutate(() => RegisterLive(null, null));
 
-    internal IDisposable RegisterLive(Renderable? owner, Action<TimeSpan>? callback, object? lifetime = null)
+    internal IDisposable RegisterLive(Renderable? owner, Action<TimeSpan>? callback, object? lifetime = null, object? host = null)
     {
         CheckMutable();
-        LiveRegistration registration = new(this, owner, callback, lifetime ?? owner);
+        LiveRegistration registration = new(this, owner, callback, lifetime ?? host ?? owner, host);
         live.Add(registration);
         Invalidated?.Invoke();
         return registration;
     }
 
-    internal void InvokeFrameCallbacks(TimeSpan elapsed, Func<bool> interrupted)
+    internal void InvokeFrameCallbacks(object host, TimeSpan elapsed, Func<bool> interrupted)
     {
         foreach (LiveRegistration registration in live.ToArray())
         {
             if (interrupted()) break;
-            if (registration.IsActive) registration.Callback?.Invoke(elapsed);
+            if (registration.IsActiveFor(host)) registration.Callback?.Invoke(elapsed);
         }
     }
 
     internal void ReleaseLive(object lifetime)
     {
-        foreach (LiveRegistration registration in live.Where(item => ReferenceEquals(item.Lifetime, lifetime)).ToArray()) registration.Dispose();
+        // Host teardown can run on the control lane after ordinary Session admission ends.
+        // Live leases own managed state only and must not require a checked Session operation.
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Release);
+        foreach (LiveRegistration item in live.Where(item => ReferenceEquals(item.Lifetime, lifetime)).ToArray())
+            item.Retire();
+    }
+
+    private static void ReleaseLive(LiveRegistration[] registrations)
+    {
+        List<Exception> failures = [];
+        foreach (LiveRegistration registration in registrations) TryCleanup(registration.Dispose, failures);
+        ThrowCleanup(failures);
     }
 
     private sealed class Registration(RenderContext context, Renderable owner, Action release) : IDisposable
     {
-        private bool released, suspended;
+        private volatile bool released;
+        private bool suspended;
         internal Renderable Owner { get; } = owner;
 
         /// <summary>Runs the cleanup once. A permanent release also drops the registration;
@@ -76,96 +98,164 @@ public sealed class RenderContext : IDisposable
             if (!alreadySuspended) release();
         }
 
+        internal Action? RetireDeferred()
+        {
+            if (released) return null;
+            released = true;
+            context.registrations.Remove(this);
+            return suspended ? null : release;
+        }
+
         internal void Restore() => suspended = false;
-
-        public void Dispose() => Release(permanent: true);
-    }
-
-    private sealed class LiveRegistration(RenderContext context, Renderable? owner, Action<TimeSpan>? callback, object? lifetime) : IDisposable
-    {
-        private bool released;
-        internal Action<TimeSpan>? Callback { get; } = callback;
-        internal Renderable? Owner { get; } = owner;
-        internal object? Lifetime { get; } = lifetime;
-        internal bool IsActive => !released && (Owner is null || Owner.IsLiveEligible);
 
         public void Dispose()
         {
-            if (released) return;
-            context.VerifyAccess();
-            released = true;
-            context.live.Remove(this);
-            context.Invalidated?.Invoke();
+            if (released || (context.IsDisposed && !context.IsOwnerTeardown)) return;
+            context.MutateCleanup(() => Release(permanent: true));
         }
     }
 
-    internal LayoutTree LayoutTree { get; } = new();
+    private sealed class LiveRegistration(RenderContext context, Renderable? owner, Action<TimeSpan>? callback,
+        object? lifetime, object? host) : IDisposable
+    {
+        private volatile bool released;
+        internal Action<TimeSpan>? Callback { get; } = callback;
+        internal Renderable? Owner { get; } = owner;
+        internal object? Lifetime { get; } = lifetime;
+        internal bool IsActiveFor(object activeHost) => !released && (host is null || ReferenceEquals(host, activeHost)) &&
+            (Owner is null || Owner.IsLiveEligible);
+
+        public void Dispose()
+        {
+            if (released || (context.IsDisposed && !context.IsOwnerTeardown)) return;
+            context.MutateCleanup(Retire);
+        }
+
+        internal void Retire() => Retire(notify: true);
+
+        internal void Retire(bool notify)
+        {
+            if (released) return;
+            released = true;
+            context.live.Remove(this);
+            if (notify) context.Invalidated?.Invoke();
+        }
+    }
+
+    /// <summary>The native transport and frame facade. Dispose the render context too to release
+    /// managed node resources. Managed cleanup runs on the Context owner, which must still be alive.</summary>
+    public NativeSession Session { get; }
+    public ResourceContext ResourceContext => Session.ResourceContext;
     public Renderable Root { get; }
     public SelectionCoordinator Selection { get; }
     /// <summary>The single focused renderable, or null. The hosting <c>CliRenderer</c> exposes the same reference.</summary>
-    public Renderable? Focused { get { VerifyAccess(); return focused; } }
+    public Renderable? Focused => Read(() => focused);
     /// <summary>The node that owns the current drag, or null. Motion stays addressed to it until release,
-    /// and its hit region is omitted so the pointer can still identify what is underneath.</summary>
-    public Renderable? Captured { get { VerifyAccess(); return captured; } }
+    /// and ordinary capture omits its hit region so the pointer can identify what is underneath.
+    /// A text selection keeps its owner in the hit grid.</summary>
+    public Renderable? Captured => Read(() => captured);
     internal Renderable? CapturedCore => captured;
     internal MouseButton CapturedButton { get; private set; } = MouseButton.None;
-    public bool IsDirty { get { VerifyAccess(); return revision != paintedRevision; } }
-    internal bool IsDisposed => disposed;
-
-    internal void AcquireExecution(Func<bool> access)
+    internal bool SelectionGeometryPresented
     {
-        lock (nodes)
-        {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            if (checkAccess is not null) throw new InvalidOperationException("The context already belongs to a running host.");
-            checkAccess = access;
-        }
+        get { SettlePaint(); return presentedSelectionGeometry == selectionGeometry && pendingPaint is null && !Session.PreparingScene; }
     }
-
-    internal void ReleaseExecution()
+    internal long SelectionGeometryRevision => selectionGeometry;
+    public bool IsDirty => Read(() =>
     {
-        lock (nodes) checkAccess = null;
-    }
+        var owner = ResourceContext.Native.State;
+        if (!owner.InMeasurementCallback && !owner.InRecording) SettlePaint();
+        return pendingPaint is not null || revision != paintedRevision || requestedRevision != paintedRequest;
+    });
+    internal bool IsDisposed => disposed || Session.IsDestroyed;
+    internal bool IsOwnerTeardown => ResourceContext.CheckAccess() && tearingDown;
 
     internal void VerifyAccess()
     {
-        Func<bool>? access = Volatile.Read(ref checkAccess);
-        if (access is not null && !access())
-            throw new InvalidOperationException("Use CliRenderer.Post or InvokeAsync to access a running tree.");
+        ResourceContext.Native.State.VerifyOwner();
     }
 
-    public RenderContext()
+    public RenderContext() : this(1, 1) { }
+    public RenderContext(int width, int height) : this(new NativeSession(width, height)) { }
+    /// <summary>Own a separate Session, sharing the specified Context and its owner thread.</summary>
+    public RenderContext(ResourceContext owner, int width, int height) : this(new NativeSession(owner, width, height)) { }
+    internal RenderContext(NativeSession session) : this(session, closeOnFailure: true) { }
+
+    internal static RenderContext ForSession(NativeSession session) => session.WithScene((_, _, _) =>
+        (RenderContext?)session.ManagedScene ?? new RenderContext(session, closeOnFailure: false));
+
+    private RenderContext(NativeSession session, bool closeOnFailure)
     {
+        Session = session;
         Selection = new(this);
         try
         {
-            Root = new(this, "root");
-            Root.AttachRoot();
+            Root = session.RegisterManagedScene(this, () => new Renderable(this, "root", OT_SCENE_ROOT), ObserveCompletedLayout,
+                RetireFromSession, DiscardAfterOwnerExit);
         }
-        catch
+        catch (Exception primary) when (closeOnFailure)
         {
-            LayoutTree.Dispose();
+            try { session.Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
             throw;
         }
     }
 
-    internal void CheckMutable()
+    internal T Read<T>(Func<T> action) => Session.WithScene((_, _, _) =>
     {
-        VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (painting) throw new InvalidOperationException("Tree and style mutations are not allowed during a render pass.");
+        return action();
+    }, NativeOperation.MeasurementRead);
+
+    internal T Mutate<T>(Func<T> action) => Session.WithScene((_, _, _) => { CheckMutable(); return action(); });
+    internal void Mutate(Action action) => Mutate(() => { action(); return 0; });
+
+    // Used only for releasing managed registrations. This is not scene mutation admission;
+    // application tree/style/frame calls keep using WithScene, including inside disposal callbacks.
+    internal void MutateCleanup(Action action)
+    {
+        if (!IsOwnerTeardown) { Mutate(action); return; }
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Release);
+        action();
     }
 
-    /// <summary>True while computed bounds are being synchronized. Geometry callbacks may request one bounded follow-up pass.</summary>
-    internal bool IsSynchronizing => synchronizing;
+    internal void CheckMutable()
+    {
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Mutation);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+    }
 
     internal void RegisterLifecycle(Renderable renderable)
     {
         CheckMutable();
-        if (!lifecycle.Contains(renderable)) lifecycle.Add(renderable);
+        if (lifecycle.Contains(renderable)) return;
+        renderable.SetHook(OT_SCENE_HOOK_UPDATE, true);
+        lifecycle.Add(renderable);
+        // A registration made from a request may be too late for native to visit this attempt.
+        RequestRender();
     }
 
-    internal void UnregisterLifecycle(Renderable renderable) => lifecycle.Remove(renderable);
+    internal void UnregisterLifecycle(Renderable renderable)
+    {
+        if (!lifecycle.Contains(renderable)) return;
+        if (!tearingDown && renderable is not BufferedRenderable) renderable.SetHook(OT_SCENE_HOOK_UPDATE, false);
+        lifecycle.Remove(renderable);
+    }
+
+    internal void SetGeometrySubscription(Renderable renderable, bool enabled)
+    {
+        bool changeRoot = geometrySubscribers.Count == (enabled ? 0 : 1);
+        if (changeRoot) Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, enabled);
+        try { renderable.SetHook(OT_SCENE_HOOK_RESIZE, enabled || renderable is BufferedRenderable); }
+        catch (Exception primary)
+        {
+            try { if (changeRoot) Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, !enabled); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
+        if (enabled) { geometrySubscribers.Add(renderable); RequestRender(); }
+        else geometrySubscribers.Remove(renderable);
+    }
 
     /// <summary>Records one cleanup owned by a renderable. Focus, capture and live-update managers share this path:
     /// hiding, detaching and disposal each run it once, and the registration removes itself.</summary>
@@ -178,12 +268,17 @@ public sealed class RenderContext : IDisposable
         return registration;
     }
 
-    internal void ReleaseRegistrations(Renderable owner, bool permanent)
+    internal void ReleaseRegistrations(Renderable owner, bool permanent, Func<bool>? stillCurrent = null)
     {
         // Snapshot membership, not indexes: a cleanup may dispose a later registration.
         Registration[] owned = registrations.Where(registration => ReferenceEquals(registration.Owner, owner)).ToArray();
+        List<Exception> failures = [];
         foreach (Registration registration in owned)
-            if (registrations.Contains(registration)) registration.Release(permanent);
+        {
+            if (stillCurrent?.Invoke() == false) break;
+            if (registrations.Contains(registration)) TryCleanup(() => registration.Release(permanent), failures);
+        }
+        ThrowCleanup(failures);
     }
 
     internal void RestoreRegistrations(Renderable owner)
@@ -192,312 +287,668 @@ public sealed class RenderContext : IDisposable
             if (ReferenceEquals(registration.Owner, owner)) registration.Restore();
     }
 
-    internal void RunLifecyclePasses()
+    private void ObserveCompletedLayout()
     {
-        foreach (Renderable renderable in lifecycle.ToArray())
-        {
-            if (!lifecycle.Contains(renderable) || renderable.IsDisposed || !renderable.IsEffectivelyVisible) continue;
-            renderable.RunLifecyclePass();
-        }
-        foreach (Renderable renderable in nodes.ToArray())
-            if (!renderable.IsDisposed && renderable.IsEffectivelyVisible) renderable.PrepareLayout();
-    }
-
-    private void SynchronizeGeometry(int width, int height)
-    {
-        synchronizing = true;
-        try
-        {
-            Root.SizeRoot(width, height);
-            CalculateScrollLayout(width, height);
-            Root.SynchronizeBounds(0, 0);
-        }
-        finally
-        {
-            synchronizing = false;
-        }
-    }
-
-    private void CalculateScrollLayout(int width, int height)
-    {
-        // Start from the gutter-free layout so old gutters cannot sustain their own overflow after
-        // content shrinks (including text that wraps only because of the old vertical gutter).
-        // Each iteration adds at least one gutter, so this takes at most 1 + automatic-bar-count
-        // native calculations even for nested containers. No second tree, measurement model or
-        // public visibility/focus transitions are involved in these transient Yoga-only probes.
-        (ScrollBoxRenderable Box, ScrollBarRenderable Bar)[] automatic = nodes.OfType<ScrollBoxRenderable>()
-            .Where(box => !box.IsDisposed && box.IsEffectivelyVisible)
-            .SelectMany(box => box.AutomaticScrollBars.Select(bar => (box, bar))).ToArray();
-        HashSet<ScrollBarRenderable> shown = new(ReferenceEqualityComparer.Instance);
-        try
-        {
-            foreach ((_, ScrollBarRenderable bar) in automatic) bar.SetLayoutVisibility(false);
-            bool added;
-            do
-            {
-                LayoutTree.Calculate(width, height);
-                added = false;
-                foreach ((ScrollBoxRenderable box, ScrollBarRenderable bar) in automatic)
-                {
-                    if (shown.Contains(bar) || !box.NeedsScrollBar(bar)) continue;
-                    shown.Add(bar);
-                    bar.SetLayoutVisibility(true);
-                    added = true;
-                }
-            } while (added);
-
-            foreach ((ScrollBoxRenderable box, ScrollBarRenderable bar) in automatic)
-                if (!box.IsDisposed && !bar.IsDisposed) bar.ResolveAutoVisibility(shown.Contains(bar));
-        }
-        finally
-        {
-            // Restore native display even when a measurement fails, or visibility callbacks mutate
-            // the tree while the final result is published. No probe state may leak to a later frame.
-            foreach ((_, ScrollBarRenderable bar) in automatic)
-                if (!bar.IsDisposed) bar.SetLayoutVisibility(bar.Visible);
-        }
+        // Cache a native observation only, not a second geometry engine. Publish together only after
+        // all reads succeed; an ordinary query can see accepted transforms without changing Bounds.
+        var completed = eagerBounds.Select(node => (Node: node, Box: node.ObservePaintBox())).ToArray();
+        foreach (var entry in completed) entry.Node.AcceptPaintBox(entry.Box);
+        HasCompletedGeometry = true;
+        MarkSelectionGeometryChanged();
     }
 
     internal void RequestFocus(Renderable target)
     {
         CheckMutable();
-        if (focusDepth > 0) focusQueue.Enqueue(FocusRequest.Gain(target));
+        if (focusDepth > 0) focusQueue.AddLast(FocusRequest.Gain(target));
         else RunTransition(FocusRequest.Gain(target));
     }
 
-    internal void ReleaseFocus(Renderable target, FocusChangeReason reason, Renderable? previousParent)
+    internal void ReleaseFocus(Renderable target, FocusChangeReason reason)
     {
         VerifyAccess();
-        if (!ReferenceEquals(focused, target) && !target.Focused) return;
+        if (!ReferenceEquals(focused, target)) return;
         if (focusDepth > 0)
         {
             // The tree can notice the same loss twice (dispose, then the transition's own revalidation).
-            // The first reason is the one that made the node ineligible. Keep the parent captured
-            // before the unlink so ancestor flags can still be cleared.
-            if (focusQueue.Any(request => request.Blur && ReferenceEquals(request.Target, target))) return;
-            focusQueue.Enqueue(FocusRequest.Loss(target, reason, previousParent));
+            // Preserve the first reason. Ancestor flags follow current accepted topology even
+            // when the queued loss is delivered after another remove/reparent.
+            var loss = FindFocusLoss(target) ?? focusQueue.AddLast(FocusRequest.Loss(target, reason));
+            // Only the notification is deferred for accepted ineligibility. A callback
+            // may reattach/reveal and render before the queue drains. Do not paint the
+            // old native focus in that interval. A queued explicit blur remains FIFO.
+            if (reason != FocusChangeReason.Explicit)
+            {
+                loss.Value = loss.Value with { AcceptedLoss = true };
+                ClearNativeFocus(target);
+            }
         }
-        else RunTransition(FocusRequest.Loss(target, reason, previousParent));
+        else RunTransition(FocusRequest.Loss(target, reason));
     }
 
-    private void RunTransition(FocusRequest request)
+    internal void ReconcileIneligibleFocus(Renderable subtree, Action<Action<Renderable>?> cleanup)
     {
+        if (focused is not { } target || target.IsFocusEligible || !target.AncestorChain().Contains(subtree))
+        {
+            cleanup(null);
+            return;
+        }
+
+        // Eligibility was lost at the accepted tree/visibility mutation, not at the
+        // end of the cleanup walk. Move that loss ahead of speculative refocus requests
+        // while preserving the first reason and the order of all other requests.
+        if (FindFocusLoss(target) is { } loss)
+        {
+            loss.Value = loss.Value with { AcceptedLoss = true };
+            focusQueue.Remove(loss);
+            focusQueue.AddFirst(loss);
+        }
+        else focusQueue.AddFirst(FocusRequest.Loss(target, target.DetachReason()) with { AcceptedLoss = true });
+
+        // No notification before registration/capture/hover cleanup at the target.
+        // If reentry makes the walk skip that target, still deliver the accepted loss.
+        List<Exception> failures = [];
+        bool waiting = true;
+        focusDepth++;
+        TryCleanup(() => ClearNativeFocus(target), failures);
+        TryCleanup(() => cleanup(node => { if (ReferenceEquals(node, target)) Finish(); }), failures);
+        Finish();
+        ThrowCleanup(failures);
+
+        void Finish()
+        {
+            if (!waiting) return;
+            waiting = false;
+            if (--focusDepth == 0) DrainFocus(failures);
+        }
+    }
+
+    private LinkedListNode<FocusRequest>? FindFocusLoss(Renderable target)
+    {
+        for (var entry = focusQueue.First; entry is not null; entry = entry.Next)
+            if (entry.Value.Blur && ReferenceEquals(entry.Value.Target, target)) return entry;
+        return null;
+    }
+
+    internal void PreserveFocusLossOnDisposal(Renderable node)
+    {
+        if (!ReferenceEquals(focused, node) || FindFocusLoss(node) is not { } loss) return;
+        // Native destruction was accepted. Clear the retired target now, but keep the
+        // existing queue position and first reason even after the node drops its handlers.
+        loss.Value = loss.Value with { RetiredNotice = SnapshotRetiredFocusLoss(loss.Value) };
+        focused = null;
+        node.SetFocused(false);
+        ReconcileFocusedAncestors();
+    }
+
+    private Action<List<Exception>> SnapshotRetiredFocusLoss(FocusRequest loss)
+    {
+        var nodeHandlers = loss.Target.SnapshotLostFocus();
+        var sceneHandlers = WidgetFocusChanged;
+        FocusChangedEventArgs change = new(loss.Target, null, loss.Reason);
+        return failures =>
+        {
+            Deliver(nodeHandlers, loss.Target);
+            Deliver(sceneHandlers, this);
+
+            void Deliver(EventHandler<FocusChangedEventArgs>? handlers, object sender)
+            {
+                if (handlers is null) return;
+                foreach (EventHandler<FocusChangedEventArgs> handler in handlers.GetInvocationList())
+                    TryCleanup(() => handler(sender, change), failures);
+            }
+        };
+    }
+
+    private void RunTransition(FocusRequest request, bool drain = true)
+    {
+        List<Exception> failures = [];
         focusDepth++;
         try
         {
-            if (request.Blur) Blur(request.Target, request.Reason, request.PreviousParent);
-            else Focus(request.Target, request.Reason);
+            if (request.RetiredNotice is { } notify) notify(failures);
+            else if (request.Blur) Blur(request.Target, request.Reason);
+            else Focus(request.Target, request.Reason, request.PreparedGain);
         }
-        finally
-        {
-            focusDepth--;
-            if (focusDepth == 0) DrainFocus();
-        }
+        catch (Exception error) { failures.Add(error); }
+        finally { focusDepth--; }
+        if (drain && focusDepth == 0) DrainFocus(failures);
+        ThrowCleanup(failures);
     }
 
-    private void Blur(Renderable target, FocusChangeReason reason, Renderable? previousParent)
+    private void Blur(Renderable target, FocusChangeReason reason)
     {
         if (!ReferenceEquals(focused, target)) return;
+        List<Exception> failures = [];
+        TryCleanup(() => ClearNativeFocus(target), failures);
         focused = null;
         target.SetFocused(false);
-        RetargetDescendants(previousParent, null);
-        RequestRender(); // Focus-dependent styling repaints even when no ancestor flag changed.
-        if (CommitsValue(reason)) target.CommitFocusValue(reason);
-        FocusChangedEventArgs change = new(target, null, reason);
-        target.NotifyFocus(change, gained: false);
-        WidgetFocusChanged?.Invoke(this, change);
+        ReconcileFocusedAncestors();
+        TryCleanup(() =>
+        {
+            Invalidate(); // Focus-dependent styling repaints even when no ancestor flag changed.
+            if (CommitsValue(reason)) target.CommitFocusValue(reason);
+            FocusChangedEventArgs change = new(target, null, reason);
+            target.NotifyFocus(change, gained: false);
+            NotifyFocusSubscribers(this, WidgetFocusChanged, change);
+        }, failures);
+        ThrowCleanup(failures);
     }
 
-    private void Focus(Renderable target, FocusChangeReason reason)
+    private void Focus(Renderable target, FocusChangeReason reason, Action? preparedGain)
     {
-        if (ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed) return;
+        if (ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed || !Session.AcceptsSceneOperations) return;
         Renderable? previous = focused;
+        Action? acceptGain = preparedGain ?? target.PrepareFocusGain();
+        // A derived value getter can change eligibility, retire either node, or
+        // interrupt transport. Preserve a structural loss it latched before gain.
+        if (!target.IsFocusEligible || target.IsDisposed || !Session.AcceptsSceneOperations) return;
+        if (acceptGain is not null && previous is not null && FindFocusLoss(previous) is { Value.AcceptedLoss: true } loss)
+        {
+            // Keep the captured baseline across the queued loss, whose commit may
+            // itself edit the incoming field. New requests from either callback stay FIFO.
+            focusQueue.AddAfter(loss, FocusRequest.Gain(target, acceptGain));
+            return;
+        }
+        previous = focused;
+        // Native stores one target. Accept it before publishing managed flags and callbacks;
+        // there is no need to blur the old handle in a separate native call.
+        target.MirrorFocus(true);
         if (previous is not null) previous.SetFocused(false);
         target.SetFocused(true);
         focused = target;
-        RetargetDescendants(previous?.Parent as Renderable, target.Parent as Renderable);
-        if (previous is { IsDisposed: false }) previous.RequestRender();
-        target.RequestRender();
+        ReconcileFocusedAncestors();
+        previous?.ApplyAcceptedFocus(false);
+        target.ApplyAcceptedFocus(true);
+        acceptGain?.Invoke();
+        Invalidate();
         FocusChangedEventArgs gained = new(previous, target, reason);
         if (previous is not null)
         {
             if (CommitsValue(reason)) previous.CommitFocusValue(reason);
             previous.NotifyFocus(gained, gained: false);
         }
-        // A notification may have disposed or hidden the node this transition just focused.
-        // Its own queued clear owns the host event, so this transition does not announce a target
-        // that is already gone.
-        if (!ReferenceEquals(focused, target) || !target.IsFocusEligible || target.IsDisposed) return;
         target.NotifyFocus(gained, gained: true);
-        if (ReferenceEquals(focused, target)) WidgetFocusChanged?.Invoke(this, gained);
+        NotifyFocusSubscribers(this, WidgetFocusChanged, gained, gain: target);
     }
 
-    private void DrainFocus()
+    private static void ClearNativeFocus(Renderable target)
     {
-        while (focusQueue.TryDequeue(out FocusRequest request))
+        target.MirrorFocus(false);
+        target.ApplyAcceptedFocus(false);
+    }
+
+    internal void NotifyFocusSubscribers(object sender, EventHandler<FocusChangedEventArgs>? handlers,
+        FocusChangedEventArgs change, Renderable? gain = null, Func<bool>? interrupted = null)
+    {
+        if (handlers is null) return;
+        foreach (EventHandler<FocusChangedEventArgs> handler in handlers.GetInvocationList())
         {
-            if (request.Target.IsDisposed && !request.Blur) continue;
-            RunTransition(request);
+            // A queued loss for this target supersedes the rest of its gain, even if a handler
+            // has already reattached or shown it. Queued gains are separate FIFO transitions:
+            // requesting another target does not by itself invalidate a still-current gain.
+            if (interrupted?.Invoke() == true || (IsDisposed && !IsOwnerTeardown) || (gain is not null && !CanPublishGain(gain))) break;
+            handler(sender, change);
+        }
+    }
+
+    private bool CanPublishGain(Renderable target) => ReferenceEquals(focused, target) && target.IsFocusEligible
+        && !target.IsDisposed && CanContinueFocusGains
+        && FindFocusLoss(target) is null;
+
+    private bool CanContinueFocusGains => Session.AcceptsSceneOperations && Session.OutputFailure is null;
+
+    private void DrainFocus(List<Exception> failures)
+    {
+        while (focusQueue.First is { } entry)
+        {
+            FocusRequest request = entry.Value;
+            focusQueue.RemoveFirst();
+            if (!request.Blur && (request.Target.IsDisposed || !CanContinueFocusGains)) continue;
+            TryCleanup(() => RunTransition(request, drain: false), failures);
         }
     }
 
     private static bool CommitsValue(FocusChangeReason reason) =>
         reason is FocusChangeReason.Explicit or FocusChangeReason.Hidden or FocusChangeReason.Detached;
 
-    /// <summary>Moves ancestor flags after a focused subtree is inserted under a new parent.</summary>
-    internal void MoveFocusedAncestors(Renderable? previousParent, Renderable newParent) =>
-        RetargetDescendants(previousParent, newParent);
-
-    private static void RetargetDescendants(Renderable? previousParent, Renderable? currentParent)
+    /// <summary>Updates the structural chain without raising callbacks partway through the flag change.</summary>
+    internal void ReconcileFocusedAncestors()
     {
-        HashSet<Renderable> shared = new(ReferenceEqualityComparer.Instance);
-        for (Renderable? node = currentParent; node is not null; node = node.Parent as Renderable)
-            shared.Add(node);
-        for (Renderable? node = previousParent; node is not null; node = node.Parent as Renderable)
-            if (!shared.Remove(node)) node.SetFocusedDescendant(false);
-        foreach (Renderable node in shared)
-            if (!node.IsDisposed) node.SetFocusedDescendant(true);
+        if (focused is null && focusAncestors.Count == 0) return;
+        foreach (Renderable old in focusAncestors) old.SetFocusedDescendant(false);
+        focusAncestors.Clear();
+        for (Renderable? node = focused?.StructuralParent; node is not null; node = node.StructuralParent)
+        {
+            focusAncestors.Add(node);
+            node.SetFocusedDescendant(true);
+        }
     }
 
-    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, Renderable? PreviousParent, bool Blur)
+    private readonly record struct FocusRequest(Renderable Target, FocusChangeReason Reason, bool Blur,
+        Action<List<Exception>>? RetiredNotice = null, Action? PreparedGain = null, bool AcceptedLoss = false)
     {
-        internal static FocusRequest Gain(Renderable target) => new(target, FocusChangeReason.Explicit, null, false);
-        internal static FocusRequest Loss(Renderable target, FocusChangeReason reason, Renderable? previousParent) =>
-            new(target, reason, previousParent, true);
+        internal static FocusRequest Gain(Renderable target, Action? preparedGain = null) =>
+            new(target, FocusChangeReason.Explicit, false, PreparedGain: preparedGain);
+        internal static FocusRequest Loss(Renderable target, FocusChangeReason reason) => new(target, reason, true);
     }
 
     internal void Register(Renderable renderable)
     {
-        nodes.Add(renderable);
-        RequestRender();
+        if (disposing) throw new InvalidOperationException("Cannot create nodes during scene disposal.");
+        nodes.Add(renderable.NativeNumber, renderable);
+        RefreshBoundsTracking(renderable);
+        ChangeHookCounts(0, renderable.HookFlags);
+        if (renderable is BufferedRenderable) bufferedNodes++;
+        // A newly created node is detached. Invalidate when it changes or joins the tree.
     }
 
     internal void Unregister(Renderable renderable)
     {
-        ReleaseLive(renderable);
-        UnregisterLifecycle(renderable);
-        nodes.Remove(renderable);
-        RequestRender();
+        bool lastGeometry = UnregisterIdentity(renderable);
+        List<Exception> failures = [];
+        if (lastGeometry && !tearingDown && !Root.IsDisposed)
+            TryCleanup(() => Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, false), failures);
+        TryCleanup(() => ReleaseLive(renderable), failures);
+        TryCleanup(Invalidate, failures);
+        ThrowCleanup(failures);
     }
 
-    public void RequestRender()
+    private bool UnregisterIdentity(Renderable renderable)
     {
-        VerifyAccess();
-        ObjectDisposedException.ThrowIf(disposed, this);
+        lifecycle.Remove(renderable); // The native node was already retired (except the Session root).
+        bool lastGeometry = geometrySubscribers.Remove(renderable) && geometrySubscribers.Count == 0;
+        nodes.Remove(renderable.NativeNumber);
+        Track(eagerBounds, ref renderable.EagerBoundsEntry, renderable, false);
+        TrackScrollLayout(renderable, false);
+        ChangeHookCounts(renderable.HookFlags, 0);
+        if (renderable is BufferedRenderable) bufferedNodes--;
+        return lastGeometry;
+    }
+
+    internal void RefreshBoundsTracking(Renderable node) =>
+        Track(eagerBounds, ref node.EagerBoundsEntry, node, node.UsesEagerBounds);
+
+    internal void TrackScrollLayout(Renderable node, bool pending) =>
+        Track(scrollLayout, ref node.ScrollLayoutEntry, node, pending);
+
+    private static void Track(LinkedList<Renderable> list, ref LinkedListNode<Renderable>? entry, Renderable node, bool track)
+    {
+        // Enumerate only live entries even after a large detached batch enters a scroll subtree.
+        if (track) entry ??= list.AddLast(node);
+        else if (entry is not null)
+        {
+            list.Remove(entry);
+            entry = null;
+        }
+    }
+
+    internal void ChangeHookCounts(uint oldFlags, uint newFlags)
+    {
+        paintHookNodes += Delta(Renderable.PaintHooks);
+        scrollHookNodes += Delta(OT_SCENE_HOOK_SCROLL);
+
+        int Delta(uint flags) => ((newFlags & flags) != 0 ? 1 : 0) - ((oldFlags & flags) != 0 ? 1 : 0);
+    }
+
+    public void RequestRender() => RequestRender(null);
+
+    internal void RequestRender(Renderable? node) => Session.WithScene((owner, _, _) =>
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        node?.CheckRenderRequest(owner.InRecording);
+        requestedRevision++;
+        Invalidated?.Invoke();
+        return 0;
+    }, NativeOperation.RequestRender);
+
+    internal void Invalidate()
+    {
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Mutation);
         revision++;
-        // The first geometry-phase request schedules the one allowed follow-up. A request
-        // during that follow-up is not consumed, so the frame stays dirty for a later pass.
-        if (synchronizing && !followUpConsumed) followUpPasses++;
         Invalidated?.Invoke();
     }
 
-    /// <summary>Calculates layout and paints synchronously. The caller owns clearing and committing the supplied buffer.</summary>
-    public void Paint(OptimizedBuffer buffer)
+    // Structural membership and visibility can change without a new native layout observation.
+    // Mark the change before running any synchronous lifecycle/cleanup callbacks.
+    internal void MarkPlacementChanged() { placementRevision++; MarkSelectionGeometryChanged(); }
+    internal void MarkSelectionGeometryChanged() => selectionGeometry++;
+
+    /// <summary>Solve the existing Session root without painting or presenting. No hook phases are driven.</summary>
+    public void MeasureLayout() => Mutate(() =>
+    {
+        if (Session.PreparingScene) throw new InvalidOperationException("Cannot solve recursively during frame preparation.");
+        Session.MeasureScene();
+    });
+
+    /// <summary>Explicitly retry a stream stopped by a non-record-local flush failure.</summary>
+    public void RetryProperties() => Mutate(() => Session.SceneProperties.Retry());
+
+    /// <summary>Prepare, paint and submit one frame. Await Presentation for delivered cells.</summary>
+    /// <remarks>Retirement notification failures may throw after commit. They do not undo an accepted frame.</remarks>
+    public FrameSubmission Render(Color? background = null, bool force = false) => Mutate(() =>
+    {
+        if (Session.Hosted) throw new InvalidOperationException("The host owns frame submission during its run.");
+        return RenderAttempt(background, force, true, static () => false,
+            NativeSession.DefaultLayoutRounds, NativeSession.DefaultHostRequests)!;
+    });
+
+    internal FrameSubmission? RenderAttempt(Color? background, bool force, bool useMouse, Func<bool> interrupted,
+        uint layoutRounds, uint hostRequests, Action? beforeLayout = null, Action<Exception>? reportPostCommitFailure = null)
     {
         CheckMutable();
-        ArgumentNullException.ThrowIfNull(buffer);
-        ObjectDisposedException.ThrowIf(Root.IsDisposed, Root);
-
+        if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
+        Session.PreparingScene = true;
+        RecordingRetirement? retirements = null;
         try
         {
-            // Update, layout, geometry, then paint. A geometry callback may schedule one
-            // follow-up of layout and geometry; a request during that follow-up stays dirty
-            // for a later frame instead of looping.
-            long settled = revision;
-            RunLifecyclePasses();
-            SynchronizeGeometry(buffer.Width, buffer.Height);
-            if (followUpPasses > 0)
+            SettlePaint();
+            beforeLayout?.Invoke();
+            if (interrupted()) return null;
+            Selection.Reconcile();
+            if (interrupted()) return null;
+            FrameAttempt++;
+            LastFrameBoundsReads = 0;
+            LastFrameBoundsVisits = 0;
+            // If interruption or a measurement failure consumed a LAYOUT ticket before
+            // managed delivery, the callbacks still belong to a later visible attempt.
+            foreach (Renderable node in scrollLayout)
+                if (node.IsEffectivelyVisibleCore) node.RearmNativeScrollLayout();
+            long requestAtStart = requestedRevision;
+            long revisionAtDone = revision;
+            long selectionGeometryAtDone = selectionGeometry;
+            bool preparationHooks = lifecycle.Count != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0 || scrollHookNodes != 0;
+            FrameSubmission? result = null;
+            bool completedLayout = false;
+            try
             {
-                followUpPasses = 0;
-                followUpConsumed = true;
-                settled = revision; // The request that scheduled this follow-up is satisfied by it.
-                RunLifecyclePasses();
-                SynchronizeGeometry(buffer.Width, buffer.Height);
+                var frame = Session.BeginSceneFrame(background, useMouse,
+                    () => captured is { } owner && !Selection.OwnsPointer(owner) ? owner.NativeNumber : 0,
+                    preparationHooks ? HandleRequest : null, layoutRounds, hostRequests,
+                    painted: () =>
+                    {
+                        completedLayout = true;
+                        presentedSelectionGeometry = -1;
+                        selectionGeometryAtDone = selectionGeometry;
+                        HasCompletedGeometry = true;
+                        revisionAtDone = revision;
+                        // On a retirement attempt, DONE observations also must not call application
+                        // code ahead of the retired focus loss or while the draft can be invalidated.
+                        if (retirements?.HasAccepted != true && !interrupted()) ObserveGeometry(eagerBounds, interrupted);
+                    }, recordPaint: preparationHooks || paintHookNodes != 0 ? RecordPaint : null,
+                    beforePlayback: () =>
+                    {
+                        if (interrupted()) return false;
+                        retirements?.Apply();
+                        return !interrupted();
+                    });
+                if (frame is not null)
+                    OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
+                    {
+                        if (!interrupted()) result = frame.CommitScene(force);
+                    });
+                if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
+                {
+                    pendingPaint = (result.Presentation, revisionAtDone, requestAtStart, selectionGeometryAtDone);
+                    SettlePaint();
+                }
+                else if (result is not null) revision++; // A consumed but unpresented draft is not clean.
             }
+            catch (Exception primary)
+            {
+                // The draft/attempt has already been cancelled (or cancellation attempted).
+                try { retirements?.Settle(); }
+                catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+                throw;
+            }
+            if (retirements?.HasAccepted == true)
+            {
+                List<Exception> failures = [];
+                TryCleanup(retirements.Settle, failures);
+                if (completedLayout && !interrupted()) TryCleanup(() => ObserveGeometry(eagerBounds, interrupted), failures);
+                try { ThrowCleanup(failures); }
+                catch (Exception error) when (result is not null && reportPostCommitFailure is not null)
+                { reportPostCommitFailure(error); }
+            }
+            return result;
+        }
+        catch { revision++; throw; }
+        finally { Session.PreparingScene = false; }
 
-            // A request made while the follow-up was synchronizing stays dirty for a later frame.
-            long current = followUpConsumed ? settled : revision;
-            Selection.AfterLayout();
-            painting = true;
-            hits.Begin();
-            hitRenderer?.ClearHitClips();
-            Root.Paint(buffer, hitRenderer);
-            paintedRevision = current;
-        }
-        catch
+        bool HandleRequest(ot_scene_frame_request ticket, ot_scene_frame_geometry geometry)
         {
-            followUpPasses = 0;
-            // Disposal during the pass already invalidated the context. Requesting again would
-            // replace that failure, and the snapshot above must not count as a completed paint.
-            if (!disposed) RequestRender();
-            throw;
+            if (interrupted()) return false;
+            NativeOwnerState owner = ResourceContext.Native.State;
+            if (!nodes.TryGetValue(ticket.num, out Renderable? node) || node.IsDisposed ||
+                !node.NodeHandle(owner).Equals(ticket.node) || node.HookGeneration != ticket.hook_generation)
+                throw new InvalidDataException("Native frame returned a request without its current managed registration.");
+            switch (ticket.kind)
+            {
+                case OT_SCENE_FRAME_UPDATE:
+                    if (node is BufferedRenderable buffered)
+                        buffered.PrepareSurface((geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
+                            ? new ScenePaintBox(geometry.paint).Cells : node.ObservePaintBox().Cells, sizeChangedOnly: false);
+                    if (interrupted() || node.IsDisposed) break;
+                    if (lifecycle.Contains(node)) node.RunLifecyclePass();
+                    break;
+                case OT_SCENE_FRAME_LAYOUT_CHANGED:
+                    if (!ReferenceEquals(node, Root)) throw new InvalidDataException("Native layout request did not name the root.");
+                    ObserveGeometry(geometrySubscribers, interrupted);
+                    break;
+                case OT_SCENE_FRAME_RESIZE:
+                    Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
+                    ScenePaintBox next = (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
+                        ? new(geometry.paint) : node.ObservePaintBox();
+                    if (node is BufferedRenderable resized) resized.PrepareSurface(next.Cells, sizeChangedOnly: true);
+                    if (!stopDelivery() && !node.IsDisposed) PublishGeometry(node, next, stopDelivery);
+                    break;
+                case OT_SCENE_FRAME_SCROLL:
+                    if ((node.HookFlags & OT_SCENE_HOOK_SCROLL) == 0)
+                        throw new InvalidDataException("Native scroll request did not name a subscribed node.");
+                    node.NotifyNativeScroll(interrupted);
+                    break;
+                default: throw new InvalidDataException($"Unexpected native scene request {ticket.kind}.");
+            }
+            return !interrupted();
         }
-        finally
+
+        bool RecordPaint(SceneRecording recording, ot_scene_paint_slot[] slots)
         {
-            painting = false;
-            followUpPasses = 0;
-            followUpConsumed = false;
+            NativeOwnerState owner = ResourceContext.Native.State;
+            var pending = retirements = new(this);
+            using var scope = owner.EnterCallback(NativeCallbackPhase.Record);
+            for (int index = 0; index < slots.Length; index++)
+            {
+                if (interrupted()) return false;
+                var slot = slots[index];
+                if ((slot.flags & OT_SCENE_GEOMETRY_PAINT) == 0 || slot.hooks == 0 ||
+                    !nodes.TryGetValue(slot.num, out Renderable? node) || node.IsDisposed ||
+                    !node.NodeHandle(owner).Equals(slot.node) || node.HookGeneration != slot.hook_generation || node.PaintHookFlags != slot.hooks)
+                    throw new InvalidDataException("Native paint slot did not match its current managed registration.");
+                if (!Run(OT_SCENE_HOOK_RENDER_BEFORE, OT_SCENE_RECORD_PHASE_BEFORE) ||
+                    !Run(OT_SCENE_HOOK_RENDER_SELF, OT_SCENE_RECORD_PHASE_SELF) ||
+                    !Run(OT_SCENE_HOOK_RENDER_AFTER, OT_SCENE_RECORD_PHASE_AFTER)) return false;
+
+                bool Run(uint hook, uint phase)
+                {
+                    if ((slot.hooks & hook) == 0 || pending.Contains(node)) return true;
+                    recording.StartPhase((uint)index, phase);
+                    RecordingSurface surface = new(owner, recording, slot, pending);
+                    try { node.RecordPhase(phase, surface); }
+                    finally { surface.Revoke(); }
+                    return !interrupted();
+                }
+            }
+            return true;
         }
     }
 
-    /// <summary>Clears, lays out, paints and commits one frame, using the renderer's current dimensions.</summary>
-    public FrameStatus Render(Renderer renderer, Color? background = null, bool force = false)
-        => Render(renderer, background, force, static (backend, forced) => backend.RenderOnce(forced));
-
-    // Inject only the commit outcome for backpressure tests; layout and painting still use production native wrappers.
-    internal FrameStatus Render(Renderer renderer, Color? background, bool force, Func<Renderer, bool, FrameStatus> commit)
+    private void ObserveGeometry(IEnumerable<Renderable> targets, Func<bool> interrupted)
     {
-        CheckMutable();
-        ArgumentNullException.ThrowIfNull(renderer);
-
-        BindHits(renderer);
-        try
+        // Collect one native observation epoch. An accepted move/reorder or visibility
+        // transition can supersede even a sibling's geometry, including when a callback
+        // restores the original tree before returning. Let the next native request/DONE
+        // (or, from DONE callbacks, the next frame) refresh the undispatched observations.
+        Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
+        var observed = targets.Select(node =>
         {
-            // The next buffer stays borrowed across the commit: releasing it first finalizes the frame
-            // and drops the hit regions this paint just published.
-            using OptimizedBuffer buffer = renderer.NextBuffer;
-            buffer.Clear(background ?? Color.Transparent);
-            Paint(buffer);
-
-            FrameStatus status = commit(renderer, force);
-            if (status == FrameStatus.Skipped) RequestRender();
-            else hits.Publish();
-            return status;
-        }
-        catch
+            LastFrameBoundsVisits++;
+            if (node.IsAttachedCore) LastFrameBoundsReads++;
+            return (Node: node, Box: node.ObservePaintBox());
+        }).ToArray();
+        foreach (var entry in observed)
         {
-            RequestRender();
-            throw;
+            if (stopDelivery()) break;
+            if (!entry.Node.IsDisposed) PublishGeometry(entry.Node, entry.Box, stopDelivery);
         }
-        finally { BindHits(null); }
     }
 
-    /// <summary>Publishes this paint's hit regions to <paramref name="renderer"/>. Nested paints keep the outer binding,
-    /// and a null binding paints without touching a hit grid. The host binds its backend for every scheduled frame.</summary>
-    internal void BindHits(Renderer? renderer) => hitRenderer = renderer;
+    private Func<bool> GeometryDeliveryGuard(Func<bool> interrupted)
+    {
+        long placement = placementRevision;
+        // Superseding a snapshot stops only its notification, not native frame preparation.
+        return () => interrupted() || placement != placementRevision;
+    }
+
+    private static void PublishGeometry(Renderable node, ScenePaintBox box, Func<bool> stopDelivery)
+    {
+        CellRect previous = node.BoundsCore;
+        node.AcceptPaintBox(box);
+        node.NotifyGeometry(previous, box.Cells, stopDelivery);
+    }
+
+    private void SettlePaint()
+    {
+        if (pendingPaint is not { } paint || !paint.Endpoint.IsCompleted) return;
+        pendingPaint = null;
+        if (paint.Endpoint.IsCompletedSuccessfully && paint.Endpoint.Result is not null)
+        {
+            presentedSelectionGeometry = paint.SelectionGeometry;
+            paintedRevision = paint.Revision;
+            paintedRequest = paint.Request;
+        }
+        else
+        {
+            _ = paint.Endpoint.Exception; // The submission still exposes the original delivery failure.
+            revision++;
+        }
+    }
+
+    /// <summary>Only a renderer borrowing this scene's exact Session can submit it.</summary>
+    public FrameSubmission Render(Renderer renderer, Color? background = null, bool force = false)
+    {
+        ArgumentNullException.ThrowIfNull(renderer);
+        if (!ReferenceEquals(Session, renderer.Session)) throw new InvalidOperationException("Renderer and scene must share the same Session.");
+        return Render(background, force);
+    }
+
+    /// <summary>Return the top presented native hit, or null outside the viewport or if its managed
+    /// target is no longer eligible. Does not solve, paint, or search behind a stale hit.</summary>
+    public Renderable? HitTest(CellPoint point) => GetPointerHit(point).Target;
+
+    internal unsafe (Renderable? Target, Renderable? Part) GetPointerHit(CellPoint point) => Session.WithScene((owner, session, _) =>
+    {
+        uint number = 0;
+        owner.Check(Native.ot_scene_hit_test(owner.Pointer, &session, point.X, point.Y, &number), "ot_scene_hit_test", session);
+        if (nodes.TryGetValue(number, out Renderable? node) && node.IsPointerEligible &&
+            node.PointerIdentity is { IsPointerEligible: true } target) return (target, node);
+        return ((Renderable?)null, (Renderable?)null);
+    }, NativeOperation.Read);
+
+    /// <summary>Read a Context-local hyperlink ID from the native encoder's current cells, or zero
+    /// for a miss. An accepted frame can replace these cells before it is presented. The ID does
+    /// not retain its URL; use <see cref="GetLinkAt"/> to take an owned copy.</summary>
+    public uint GetLinkIdAt(CellPoint point) => Session.WithScene((owner, session, _) => ReadLinkId(owner, session, point), NativeOperation.Read);
+
+    /// <summary>Copy the hyperlink URL in the native encoder's current cell, or return null when
+    /// it has no live link. Like <see cref="GetLinkIdAt"/>, this is not a presentation fence.</summary>
+    public string? GetLinkAt(CellPoint point) => Session.WithScene((owner, session, _) =>
+    {
+        uint id = ReadLinkId(owner, session, point);
+        // Resolve it in the same owner turn so no frame can retire/reuse the ID between calls.
+        return id != 0 && ResourceContext.CopyLinkUrl(owner, id, allowRetired: true) is { Length: > 0 } url ? url : null;
+    }, NativeOperation.Read);
+
+    private static unsafe uint ReadLinkId(NativeOwnerState owner, ot_handle session, CellPoint point)
+    {
+        uint id = 0;
+        owner.Check(Native.ot_session_get_link_id(owner.Pointer, &session, point.X, point.Y, &id), "ot_session_get_link_id", session);
+        return id;
+    }
 
     internal void SetCaptured(Renderable? renderable, MouseButton button = MouseButton.Left)
     {
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Mutation);
+        if (renderable is not null && !renderable.CanCapturePointer) return;
         if (ReferenceEquals(captured, renderable)) return;
         Renderable? previous = captured;
         captured = renderable;
         CapturedButton = renderable is null ? MouseButton.None : button;
-        Selection.CaptureLost(previous);
-        previous?.NotifyPointerCaptureLost();
+        // A capture change during preparation is included by the next step. After DONE,
+        // the already-painted hit list cannot change; keep a later frame dirty for repair.
+        List<Exception> failures = [];
+        TryCleanup(Invalidate, failures);
+        TryCleanup(() => Selection.CaptureLost(previous), failures);
+        if (previous is not null) TryCleanup(previous.NotifyPointerCaptureLost, failures);
+        ThrowCleanup(failures);
     }
 
     internal void ReleaseHover(Renderable node) => HoverReleased?.Invoke(node);
 
     internal event Action<Renderable>? HoverReleased;
 
-    public void Dispose()
-    {
-        if (disposed) return;
+    public void Dispose() => Session.Dispose();
+    internal void DisposeFromHost(object host) => Session.DisposeFromHost(host);
 
-        CheckMutable();
-        foreach (Renderable node in nodes.ToArray()) node.Dispose();
-        foreach (LiveRegistration registration in live.ToArray()) registration.Dispose();
-        LayoutTree.Dispose();
+    private void RetireFromSession()
+    {
+        ResourceContext.Native.State.VerifyOperation(NativeOperation.Release);
+        List<Exception> failures = [];
+        disposing = tearingDown = true;
+        try
+        {
+            TryCleanup(Selection.Retire, failures);
+            // Include detached nodes and any nodes detached by cleanup itself.
+            foreach (Renderable node in nodes.Values.ToArray())
+                TryCleanup(node.DisposeFromContext, failures);
+            TryCleanup(() => ReleaseLive(live.ToArray()), failures);
+        }
+        finally { tearingDown = false; disposed = true; }
+        ThrowCleanup(failures);
+    }
+
+    // The Session calls this only after its Context owner has exited. The native
+    // ledger is already retired; clearing managed references cannot notify application code.
+    private void DiscardAfterOwnerExit()
+    {
+        foreach (Renderable node in nodes.Values) node.DiscardAfterOwnerExit();
+        nodes.Clear();
+        Selection.DiscardAfterOwnerExit();
+        live.Clear();
+        lifecycle.Clear();
+        registrations.Clear();
+        geometrySubscribers.Clear();
+        eagerBounds.Clear();
+        scrollLayout.Clear();
+        focusQueue.Clear();
+        focusAncestors.Clear();
+        focused = captured = null;
+        pendingPaint = null;
+        Invalidated = null;
+        WidgetFocusChanged = null;
+        HoverReleased = null;
         disposed = true;
+    }
+
+    internal static void TryCleanup(Action action, List<Exception> failures)
+    {
+        try { action(); }
+        catch (Exception error) { failures.Add(error); }
+    }
+
+    internal static void ThrowCleanup(List<Exception> failures)
+    {
+        if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Count > 1) throw new AggregateException(failures);
     }
 }

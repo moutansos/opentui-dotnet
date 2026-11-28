@@ -158,6 +158,7 @@ public sealed class SelectRenderableTests
         select.SelectionChanged += (sender, change) =>
         {
             Assert.AreSame(select, sender);
+            Assert.IsTrue(context.ResourceContext.CheckAccess(), "Setup mutations notify on the owner");
             Assert.AreEqual(change.Index, select.SelectedIndex, "Raised after the index is stored");
             events.Add($"changed:{change.PreviousIndex}->{change.Index}:{change.Option?.Value}");
         };
@@ -329,7 +330,7 @@ public sealed class SelectRenderableTests
         Assert.AreEqual(description, blurred[3, 3].Foreground);
         Assert.AreEqual(Red, blurred[19, 2].Background);
         Assert.AreEqual(Red, blurred[0, 4].Background);
-        Assert.AreEqual(Color.Transparent, blurred[0, 5].Background, "Drawing stays inside the select's bounds");
+        Assert.AreEqual(Color.Black, blurred[0, 5].Background, "Unpainted cells keep the native frame background");
 
         await driver.DispatchAsync(() =>
         {
@@ -357,23 +358,95 @@ public sealed class SelectRenderableTests
     }
 
     [TestMethod]
-    public async Task ContentBoxHonorsPaddingAndWideText()
+    public async Task NativeParentPaddingPlacesWideText()
     {
         await using HostedRuntimeDriver driver = new(width: 20, height: 6);
-        SelectRenderable<string> select = Attach<string>(driver, [new("界面 e\u0301", "説明", "wide")], 20, 5);
-        select.Layout = select.Layout with { Padding = new() { Left = 2, Top = 1 } };
-        select.BackgroundColor = Red;
+        BoxRenderable padded = new(driver.Host.Context)
+        {
+            BackgroundColor = Red,
+            Layout = new() { Width = 20, Height = 5, Padding = new() { Left = LayoutValue.Percent(10), Top = 1 } }
+        };
+        SelectRenderable<string> select = new(driver.Host.Context)
+        {
+            Options = [new("界面 e\u0301", "説明", "wide")],
+            Layout = new() { FlexGrow = 1 }
+        };
+        padded.Add(select);
+        driver.Host.Root.Add(padded);
         await driver.StartAsync();
 
         FrameSnapshot frame = await driver.CaptureAsync();
         Assert.AreEqual("", Row(frame, 0));
-        Assert.AreEqual(Red, frame[0, 0].Background, "The background still fills the border box");
+        Assert.AreEqual(Red, frame[0, 0].Background, "The parent paints the padding");
         Assert.AreEqual("▶", frame[3, 1].Text);
         Assert.AreEqual("界", frame[5, 1].Text);
         Assert.IsTrue(frame[6, 1].IsContinuation);
         Assert.AreEqual("面", frame[7, 1].Text);
         Assert.AreEqual("e\u0301", frame[10, 1].Text);
         Assert.AreEqual("説", frame[5, 2].Text);
+    }
+
+    [TestMethod]
+    public async Task RecordedFittingKeepsWideTextOffTheThumbAndOutOfAncestorClip()
+    {
+        await using HostedRuntimeDriver driver = new(width: 14, height: 5);
+        Renderable clip = new(driver.Host.Context) { Layout = new() { Width = 8, Height = 3, Overflow = Overflow.Hidden } };
+        SelectRenderable<int> select = new(driver.Host.Context)
+        {
+            Options = [new("\u200Babcde界", "", 0), new("ab\u2060cde界", "", 1), new("Third", "", 2), new("Hidden", "", 3)],
+            ShowDescription = false, ShowSelectionIndicator = false, ShowScrollIndicator = true,
+            Layout = new() { Width = 8, Height = 3 }
+        };
+        clip.Add(select);
+        driver.Host.Root.Add(clip);
+        await driver.StartAsync();
+        FrameSnapshot frame = await driver.CaptureAsync();
+        Assert.AreEqual(" abcde界", Row(frame, 0));
+        Assert.IsTrue(frame[7, 0].IsContinuation, "The wide glyph fits exactly on the first row");
+        Assert.AreEqual(" abcde █", Row(frame, 1));
+        Assert.IsFalse(frame[7, 1].IsContinuation, "A wide glyph cannot share the thumb cell");
+        await driver.DispatchAsync(() => clip.Layout = clip.Layout with { Width = 7 });
+        frame = await SettleAsync(driver);
+        Assert.AreEqual(" abcde", Row(frame, 0), "Native clipping drops the entire glyph at the ancestor edge");
+        Assert.IsFalse(frame[7, 0].IsContinuation);
+        Assert.AreEqual(" abcde", Row(frame, 1));
+    }
+
+    [TestMethod]
+    public async Task TallClippedSelectRecordsOnlyThePreparedViewportRows()
+    {
+        await using HostedRuntimeDriver driver = new(width: 12, height: 5);
+        RenderContext scene = driver.Host.Context;
+        BoxRenderable clip = new(scene) { Layout = new() { Width = 12, Height = 5, Overflow = Overflow.Hidden } };
+        const int count = 1050;
+        string label = new('A', 65_536);
+        SelectRenderable<int> list = new(scene)
+        {
+            Layout = new() { Width = 12, Height = count, FlexShrink = 0, Position = PositionType.Absolute, Inset = new() { Top = -44 } },
+            ShowDescription = false, ShowSelectionIndicator = false,
+            Options = Enumerable.Range(0, count).Select(index => new SelectOption<int>(label, "", index)).ToArray()
+        };
+        list.SelectedIndex = 44;
+        clip.Add(list);
+        scene.Root.Add(clip);
+        await driver.StartAsync();
+        FrameSnapshot first = await driver.CaptureAsync();
+        Assert.AreEqual(" AAAAAAAAAAA", Row(first, 0));
+        Assert.AreEqual(" AAAAAAAAAAA", Row(first, 4));
+        Assert.AreEqual(list.SelectedBackgroundColor, first[0, 0].Background);
+        Assert.AreSame(list, scene.HitTest(new CellPoint(3, 4)));
+        Assert.AreEqual(44, list.SelectedIndex);
+
+        await driver.DispatchAsync(() =>
+        {
+            var replacement = list.Options.ToArray();
+            replacement[^1] = new(new string('B', 65_537), "", count - 1);
+            list.Options = replacement;
+        });
+        FrameSnapshot unchanged = await SettleAsync(driver);
+        Assert.AreEqual(first.ToPlainText(), unchanged.ToPlainText());
+        Assert.AreEqual(0u, scene.Session.GetSceneStats().damage_rows);
+        Assert.AreEqual(65_537, list.Options[^1].Name.Length);
     }
 
     [TestMethod]
@@ -541,7 +614,7 @@ public sealed class SelectRenderableTests
     }
 
     [TestMethod]
-    public async Task OffscreenOriginsSkipRowsInsteadOfFailing()
+    public async Task OffscreenOriginsUseNativeSignedClipping()
     {
         await using HostedRuntimeDriver driver = new(width: 20, height: 4);
         SelectRenderable<string> select = new(driver.Host.Context)
@@ -561,7 +634,7 @@ public sealed class SelectRenderableTests
         frame = await SettleAsync(driver);
         Assert.AreEqual(Red, frame[0, 2].Background, "Fills are trimmed to the frame");
         Assert.AreEqual(await driver.ReadAsync(() => select.SelectedBackgroundColor), frame[0, 0].Background);
-        Assert.AreEqual("", Row(frame, 0), "Text that starts left of the frame is omitted");
+        Assert.AreEqual("ption 1", Row(frame, 0), "Native paints the visible suffix of a row starting left of the frame");
     }
 
     [TestMethod]

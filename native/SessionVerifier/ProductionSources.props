@@ -1,0 +1,39 @@
+<Project>
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <NativeRoot>$(MSBuildThisFileDirectory)../../.build_output/native/0.8.4/linux-x64</NativeRoot>
+  </PropertyGroup>
+  <!-- Exact production wrappers/owner/strict loader. No alternate implementation or broken ProjectReference. -->
+  <ItemGroup>
+    <Compile Include="../../Bbt.OpenTui/Interop/Generated/*.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeRuntime.cs" Link="Production/NativeRuntime.cs" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeContext.cs" Link="Production/NativeContext.cs" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeOwnerState.cs" Link="Production/NativeOwnerState.cs" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeSessionShutdown.cs" Link="Production/NativeSessionShutdown.cs" />
+    <Compile Include="../../Bbt.OpenTui/ResourceContext.cs" Link="Production/ResourceContext.cs" />
+    <Compile Include="../../Bbt.OpenTui/NativeResource.cs" Link="Production/NativeResource.cs" />
+    <Compile Include="../../Bbt.OpenTui/NativeExceptions.cs" Link="Production/NativeExceptions.cs" />
+    <Compile Include="../../Bbt.OpenTui/NativeDiagnostics.cs" Link="Production/NativeDiagnostics.cs" />
+    <Compile Include="../../Bbt.OpenTui/Color.cs" Link="Production/Color.cs" />
+    <Compile Include="../../Bbt.OpenTui/Input/TerminalInputOptions.cs" Link="Production/TerminalInputOptions.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/OptimizedBuffer*.cs;../../Bbt.OpenTui/Rendering/BufferDrawing.cs;../../Bbt.OpenTui/Rendering/EncodedUnicode.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/BufferCapture.cs" Link="Production/BufferCapture.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/CellFrame.cs" Link="Production/CellFrame.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/BoxDrawingOptions.cs" Link="Production/BoxDrawingOptions.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/SessionOptions.cs" Link="Production/SessionOptions.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/SessionOutput.cs" Link="Production/SessionOutput.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/NativeSession.cs" Link="Production/NativeSession.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/NativeSessionState.cs" Link="Production/NativeSessionState.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/ScenePropertyStream.cs" Link="Production/ScenePropertyStream.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/SceneRecording.cs" Link="Production/SceneRecording.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/FrameDraft.cs" Link="Production/FrameDraft.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/Renderer.cs" Link="Production/Renderer.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/FrameSnapshot.cs" Link="Harness/FrameSnapshot.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/RendererHarness.cs" Link="Harness/RendererHarness.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/SceneTestMode.cs" Link="Harness/SceneTestMode.cs" />
+    <EmbeddedResource Include="../opentui.lock.json" LogicalName="opentui.lock.json" />
+    <None Include="$(NativeRoot)/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="../NativeAbi.targets" />
+</Project>

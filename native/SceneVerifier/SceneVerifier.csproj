@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);NATIVE_SCENE_VERIFIER</DefineConstants>
+  </PropertyGroup>
+  <Import Project="ProductionSources.props" />
+  <ItemGroup>
+    <Compile Include="../../Bbt.OpenTui.Tests/Rendering/RenderableTests.cs" Link="Cases/RenderableTests.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Interop/SceneLayoutMutationTests.cs" Link="Cases/SceneLayoutMutationTests.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/SceneHarness.cs" Link="Harness/SceneHarness.cs" />
+  </ItemGroup>
+</Project>

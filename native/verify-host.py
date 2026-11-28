@@ -1,21 +1,36 @@
 """Exercise production CliRenderer cancellation/failure and restoration using a real PTY."""
 import fcntl
+import argparse
 import os
 import pty
 import select
 import struct
 import subprocess
-import sys
 import termios
 import time
 
-executable = os.path.abspath(sys.argv[1])
-# The menu sorts demos by title; find the select demo's row instead of assuming it.
-demo_ids = [line.split()[0] for line in subprocess.run([executable, "--list"], capture_output=True, text=True, check=True).stdout.splitlines() if line.strip()]
-select_row = demo_ids.index("select-menu")
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
-for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
+modes += ("unicode-early-stop", "diagnostics-early-stop") * 5
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("executable")
+parser.add_argument("--executable-arg", action="append", default=[], help="Prefix each invocation (e.g. --executable-arg=--sandbox for the source-linked catalog).")
+parser.add_argument("--case", action="append", choices=tuple(dict.fromkeys(modes)), help="Select cases for a source-linked subset; default runs every case.")
+args = parser.parse_args()
+command = [os.path.abspath(args.executable), *args.executable_arg]
+selected = modes if args.case is None else tuple(mode for mode in modes if mode in args.case)
+if any(case in selected for case in ("menu-select", "menu-editor-stop", "menu-animation-stop")):
+    # Discover the actual menu order and use its real navigation or numeric shortcuts.
+    demo_ids = [line.split()[0] for line in subprocess.run([*command, "--list"], capture_output=True, text=True, check=True, timeout=15).stdout.splitlines() if line.strip()]
+
+
+def shortcut(demo_id):
+    row = demo_ids.index(demo_id)
+    assert row < 9, f"No numeric shortcut for {demo_id!r}"
+    return str(row + 1).encode()
+
+
+for mode in selected:
     master, slave = pty.openpty()
     process = None
     try:
@@ -38,7 +53,7 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
             "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
         }[mode]
         process = subprocess.Popen(
-            [executable] + arguments,
+            command + arguments,
             stdin=slave, stdout=slave, stderr=subprocess.PIPE,
             env={**os.environ, "TERM": "xterm-256color"},
         )
@@ -53,7 +68,7 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
         replied = False
         deadline = time.monotonic() + 15
         while process.poll() is None:
-            assert time.monotonic() < deadline, "Host failed to shut down"
+            assert time.monotonic() < deadline, (mode, "Host failed to shut down", select_stage, bytes(output[-3000:]))
             current = termios.tcgetattr(slave)
             saw_raw |= not bool(current[3] & (termios.ICANON | termios.ECHO))
             if early_stop and saw_raw and not sent_stop:
@@ -94,11 +109,11 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
                 elif mode == "menu-stop":
                     os.write(master, b"\x1b[B\x03\x1b[" + b"1" * 300)
                 elif mode == "menu-editor-stop":
-                    os.write(master, b"4")
+                    os.write(master, shortcut("editable-wrapped-text"))
                 elif mode == "menu-animation-stop":
-                    os.write(master, b"2")
+                    os.write(master, shortcut("bouncing-balls"))
                 elif mode == "menu-select":
-                    os.write(master, b"\x1b[H" + b"\x1b[B" * select_row + b"\r")
+                    os.write(master, b"\x1b[H" + b"\x1b[B" * demo_ids.index("select-menu") + b"\r")
                 else:
                     os.write(master, "\x1b[200~界😀\x1b[201~".encode())
                     time.sleep(0.15)
@@ -133,7 +148,7 @@ for mode in modes + ("unicode-early-stop", "diagnostics-early-stop") * 5:
         if mode == "input-invalid":
             assert process.returncode == 1 and "Unexpected input:" in error, error
         else:
-            assert process.returncode == 0, error
+            assert process.returncode == 0, (mode, error, bytes(output[-3000:]))
         assert termios.tcgetattr(slave) == before, "Host failed to restore stdin termios"
         assert b"\x1b[?1049h" in output, "Native alternate screen setup missing"
         assert b"\x1b[?1049l" in output, "Native alternate screen restoration missing"

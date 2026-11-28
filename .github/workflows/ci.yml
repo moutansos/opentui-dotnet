@@ -1,8 +1,9 @@
 name: native-linux-x64
 on:
   push:
-    branches: [main]
+    branches: [main, native-0.8]
   pull_request:
+    branches: [main, native-0.8]
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -13,6 +14,7 @@ jobs:
           global-json-file: global.json
       - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - run: dotnet tool restore
+      - run: python3 native/AbiGenerator/toolchain.py
       # Avoid cold-cache async process-output failures: dotnet-script/dotnet-script#794.
       - run: dotnet script --disable-isolated-load-context build.csx -- --ci
       - uses: actions/upload-artifact@v4

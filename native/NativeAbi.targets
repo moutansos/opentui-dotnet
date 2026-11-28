@@ -1,0 +1,6 @@
+<Project>
+  <!-- Check only: normal restore/build never regenerates committed sources. -->
+  <Target Name="CheckGeneratedNativeAbi" BeforeTargets="CoreCompile;GenerateNuspec">
+    <Exec Command="python3 &quot;$(MSBuildThisFileDirectory)AbiGenerator/generate.py&quot; --check" />
+  </Target>
+</Project>

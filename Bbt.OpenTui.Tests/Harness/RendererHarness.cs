@@ -2,19 +2,34 @@ using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Tests.Harness;
 
-public sealed class RendererHarness(int width, int height) : IDisposable
+/// <summary>Checked direct drawing on a memory Session, separate from hosted scene preparation.</summary>
+public sealed class RendererHarness : IDisposable
 {
-    public Renderer Renderer { get; } = new(width, height);
+    public Renderer Renderer { get; }
 
-    /// <summary>Clears next to black, draws, commits synchronously, copies current. No clock or scheduler.</summary>
-    public FrameSnapshot RenderOnce(Action<OptimizedBuffer> draw, bool force = false)
+    public RendererHarness(int width, int height) : this(width, height, SceneTestMode.Verify) { }
+
+    internal RendererHarness(int width, int height, SceneTestMode mode)
     {
-        using OptimizedBuffer next = Renderer.NextBuffer;
-        next.Clear(Color.Black);
-        draw(next);
-        Renderer.RenderOnce(force);
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        Renderer = new(width, height);
+        try { mode.Apply(Renderer.Session); }
+        catch (Exception primary)
+        {
+            try { Renderer.Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+            throw;
+        }
+    }
 
-        return CaptureFrame();
+    /// <summary>Real native DONE draft + checked drawing/commit + memory delivery fence.
+    /// Not callable on the owner: presentation completion is distinct from dispatch completion.</summary>
+    public FrameSnapshot RenderOnce(Action<FrameDrawingSurface> draw, bool force = false)
+    {
+        if (Renderer.ResourceContext.CheckAccess()) throw new InvalidOperationException("Cannot wait for presentation on its owner.");
+        FrameSubmission frame = Renderer.RenderOnce(draw, force);
+        return new(frame.Presentation.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+            ?? throw new InvalidOperationException($"Frame was not accepted: {frame.Status}"));
     }
 
     public FrameSnapshot CaptureFrame() => new(Renderer.CaptureFrame());

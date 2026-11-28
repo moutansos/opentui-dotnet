@@ -1,0 +1,18 @@
+<Project>
+  <Import Project="../SessionVerifier/ProductionSources.props" />
+  <ItemGroup>
+    <Compile Include="../../Bbt.OpenTui/Renderables/Renderable.Paint.cs;../../Bbt.OpenTui/Renderables/RenderContext.RecordingRetirement.cs;../../Bbt.OpenTui/Renderables/BufferedRenderable.cs;../../Bbt.OpenTui/Rendering/RecordingSurface.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/BorderCharacters.cs" Link="Production/BorderCharacters.cs" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/TextBufferRenderable.cs;../../Bbt.OpenTui/Renderables/TextFlowRenderable.cs;../../Bbt.OpenTui/Renderables/ILineInfoProvider.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/SelectionCoordinator.cs;../../Bbt.OpenTui/Renderables/EditBufferRenderable.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/BaseRenderable.cs;../../Bbt.OpenTui/Renderables/Renderable.cs;../../Bbt.OpenTui/Renderables/RenderContext.cs;../../Bbt.OpenTui/Renderables/SceneLayout.cs;../../Bbt.OpenTui/Renderables/BoxRenderable.cs;../../Bbt.OpenTui/Renderables/TextRenderable.cs;../../Bbt.OpenTui/Renderables/TextNode.cs;../../Bbt.OpenTui/Renderables/Focus.cs;../../Bbt.OpenTui/Renderables/Lifecycle.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Layout/LayoutOptions.cs;../../Bbt.OpenTui/Input/InputEventArgs.cs;../../Bbt.OpenTui/Input/PointerEventArgs.cs;../../Bbt.OpenTui/Text/*.cs" Link="Production/%(Filename)%(Extension)" />
+    <PackageReference Include="MSTest.TestFramework" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+    <Using Include="Bbt.OpenTui" />
+    <Using Include="Bbt.OpenTui.Layout" />
+    <Using Include="Bbt.OpenTui.Renderables" />
+    <Using Include="Bbt.OpenTui.Rendering" />
+    <Using Include="Bbt.OpenTui.Text" />
+  </ItemGroup>
+</Project>

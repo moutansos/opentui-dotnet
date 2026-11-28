@@ -1,14 +1,19 @@
 # CliRenderer lifecycle and dispatch
 
-`CliRenderer` composes the existing `RenderContext` (tree and Yoga owner) and
-`Rendering.Renderer` (native backend). `Root` is exactly `Context.Root`;
-construct built-in or custom renderables with `host.Context`.
+`CliRenderer` runs the native scene on the existing `RenderContext.ResourceContext`
+owner. Its `Renderer` uses that scene's exact Session. `Root` is exactly
+`Context.Root`; construct renderables with `host.Context`.
+
+The behavioral reference is OpenTUI **0.8.4** at `d4a2af24`, checked ABI **2**.
+See the [frame](../../native/CONTEXT-FRAMES.md), [interaction](../../native/CONTEXT-INTERACTION.md)
+and [input](../../native/CONTEXT-INPUT.md) contracts for native details, and the
+[migration guide](../../MIGRATION-0.2.md) for changes from 0.1.
 
 ```csharp
 using Bbt.OpenTui;
 using Bbt.OpenTui.Renderables;
 
-await using CliRenderer host = CliRenderer.CreateTerminal();
+await using CliRenderer host = new(40, 5);
 TextRenderable text = new(host.Context) { Content = "Starting…" };
 host.Root.Add(text);
 using CancellationTokenSource lifetime = new(TimeSpan.FromSeconds(5));
@@ -26,54 +31,53 @@ finally
 }
 ```
 
-The compiling counterpart is the sandbox's `--host-check` (`--interactive` for
-terminal output). `new CliRenderer(width, height)` uses the same production host
-with native memory output, without terminal discovery, setup, or stdin reads.
+The production headless driver exercises the same host and native memory output
+without terminal discovery, setup or stdin reads. Full CI also drives the sandbox
+under an actual PTY to check terminal setup, input and restoration.
 
 ## Ownership and lifetime decisions
 
-These are the implemented A2/A3/A4a/A4b/B2 subset of the
-[imperative API contract](../../plans/003-imperative-api-contract.md) (#35).
-That decision specifies the remaining widget design and illustrative examples.
-Pointer routing (#43) and the select widget with shared key bindings (#44) are implemented;
-text input widgets remain pending.
+See the [imperative API contract](../../plans/003-imperative-api-contract.md)
+for the relationship between the host, scene and application state.
 
 | Resource/operation | Contract |
 | --- | --- |
 | Created context | Host owns it, including detached renderables; disposed by `DisposeAsync`. |
-| Supplied context/backend | Borrowed; caller keeps them alive and exclusively available until shutdown/disposal completes. |
-| Omitted context with supplied backend | Host creates and owns the context, but borrows the backend. |
-| Created backend | Created at startup, disposed at the end of the run, including failures. |
+| Supplied context/backend | Borrowed; require the same Session and keep both alive until shutdown completes. With `new CliRenderer(renderer)` the host uses the renderer's canonical scene. To pair an existing scene explicitly, use `new Renderer(context.Session)` and `new CliRenderer(renderer, context)`. |
+| Created backend | The native backend is part of the Context/Session group at construction. Terminal mode setup is deferred. Stopping a memory host disposes only its borrowed renderer facade, not the native group. |
 | `Root.Add`, `Remove`, node disposal | Existing tree semantics: add/reparent; detach without disposal; recursive subtree disposal. |
 | `RunAsync` | One run per host; acquires context execution immediately. Queued work may be submitted as soon as it returns. |
-| Cancellation / `Stop` / input EOF | Normal completion after input joins and backend cleanup. Pending invocations are canceled; pending posts discarded. |
-| Stopped host | Context remains usable on the caller's application thread. Start another host to run it again. |
+| Cancellation / `Stop` / input EOF | Normal completion after input joins and run cleanup. Pending invocations are canceled; pending posts discarded. |
+| Stopped memory/borrowed host | Tree and Session remain usable. Start another host over the same Session (with a live renderer facade) to run it again. |
 | `DisposeAsync` | Idempotent stop/join plus owned context disposal, also valid before startup. Observe run failures through `RunAsync`. |
 
-Never dispose supplied resources during a run. The native global gate serializes
-native ABI calls; it does **not** dispatch managed tree operations.
+Never dispose supplied resources during a run. There is no second UI thread or
+native global frame lock.
 
 ## Execution and errors
 
-- Construction and tree setup happen before running. During execution, tree
-  reads, property changes, construction, tree operations, and disposal belong to
-  the dedicated UI thread. Built-in property access and tree entry points diagnose
-  off-thread access. Previously retained child-list views and custom widget state
-  remain subject to the same rule; they are not thread-safe snapshots.
+- Built-in tree operations dispatch to the canonical owner, including setup and
+  checked mutations from outside a run. Their notifications run on the owner.
+  Use host dispatch for compound operations and custom application state while running. Do not
+  hold locks across synchronous dispatch. `Children` is a membership snapshot.
 - `Post(Action)` queues FIFO work. Unhandled posted callback, event handler,
   paint, startup, and input failures stop the host and fault `RunAsync` **after**
   cleanup. Cleanup failures are also reported by that task.
 - `InvokeAsync(Action)` reports callback exceptions to its returned task and keeps
   the host running. On the UI thread it executes inline. Completion acknowledges
-  the callback, not presentation. `CaptureFrame` returns the last committed frame;
-  observe `FrameRendered` with `Status == FrameStatus.Rendered` to wait for presentation.
+  the callback, not presentation. `CaptureFrame` returns the last presented frame;
+  observe `FrameRendered` to wait for presentation.
 - Callbacks are synchronous: do not pass `async void` lambdas, block on work that
   needs the UI thread, or await host disposal inside a callback. Perform async I/O
   outside dispatch, then dispatch its result. Call `Stop` inside callbacks.
 - `Resized` runs on the UI thread with dimensions in cells, initially and after
   backend resize, before painting. `Resize` and `CaptureFrame` require UI access.
-- The initial frame precedes queued dispatch. Later mutations coalesce into a
-  scheduled frame. There is one UI dispatcher, layout tree and render pipeline.
+  Sizes reported during preparation or pending presentation are coalesced. The latest
+  is applied after that work, including `FrameRendered` callbacks, before the next
+  attempt (also while paused). Stop discards unapplied sizes.
+- An unblocked memory host makes its initial attempt before queued dispatch;
+  delivery, terminal readiness and an already-pending external frame can take
+  additional owner turns. Later mutations coalesce into a scheduled frame.
 
 ## Demand-driven frames and animation
 
@@ -91,7 +95,7 @@ has no frame timer or polling loop. Late frames do not trigger catch-up bursts.
 | `Start` | UI-thread operation; explicitly requests continuous frames and resumes scheduling. Repeated calls are idempotent. |
 | `Pause` | UI-thread operation; suspends automatic painting and frame callbacks, cancels queued/timed frame work, preserves dirty state and live leases. Input and dispatch continue; terminal ownership is retained. |
 | `Resume` | UI-thread operation; restores demand-driven/live or explicitly started rendering. The next frame callback has zero elapsed time, excluding paused time. |
-| `Stop` / cancellation | Ends the run, joins input and cancels frame work. Does not dispose the context; the same host cannot restart. |
+| `Stop` / cancellation | Ends the run, joins input and cancels uncommitted frame work. Accepted bytes still belong to Session. The same host cannot restart. |
 | `DisposeAsync` | Stops/joins the run, releases host-owned leases and disposes owned resources. |
 
 `host.RequestLive()`, `context.RequestLive()` and `node.RequestLive()` return
@@ -124,50 +128,91 @@ further callback delivery and prevents that attempt's paint.
 Node leases are active only when attached to `Context.Root` and visible through all
 ancestors. Hiding/detaching suspends them; showing/reattaching restores them. Node
 disposal releases them permanently, including descendants. Opacity and clipping do
-not change live eligibility. Host leases end with the host run; context/node leases
+not change live eligibility. Host leases are active only in that host's run and
+end with it; context/node leases
 belong to the context and survive a stopped borrowed host for use by a later host.
 
-`FrameRendered` is a typed observation event after each commit attempt, containing
-`FrameId`, `Elapsed` and `Status`; subscribing does not keep the host live. Capture
-from this event to observe committed cells. A skipped commit preserves dirty state
-and schedules one retry at the next allowed interval, continuing at that bounded
-rate until committed or stopped/paused. There are no overlapping frame passes;
-requests made during paint or commit observation remain pending for a later frame.
-Paint hooks remain mutation-free; use pre-layout frame callbacks for animation.
-The renderable guide specifies the lifecycle pass and geometry phase that run
-between those callbacks and paint. A geometry callback gets one follow-up pass.
+`FrameAttempted` reports every native commit outcome; `FrameRendered` reports
+only delivered frames, with the same `FrameId` and `Elapsed`. Neither keeps the
+host live. Capture from `FrameRendered` to observe delivered cells. A skipped
+commit keeps dirty work and retries a fresh draft at the paced rate only after
+real output progress. Failed commits fault the run rather than retrying. Pending
+frames wait for their own endpoint, not for an empty output queue. A later output
+failure can fault the run but does not erase an endpoint that already delivered.
+Requests during
+native preparation or event delivery can schedule later frames; native layout
+feedback is bounded, not limited to a single follow-up. Recording is #91.
 
-Low-level `RenderContext.Paint`/`Render` and `Renderer.RenderOnce` remain explicit,
-synchronous operations without scheduling, suitable for headless use outside an
-active host. Their callers control clearing/commit as documented in the renderable
-guide. They do not run hosted frame callbacks or raise `FrameRendered`.
+Explicit `RenderContext.Render` and `Renderer.RenderOnce` work outside an active
+host; await the returned `Presentation` for delivery. They do not run hosted frame
+callbacks or raise host events. Commit or dispose a retained low-level `FrameDraft`
+before `RunAsync`; the host reservation rejects new low-level commits, and startup
+fails if a draft is still retained. There is no arbitrary-destination `Context.Paint`.
 
 ## Terminal lifecycle and test seams
 
-Terminal construction is inert until `RunAsync`. The Linux x64 input source saves
-stdin termios, enters raw mode, and polls raw bytes with bounded cancellable delays.
-It also samples terminal dimensions. It has a single-reader lease and injected
-`TimeProvider`; it never leaves a blocked stdin read behind. The native renderer
-owns ANSI setup/alternate screen and restoration through its existing disposal
-path. Shutdown cancels and joins input, disposes the native renderer, then
-restores termios and releases the input source's terminal lease. This keeps a new
-host from acquiring the terminal before native restoration finishes. Native setup
-failure and managed callback failure use the same cleanup.
+Terminal construction allocates the native scene but does no terminal I/O until
+`RunAsync`. Linux x64 stdin is an exclusive managed input lease. It saves termios,
+enters raw mode before native setup output, polls for readiness with a bounded
+timeout off the owner and observes size through stdin. `CreateTerminal(alternateScreen: false)`
+selects the main screen; there is no split footer. The checked Session and its existing
+pump own ANSI setup, output delivery and restoration. Do not write through the
+host's Session outside the active terminal lease.
 
-Raw bytes enter one UI-thread decoder for keys, paste, mouse, focus and terminal
-replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). Keyboard and paste
+`SuspendAsync` interrupts frames and stops the reader. It completes after the
+native suspend packets, including cursor-settle waits, are delivered and managed
+termios is restored. The input reservation stays exclusive while suspended; the
+run remains open for dispatch and tree mutations. Suspension ends drag capture
+and clears hover without synthesizing a button release/drop. The Linux stdin
+hangup watcher polls without reading, so the shell can receive input during
+suspension. It cannot detect a separate stdout failure in the absence of output.
+`ResumeAsync` reacquires raw mode before native resume output and waits for a
+checked idle pump after pending mode corrections, including changes made by the
+resume-time `Resized` callback. Then it enables input and repaints the same tree
+without probing again. This is independent of frame-only `Pause`/`Resume`.
+Callers can enqueue transitions from managed callbacks, but must not block the
+owner waiting for them. Same-direction calls share completion; once already in
+the target state they do nothing. The opposite transition during an in-flight
+operation rejects; cancellation after admission only cancels the caller's wait.
+
+`RunAsync` completes after shutdown. The terminal host joins its reader, closes
+its owned Session and delivers ANSI restoration before restoring termios and
+releasing stdin. An owned terminal Session is reserved for its creating host even
+if that run stops before setup; another host cannot borrow it to run. Use
+suspend/resume within the run to keep the tree. The normal borrowing/rehosting
+contract still applies to memory and independently configured Sessions.
+Direct Session/scene close rejects while a host is admitted. Stop and join the
+host first, and do not close its ResourceContext directly during a run.
+Definite transport loss ends a process terminal run normally: no undeliverable
+restoration is attempted or reported as delivered. Explicit terminal transport
+cancellation also stops delivery of the current input batch and pending frames.
+If a live sink stalls past
+the graceful budget, shutdown faults and explicitly cancels remaining output;
+even then the lease stays held until any accepted stream write **and flush**
+settle. Disposal is not a guarantee that an unreachable terminal was restored.
+Hosted stdout uses the same copied-output fence as streams. Its off-owner worker
+polls for write readiness and observes cancellation without changing descriptor
+flags. The deadline cannot interrupt a syscall already blocked in the kernel;
+the input lease still stays held until that write returns. The low-level
+`SessionOutput.StandardOutput()` path remains synchronous.
+
+Raw bytes enter one UI-thread delivery lane for keys, paste, mouse, focus and terminal
+replies (see [terminal protocols](#terminal-protocols-mouse-and-focus)). The process
+reader waits off-owner for each copied read to be processed or discarded before reading
+the next 4 KiB; it does not wait for output delivery. Cancellation releases the handoff
+wait and stale reader generations cannot dispatch after suspend. Keyboard and paste
 then follow the [focused target](#focus-and-keyboardpaste-dispatch). Mouse reports follow the
-[hit grid](#pointer-routing). There is no automatic Ctrl+C or Tab policy: subscribe to
-`KeyDown`, use external cancellation, or call `Stop` for lifetime.
+[presented native hits](#pointer-routing). Ctrl+C is an ordinary key by default;
+`ExitOnCtrlC` consumes a Control+C press with no additional modifiers and stops
+normally. `ExitOnSignals` on a process terminal intercepts SIGINT and SIGTERM for
+the duration of its lease; it does not install a process-exit hook or change OS
+signal policy for a memory or borrowed host. There is no automatic Tab policy.
 The default terminal source supports the package's Linux x64 RID. Do not run a
 separate low-level terminal renderer or console reader concurrently with the host.
 
-Internal backend/input factories let lifecycle tests inject input/startup failures
-while exercising the production host and native memory renderer. The
-[deterministic headless driver](#deterministic-headless-driver) is built on these
-seams. An internal commit delegate injects skipped outcomes while retaining native
-layout/painting and successful commits. The pinned synchronous memory renderer does
-not naturally backpressure.
+The [deterministic headless driver](#deterministic-headless-driver) shares the
+canonical Session and uses explicit controlled transports for real native
+backpressure, not injected commit outcomes.
 `native/verify-host.py` runs the
 production terminal host in a PTY, verifies raw mode, output, cancellation and
 handler-failure shutdown, exact termios restoration and alternate-screen exit. It also
@@ -204,8 +249,17 @@ whole Unicode scalars (including supplementary characters); combining/ZWJ cluste
 can span multiple keys and are not claimed to be single physical key strokes.
 Legacy bytes produce presses only, never invented repeats or releases; those require
 the negotiated kitty protocol below. Normalized injection can deliver all three kinds.
-Complete terminal replies/control strings are never treated as typing; unknown complete
-key sequences produce `Key == "unknown"` with their raw bytes.
+Recognized terminal replies are not treated as typing. The managed decoder emits
+`Key == "unknown"` for unrecognized complete key sequences; the native option can
+classify them as internal replies instead. `Code` identifies recognized sequence keys,
+e.g. `[A` or `[57358u`; `KeyCode` identifies the numeric Kitty key, independent of `Text`;
+`BaseLayoutCode` is the optional base-layout scalar for a printable Kitty key; an
+invalid optional scalar is ignored without discarding the primary key. None of
+these fields changes existing shortcut matching or Ctrl+C policy. Both parsers
+distinguish Alt+Linefeed from Alt+Enter and apply .NET casing to synthesized Kitty
+text. Native intentionally keeps the pin's legacy Terminal.app Option+Left/Right
+mapping for `ESC B` / `ESC F`; Managed (including Shadow delivery) treats these
+same bytes as Alt+Shift+B/F with text.
 
 Bracketed paste produces exactly one `PasteEventArgs`, including empty paste,
 newlines and embedded escape bytes. Delimiters are excluded from owned `Bytes`;
@@ -217,11 +271,19 @@ managed terminal setup is introduced.
 | Boundary | Defined outcome |
 | --- | --- |
 | Read/chunk boundaries | No semantic effect; incomplete UTF-8 scalars and delimiters are retained. |
-| Escape ambiguity | After 25 ms inactivity (configurable `options.Input.EscapeTimeout`), emit Escape. An unfinished CSI/SS3 emits Escape then its literal suffix. Stale queued timers cannot split later input. |
-| Incomplete UTF-8 | Wait for bytes without an Escape timeout, including Alt+Unicode. EOF emits a replacement character with the original pending bytes. Invalid UTF-8 follows .NET scalar replacement behavior. |
+| Escape ambiguity | Managed: after 25 ms inactivity (configurable `options.Input.EscapeTimeout`), emit Escape; an unfinished ordinary CSI/SS3 emits Escape then its literal suffix. A plausible startup reply waits for compatible continuations after that deadline; an incompatible byte starts fresh input. Native: 20 ms from the pinned parser; unfinished units can be fragments or held replies/mouse/Kitty prefixes. A newly arrived native feed resolves an already-due unit before parsing its bytes. Timer wakeups never advance the native clock or split a later unit. |
+| Incomplete UTF-8 | Wait for bytes without an Escape timeout, including Alt+Unicode. EOF emits a replacement character with the original pending bytes. Malformed UTF-8 before EOF follows .NET replacement in Managed mode; the pin can emit eight-bit Alt events instead. |
 | EOF | Deliver previously queued bytes first, resolve pending Escape/UTF-8, emit unfinished paste once with `IsComplete == false`, then stop. |
 | Stop/cancellation/failure | Stop consuming the current byte batch, discard partial parser state, cancel timers and join the single input source. No partial paste is committed, and bytes after a stopping handler cannot turn normal shutdown into a parser-overflow failure. |
-| Buffer limits | Default 256-byte escape sequence, 1 MiB paste plus at most a delimiter/scalar suffix. Configurable via `TerminalInputOptions`; overflow throws `IOException` and faults the terminal run, never silently truncates Unicode or splits a paste. |
+| Buffer limits | Default 256-byte escape sequence, 1 MiB paste plus a bounded delimiter/scalar suffix. Configurable via `TerminalInputOptions`. The native parser additionally has fixed pending-unit limits (256-byte CSI/SS3, 4 KiB strings) and eight associated-text scalars per key. Observed overflow/truncation faults with `IOException`; a paste is never split or silently truncated. |
+
+`CliRendererOptions.Input.ParserMode` defaults to `Managed`. `Native` opts into
+the checked parser on the **same** Session. `Shadow` keeps Managed delivery and
+compares a passive Native lane, without running application handlers or terminal
+control twice. Read observations with `host.DrainInputParserDifferences()`; the
+bounded snapshot is also available after shutdown. Treat summaries as sensitive
+input diagnostics; they can contain key names and input fingerprints. See
+[the #94 evidence and exact pin differences](../../native/CONTEXT-INPUT.md).
 
 `HostedRuntimeDriver.InputAsync` accepts raw bytes through the host's input-source
 seam or normalized payloads; normalized injection copies the payload and resets its
@@ -249,10 +311,12 @@ target itself, and follows a reparent that stays effectively visible. `GotFocus`
 `LostFocus` use the same `FocusChangedEventArgs` as host `FocusChanged`: previous,
 current and a reason (`Explicit`, `Hidden`, `Detached`, `Disposed`, `Unfocusable`).
 This is widget focus. `TerminalFocusChanged` remains the terminal window signal.
+The owner mirrors accepted eligible focus to the native scene before notifying
+listeners, so native focus-dependent painting follows the managed transition.
 
 | Transition | Observable result |
 | --- | --- |
-| `Focus` / `Blur` before `RunAsync` | Runs on the setup thread. Ineligible `Focus` and `Blur` of an unfocused node do nothing. |
+| `Focus` / `Blur` before `RunAsync` | Dispatches to the existing Context owner. Ineligible `Focus` and `Blur` of an unfocused node do nothing. |
 | A → B | Flags update first. Then A's `CommitFocusedValue` (focus is already false), A's `LostFocus`, B's `GotFocus`, and host `FocusChanged`. All observe the new target. |
 | Request during a notification | Queued until the current transition finishes, then revalidated. A node hidden or disposed in the meantime is skipped and never receives `GotFocus`. |
 | Hide, detach, dispose, or `Focusable = false` | Clears focus. Hide and detach commit; disposal and becoming unfocusable do not. Reattachment or showing does not restore focus. Reparenting within the visible tree keeps it. |
@@ -295,28 +359,50 @@ host.CapabilitiesChanged += (_, capabilities) => status.Content = capabilities.N
 Requests are configured with `CliRendererOptions.Input` (`TerminalInputOptions`):
 `UseMouse` and `MouseMovement` (both default true), `KittyKeyboard` flags (default
 `Disambiguate | AlternateKeys`; add `EventTypes` for repeat/release) and
-`CapabilityTimeout` (5 s). Kitty flags apply to host-created renderers; a borrowed
-renderer keeps its own `Renderer.KittyKeyboardFlags`. The native renderer owns every
+`CapabilityTimeout` (5 s). Kitty flags apply to host-created terminals; an active
+host can change them through `SetKittyKeyboardFlags` on its owner thread. A borrowed
+renderer keeps its own Session's intent. The checked Session owns every ANSI
 mode change; the managed host never writes escape sequences itself.
+
+`SynchronizedOutput` is `Auto` (default), `Always`, or `Never`. Auto follows the
+pinned native policy, including DECRQM/DA1 settling on a remote endpoint and
+separate detection of a host-side multiplexer. `Remote` is nullable: true/false
+forces remote/local; null infers from environment hints. `Environment` replaces
+the selected local detection hints with a copied map (an empty map forwards
+nothing). With `Remote = true` and no map, nothing is inherited. These are
+detection hints, not changes to the process environment or an SSH transport.
 
 | Phase | Behavior |
 | --- | --- |
-| Start | `CreateTerminal` sets the kitty flags before native `setupTerminal`, which sends capability queries (XTVERSION, DECRQM, kitty `CSI ? u`, DA1, cursor/explicit-width probes) and enables xterm modifyOtherKeys. The host then enables mouse reporting when `UseMouse` is set. |
-| Replies | Complete DECRPM (`CSI ? … $ y`), kitty flags (`CSI ? n u`), DA1 (`CSI ? … c`), DCS (XTVERSION/XTGETTCAP), APC (kitty graphics) and OSC 99/1337 feature replies are passed whole to native `processCapabilityResponse`. Native then enables newly detected modes (bracketed paste, focus tracking, kitty keyboard) and may send follow-up queries. When the snapshot changes, the next frame is a forced full repaint and `CapabilitiesChanged` is raised. During the startup window an unfinished control string or private CSI (`CSI ?`/`>`/`=`) waits up to 500 ms rather than the Escape timeout, so replies split by a slow link are not typed. After the window, a reply split by more than the Escape timeout resolves like any interrupted sequence. |
-| Pending cursor reports | Native setup of a host-created renderer asks for three cursor positions (one cursor query plus two explicit-width probes; the pin has no environment map, so the override that skips probes cannot apply). Until three `CSI row;col R` replies arrive or `CapabilityTimeout` expires, they are capability replies; afterwards `CSI 1;n R` is Shift/Ctrl+F3 again. A Shift+F3 pressed during that window before the terminal answers is consumed. Memory hosts and borrowed renderers send no new queries and expect no replies. |
+| Start | Checked `ot_session_set_screen` selects the screen and size. Checked `ot_session_setup_terminal` requests startup queries, kitty/mouse intent and synchronized-output policy. The pump drains setup packets before the initial frame. |
+| Replies | Checked setup ends its query packet with DA1 (`CSI c`), including inside tmux. Split reply prefixes can wait for `CSI ? … c`, not a fixed 500 ms inactivity window. The 5 s `CapabilityTimeout` is a fallback if no DA1 arrives and starts after setup delivery; zero disables these startup expectations. Complete classified replies still go to `OT_CONTROL_CAPABILITY_RESPONSE` later. A changed snapshot forces repaint and raises `CapabilitiesChanged`; a reentrant change supersedes delivery of the older snapshot. |
+| Pending cursor reports | Setup asks for one cursor report plus two explicit-width probes unless `OPENTUI_FORCE_EXPLICIT_WIDTH=0`/`false` skips the probes. Matching `CSI row;col R` replies consume these expectations until the count, DA1 or the backstop ends them. DA1 ends parser expectations even if that reply waits in the ordered control queue. Without a cursor expectation, `CSI 1;n R` can be legacy modified F3; Native reserves that form for replies when Kitty is active. Memory hosts without setup and borrowed renderers send no new queries and expect no cursor replies. |
 | Kitty keyboard | `NegotiatedKittyKeyboard` is the renderer's requested flags once native reports support (native pushes exactly those), otherwise `None`. Only then are `CSI … u` and `CSI …;mods:event` sequences decoded as kitty keys, with `Repeat` (to `KeyDown`) and `Release` (to `KeyUp`), the Meta modifier, associated text and kitty key names (`kp0`, `leftshift`, `mediaplay`, …). Caps/Num Lock are reported in `KeyEventArgs.Locks`, not `Modifiers`, so shortcut matching is the same as on legacy terminals; Caps Lock uppercases synthesized text. |
 | Traditional terminals | Legacy keys keep working. xterm modifyOtherKeys (`CSI 27;m;c ~`, `CSI c;m u`) are decoded as presses with `Protocol == ModifyOtherKeys`. Event-type subparameters without negotiation produce `unknown`. |
-| Mouse | SGR (1006) and X10 reports become `MouseEventArgs`: zero-based cells, `Down`/`Up`/`Move`/`Drag`/`Scroll`, Left/Middle/Right, Shift/Alt/Control. Drag is motion while the decoder tracks an unreleased button. Coordinates are as reported (not clamped after resize). Setting `UseMouse` on the UI thread enables/disables reporting; disabled hosts drop mouse reports, including normalized injections, and clear button state. Delivery to renderables is the [pointer route](#pointer-routing). |
+| Mouse | SGR (1006) and X10 reports become zero-based cells, including extended buttons `Button8`–`Button11`. Motion is a drag while an unreleased button is tracked; only left drag initiates capture. `SgrPixelCellSize` declares a preconfigured pixel source (1016): `Pixels` stores zero-based pixels and `X`/`Y` stay zero-based cells for the [pointer route](#pointer-routing). X10 remains cell-based. Coordinates are not clamped. Disabling `UseMouse` clears tracked presses, capture and hover, and invalidates the rest of any pointer report already in flight even if reporting is immediately re-enabled. |
 | Terminal focus | `CSI I`/`CSI O` become deduplicated `TerminalFocusChanged` events (`TerminalFocused` holds the last state). Focus regained after a blur re-sends all active modes through native `restoreTerminalModes`, because some terminals drop them while unfocused. |
 | Resize / pause | No renegotiation or mode change. Pending cursor-report expectations and button state are retained. |
-| Stop / teardown | The parser's partial sequences and button state are discarded; the capability timer is disposed. Disposing the owned native renderer pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
+| Suspend / stop | Parser partial sequences and button state are discarded; the capability timer is disposed. The checked suspend/close pump pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
 
-Unsupported or consumed without delivery: extended mouse buttons 8–11, wheel releases,
-SGR reports with zero coordinates, pixel mouse (1016) and urxvt (1015) encodings (the
-latter decodes as `unknown`), OSC 10/11 theme replies and color-scheme notifications,
+Automatic capability and focus-restoration controls preserve arrival order when
+ordinary output is temporarily full and retry after actual delivery or a checked
+idle observation, not on a polling timer. Typing is not held behind that queue.
+The host retains at most 32 owned replies (each no larger than the native 4 KiB
+packet limit) and one coalesced pending restore. Excess new replies, invalid or
+unsupported packets, and controls still rejected at checked idle are discarded.
+Suspend and stop discard pending unadmitted controls; already accepted bytes
+still follow the native Session’s delivery/cancellation rules.
+
+The checked mouse control enables 1006, not 1016. Pixel decoding is opt-in for a
+source already supplying 1016 with the declared positive cell dimensions; it does
+not activate 1016, infer it from `Capabilities.SgrPixels`, guess from coordinates,
+or derive pixel size from a resize. Unsupported or consumed without application
+delivery: wheel releases, SGR zero coordinates, urxvt (1015), OSC 10/11 theme
+replies and color-scheme notifications,
 pixel-size (`CSI 4;h;w t`), DA2/DA3 and other `CSI >`/`CSI =` replies, kitty image
-transport replies (images are deferred) and other OSC/PM strings. Kitty alternate-key
-code points are used only for shifted text; base-layout codes are not exposed.
+transport replies (images are deferred) and other OSC strings. Managed consumes
+PM strings; the pinned native parser does not frame PM and can interpret its bytes
+as ordinary/Alt keys instead.
 
 `HostedRuntimeDriver(terminal: true)` runs native terminal setup against memory output,
 so tests feed real reply bytes through the production pipeline. `--protocol-check` is
@@ -333,36 +419,65 @@ panel.PointerDrag += (_, pointer) =>
     };
 ```
 
-Paint builds hit regions in paint order, front-most last, and clips them to ancestor overflow. The grid
-replaces the one input reads only when that frame is presented; a skipped commit keeps the previous grid.
-A mouse report then resolves against the presented grid. `Position` is the absolute frame cell and
-`LocalPosition` is relative to the node whose handlers are running. Terminal coordinates were translated to
-zero-based cells once, at decode time.
+Native paint records hits in paint order and clips them to ancestor overflow. A mouse report resolves
+against the **presented** hits. Pending, skipped and cancelled frames don't publish draft hits. A real
+size change clears the native hits until another frame presents. If a mouse report runs after the
+delivery endpoint but before the queued host progress callback, the host publishes the due hover/frame
+notifications first, then applies any deferred resize before routing the report.
+If output has since failed or the Session closes scene admission, skip the hover query but still raise
+`FrameRendered` for an already delivered frame. The host surfaces the failure before routing more input.
+`Position` is the absolute, zero-based cell; `LocalPosition` is relative to the recipient's last
+completed native paint bounds. Those bounds can advance during preparation even while hit identity
+still comes from the previous presentation.
+
+```csharp
+CellPoint cell = new(2, 1);
+Renderable? node = host.Context.HitTest(cell);  // presented hit, only if still eligible
+string? url = host.Context.GetLinkAt(cell);    // owned copy from native CURRENT cells
+```
+
+`GetLinkIdAt` and `GetLinkAt` read the encoder's **CURRENT** cells, not the hit list or last
+delivered snapshot. A pending commit can advance those cells before its output is delivered.
+So can a `Skipped` or `Failed` commit that reached encoding; a skip before encoding leaves CURRENT
+alone. After transport failure, both link queries report `OT_OUTPUT_FAILED` even though the presented
+hits and delivered capture remain readable before Session teardown.
+`GetLinkIdAt` returns zero for no link; IDs are Context-local and do not retain a pool entry. Use
+`GetLinkAt` for an ID-to-URL copy in one owner turn. None of these methods paints or waits for output.
 
 | Report | Delivery |
 | --- | --- |
-| Down, move | The hit node, then each ancestor. `StopPropagation` ends the walk; `PreventDefault` skips only `OnPointer`. |
-| First left drag | Captures the node under the pointer. Later drag reports stay on it, including outside its bounds. A press that never moves does not capture, and preventing the drag cancels it. |
+| Down, move | The hit node, then each ancestor. `StopPropagation` ends the walk; `PreventDefault` skips pointer defaults, including a selection start. |
+| First left drag | Captures the node under the pointer unless default was prevented. Later drag reports stay on it, including outside its bounds. Slider, scrollbar thumb/arrow, and selectable-text presses can capture immediately. |
 | Initiating button up while captured | `PointerDragEnd`, then `PointerUp`, on the capture owner, then `PointerDrop` on the node now under the pointer. Other buttons deliver ordinary `PointerUp` without ending capture. An unidentified X10 release ends the current capture. |
 | Move or drag onto a different node | `PointerOut` on the node left, then `PointerOver` on the node entered. The capture owner does not get `PointerOut` while it holds the drag. |
 | Scroll | The hit node, or the focused node when the wheel lands on the root or misses the tree. |
 | After a presented frame | Hover is rechecked, so a mutation under a still pointer enters and leaves like a move. |
 
 Hiding, detaching or disposing the capture owner clears the capture, and showing it again does not resume the drag.
+An unfocusable slider or scrollbar cannot acquire capture; ordinary nonfocusable renderables can still capture.
 Every shared capture loss invokes the owner's protected `OnPointerCaptureLost` cleanup hook, after capture
 changes, even if release defaults were prevented. Sliders and scrollbars clear gesture state there, so a
 later automatic capture cannot resume a cancelled gesture. The hook is not a successful completion event.
-The same eligibility walk releases hover. Host `Mouse` still fires for the terminal report, after the pointer route;
-`StopPropagation` there suppresses the host listeners only.
+Scrollbar hit tokens for the native track and arrows route to the scrollbar, with its focus and capture
+identity. The pin excludes only one native node number during capture, so private parts can still be the
+top native hit while the public bar owns capture; a hit on one of those parts does not send a drop to itself.
+The same eligibility walk releases hover. Host `Mouse` runs after the pointer route if propagation
+of the terminal report hasn't already stopped. `StopPropagation` in a host mouse listener only stops
+subsequent host listeners.
+
+Selection capture keeps its owner in the presented native hit list so native overlap
+and clipping still determine the other selection endpoint. The host's selection
+methods and `Selection` event share the Context's coordinator. See
+[scene selection](../../native/CONTEXT-SELECTION.md) for gesture and copy policy.
 
 ## Deterministic headless driver
 
-`Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver` (#40) drives the production
-`CliRenderer`: its dispatcher, scheduler, input decoder, tree, Yoga layout and native
-memory renderer, with explicit dimensions and a manual `TimeProvider` (10 FPS, so one
-frame interval is 100 ms). It is a test harness, not a second runtime or a public
-package API. Runtime and widget tests use it instead of mock trees, sleeps or
-dispatch barriers as presentation fences.
+`Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver` drives the production `CliRenderer`
+over one checked Context/Session, with memory output, explicit dimensions and a
+shared manual `TimeProvider` (10 FPS, so one frame interval is 100 ms). The owner
+uses that same clock for input, frame pacing and native pump deadlines. The harness
+does not replace native layout, paint or hit testing. Drive it from the test, not
+from an application callback or through concurrent clock-advancing operations.
 
 ```csharp
 await using HostedRuntimeDriver driver = new(width: 24, height: 5);
@@ -379,30 +494,40 @@ await driver.DispatchAsync(() => Assert.AreEqual(new CellRect(0, 0, 24, 1), labe
 
 | Operation | Behavior |
 | --- | --- |
-| `StartAsync` | Starts the run; returns after startup, the initial `Resized` and the initial frame. |
+| `StartAsync` | Starts the run and drains ready owner work. This can include the first presentation with memory output, but does not wait for a blocked transport. |
 | `DispatchAsync` / `ReadAsync` | Runs a callback on the UI thread after previously queued work. A callback failure is reported to the caller and the host keeps running. Read tree state, geometry and `Frames` this way. |
 | `InputAsync(bytes or string)` | Raw terminal bytes (UTF-8 for a string) through the host's input source, as the terminal reader delivers them. |
 | `InputAsync(InputEventArgs)` | Routes a copy of a normalized payload like decoded input. |
-| `ResizeAsync` | Reports dimensions through the same input source: backend resize, `Resized`, then a repaint. |
+| `ResizeAsync` | Reports dimensions through the input source; if deferred, the latest size applies after preparation or presentation completes. |
 | `EndInputAsync` | Terminal EOF: queued bytes decode, pending Escape/UTF-8/paste resolve, the host stops and the run is joined. |
 | `AdvanceAsync` | Moves the manual clock (default one frame interval), firing due timers. |
-| `StateAsync` | Snapshot of the scheduler (`FrameId`, dirty, live, paused, scheduled), queued dispatcher items, pending timers and the next due time. |
-| `RunUntilIdleAsync(maxPasses)` | Advances time exactly to each next due timer until idle and returns the frame attempts made. A live loop or other work remaining after the bound (default 20 passes) throws `TimeoutException` with the state and last committed frame. A host that stops normally on the way is idle. |
-| `CaptureAsync` | `FrameSnapshot` of the last committed frame. It never paints pending changes. |
+| `StateAsync` | After ready work, observe frame demand, owner FIFO and release/close work, pending output, in-flight writes and known failure, deferred host work, timers and the native pump deadline. Does not move the clock or join a stopping run. |
+| `RunUntilIdleAsync(maxPasses)` | Drains ready owner turns and advances to the next due timer until genuinely idle. Returns the number of commits (including skipped attempts) after the first FIFO observation. Bounds timer advances, consecutive ready passes and asynchronous settling (20 each by default). `maxPasses: 0` only observes. An endless live loop or blocked output throws `TimeoutException` with diagnostics. |
+| `CaptureAsync` | One FIFO read of the owned **last presented** cells. It neither drains later work nor paints, advances time, or waits for a pending frame or run shutdown. Before the first presentation it throws `InvalidOperationException`, even if a frame has been admitted. |
 | `StopAsync` / `DisposeAsync` | Stop and join the run. Disposal also releases the owned context and every node; repeated disposal does nothing. |
 
-Every operation returns once the dispatcher is quiescent. Everything it caused at the
-current clock time has run, including follow-up work such as a frame that was already
-due. Only `AdvanceAsync` and `RunUntilIdleAsync` move time. So a mutation inside the
-pacing interval waits for the clock, while one made after an idle interval commits
-before the operation returns. Work that keeps requeueing itself throws `TimeoutException`
-after a bounded number of passes.
+Dispatcher operations drain ready owner work, including a frame that was already
+due. This is not a presentation fence. Outside shutdown, only `AdvanceAsync` and
+`RunUntilIdleAsync` move time. A mutation inside the pacing interval waits for the
+clock, while one made after an idle interval can commit without an advance. Work
+that keeps requeueing itself throws `TimeoutException` after a bounded number of
+passes. Terminal shutdown also advances exactly to armed native close deadlines
+after dispatch stops; blocked output still requires actual transport progress.
 
-Idle means no queued dispatcher work, no scheduled or requested frame and no pending
-timer. A paused host requests no frames, so it is idle even when dirty or live.
-Escape/reply timeouts and the terminal capability window are timers too, so
-`RunUntilIdleAsync` advances to them. A `terminal: true` driver therefore moves its
-clock by `CapabilityTimeout` the first time it settles.
+Idle means no queued owner/input/dispatch work, no runnable or scheduled frame,
+no deferred host work, no pending output (including bytes **after** a presented
+frame and a Stream's in-flight flush), and no timer or native pump deadline. A
+paused host may be dirty or live without requesting a frame. A normally stopped
+memory host may still have accepted output to deliver; stop alone is not idle.
+Once no timer or runnable turn can help, `RunUntilIdleAsync` reports a blocked
+transport without polling it. For deliberate pressure, release the test's
+transport gate and call `Session.NotifyWritable()` for a synchronous writer;
+for a Stream, synchronize on its actual write/flush or a presentation event.
+Do not advance an arbitrary timeout to pretend that an undelivered write settled.
+Known output failure is not recoverable pressure: let the run finish its cleanup
+and surface the error; any accepted in-flight write still holds its lease.
+Escape/reply timeouts and the terminal capability window are timers too; with
+`terminal: true`, startup may advance to `CapabilityTimeout` if no reply arrives.
 
 Failure boundaries match production. Input, resize, frame callback and paint failures
 stop the host and fault the run after cleanup. The driver operation that triggered the
@@ -410,29 +535,36 @@ failure rethrows the run's failure rather than a cancellation, and so does any l
 operation. `DisposeAsync` rethrows a run failure that no operation observed, and any
 additional cleanup failures behind an observed one. If a handler stops the host
 normally (for example, Escape calls `Stop`), the operation that delivered the input
-completes normally. After a normal stop, operations that need the host throw
-`InvalidOperationException`.
+completes normally. After a normal stop, operations that need active dispatch
+(including capture) reject. Capture does not join a stopping run: if rejected
+or canceled, it reports an already-settled run failure if available, otherwise
+the dispatch error. Previously returned snapshots remain usable after resize,
+stop or disposal. A failed or skipped submission never replaces them.
+
+Native retention verification is enabled by default. Use `sceneMode:
+SceneTestMode.FullFrame` for a forced full-path control, or `SceneTestMode.Retained`
+for ordinary retention without verification. A paint skip (zero damaged rows)
+is not a skipped commit. See [the #95 contract](../../native/CONTEXT-HEADLESS.md)
+for how to exercise and identify retained comparisons and run the focused tests.
 
 ## Upstream relationship
 
-Upstream's imperative renderer/root/property model is preserved with C# naming,
-typed size payloads, explicit resource ownership and asynchronous shutdown. The
-native dependency remains OpenTUI 0.5.11 at the repository lock's commit, rather
-than the newer issue-reference commit. JavaScript event-loop semantics are adapted
-to one managed UI thread and explicit dispatch. Against issue #37's fixed
-`4954312d` reference, live-request counters become ownership-safe leases and async
-JavaScript frame callbacks become synchronous C# callbacks. One target FPS limit
+Upstream's 0.8.4 imperative renderer/root/property model maps to C# naming,
+typed size payloads, explicit resource ownership and asynchronous shutdown.
+JavaScript event-loop semantics map to one managed owner thread and explicit
+dispatch; live-request counters become leases and async JavaScript frame callbacks
+become synchronous C# callbacks. One target FPS limit
 applies to both one-shot and continuous frames (no separate upstream `maxFps`).
 `Stop` retains A2's terminal shutdown meaning; `Start` controls continuous rendering
 within a run, rather than restarting a stopped host. Pause does not suspend terminal
 modes. Key/paste/mouse/terminal-focus payloads, independent cancellation flags and one
 focused keyboard/paste target and pointer routing are implemented. Select navigation
-defaults are implemented; text editing defaults remain pending. A key that changes focus is not delivered again, which is
+and textarea/input have typed editing defaults. A key that changes focus is not delivered again, which is
 the managed snapshot-at-entry rule rather than upstream's post-global handler
 snapshot. Upstream reports kitty
 repeats as presses with a `repeated` flag; here they are `KeyEventKind.Repeat`.
 Upstream's `useKittyKeyboard` boolean becomes typed flags; mouse coordinates and
 modifier sets are typed rather than raw button codes. Key naming adapts upstream
-`return` to `enter`, and all high-bit bytes are UTF-8 (not legacy 8-bit Alt encoding).
+`return` to `enter`. The default managed path treats high-bit input as UTF-8.
 Bounded buffering fails explicitly instead of truncating; EOF paste carries an
-explicit incomplete marker. The native pin is unchanged.
+explicit incomplete marker.

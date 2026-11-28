@@ -64,39 +64,35 @@ public sealed class LayoutAndEventTests
     }
 
     [TestMethod]
-    public void CallbacksCopyPayloadRemainRootedAndDisconnect()
-    {
-        using NativeEventSink sink = new();
-        using EditBuffer edit = new(sink);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-
-        edit.Insert("hello");
-
-        IReadOnlyList<NativeEvent> events = sink.Drain();
-
-        Assert.IsTrue(events.Count > 0);
-        Assert.IsTrue(events.All(e => e.Name.Length > 0 && e.Data.Count == 2));
-        Assert.AreEqual(0, sink.Drain().Count);
-
-        sink.Dispose();
-        edit.Insert(" world");
-
-        Assert.AreEqual("hello world", edit.Text);
-        Assert.IsTrue(events[0].Data.Count > 0);
-    }
-
-    [TestMethod]
     public void CapabilitiesAndMeasurementCrossNativeStructs()
     {
         using Renderer renderer = new(4, 2);
 
         Assert.IsNotNull(renderer.Capabilities.Name);
 
-        using TextBuffer text = new() { Text = "hello world" };
+        using TextBuffer text = new(renderer.ResourceContext) { Text = "hello world" };
         using TextBufferView view = text.CreateView();
         view.SetWrapMode(WrapMode.Word);
 
         Assert.AreEqual(2u, view.Measure(6, 3).LineCount);
+    }
+
+    [TestMethod]
+    public void NativeEventSinkCopiesTypedNotificationsAndDisconnects()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer edit = new(owner), other = new(owner);
+        using NativeEventSink sink = new(edit);
+        other.Insert("other document");
+        Assert.AreEqual(0, sink.Drain().Count);
+        edit.Insert("hello");
+        IReadOnlyList<EditChangeKind> events = sink.Drain();
+        Assert.IsTrue(events.Contains(EditChangeKind.ContentChanged));
+        Assert.AreEqual(0, sink.Drain().Count);
+        sink.Dispose();
+        edit.Insert(" world");
+        Assert.AreEqual("hello world", edit.Text);
+        Assert.IsTrue(events.Contains(EditChangeKind.ContentChanged));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => sink.Drain());
     }
 }

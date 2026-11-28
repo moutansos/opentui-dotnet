@@ -9,23 +9,26 @@ public sealed class StyledTextTests
 {
     private static CellFrame Draw(TextBufferView view, int width = 12, int height = 4)
     {
-        using OptimizedBuffer buffer = new(width, height);
+        using OptimizedBuffer buffer = new(view.ResourceContext, width, height);
         buffer.Clear(Color.Black);
         view.Draw(buffer);
         return buffer.Capture();
     }
 
     [TestMethod]
-    public void RegistryExhaustionIsExplicitAndPlainReplacementPreservesLiveViewEllipses()
+    public void RegistryFlatteningAndReplacementPreserveLiveViewEllipses()
     {
-        using TextBuffer text = new();
+        using ResourceContext owner = new();
+        using TextBuffer text = new(owner);
         using TextBufferView view = text.CreateView();
-        for (int i = 0; i < 254; i++) text.Append("x");
-        Assert.ThrowsExactly<InvalidOperationException>(() => text.Append("lost"));
-        Assert.ThrowsExactly<InvalidOperationException>(() => text.SetStyledText(new(new StyledChunk("lost"))));
-        Assert.AreEqual(new string('x', 254), text.Text, "Styled slot exhaustion is checked before mutation");
-        Assert.ThrowsExactly<InvalidOperationException>(() => text.Text = "replacement needs a native-owned slot");
-        using TextBuffer reusable = new() { Text = "seed" };
+        for (int i = 0; i < 700; i++) text.Append("x");
+        Assert.AreEqual(new string('x', 700), text.Text);
+        view.SetViewport(0, 0, 6, 1);
+        view.SetTruncate(true);
+        Assert.AreEqual("x...xx", Draw(view).GetText(0, 0, 6));
+        text.SetStyledText(new(new StyledChunk("styled after append")));
+        Assert.AreEqual("styled after append", text.Text);
+        using TextBuffer reusable = new(owner) { Text = "seed" };
         using TextBufferView reusableView = reusable.CreateView();
         for (int i = 0; i < 300; i++) reusable.Text = "abcdefghij";
         reusableView.SetViewport(0, 0, 6, 1);
@@ -40,13 +43,14 @@ public sealed class StyledTextTests
     [TestMethod]
     public void StyledChunksCopyUnicodeColorsAttributesAndLinksAndReplaceWithoutRegistryExhaustion()
     {
-        using TextBuffer text = new();
+        using ResourceContext owner = new();
+        using TextBuffer text = new(owner);
         using TextBufferView view = text.CreateView();
         view.SetWrapMode(WrapMode.Character);
         view.SetViewport(0, 0, 6, 4);
         for (int i = 0; i < 300; i++)
         {
-            text.Append("old borrowed bytes");
+            text.Append("old copied bytes");
             text.SetStyledText(new(new StyledChunk("a界", new(Color.Rgb(255, 0, 0), Attributes: TextAttributes.Bold)),
                 new StyledChunk("e\u0301👩‍💻bc", new(Color.Rgb(0, 255, 0), Color.Black, TextAttributes.Italic, "https://example.com"))));
         }
@@ -62,8 +66,13 @@ public sealed class StyledTextTests
         Assert.AreEqual(Color.Rgb(0, 255, 0), frame[3, 0].Foreground);
         Assert.AreEqual(TextAttributes.Italic, frame[3, 0].Attributes & (TextAttributes)255);
         Assert.AreNotEqual(0u, (uint)frame[3, 0].Attributes & ~255u, "Native hyperlink metadata survives the temporary input arrays");
+        string url = owner.GetLinkUrl(frame[3, 0].LinkId);
+        Assert.AreEqual("https://example.com", url);
+        Assert.IsTrue(text.GetLineHighlights(0).Any(highlight => (highlight.StyleId & 0x80000000u) != 0 && highlight.Priority == 1));
         text.SetStyledText(new());
-        Assert.AreEqual("", text.Text, "Native zero-chunk no-op is handled explicitly");
+        Assert.AreEqual("", text.Text, "A zero-chunk replacement clears the native document");
+        Assert.AreEqual("https://example.com", url, "The copied URL survives link retirement");
+        Assert.ThrowsExactly<NativeException>(() => owner.GetLinkUrl(frame[3, 0].LinkId));
         text.SetStyledText(new(new StyledChunk("")));
         Assert.AreEqual("", text.Text);
         text.Text = "plain";
@@ -75,13 +84,16 @@ public sealed class StyledTextTests
     }
 
     [TestMethod]
-    public void HighlightsHaveBufferLocalOwnershipAndNativeColumnConventions()
+    public void SharedHighlightsHaveTableOwnershipAndNativeColumnConventions()
     {
-        using TextBuffer text = new() { Text = "a界\nbc" };
+        using ResourceContext owner = new();
+        using SyntaxStyle styles = new(owner);
+        using TextBuffer text = new(owner) { Text = "a界\nbc" };
         text.SetStyle(Color.White, Color.Black);
         using TextBufferView view = text.CreateView();
         view.SetViewport(0, 0, 8, 3);
-        TextHighlightStyle style = text.RegisterStyle("accent", new(Color.Rgb(255, 0, 0), Attributes: TextAttributes.Underline));
+        TextHighlightStyle style = styles.Register("accent", new(Color.Rgb(255, 0, 0), Attributes: TextAttributes.Underline));
+        text.SetSyntaxStyle(styles);
         text.AddHighlight(1, 4, style, reference: 42); // 界 and b, excluding the newline.
         CellFrame frame = Draw(view);
         Assert.AreEqual(Color.Rgb(255, 0, 0), frame[1, 0].Foreground);
@@ -92,8 +104,11 @@ public sealed class StyledTextTests
         text.AddHighlight(0, 1, style);
         text.ClearHighlights();
         Assert.AreEqual(Color.White, Draw(view)[0, 0].Foreground);
-        using TextBuffer other = new();
+        using TextBuffer other = new(owner) { Text = "a" };
         Assert.ThrowsExactly<ArgumentException>(() => other.AddHighlight(0, 1, style));
+        other.SetSyntaxStyle(styles);
+        other.AddHighlight(0, 1, style);
+        Assert.AreEqual(style.Id, other.GetLineHighlights(0).Single().StyleId);
         Assert.AreEqual("界", text.GetTextRange(2, 3), "Native range includes the cluster when starting inside its width");
         Assert.AreEqual("\nb", text.GetTextRange(3, 5), "Range offsets count newlines, unlike highlight offsets");
         Assert.AreEqual(2, text.DisplayOffsetToUtf16(2), "Inside 界 rounds forward to its UTF-16 end");
@@ -108,7 +123,8 @@ public sealed class StyledTextTests
     [TestMethod]
     public void NativeTruncationTabsAndCopiedLineInformation()
     {
-        using TextBuffer text = new() { Text = "abcdefghij\n界b" };
+        using ResourceContext owner = new();
+        using TextBuffer text = new(owner) { Text = "abcdefghij\n界b" };
         using TextBufferView view = text.CreateView();
         view.SetWrapMode(WrapMode.Character);
         view.SetViewport(0, 1, 4, 2);
@@ -133,7 +149,7 @@ public sealed class StyledTextTests
         Assert.AreEqual("a→   b", frame.GetText(0, 0, 6));
         Assert.AreEqual(Color.Rgb(255, 0, 0), frame[1, 0].Foreground);
         text.Dispose();
-        Assert.AreEqual(new TextLineInfo(4, 4, 0, 1), snapshot[1], "No native borrowed arrays escape the lock");
+        Assert.AreEqual(new TextLineInfo(4, 4, 0, 1), snapshot[1], "Line arrays are owned copies");
     }
 
     [TestMethod]
@@ -154,7 +170,8 @@ public sealed class StyledTextTests
         StyledText immutable = new(chunks);
         chunks[0] = new("changed");
         Assert.AreEqual("original", immutable.ToString());
-        using TextBuffer text = new() { Text = value };
+        using ResourceContext owner = new();
+        using TextBuffer text = new(owner) { Text = value };
         Assert.AreEqual(3u, text.Utf16ToDisplayOffset(2), "CJK display columns come from native, not UTF-16 or grapheme counts");
         Assert.ThrowsExactly<ArgumentException>(() => text.Utf16ToDisplayOffset(3));
         Assert.AreEqual(value.Length, text.DisplayOffsetToUtf16(text.DisplayLength));
@@ -163,9 +180,10 @@ public sealed class StyledTextTests
     [TestMethod]
     public void ZeroWidthBoundariesCollapseWithoutRejectingDocumentEndsOrSplittingVisibleClusters()
     {
+        using ResourceContext owner = new();
         foreach (string value in new[] { "\u200b", "\u0301", "\u200b\u200b", "\u0301\u0301" })
         {
-            using TextBuffer text = new() { Text = value };
+            using TextBuffer text = new(owner) { Text = value };
             Assert.AreEqual(0u, text.DisplayLength);
             Assert.AreEqual(0u, text.Utf16ToDisplayOffset(0));
             Assert.AreEqual(0u, text.Utf16ToDisplayOffset(value.Length));
@@ -173,15 +191,15 @@ public sealed class StyledTextTests
         }
         foreach (string value in new[] { "a\u200bb", "\u200bab", "ab\u200b" })
         {
-            using TextBuffer text = new() { Text = value };
+            using TextBuffer text = new(owner) { Text = value };
             int[] starts = System.Globalization.StringInfo.ParseCombiningCharacters(value);
             foreach (int index in starts)
                 Assert.IsTrue(text.Utf16ToDisplayOffset(index) <= text.DisplayLength);
             Assert.AreEqual(2u, text.Utf16ToDisplayOffset(value.Length));
         }
-        using TextBuffer combined = new() { Text = "e\u0301x" };
+        using TextBuffer combined = new(owner) { Text = "e\u0301x" };
         Assert.ThrowsExactly<ArgumentException>(() => combined.Utf16ToDisplayOffset(1));
-        using TextBuffer lines = new() { TabWidth = 4, Text = "\u200b\na\t\u200bb\u200b" };
+        using TextBuffer lines = new(owner) { TabWidth = 4, Text = "\u200b\na\t\u200bb\u200b" };
         Assert.AreEqual(0u, lines.Utf16ToDisplayOffset(1));
         Assert.AreEqual(1u, lines.Utf16ToDisplayOffset(2));
         Assert.AreEqual(6u, lines.Utf16ToDisplayOffset(5));
@@ -193,7 +211,8 @@ public sealed class StyledTextTests
     [TestMethod]
     public void RepeatedLargePlainReplacementReclaimsNativeRopeMemoryWithALiveView()
     {
-        using TextBuffer text = new();
+        using ResourceContext owner = new();
+        using TextBuffer text = new(owner);
         using TextBufferView view = text.CreateView();
         string value = string.Concat(Enumerable.Repeat("abcdefghij\n", 1000));
         for (int i = 0; i < 100; i++) text.Text = value;
@@ -213,34 +232,45 @@ public sealed class StyledTextTests
     }
 
     [TestMethod]
-    public void RepeatedEmptyReplacementDoesNotAllocateNativeRopesAndStillClearsHighlights()
+    public void EmptyReplacementsClearHighlightsAndKeepTheViewUsable()
     {
-        using TextBuffer text = new() { Text = "seed" };
+        using ResourceContext owner = new();
+        using SyntaxStyle styles = new(owner);
+        using TextBuffer text = new(owner);
         text.SetStyle(Color.White, Color.Black);
         using TextBufferView view = text.CreateView();
-        TextHighlightStyle accent = text.RegisterStyle("accent", new(Color.Rgb(255, 0, 0)));
-        text.AddHighlight(0, 4, accent);
-        text.Text = "";
-        StyledText noChunks = new(), emptyChunk = new(new StyledChunk(""));
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
-        using System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess();
-        process.Refresh();
-        long before = process.WorkingSet64;
-        for (int i = 0; i < 100_000; i++)
-        {
-            text.Text = "";
-            text.SetStyledText(noChunks);
-            text.SetStyledText(emptyChunk);
-        }
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
-        process.Refresh();
-        Assert.IsLessThan(64L * 1024 * 1024, process.WorkingSet64 - before,
-            "Empty replacement must not allocate a new native rope; all-empty native styled input does not reclaim the arena");
-        text.Append("a");
         view.SetViewport(0, 0, 6, 1);
-        Assert.AreEqual(Color.White, Draw(view)[0, 0].Foreground, "Replacement clears old highlights even when the next flow is empty");
-        text.Text = "abcdefghij";
-        view.SetTruncate(true);
-        Assert.AreEqual("a...ij", Draw(view).GetText(0, 0, 6));
+        Color red = Color.Rgb(255, 0, 0);
+        TextHighlightStyle accent = styles.Register("accent", new(red));
+        text.SetSyntaxStyle(styles);
+
+        // The isolated native TextVerifier probe covers retention, not the managed runtime's RSS.
+        (string Name, Action Replace)[] replacements =
+        [
+            ("empty plain text", () => text.Text = ""),
+            ("Clear()", text.Clear),
+            ("zero styled chunks", () => text.SetStyledText(new())),
+            ("one empty styled chunk", () => text.SetStyledText(new(new StyledChunk("")))),
+        ];
+        foreach (var (name, replace) in replacements)
+        {
+            view.SetTruncate(false);
+            text.Text = "seed";
+            text.AddHighlight(0, 4, accent);
+            Assert.AreEqual(1u, text.HighlightCount, name);
+            Assert.AreEqual(red, Draw(view)[0, 0].Foreground, name);
+
+            replace();
+            Assert.AreEqual("", text.Text, name);
+            Assert.AreEqual(0u, text.HighlightCount, name);
+            Assert.IsEmpty(text.GetLineHighlights(0), name);
+            Assert.AreEqual("      ", Draw(view).GetText(0, 0, 6), name);
+
+            text.Append("abcdefghij");
+            view.SetTruncate(true);
+            CellFrame frame = Draw(view);
+            Assert.AreEqual("a...ij", frame.GetText(0, 0, 6), name);
+            Assert.AreEqual(Color.White, frame[0, 0].Foreground, name);
+        }
     }
 }

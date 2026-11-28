@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <Import Project="../SceneVerifier/ProductionSources.props" />
+  <ItemGroup>
+    <Compile Include="../../Bbt.OpenTui/CliRenderer.cs;../../Bbt.OpenTui/CliRendererOptions.cs;../../Bbt.OpenTui/FrameRenderedEventArgs.cs;../../Bbt.OpenTui/Runtime/*.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver.cs;../../Bbt.OpenTui.Tests/Harness/ManualTimeProvider.cs;../../Bbt.OpenTui.Tests/Harness/InputParserHarness.cs;../../Bbt.OpenTui.Tests/Harness/BufferHarness.cs" Link="Harness/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Input/TerminalInputParserTests.cs;../../Bbt.OpenTui.Tests/Input/TerminalProtocolParserTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/FrameSchedulingTests.cs;../../Bbt.OpenTui.Tests/Rendering/LifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/HeadlessDriverTests.cs" Link="Cases/HeadlessDriverTests.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/SelectionTests.cs" Link="Cases/SelectionTests.cs" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/SliderRenderable.cs;../../Bbt.OpenTui/Renderables/ScrollBarRenderable.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/SliderRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/ScrollBarRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/ScrollBox*.cs;../../Bbt.OpenTui/Input/ScrollAcceleration.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/ScrollBoxRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/ScrollLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/OptionLabel.cs;../../Bbt.OpenTui/Renderables/OptionSelection.cs;../../Bbt.OpenTui/Renderables/SelectRenderable.cs;../../Bbt.OpenTui/Renderables/TabSelectRenderable.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/SelectRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/TabSelectRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/TextareaRenderable.cs;../../Bbt.OpenTui/Renderables/InputRenderable.cs;../../Bbt.OpenTui/Input/KeyBindings.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/EditBufferRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/InputRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/GoldenTests.cs;../../Bbt.OpenTui.Tests/Integration/NativeBoxTests.cs;../../Bbt.OpenTui.Tests/Integration/StyledTextRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/NativeTextRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <None Include="../../Bbt.OpenTui.Tests/Snapshots/unicode.json" Link="Snapshots/unicode.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedInputParserModeTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/HostedTreeCheck.cs;../../Bbt.OpenTui.Sandbox/ProtocolScreenCheck.cs;../../Bbt.OpenTui.Sandbox/KeyboardScreenCheck.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/PointerRoutingTests.cs;../../Bbt.OpenTui.Tests/Integration/FocusDispatchTests.cs;../../Bbt.OpenTui.Tests/Integration/RendererTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Rendering/RecordedPaintTests.cs;../../Bbt.OpenTui.Tests/Rendering/BufferDrawingTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs;../../Bbt.OpenTui.Sandbox/DemoHost.cs;../../Bbt.OpenTui.Sandbox/Demo.cs;../../Bbt.OpenTui.Sandbox/Palette.cs;../../Bbt.OpenTui.Sandbox/TreeSession.cs;../../Bbt.OpenTui.Sandbox/Ui.cs;../../Bbt.OpenTui.Sandbox/Demos/DragDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/RenderablesDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/StyledTextDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextNodesDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextSelectionDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/InputDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/SliderDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/ScrollBoxDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/StickyScrollDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Menu.cs;../../Bbt.OpenTui.Sandbox/Demos/SelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TabSelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/EditorDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/BouncingBallDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

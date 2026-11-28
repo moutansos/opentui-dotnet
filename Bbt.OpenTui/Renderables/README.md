@@ -1,13 +1,11 @@
 # Foundational renderables
 
-Behavioral reference: upstream OpenTUI [`ac753b48`](https://github.com/sst/opentui/tree/ac753b48d386707a931dcf881d0741905b64b4f9).
-Native ABI: the unchanged `native/opentui.lock.json` pin, OpenTUI 0.5.11 at
-`6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`. This is a functional subset, not full upstream class parity.
-
-The [imperative API decision](../../plans/003-imperative-api-contract.md) specifies
-how this tree composes with `CliRenderer`, its ownership/lifetime contract, and
-proposed input/focus APIs against the later fixed behavioral reference for #35.
-The APIs below describe the implemented foundational subset.
+Behavioral reference: OpenTUI **0.8.4** at
+[`d4a2af24`](https://github.com/anomalyco/opentui/tree/d4a2af24ba50636da5f222367f91746a1bf89644),
+checked Context ABI **2**. See [the scene contract](../../native/CONTEXT-SCENE-NODES.md)
+for staged properties and native layout observations, the
+[imperative API contract](../../plans/003-imperative-api-contract.md) for host composition,
+and the [migration guide](../../MIGRATION-0.2.md) for legacy API changes.
 
 ## Example
 
@@ -17,8 +15,8 @@ using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 
-using var renderer = new Renderer(60, 16); // Or Renderer.CreateTerminal(60, 16).
-using var context = new RenderContext();
+using var context = new RenderContext(60, 16);
+using var renderer = new Renderer(context.Session); // Borrow the exact Session.
 context.Root.Layout = new() { Padding = new(1) };
 var panel = new BoxRenderable(context, "panel")
 {
@@ -34,19 +32,20 @@ var text = new TextRenderable(context, "message")
 };
 context.Root.Add(panel);
 panel.Add(text);
-context.Render(renderer, Color.Black);
+await context.Render(renderer, Color.Black).Presentation;
 
 text.Content = "Updated without individual repaint calls.";
 panel.Layout = panel.Layout with { Width = LayoutValue.Percent(75) };
 renderer.Resize(80, 24);
-context.Render(renderer, Color.Black);
+await context.Render(renderer, Color.Black).Presentation;
 Console.WriteLine(renderer.CaptureFrame().ToPlainText(trimTrailingSpaces: true));
 ```
 
 ## Tree and ownership contracts
 
-- A `RenderContext` owns one `LayoutTree`, its `Root`, and **all** renderables constructed
-  with that context, including detached nodes. It does not own the renderer.
+- A `RenderContext` owns the managed identities for its Session's native scene,
+  including `Root` and detached nodes. Its `ResourceContext` owns the native
+  Context and thread shared by the Session and related resources.
 - `Add(child, index?)` inserts in layout order, reparents within the context, and moves an
   existing child. Index identifies the child to insert before; the count appends.
   `InsertBefore(child, null)` appends; inserting before itself is a no-op.
@@ -60,9 +59,10 @@ Console.WriteLine(renderer.CaptureFrame().ToPlainText(trimTrailingSpaces: true))
 - Invalid indices/anchors, cycles, cross-context reparenting, disposed elements, and adding
   layout children to text throw before tree mutation. Inline `TextNode` children use the separate
   content API below, not Yoga children. The root cannot be reparented.
-- All managed tree operations are single-application-thread APIs. Native calls are serialized.
-  Measurement callbacks cannot mutate or recursively calculate layout. Their exceptions are
-  rethrown after returning from native Yoga; a failed measurement remains dirty for retry.
+- Framework tree operations and their resulting notifications marshal synchronously to the
+  Context owner. Use one logical application caller during setup and the host dispatcher for
+  compound/custom state operations. Measurement callbacks are read-only and report errors
+  after the native stack has returned.
 
 ## Layout, drawing, and invalidation
 
@@ -72,12 +72,12 @@ a new default style resets previous values. Width/height/basis accept `LayoutVal
 padding, and gaps reject auto. Margins and insets allow negative values. `LayoutEdges`
 specifies physical left/top/right/bottom, or `new(value)` sets all four.
 
-Yoga is the sole layout authority. Its native points become rounded terminal-cell `Bounds`
-(`X`, `Y`, `Width`, `Height`), available after painting. They are absolute frame coordinates,
-not UTF-16 indices or percentages. The context root's width/height are set from the supplied
-buffer every frame; put constrained or positioned layouts beneath that root. Box borders
-reserve one cell per enabled side, in addition to padding. Text uses native computed padding
-and native measurement, then updates its native viewport to the resulting content bounds.
+Yoga in the native scene is the sole layout authority. `Bounds` caches completed native
+paint geometry in absolute frame cells, not UTF-16 indices or percentages. `GetLayout`
+reads the native observation without solving, and `MeasureLayout` explicitly solves without
+painting. The renderer sizes the root; put constrained or positioned layouts beneath it.
+Native borders reserve one cell per enabled side. Use an enclosing padded box to inset the
+pinned native text viewport.
 
 `Visible = false` removes the subtree from layout and painting. Stable ascending `ZIndex`
 controls painting without rearranging Yoga children. `Opacity` is clamped to 0–1 (nonfinite
@@ -87,18 +87,106 @@ its content viewport. Clip and opacity stacks restore in `finally`, including wh
 `Overflow.Scroll` uses the same drawing/hit clipping but lets Yoga measure unbounded content
 along the flex main axis. It does not create offsets by itself; `ScrollBoxRenderable` supplies those.
 
-`BeforeRender` and `AfterRender` are drawing events surrounding the node's own drawing,
-before its children. Their buffer is frame-scoped: do not retain/dispose it, commit or resize
-its renderer, or leave custom drawing stacks unbalanced. Tree/style mutations and recursive
-context rendering during a hook throw; call `RequestRender` to retain invalidation for the
-next frame instead. `RenderSelf` is the corresponding subclass drawing hook.
+### Native box options
+
+`BoxRenderable` paints its body in the scene. Set
+`Border` to select the sides, `Title`/`BottomTitle` to label their respective
+edges, and `ShouldFill` to control the interior fill. Set `Focusable = true`
+and `FocusedBorderColor` to style the focus path without a managed paint hook.
+`TitleColor = null` follows the current border color.
+
+To override glyphs, import `System.Text` and assign an eleven-rune
+`BorderCharacters` value. For example, with `Border = BorderSides.All`:
+
+```csharp
+panel.CustomBorderChars = new(new('+'), new('+'), new('+'), new('+'),
+    new('-'), new('|'), new('+'), new('+'), new('+'), new('+'), new('+'));
+panel.FocusedBorderColor = Color.Rgb(0, 170, 255);
+```
+
+Use a space rune for a blank cell; use `CustomBorderChars = null` to restore
+the built-in style. Each scalar must pass native one-cell validation. See the
+[native box contract](../../native/CONTEXT-SCENE-NODES.md#native-boxes-96)
+for resets, validation, and deliberate C# differences from TypeScript.
+
+### Custom painting and intrinsic measurement
+
+`BeforeRender` and `AfterRender` take a **write-only `RecordingSurface`**, not
+`OptimizedBuffer`. For a subclass body, opt in with `base(context, recordSelf: true)`
+and override `RenderSelf(RecordingSurface)` (or call protected `SetRecordedBody` when
+deliberately replacing a built-in body). No opt-in or reflection is needed for the events.
+Native orders those phases around the body, all before descendants. A childless
+example with custom measurement:
+
+```csharp
+sealed class Rule : Renderable
+{
+    private int columns;
+
+    public Rule(RenderContext context, int columns) : base(context, recordSelf: true)
+    {
+        this.columns = Math.Max(0, columns);
+        Layout = Layout with { AlignSelf = Align.FlexStart };
+        SetMeasureProvider((_, _, _, _) => new(this.columns, 1));
+    }
+
+    public void SetColumns(int value) => Mutate(() =>
+    {
+        columns = Math.Max(0, value);
+        InvalidateIntrinsicSize();
+    });
+
+    protected override void RenderSelf(RecordingSurface surface)
+    {
+        CellRect prepared = surface.Bounds;
+        surface.DrawText(new string('-', prepared.Width), prepared.X, prepared.Y, Color.White);
+    }
+}
+```
+
+- Draw in absolute frame cells using `surface.Bounds`, not potentially older node `Bounds`.
+  The slot supplies its native clip and opacity. Custom stacks cannot remove the inherited
+  entry and are reset between phases. `Clear` and color matrices explicitly affect the
+  entire frame, independent of the slot clip/opacity.
+  See [buffer drawing and color values](../../native/CONTEXT-BUFFERS.md#drawing-and-color-values-103)
+  for cells, glyphs, fitted text, grids, pixels and cropped composition. `Clip` and
+  `InheritedOpacity` describe the slot's initial state; they do not read back custom pushes.
+- The root does not accept paint hooks. Attach a custom child at the required paint order.
+  A recording cannot read or borrow any frame plane and expires on return from that phase.
+  Use `BufferedRenderable.DrawSurface(OptimizedBuffer)` to draw/read an owned local surface
+  in preparation. It resizes to positive native layout dimensions and is composed by native
+  as the node's body, not its whole subtree. `FrameBufferRenderable` additionally supplies
+  an initially sized surface you can draw into before attachment. The node owns that buffer;
+  do not resize or dispose a borrowed reference to it. Call `RequestRender` after editing it
+  outside preparation. Use an explicit same-Context offscreen buffer plus `Compose` when
+  a recording needs a copy of an existing surface.
+- Direct tree, style, resource writes, disposal and nested rendering reject during recording.
+  Prepare mutations before recording; `RequestRender` schedules a later frame. To remove a
+  node or independently owned composition source from **this** frame, call
+  `surface.RequestRetirement(nodeOrBuffer)`. The request does not dispose in the hook.
+  A node must be non-root in the same Session; a buffer must be live, independently owned in
+  the same Context, not a node surface. Later phases of pending nodes and later compositions
+  of pending buffers are skipped. If recording aborts before applying requests, they are
+  dropped; once accepted, retirement survives any later failure. Cleanup and notifications
+  run on the owner after commit or cancellation. Those callbacks see the retired topology;
+  a notification mutation affects later frames, not the painted draft. Refocus requests
+  wait for the disposed focus loss. In hosted callbacks, use `CliRenderer.Resize` to defer
+  resizing until publication. A callback failure does not undo an accepted commit.
+- A custom measure provider runs synchronously on the owner *inside* native Yoga. It is a
+  leaf-only provider; return finite nonnegative sizes in cells. Completed layout, scene
+  style/text/provider queries are read-only and do not flush. Production flushes all open
+  scenes sharing the owner before any measurement-capable native call. Recursive measure,
+  mutation, `RequestRender` and disposal are forbidden during measurement. Exceptions are
+  captured and rethrown only after the native call returns. `SetMeasureProvider(null)` clears
+  the provider; it does not restore an overridden built-in provider. `RequestRender` alone
+  does not invalidate Yoga's measurement cache; use `InvalidateIntrinsicSize`.
 
 Content/style/tree mutations set context-wide `IsDirty` (also exposed on renderables).
-`Paint(buffer)` runs the frame phases below without clearing or committing. `Render(renderer, ... )`
-clears, paints, and commits, obtaining a fresh borrowed buffer each time. Both always perform
-a synchronous pass, including when clean, so external buffer/renderer resizing is reflected
-on the next call. Successful painting clears invalidation unless a hook requested another
-pass; failures and skipped commits leave it dirty. When hosted by `CliRenderer`,
+`Render()` attempts one frame and returns `FrameSubmission`; await `Presentation` for an
+owned copy of delivered cells. `Render(renderer, ...)` requires the exact same Session.
+There is no `Paint(buffer)` traversal. Successful presentation clears captured invalidation;
+requests made from hooks affect a later frame, and failures and skipped commits stay dirty.
+When hosted by `CliRenderer`,
 invalidation automatically schedules paced frames and skipped-commit retries.
 `node.RequestLive()` and `node.AddFrameCallback(Action<TimeSpan>)` return independent
 disposable leases, active while attached and effectively visible. Frame callbacks
@@ -108,15 +196,17 @@ See the [runtime scheduling contract](../Runtime/README.md#demand-driven-frames-
 
 ## Lifecycle and geometry phases
 
-Every `Paint`/`Render` pass uses one order: pre-layout lifecycle passes, Yoga calculation,
-geometry synchronization, then paint. There is no second layout engine.
+Native drives one layout/paint model. Host frame callbacks run before the attempt; within
+the attempt native selects work and can require additional preparation rounds.
 
 | Phase | What runs | What may change |
 | --- | --- | --- |
-| Update | `OnLifecyclePass` for nodes registered with `RegisterLifecycle`, in registration order, while attached and effectively visible; then internal native-state preparation for all visible nodes | Content that measurement reads. A disposed, detached, hidden or unregistered node is skipped, including one removed earlier in the same pass. Pending text uploads flush after all callbacks, even when fixed-size Yoga leaves skip measurement. |
-| Layout | One Yoga calculation from the root at the buffer size | Computed layout only. Measurement callbacks still cannot mutate the tree. |
-| Geometry | `Bounds` is refreshed top-down. A changed border box calls `OnGeometryChanged`, then `GeometryChanged` | Layout-dependent native viewports. `TextRenderable` sets its content viewport here, so `RenderSelf` only draws. One `RequestRender` during this phase schedules a second update/layout/geometry pass; a request during that follow-up stays dirty for the next frame. |
-| Paint | Existing `BeforeRender`, `RenderSelf`, `AfterRender` and children | Drawing only. Tree, style and layout mutation still throws. `RequestRender` retains another frame. |
+| Preparation | Native `UPDATE`, `RESIZE` and root `LAYOUT_CHANGED` requests. `OnLifecyclePass` is selected at most once per attempt, possibly after Yoga has solved. No cross-node callback order is promised. | Geometry/preparation callbacks may mutate; native decides whether to solve or prepare again within fixed bounds. Custom owned surfaces redraw here. |
+| Recording | One `RECORD` request, then `BeforeRender`, recorded self (if opted in), and `AfterRender` for native-selected slots, in paint order. | Drawing only; `RequestRender` retains another frame. Native plays the recording at each node's paint position. |
+| Draft/presentation | `DONE` synchronizes remaining native geometry; commit and output delivery then complete. | Geometry handlers at `DONE` affect later frames. Capture and hits publish at the presentation endpoint, not at `DONE`. |
+
+See [the recording contract](../../native/CONTEXT-PAINT-HOOKS.md) for bounds,
+failure handling and pinned native/managed differences.
 
 `IsEffectivelyVisible` means attached to `Context.Root` and `Visible` through every ancestor.
 Opacity and clipping do not change it. `AttachmentChanged` reports the node, its previous and
@@ -134,13 +224,15 @@ Focus uses the same eligibility rule but its own transition queue; see the
 
 ## Styled text and inline nodes
 
-`TextRenderable` derives from the shared `TextBufferRenderable` foundation. Existing `Content`,
-`Foreground`, `Background`, `Attributes` and `WrapMode` usage still works. The native buffer/view
-own measurement, wrapping, truncation and drawing; the renderable is one Yoga leaf regardless of
-the number of styles. No managed string-width estimator participates in layout.
+`TextRenderable` and `TextBufferRenderable` share `TextFlowRenderable`. The former is an owned
+native text node; the latter can bind an explicit same-Context public `TextBufferView`. The native
+scene owns measurement, wrapping, truncation and drawing; each renderable is one Yoga leaf.
+See [the scene text guide](../../native/CONTEXT-TEXT-NODES.md) for ownership, line/scroll coordinates,
+selection, and migration differences from the legacy implementation.
 
 ```csharp
 using Bbt.OpenTui.Text;
+using static Bbt.OpenTui.Text.StyledText;
 
 var flow = new TextRenderable(context) { Attributes = TextAttributes.Bold };
 var sentence = flow.Add("Inherited blue ", new TextStyle(Color.Rgb(80, 150, 255)));
@@ -150,24 +242,21 @@ panel.Add(flow);
 emphasis.Text = "changed incrementally";
 
 // Or replace the same authoritative inline tree with an immutable chunk snapshot:
-flow.StyledContent = new StyledText(
-    new StyledChunk("Normal "),
-    new StyledChunk("link", new TextStyle(Color.Rgb(80, 150, 255),
-        Attributes: TextAttributes.Underline, Link: "https://opentui.com")));
+flow.StyledContent = Compose($"Normal {Link("https://opentui.com", Fg("brightBlue", "link"))}");
 ```
 
 - `TextNode.Text` precedes its ordered `Children`. `Add(string, style)` returns a new node;
   `Add(node, index?)`, `InsertBefore`, `Remove` and `Clear` support identity-preserving mutation.
   Colors/links inherit when null; attributes combine with bitwise OR. There is no attribute-unset
   or explicit link-reset sentinel. Chunk boundaries may divide graphemes, but not surrogate pairs;
-  native lays out the concatenation and assigns a cluster the style at its start.
+  native lays out the concatenation. Style ranges use native independently measured chunk widths.
 - `TextNode` is context-bound inline content, deliberately **not** `BaseRenderable`/`Renderable`:
   no Yoga node, independent hit target, focus, bounds or global renderable lookup. `TextNode` on the
   flow exposes its owned root; its typed `Children` is the authoritative content tree. Unlike
   upstream's string/node union, every inline child is a typed node, optionally containing text.
-- Mutations invalidate cached chunks along the ancestor path; inherited-style changes refresh
-  affected descendant caches. The host coalesces changes and uploads a dirty flow once before
-  layout, not once per run. Native replacement still rebuilds the complete flow, not a rope diff.
+- Attached mutations flush earlier staged scene properties and upload immediately. The managed
+  tree is published only after checked native acceptance. Native replacement still rebuilds the
+  complete flow, not a rope diff; style-only identical-byte changes do not dirty Yoga.
 - Attached inline nodes are recursively disposed with their owning flow. `Remove`, `Clear`,
   `Content = ...` and `StyledContent = ...` **detach**, not dispose, previous inline children;
   dispose retained detached nodes yourself before disposing the context. Inline roots cannot
@@ -177,9 +266,10 @@ flow.StyledContent = new StyledText(
   `Content` reads concatenated text and assignment replaces it; `StyledContent` reads a resolved
   immutable snapshot and assignment replaces it. Later `Add` always appends to that tree.
 - `Truncate` enables native middle truncation (`...`, not U+2026); use `WrapMode.None` for a
-  single-line preview. `TabWidth` follows native clamping to even values in [2,254]; `TabIndicator`
-  is a nullable Unicode scalar and `TabIndicatorColor` styles it. Tab-width changes also rebuild
-  flow highlights. Width/height/padding changes update the content viewport before drawing.
+  single-line preview. `TabIndicator` is a nullable Unicode scalar and `TabIndicatorColor` styles it.
+  Owned scene text has a fixed two-cell tab; use a bound view for custom `TabWidth` or arbitrary-width
+  `MeasureText`. Native preparation sets text viewport size from the border box; use a padded parent
+  to inset text. Line observations use display columns and virtual rows, not UTF-16 indices.
 - `MeasureText` uses native dimensions (width zero means intrinsic). `GetLineInfo` copies
   viewport-visible visual lines; `GetLogicalLineInfo` copies **all visual lines**, despite upstream's
   name. Each snapshot contains the document-global start offset, width, logical source line and
@@ -196,32 +286,27 @@ flow.StyledContent = new StyledText(
 | Native highlight offset | Display columns **excluding LF**. `DisplayLength` excludes LF; subtract the preceding logical-line count from a range offset when constructing a global highlight. |
 | Visual position | Cell row/column after native wrapping; copied line information maps back to source logical lines and document offsets. It is not a string index. |
 
-Each `TextBuffer` exclusively owns a native style registry, destroyed **after** the buffer, also
-through SafeHandle finalization. `RegisterStyle` returns a buffer-local `TextHighlightStyle` token;
-`AddHighlight` rejects tokens from other buffers. Priority and reference IDs are native; defaults
-use priority 2 above styled chunks' priority 1. `RemoveHighlights(reference)` and `ClearHighlights`
-operate on native highlights. Content replacement clears highlights, but registered tokens survive.
-Low-level highlight offsets are fixed columns: after changing low-level `TextBuffer.TabWidth`,
-reapply styled text/highlights if tab widths changed; `TextRenderable` does this automatically.
+Low-level documents take an explicit `ResourceContext`.
+Views retain their document; destroying the document destroys its dependent views. Native scenes
+bind each view to at most one node. Drawing into an owned `OptimizedBuffer` requires the same Context.
+`Append`, `Text` replacement and `SetStyledText` copy inputs. Empty styled replacements clear the
+document. There is no managed pin, reserved append slot or 255-operation ceiling.
 
-`SetStyledText` copies temporary UTF-8/color/link arrays synchronously into native-owned storage;
-empty chunk lists explicitly clear text (the pinned export alone does not). Already-empty
-replacements skip native rope clearing (which otherwise allocates), but still clear highlights. Plain `Append` retains
-pinned bytes until replacement/disposal. Replacement clears the rope and removes borrowed references
-**before** unpinning, reusing its own registered slots. `Text` replacement uses the native copied-text
-path with one default-style chunk: unlike clear-and-append, it reclaims the old rope arena. It never
-resets a registry that has held views: views retain an ellipsis entry there. A no-view empty replacement
-can reset the registry safely to restore append capacity. The registry has 255 shared lifetime slots
-(append high-water mark, one per view even after disposal, and one for plain/styled copied replacement);
-exhaustion throws rather than dropping content. If all slots were consumed before the first copied
-replacement with a live view, create a new buffer. Keep one view per flow rather than repeatedly creating
-views. Plain/styled replacement preserves live views.
+Attach a `SyntaxStyle` to one or more same-Context documents and use its `Register`/`Resolve`
+tokens with `AddHighlight` (global) or `AddLineHighlight` (line-local). Priority defaults to 2,
+above styled runs' native priority 1. `GetLineHighlights` copies line-local spans including styled
+runs. `RemoveHighlights(reference)`, `ClearLineHighlights` and `ClearHighlights` act on native
+records. Plain replacement, file load and `Clear()` on a `TextBuffer` clear highlights;
+replacing an `EditBuffer` retains named highlights on rows that still exist. Named style tokens survive. Low-level
+highlight offsets are fixed columns: reapply highlights if tab-width changes affect them.
+See the [Context text guide](../../native/CONTEXT-TEXT.md) for viewport-local selection, links,
+editor notifications, history and exact pin differences.
 
 The `styled-text` and `text-nodes` sandbox demos port representative lyrics/status/dashboard/link
 and nested composition/dynamic mutation examples from upstream #52's `4954312d` reference. They use
 typed C# chunks instead of tagged template literals; manual updates replace upstream's timed dashboard.
-Selectable-text pointer interaction, per-inline events, font modes and general syntax-style sharing
-are not part of this surface.
+Selectable-text pointer interaction, per-inline events and font modes are not part of the inline
+node surface.
 
 ## Select and key bindings
 
@@ -255,17 +340,17 @@ pages.Focus();
 | `SelectedIndex = n` | Clamps into range (0 when empty). `SelectionChanged` carries previous index, index and option when the index changes. |
 | `Options = list` | Stores an owned read-only copy. A still-valid index is kept, otherwise it clamps. `SelectionChanged` is raised when the index or the selected option changes (`PreviousIndex == Index` for the latter); an equal option at the same index raises nothing. |
 | No options | Index 0, `SelectedOption` null. Movement and `SelectCurrent` do nothing. |
-| Resize, padding, small heights | Each paint uses the current content box. `max(1, height / linesPerItem)` options are visible, centred on the selection. A box shorter than one option shows the selected name and clips the rest. |
+| Resize and small heights | Each paint uses the native paint bounds. `max(1, height / linesPerItem)` options are visible, centred on the selection. A box shorter than one option shows the selected name and clips the rest. |
 
 Keys reach the select only while it is the focused target, after host and select listeners. `PreventDefault`
 on either suppresses navigation and activation; a host `StopPropagation` keeps the key from the select entirely.
 Presses and repeats act; releases never do. `MoveUp`, `MoveDown` and `SelectCurrent` are the same operations
 for applications and frontends. The background fills the border box (`FocusedBackgroundColor` while focused);
-options draw with native text into the content box, inside inherited clip and opacity. Each row is a 1-cell margin,
+options record fitted native text into the same bounds, inside native inherited clip and opacity. Each row is a 1-cell margin,
 an optional `▶ ` gutter, the name, then the description line and `ItemSpacing` blank lines. The scroll thumb
-uses the last column; upstream leaves the first track row free, and a track shorter than three rows splits every row evenly.
-Native text origins are unsigned, so a name or description that starts above or left of the frame is omitted,
-while fills are trimmed.
+uses the last column; text on that row stops before the thumb. Upstream leaves the first track row free, and a
+track shorter than three rows splits every row evenly. Text and fills with signed origins are clipped by native;
+a wide glyph is drawn only if all its cells fit.
 
 `KeyBindingMap<TAction>` is the shared keybinding-to-action utility for widgets. It takes explicit defaults,
 overrides and aliases (`KeyBinding<TAction>(key, modifiers, action)`). Modifiers match exactly; lock keys are
@@ -276,7 +361,7 @@ to `escape`, and keypad keys to their main-keyboard names. Custom aliases merge 
 to itself to disable one. Point a custom alias at a canonical name (`["s"] = "down"`), not at another alias.
 `SelectRenderable.DefaultKeyBindings` lists the select's defaults and `KeyMap` the effective map.
 
-Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the #35 reference:
+Deliberate differences from upstream [OpenTUI 0.8.4 `Select.ts`](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Select.ts):
 
 - Typed generic values instead of `value?: any`, and C# events with payload objects instead of emitter arguments.
 - `SelectionChanged` reports effective changes: upstream also emits for a blocked move, and emits nothing when
@@ -290,7 +375,9 @@ Deliberate differences from upstream `Select.ts`/`keybinding.internal.ts` at the
   not exposed.
 - A box shorter than one option shows the clipped selected name; upstream draws nothing. The scroll thumb stays
   inside the box at every height, and movement on an empty list stays at 0 instead of reaching -1.
-- Direct native drawing that honours padding replaces upstream's private frame buffer. The select is a leaf.
+- The select is a leaf with a recorded body. Its own `Layout.Padding` participates in Yoga sizing,
+  but the pinned ABI supplies border-box paint bounds without computed padding. To inset a widget's paint,
+  place it inside a padded `BoxRenderable`; Yoga positions the actual child.
 - No ASCII `font` option and no public `handleKeyPress`: focused dispatch calls the `OnKeyDown` default, and
   applications call `MoveUp`, `MoveDown` and `SelectCurrent` directly.
 
@@ -323,27 +410,27 @@ tabs.Focus();
 | `Options`, `SelectedIndex`, `SelectedOption` | Same owned-copy, clamping, empty (index 0/null), value-equality and effective-change rules as Select. Replacement notifies even when only the selected option changes. Set Options before SelectedIndex in initializers. |
 | `SelectionChanged` | Runs synchronously after state storage and render invalidation, never implicitly activates. Reentrant callbacks retain their payload snapshots. Disposal stops later listeners. |
 | `TabWidth` | Positive cell count, default 20. A tab reserves one cell on each side of its name. Invalid widths throw without mutation. |
-| Width, padding, resize | `max(1, contentWidth / TabWidth)` complete tab slots, centred on the active index and clamped to the options. When even one slot does not fit, the active tab uses the available width. A trailing partial slot is blank. No stored scroll state and no selection event on resize. |
-| Narrow names/descriptions | Cell-width ellipsis truncation uses the pinned native text measurement and .NET whole extended-grapheme cut points. Each label is clipped to its own text slot. Zero/negative text space draws nothing. Only the first physical line is used; tabs become spaces. Standalone clusters measuring zero columns (including format characters and leading combining marks) are omitted for display, without changing options/events; attached accents and ZWJ emoji remain intact. |
+| Width and resize | `max(1, paintWidth / TabWidth)` complete tab slots, centred on the active index and clamped to the options. When even one slot does not fit, the active tab uses the available width. A trailing partial slot is blank. No stored scroll state and no selection event on resize. |
+| Narrow names/descriptions | Native fitted text chooses the ellipsis and cuts on whole glyphs using the render buffer's width method. Zero/negative text space draws nothing. Only the first physical line is used; tabs become single spaces. Native skips standalone zero-column clusters; attached accents and ZWJ emoji follow the active native width method. Rendering leaves the option strings intact. |
 | `ShowScrollArrows` | Defaults true. Overlays `‹`/`›` at the first/last content cell only when options are hidden on that side. At width 1, the right arrow wins if both apply. Turning arrows off reclaims those cells, not another tab slot. |
 | `ShowUnderline`, `ShowDescription` | Both default true. Intrinsic content height is 1 + underline + description rows (plus Yoga padding). Underline spans the active tab; description spans the strip. Flag changes remeasure the same Yoga leaf. Explicit height/min/max and flex constraints may clip rows; descriptions do not displace the underline. |
-| Focus/style | Transparent background, white text, focused background `#1a1a1a`, focused text white, selected background `#334455`, selected text `#ffff00`, selected description `#cccccc`. Background fills the border box; tab drawing stays in the padded content box and honours inherited clipping/opacity. |
+| Focus/style | Transparent background, white text, focused background `#1a1a1a`, focused text white, selected background `#334455`, selected text `#ffff00`, selected description `#cccccc`. Background and tabs draw into the border box, with native inherited clipping/opacity. Use a padded parent for an inset. |
 
 `TabSelectAction` and `KeyBindingMap<TabSelectAction>` provide the same default/override/alias conventions
 as the list, including exact modifiers, press/repeat-only defaults and host/widget `PreventDefault` interception.
 Use `MoveLeft`, `MoveRight`, `SelectCurrent` or the public properties for programmatic operations.
 
-Behavioral reference: upstream [`TabSelect.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/TabSelect.ts).
-The native pin is unchanged; existing production text, layout and buffer wrappers suffice.
+Behavioral reference: upstream [OpenTUI 0.8.4 `TabSelect.ts`](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/TabSelect.ts).
 Deliberate managed differences: one shared typed option/event model instead of `any` and emitter arguments;
-effective-change notifications and notifying replacements as for Select; cell-aware, whole-grapheme truncation
-instead of UTF-16 substring slicing; padding-aware direct drawing instead of a private frame buffer;
-intrinsic height that respects explicit application layout constraints instead of forcing height; no public
-`handleKeyPress`, mouse navigation or automatic content ownership. Text starting above/left of the frame is
-omitted under the same unsigned-origin convention as Select, while fills are trimmed.
-Labels use the existing native text view for both measurement and drawing, with per-slot clips. Standalone
-zero-column clusters are filtered for display because the pinned native drawing paths otherwise disagree
-with their measured widths. Normalized labels are cached only for the current options and dropped on replacement.
+effective-change notifications and notifying replacements as for Select; first-line and single-space tab policy;
+native intrinsic measurement that respects explicit application layout constraints instead of forcing height;
+no public `handleKeyPress`, mouse navigation or automatic content ownership. Both widgets marshal programmatic
+changes and synchronous events to the Context owner. Labels wholly outside the native recording clip cost no
+text encoding; partially visible labels retain their full slot width and origin for native fitting. If a label
+exceeds the native 65,536 UTF-8 byte limit, only its paint representation is shortened at a .NET extended
+grapheme boundary. TabSelect reserves space for an ellipsis in that bounded prefix; Select clips without a
+marker. Glyphs beyond the byte budget are not displayed even if earlier zero-width clusters leave room in the
+slot. Options and events retain the entire original strings.
 
 The `tab-select` sandbox demo ports upstream's F/U/P/S/W controls and keyboard strip, adding an
 application-owned content panel updated on `SelectionChanged` and independent activation status.
@@ -352,8 +439,8 @@ resize, narrow widths, Unicode, clipping, opacity and content switching through 
 
 ## Slider
 
-`SliderRenderable` (#51) is a focusable leaf range control on the existing tree, Yoga layout, dispatcher,
-key map and pointer router. It introduces no native pin change, secondary widget state or frame loop.
+`SliderRenderable` is a focusable leaf backed by the native `OT_SCENE_SLIDER` body.
+The [native controls guide](../../native/CONTEXT-SLIDERS.md) describes the 0.8.4 observations and limits.
 
 ```csharp
 SliderRenderable volume = new(host.Context, SliderOrientation.Horizontal, "volume")
@@ -378,14 +465,14 @@ volume.Focus();
 | `ValueChanged` | Synchronous effective changes only, after state storage and render invalidation. Payload snapshots previous/current value and `Programmatic`, `Keyboard`, `Pointer`, `Range` or `Step` reason. No-op assignments, blocked keys, focus and layout do not notify. Reentrant edits retain original payloads; disposal stops later listeners. |
 | Left-pointer press | Focuses then captures immediately, so even the first motion outside the track stays on the slider. Thumb presses preserve the half-cell grab offset. Track presses jump to a clamped stepped value; the first/last cell reaches Min/Max. Public pointer handlers can prevent the default. Other buttons and wheel do not change the slider. |
 | Drag/release | Uses left-button drag reports and the current track/range/step, clamping outside bounds. Left (or unidentified X10) release applies its final position even without a motion report, then raises `DragCompleted` once, before PointerUp when capture generates DragEnd. Other button releases do not move the value, complete the gesture or release capture. A click without axis motion leaves the value unchanged; completion still reports it. Programmatic/key updates never complete a drag. |
-| Cancellation | Hide, detach, ancestor removal and disposal release shared capture and forget the gesture without completion. Reattachment starts fresh. A focus callback that removes/hides/disposes the node cannot resurrect capture. Preventing release defaults can suppress completion, but shared capture-loss cleanup still forgets the gesture; even a later automatic capture cannot resume it. |
-| Layout/resize | Horizontal defaults to height 1; vertical defaults to width 1. Size the other axis through Layout/parent constraints. Track is the padded content box; `TrackBounds` and enclosing `ThumbBounds` are absolute cells. Zero-sized tracks draw nothing, a single cell still supports half-cell movement, and a collapsed range fills the track. Resize changes geometry, never value. Active drag offsets clamp to the resized thumb. |
-| `ViewportSize` / rendering | Positive finite size, default 10, controlling thumb proportion `viewport / (range + viewport)`; rendering uses at least one range unit and one half-cell, as upstream. Background fills the border box; thumb uses `█`, `▌`/`▐` or `▀`/`▄`. Default background `#252527`, foreground `#9a9ea3`; focused background matches and focused foreground is white. Custom focus colors, inherited opacity/clipping, padding and negative frame origins use existing production buffers. |
+| Cancellation | Hide, detach, making the slider unfocusable, disposal, and host suspension/stop cancel capture without completion. A focus callback that changes eligibility cannot resurrect the old press. Preventing release defaults can suppress completion, but shared capture-loss cleanup still forgets the gesture. |
+| Layout/resize | Horizontal defaults to height 1; vertical defaults to width 1. `TrackBounds` and enclosing `ThumbBounds` are absolute cells. The body uses its full paint box; put padding on a parent to inset it. Zero-sized tracks draw nothing, a single cell supports half-cell movement, and a collapsed range fills the track. Resize changes geometry; active drag offsets clamp to the resized thumb. |
+| `ViewportSize` / rendering | Positive finite size, default 10, controlling thumb proportion `viewport / (range + viewport)`; native paint uses at least one range unit and one half-cell. Thumb glyphs are `█`, `▌`/`▐` or `▀`/`▄`. Default background is `#252527`, foreground `#9a9ea3`; focused background matches and focused foreground is white. Native paint owns clipping and opacity, including reapplying the background under a blended thumb. |
 
-Behavioral reference: [`Slider.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/Slider.ts),
-also checked at the unchanged native pin. Deliberate managed differences: validated ordered bounds and
+Behavioral reference: [`Slider.ts` at the 0.8.4 pin](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Slider.ts).
+Managed additions: validated ordered bounds and
 positive step/viewport; explicit atomic range replacement; keyboard/focus styling, stepped values,
-typed reasoned change and completion events; padding-aware drawing; immediate capture/cleanup and
+typed reasoned change and completion events; immediate capture/cleanup and
 last-cell endpoint access. Upstream is continuous and mouse-only, has an `onChange` callback plus emitter,
 does not distinguish drag completion, and requires a pointer coordinate beyond the last cell for direct Max.
 `ViewportSize` is stored as a positive size rather than upstream's setter-only range clamp. It defaults
@@ -397,15 +484,47 @@ with 1-4 focus and R reset. `SliderRenderableTests` drives production native buf
 `HostedRuntimeDriver` through rounding, endpoints, keys/interception, raw pointer input, outside drag,
 completion/cancellation, range/step/viewport changes, resize, tiny tracks, focus, clipping and opacity.
 
-## Scrollbox and scrollbars
+## Scrollbar
 
-`ScrollBoxRenderable` (#48/#49) is a focusable box with one authoritative tree:
-root → `Wrapper` → clipping `Viewport` → translated `Content`. `VerticalScrollBar` is a
-root child, and `HorizontalScrollBar` is a wrapper child. Public `Add`, `InsertBefore`,
-`Remove`, `Children` and direct lookup refer to logical content; recursive lookup also
-finds structural nodes. Removing a structural child explicitly uses its actual parent.
-The root always lays out as a row; configure application flow, gaps and content padding
-through `Content.Layout`. Root `Layout.Padding` remains outer padding around the structure.
+```csharp
+ScrollBarRenderable bar = new(host.Context, ScrollOrientation.Horizontal)
+{
+    Layout = new() { Width = 24, Height = 1 },
+    ScrollSize = 100, ViewportSize = 20, ScrollPosition = 15,
+    ShowArrows = true, ScrollStep = 3,
+    TrackOptions = new() { ForegroundColor = Color.Rgb(130, 150, 200) }
+};
+host.Root.Add(bar);
+```
+
+The native slider track and arrows are private parts of the scrollbar. `HitTest`,
+focus, pointer events and capture address the scrollbar. `TrackBounds` excludes the
+arrow slots and `ThumbBounds` encloses the native half-cells. `TrackColor` and
+`ThumbColor` remain aliases for the track appearance colors. Set `TrackOptions`,
+`StartArrowOptions` or `EndArrowOptions` to `null` to reset that appearance.
+
+- `ShowArrows` defaults to false. With arrows shown, a left press focuses the bar,
+  captures, and changes position by one `ScrollStep` with reason `Arrow`. Holding
+  repeats after 500 ms and every 200 ms on the host clock. Each repeat reads the
+  latest step and position; clamping at an endpoint produces no event. `ArrowRepeatEnabled = false`
+  keeps the immediate step and cancels any pending repeat. Turning repeat back on
+  takes effect at the next press.
+- The track pages by half the viewport on a press outside the thumb. On the thumb,
+  dragging preserves the grab offset. Keyboard directional keys and `hjkl` retain
+  the existing one-fifth viewport policy, with PageUp/PageDown and Home/End.
+- `Auto` visibility follows overflow, `Always` reserves space, and `Hidden` does
+  not. Assigning `Visible` overrides automatic visibility; `ResetVisibilityControl()`
+  restores it. See the [native controls guide](../../native/CONTEXT-SLIDERS.md) for
+  the ABI's geometry, capture and sizing limits.
+
+## Scrollbox
+
+`ScrollBoxRenderable` is a focusable box with native scrolling, clipping and bars.
+Application children have the **scroll box itself as `Parent`**. `Wrapper`,
+`Viewport`, `Content` and the two bars are typed facades over its native-owned
+parts. They have no independent IDs, focus, scene hooks or lifetime. Use
+`box.Add` or `box.Content.Add` for children (both address the same tree);
+place fixed headers and footers alongside the scroll box in a layout container.
 
 ```csharp
 ScrollBoxRenderable logBox = new(host.Context, "log")
@@ -424,114 +543,66 @@ logBox.ScrollChanged += (_, change) => Console.Error.WriteLine($"{change.Positio
 
 | Operation | Observable result |
 | --- | --- |
-| `ScrollTop`, `ScrollLeft`, `ScrollTo`, `ScrollBy` | Integer cell offsets, clamped to content minus viewport. Pre-layout positions are resolved by the first layout. Same-value assignments do not notify. Two-axis calls notify each changed axis in order. |
-| `ScrollHeight`, `ScrollWidth` | Last calculated content extents. A geometry pass reads complete Yoga results before walking children, so the position, child `Bounds`, drawing, hit regions and editor cursor use the same translation. |
-| `ScrollY` / `ScrollX` | Vertical enabled by default, horizontal disabled. A disabled axis constrains content to the viewport and hides its bar; enabling horizontal scrolling allows explicitly wide content. |
-| `VerticalScrollBar`, `HorizontalScrollBar` | Real focusable one-cell gutters, automatically visible when content overflows. Each layout starts from a gutter-free Yoga calculation and adds required automatic gutters until stable, so shrinking content does not retain gutters that create their own overflow. These bounded native-only probes publish no focus/capture transitions; only final visibility is applied. Thumb length is proportional to viewport/content, at least one cell when there is a track. `TrackBounds` / `ThumbBounds` are absolute frame cells. |
-| `Visibility` / `Visible` on a bar | `Auto` follows overflow, `Always` reserves a gutter, `Hidden` reserves none. Assigning `Visible` sets explicit control; `ResetVisibilityControl()` restores `Auto`. Disabled axes always hide their bars. |
-| Wheel | Uses the shared pointer route and its committed, clipped hit grid. A scrollable inner container consumes the whole report, including fractional magnitudes. At its boundary (or on a disabled axis) the report bubbles to the enclosing container; overshoot is not split between containers. Shift swaps axes. Wheel misses fall back to the focused widget. `PreventDefault` suppresses the default scroll. |
-| Arrows / `hjkl` | Moves one fifth of the viewport, at least one cell. PageUp/Down moves half a viewport; Home/End goes to the edge. Uses `KeyBindingMap` aliases and exact unmodified chords. Presses/repeats act, releases do not. |
-| Nested keyboard scrolling | A focused scrollbox or bar tries its own scrolling, then enclosing scrollboxes only at a boundary. Keys focused on other children stay with that widget: editors never inadvertently scroll an ancestor. Public/host `PreventDefault` suppresses the whole scroll default. |
-| Track / thumb | A track press pages half a viewport. A thumb press preserves the grab offset and captures through the existing pointer router, even when the first motion is outside the bar. Release, hide, detach or disposal ends the drag. |
-| `ScrollChanged`, bar `PositionChanged` | Typed effective changes after storing state and requesting a render. Reasons distinguish programmatic, wheel, keyboard, thumb, track, layout clamp and sticky following. `IsFollowing` / `HasManualScroll` reflect the new pin state in the callback. Handlers may dispose the widget; the operation and later notifications then stop. |
-| `StickyScroll`, `StickyStart` | The optional Top/Bottom/Left/Right start edge is applied initially or when changed/enabled. Only a pinned relevant edge follows growth/resize; explicit manual or programmatic movement away cancels following, including an offset assigned before first layout. Returning to the edge re-engages it. Content that fits still pins the configured edge for later growth. Without `StickyStart`, each axis retains its pinned start/end edge. |
-| `ScrollChildIntoView(id)` | Uses the descendant's translated bounds to reveal it by the nearest scroll delta without changing focus. Call after layout. Clipping does not blur a focused editor; `PlaceCursor(renderer)` hides its terminal cursor outside the viewport. |
+| `ScrollTop`, `ScrollLeft`, `ScrollTo`, `ScrollBy` | Whole-cell offsets; native applies requests to the last prepared range immediately and reapplies them after layout. A positive request at or beyond the prior end can mean the new end; use `int.MaxValue` to request the end explicitly, or `AfterLayout` for a finite offset against the new range. |
+| `ScrollHeight`, `ScrollWidth` | Native content extents from preparation. Bars expose the native range (`Maximum`), viewport size excluding viewport padding, and absolute track, thumb and arrow bounds. |
+| Layout and part options | `ScrollY` defaults to true, `ScrollX` to false. A disabled axis caps content size at the viewport and hides its bar. Configure flow/gaps and padding through `Content.Layout`; the root's `Layout.Padding` is forwarded to content as a fallback. `Viewport.Options` sets whole-cell viewport padding and its fill. `Wrapper.BackgroundColor` and `Content.BackgroundColor` set native fills. |
+| Bar options | `Auto` shows when the current viewport overflows. `Always` shows even when it fits, `Hidden` reserves no gutter. `Options` includes overlay/inset, thickness, gap, arrows and colors. `StartArrowOptions` and `EndArrowOptions` independently replace one glyph and its colors. An owned bar's range and thumb sizing are read-only; standalone `ScrollBarRenderable` is still independently configurable. |
+| Wheel and keys | The innermost scroller that can move claims a wheel report, including fractional reports. Ancestor listeners still receive it; only a later report at the edge falls back. Shift swaps axes. Unmodified directional keys and `hjkl` move one fifth of the viewport (at least one cell), PageUp/Down half, and Home/End to the edge. The focused scroll box tries its ancestors at a boundary. |
+| Bar interaction | A track press pages half a viewport. A thumb drag retains the grab offset. Arrow press uses `ScrollStep` and repeats after 500 ms, then every 200 ms on the host clock if enabled. Native bar hits and shared focus/capture identify the box. |
+| `ScrollChanged`, bar `PositionChanged` | Only movement notifies. A two-axis move raises one box event with `HorizontalReason` and `VerticalReason`, then separate bar events. `Reason` is `Layout` when the two axis reasons differ. A reentrant move supersedes older notification on the affected axis only. Immediate commands carry their C# input reason; native preparation infers `Sticky` only for the active following axis, otherwise `Layout`. |
+| `StickyScroll`, `StickyStart` | Choose one enabled Top/Bottom/Left/Right edge. Null disables following. Native follows while stuck (a range of at most one cell counts as stuck when evaluated). Manual movement away pauses following; an explicit move back re-engages it. Changing the follow edge reevaluates the current position. |
+| `ScrollChildIntoView(id or node, align, inset)` | Reveals a descendant with nearest, start or end alignment and a cell inset, without changing focus. The latest request is retried from native geometry after visible layout even if it could not move immediately; an accepted explicit scroll supersedes the retry. |
+| `Anchor(node)` / `AfterLayout(callback)` | An anchor preserves the descendant's viewport position across solves. Invoke the returned action to release it. A replacement anchor, taking the target out of the subtree, or a programmatic request that reaches the native end also releases it. `AfterLayout` runs once on the owner after a visible native layout, before paint. Registration during native preparation waits for a later frame. |
+| `ViewportCulling` | Defaults to true. Culling bounds native preparation and updates; native clipping still applies when culling is disabled. Ordinary boxes can bind an explicit `SetCullingViewport` separately. |
 
-The default acceleration is `LinearScrollAcceleration(1)`: one cell per terminal wheel report,
-no time-based acceleration, timers or continuous frames. `MouseEventArgs.ScrollDelta` is a
-nonnegative magnitude (terminal decoding supplies 1; normalized input may supply fractions).
-Sub-cell remainders accumulate per axis. Direction changes, keyboard/programmatic scrolling,
-suspension and boundary handoff discard residuals. `ScrollAcceleration` accepts an
-`IScrollAcceleration` policy (`Tick` returns a finite nonnegative multiplier; `Reset` clears
-its gesture). `LinearScrollAcceleration(0.5)` deliberately takes two ticks per cell. A custom
-time-based policy may use an application-owned `TimeProvider`.
+`LinearScrollAcceleration(1)` is the default. Use `LinearScrollAcceleration(0.5)`
+for two ticks per cell, or opt into `MacOSScrollAcceleration` with a `TimeProvider`
+for monotonic burst acceleration. Direction reversal, other scrolling inputs,
+boundary handoff and input suspension discard fractional wheel state.
 
-Deliberate differences from upstream `ScrollBox.ts` / `ScrollBar.ts` at
-[`4954312d`](https://github.com/sst/opentui/tree/4954312d749f71e80664aa8b0e8a75384186eb99):
-
-- Direct managed thumb/track drawing replaces upstream's slider/arrow composition; arrows,
-  press-and-hold repeat and viewport culling are not implemented. Selection-edge autoscroll is
-  coordinated by `RenderContext.Selection`, not by a separate scrollbox timer.
-- No default macOS acceleration; upstream's default linear policy is preserved. Applications
-  can supply a policy without introducing another input pipeline or frame loop.
-- Nested scrolls hand off only at boundaries instead of moving every ancestor. Keyboard
-  defaults remain focused-widget operations rather than general key bubbling.
-- Yoga `Overflow.Scroll` is used for the viewport so auto-height streaming text can grow past
-  it; the previous `Hidden` mode constrained native text measurement to the viewport height.
-- Typed events and exact edge pinning replace emitter callbacks and one-cell sticky tolerances.
-  No timer or next-tick layout workaround: gutter resolution uses the existing Yoga tree with at most
-  one calculation plus one per automatic bar; normal geometry invalidation retains the bounded follow-up pass.
-
-The `scrollbox` and `sticky-streaming-log` sandbox examples use only public widget operations.
-`ScrollBoxRenderableTests` drives the production host with raw/normalized input and a manual
-clock, including clipped child hits and native cursor visibility (`Renderer.Cursor`).
+The `scrollbox` and `sticky-streaming-log` examples run on the same native scene.
+See [the native scroll box guide](../../native/CONTEXT-SCROLLBOX.md) for pinned
+behavior, lifecycle details and verification.
 
 ## Text selection
 
-`RenderContext.Selection` (#53) owns one directed anchor/extent pair. Native text/editor views
-project its half-open display-column ranges; they do not maintain another managed range model.
-Use the same public coordinator in a synchronous context or on the hosted UI dispatcher:
+`RenderContext.Selection` owns one selection. `CliRenderer` delegates its selection
+methods and event to this same coordinator. On the hosted UI dispatcher:
 
 ```csharp
-context.Selection.Set(new(firstParagraph, 2), new(lastParagraph, 12));
-context.Selection.Changed += (_, change) => UpdateStatus(change.Ranges.Count);
-string selected = context.Selection.GetSelectedText(); // Seam for a future clipboard service.
-context.Selection.Clear();
+host.Selection += (_, change) => UpdateStatus(change.SelectedText);
+// Starting at the presented hit for firstParagraph, in screen cells:
+if (host.StartSelection(firstParagraph, startCell))
+    host.UpdateSelection(focusCell, finishDragging: true);
+string selected = host.GetSelection()?.SelectedText ?? "";
+host.ClearSelection();
 ```
 
-- Read-only `TextBufferRenderable.Selectable` defaults to true. Left press on its visible padded
-  content starts a boundary selection and captures through the existing pointer router. Drag/release
-  extends it; a click without movement copies nothing. Public pointer `PreventDefault` suppresses
-  the default. Presses on nontext clear selection. Padding, ancestor clips and terminal bounds cannot
-  start a text gesture. Other buttons do not change it.
-- Endpoints carry widget ownership and native display positions, **not UTF-16/byte/grapheme indices**.
-  Mapping uses the existing native visual-line starts/widths, content padding, translated scrollbox
-  bounds and editor viewport offsets. Native range extraction includes whole intersecting wide,
-  combining and ZWJ clusters, even when a pointer endpoint lies in a continuation cell.
-- Read-only multi-node ranges follow **current tree preorder**, not paint Z order or screen position.
-  This walks the actual structural tree, including text composed under a scrollbox's public Wrapper/Viewport,
-  not only its logical content-child facade. Pointer ownership still follows the shared paint-order hit grid;
-  capture metadata retains the obscuring owner for selection while ordinary drag/drop hits omit it.
-  Extraction preserves each native document's logical newlines, inserts no soft-wrap separators, and
-  joins nonempty node ranges with exactly one LF. Reversed drags produce the same text. This deliberate
-  deterministic policy differs from upstream's screen-row grouping/concatenation.
-- Editors own exclusive local ranges: a gesture beginning in an editor cannot select other widgets.
-  Clicking focuses and places its native caret; dragging moves the extent/caret. Textarea Shift-actions
-  retain the coordinator's original anchor across expansion, shrinking and reversal. Existing
-  `Select`, `ClearSelection` and direct `View.Select`/`ClearSelection` operations join this same path;
-  explicit editor selection colors are retained. Native edit/delete selection changes are reconciled
-  before layout. Detached/hidden editors retain native local editing/selection; attachment adopts
-  that selection when the editor next runs its lifecycle pass. `EditBuffer.DocumentLength` includes logical newline positions;
-  `EditorView.GetLogicalLineInfo()` copies all native wrapped lines without exposing borrowed arrays.
-- Resize/reflow preserves document offsets rather than screen cells. Content replacement clamps
-  offsets, not semantic character identity. Tree insertion/reordering updates intermediate membership.
-  Reparenting within the visible tree preserves valid endpoints; hiding, detaching, disposing or
-  disabling a selected endpoint clears the whole range. Nonendpoint removal drops that node on
-  reconciliation. `Changed` snapshots directed endpoints/ranges after effective range/text changes;
-  repainting unchanged content does not notify. Extraction reconciles pending document/tree changes.
-- Dragging beyond the nearest scrollable viewport uses the **existing runtime frame scheduler**:
-  20 cells/second, elapsed time capped at 100 ms, at most two cells per frame. It handles both axes,
-  nested scrollboxes and the editor's own native viewport, remapping the extent after layout.
-  Boundary exhaustion, re-entering the viewport, release, capture loss, endpoint removal/hiding and
-  host shutdown release the live lease; no independent timer, task or second input pipeline exists.
-- Deliberate subset: boundary occupancy for both pointer and keyboard (rather than upstream's
-  inclusive pointer cells), exclusive editor ownership, and immediate press capture. Middle-truncated
-  text is not selectable because line-info offsets cannot unambiguously map the ellipsis/suffix;
-  enabling truncation clears its selection on reconciliation. Double/triple-click word/line expansion,
-  rectangular selection, Shift-click extension, per-inline-node ownership and clipboard I/O are deferred.
-  Geometry-dependent pointer mapping requires a laid-out frame; programmatic endpoint ranges do not.
+- Native read-only text and editors are selectable by default. Left drag selects;
+  double-click selects a native word, triple-click a logical line. A single
+  stationary cell press copies nothing. A nonselectable left press clears.
+- Read-only scopes follow current structural tree preorder between the two
+  endpoints. Copy joins nonempty contributions by LF, without inserting soft
+  wrap separators. Editors own separate, exclusive ranges and their native caret
+  follows the gesture. Frame callbacks extend drags along native scroll edges.
+- `context.Selection.Set` takes half-open display-column offsets, including one
+  position per logical newline. Bound text and editors support document offsets
+  directly. Owned Text's coordinate-only API can express only certain offset
+  ranges; use a gesture for other ranges. `GetSelection` reports directed local
+  cells in `Gesture` and the native half-open offsets in `Ranges` when available.
+- Custom widgets opt in via `Selectable` and implement `ShouldStartSelection`,
+  `OnSelectionChanged`, `HasSelection` and `GetSelectedText`. The `text-selection`
+  sandbox demonstrates this with a custom badge.
 
-The `text-selection` sandbox scene spans wrapped Unicode paragraphs and a scrollable viewport,
-plus a multiline editor and selected-text preview. `SelectionTests` uses production native ranges
-and `HostedRuntimeDriver` to cover direction, clipping/padding, reflow/mutation, ownership, Unicode,
-keyboard/native-view integration, both scroll axes, bounded timing, idle shutdown and removal.
+See [scene selection](../../native/CONTEXT-SELECTION.md) for occupancy, scope,
+copy order, native ABI constraints and callback rules.
 
 ## Edit buffer
 
-`EditBufferRenderable` (#45) is the shared editing foundation. It owns one native `EditBuffer` and one
-`EditorView`, participates in Yoga layout and focus, and scrolls its own viewport. Single-line and multiline
-editors reuse it; keyboard editing defaults, grapheme length limits and value commit/submit belong to those
-editors (#46/#47), not to this base.
+`EditBufferRenderable` is a native editor leaf, owning one checked `EditBuffer` and one bound `EditorView`.
+Native owns measurement, viewport size, drawing, scrolling and caret placement. The base does not handle
+keyboard editing; `TextareaRenderable` and `InputRenderable` own their keymaps, and Input owns its
+grapheme limit and value/commit policy. See [#98](../../native/CONTEXT-EDITORS.md) for pin details.
 
 ```csharp
 EditBufferRenderable editor = new(host.Context, "editor")
@@ -539,26 +610,27 @@ EditBufferRenderable editor = new(host.Context, "editor")
     Text = "Wide clusters such as 界 and wrapped words stay in one edit buffer.",
     WrapMode = WrapMode.Word,          // None, Character or Word. Word is the default.
     ScrollMargin = 0.2f,               // Fraction of the viewport kept clear around the caret. Native clamps to 0–0.5.
-    Foreground = Color.White,
+    CursorStyle = new(EditorCursorShape.Line), CursorColor = Color.White,
     Layout = new() { Width = LayoutValue.Percent(100), Height = 8 }
 };
 host.Root.Add(editor);
-editor.Changed += (_, change) => { /* Content or Cursor, after the native event is drained. */ };
+editor.Changed += (_, change) => { /* Content or Cursor, after the completed edit. */ };
 editor.Focus();
 editor.InsertText("more");             // Public editing. A focused descendant calls these; there is no key default here.
 ```
 
 | Operation | Observable result |
 | --- | --- |
-| Layout | The content box (border box minus padding, like `TextRenderable`) becomes the native viewport during geometry synchronization. A collapsed box keeps the previous viewport. |
-| `Text`, `InsertText`, `NewLine`, `Backspace`, `Delete` | Edit the native document. A selection is deleted before an insertion or a backspace/delete. |
+| Layout | Native uses the border box for viewport size and paint origin. Use a padded parent to inset the body. |
+| `Text`, `ReplaceText`, `InsertText`, `NewLine`, `Backspace`, `Delete` | Edit the native document; `Text` resets history, while `ReplaceText` preserves an undo point. Insertion/deletion acts on the native selection. |
 | `MoveLeft`, `MoveRight` | One grapheme. `界` is one step and two columns. |
 | `MoveUp`, `MoveDown`, `MoveToLineStart`, `MoveToLineEnd` | One wrapped visual line, or an edge of the current wrapped line. The viewport scrolls to keep the caret inside `ScrollMargin`. |
-| `LogicalCursor` | Zero-based logical row, native display column and flattened display-column offset. |
+| `LogicalCursor`, `CursorOffset`, `LineCount`, `GotoLine`, `GetTextRangeByCoords` | Zero-based logical rows, display columns and flattened offsets. None needs view layout. |
 | `VisualCursor` | Viewport-relative visual row and column (row 0 is the first visible line), plus the logical position and offset. Reading it also scrolls the caret into view. |
-| `Changed` | Raised on the UI thread after drained native `eb_content-changed` / `eb_cursor-changed` events. An attached, visible editor drains during the pre-layout pass. A hidden or detached editor notifies from the edit itself, and that notification is not repeated when it is next shown. The payload names the kind; read `Text` and `VisualCursor` for the values. |
-| `PlaceCursor(renderer)` | While focused, effectively visible and inside the viewport and every clipping ancestor, places the terminal cursor on the caret. The renderer converts that zero-based cell to a one-based terminal position. Blur, hide, clip and `ShowCursor = false` hide it. Call it after painting. |
-| Disposal | Disconnects the native event sink and releases the view and the buffer exactly once. Either disposal makes the other throw `ObjectDisposedException`. |
+| `Changed` | Post-native signal on the owner, coalesced per widget operation (content wins); no lifecycle drain. Direct `Buffer` edits notify too. `Buffer.Changed` supplies the raw resource order. |
+| `ShowCursor`, `CursorStyle`, `CursorColor` | Checked native editor options. Blur and hide release native cursor ownership. Plain overflow clips cells and hits; a caret can remain visible when its editor stays in the paint list ([#156](https://github.com/moutansos/opentui-dotnet/issues/156)). |
+| `SyntaxStyle`, highlights, `TabIndicator`, `TabIndicatorColor`, `SelectionOccupancy` | Checked text/edit resource options. `ScrollY` observes the native viewport. `ScrollSpeed` adjusts wheel sensitivity. |
+| Disposal | Unbinds via node retirement, then releases the owned editor document and dependent view. |
 
 `Buffer` and `View` expose the same native editor for operations this layer does not wrap. The viewport size is
 owned by layout: set `WrapMode` and `ScrollMargin` on the renderable. A definite width measures as that width, so a
@@ -569,23 +641,17 @@ Offsets are native display columns in the buffer's flattened text, never UTF-16 
 `EditBuffer.TryOffsetToPosition` returns false past the buffer; `PositionToOffset` returns 0 for a position that is
 not in it. `EditorView.Selection` is the half-open display-column range, or null when there is none.
 
-Deliberate differences from upstream `EditBufferRenderable.ts` at the #35 reference:
-
-- One C# `Changed` event with a `Content`/`Cursor` kind, drained on the UI thread before layout, instead of an
-  EventEmitter and constructor callbacks. The payload does not snapshot the text.
-- No keyboard editing defaults, word movement or value commit. Those are the textarea and input
-  editors. Tab traversal stays an application policy.
-- No syntax style, highlights, placeholders, tab indicators or cursor styles. The terminal cursor is placed explicitly
-  through `PlaceCursor` because the renderer has no cursor-style operation. `ShowCursor` only controls that placement.
-- Direct native drawing into the content box replaces upstream's private frame buffer. The editor is a leaf.
-- Native reports a content change for some caret-only moves. `Changed` forwards that classification.
+Textarea's `StyledPlaceholder` accepts immutable chunks; plain `Placeholder` continues to use
+`PlaceholderColor`. Both use the same native editor view and share its wrap mode. `Traits.Suspend`
+disables default key actions without blocking explicit edits or paste. Textarea adds Meta+Backspace
+and Linefeed; legacy Alt bindings stay for terminals reporting Alt instead of Kitty Meta. Keyboard
+selection is local to the editor; pointer-to-caret and cross-widget selection remain #102 work.
 
 ## Single-line input
 
 `InputRenderable` (#47) specializes `TextareaRenderable`: the same native edit buffer/view, editing actions,
 selection, undo/redo, key map and focus pipeline, with one-row layout, no wrapping and no inserted newlines.
-Behavioral reference: [`Input.ts` at 4954312d](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/core/src/renderables/Input.ts).
-The native pin is unchanged.
+Behavioral reference: [`Input.ts` at the 0.8.4 pin](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Input.ts).
 
 ```csharp
 InputRenderable name = new(host.Context, "name", new()
@@ -612,7 +678,7 @@ name.Focus();
 | Enter / Linefeed / keypad Enter / `Submit()` | Below minimum returns false with no commit or activation. Otherwise a changed value emits `ValueCommitted`, then every activation emits `EnterPressed`, then inherited `Submitted`. Enter does not insert a newline. |
 | Focus / blur | Focus records the current value as the session's baseline. Switching fields, explicit blur, hiding or detaching commits a changed value before `LostFocus`, even below minimum. No duplicate commit after Enter. Disposal and becoming unfocusable do not commit. Calling Blur while unfocused does nothing. |
 | Events | `InputChanged`, `ValueCommitted`, `EnterPressed` carry immutable value snapshots and run synchronously on the UI thread. Effective delete/undo/redo edits notify; caret movement and no-ops do not. Reentrant handlers may edit again; each payload keeps its original value. `InputChanged` runs after caret/selection/constraint updates and before inherited `Changed`, including when hidden/detached. Disposal stops later handlers/activation. Inherited `Changed` is still the coalesced, drained native signal and may classify caret-only movement as content. |
-| Layout / styling | Height/min/max height fixed to one; vertical padding and flex grow/shrink disabled. Width, horizontal padding, positioning and margins remain configurable. Wrapping stays None even through base references. Placeholder uses the shared textarea renderer, clipping and opacity; focus colors follow actual context transitions. |
+| Layout / styling | Height/min/max height fixed to one; vertical padding and flex grow/shrink disabled. Width, positioning and margins remain configurable; use a padded parent to inset painting. Wrapping stays None even through base references. Plain placeholder and opacity are native; focus colors follow context transitions. |
 
 `KeyBindings` and `KeyAliasMap` use `TextareaAction` and retain input Enter defaults when replaced. An application
 can override Enter or bind Submit elsewhere; a binding to Newline is a no-op. `NewLine()` also does nothing through
@@ -629,36 +695,36 @@ Length calculation checks the complete native insertion result so zero-column fo
 omitted or reconstructed at guessed boundaries. Rejected paste candidate checks are bounded by available grapheme
 capacity plus the two splice boundaries, not the configured maximum. The low-level `Buffer`/`View` escape hatches bypass widget constraints
 and synchronous typed input notifications: use widget operations for constrained input. They expose the same native
-editor, not a second engine. Mouse selection uses the shared [selection coordinator](#text-selection).
-Custom validation, secret masking and cursor-style options are not added here.
-`PlaceCursor` remains the explicit terminal-cursor operation inherited from the editor.
+editor, not a second engine. Custom validation and secret masking remain application policy.
 
 `InputRenderableTests` covers raw and normalized input through `HostedRuntimeDriver`, multi-field focus/application
 validation, placeholder/focus frames, resize/horizontal scrolling, programmatic replacement, event order/no-ops,
 native range/history wrappers and Unicode boundaries. It also checks shared textarea multiline editing/selection/paste/
-undo/redo/submit behavior. Run `dotnet script build.csx -- --test` and
-`dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive`.
+undo/redo/submit behavior. `python3 native/FrameVerifier/verify.py` also checks the
+production wrappers and headless Input demo in JIT, trimmed and NativeAOT modes.
 
 ## Upstream parity
 
-| Area | Implemented | Deliberate differences / deferred |
+This table describes the managed subset of the pinned **0.8.4** release. The
+[export inventory](../../native/api-coverage.md) counts binary symbols and the
+[ADR004 scope tables](../../plans/004-native-scene-architecture.md#7-exhaustive-upstream-group-scope)
+also include future work. Neither inventory implies managed support for every export.
+
+| Upstream area | 0.2 managed coverage | Limits / follow-up |
 | --- | --- | --- |
-| `BaseRenderable` | Stable ID/number, parent/ordered children, direct and descendant lookup, invalidation | Immutable IDs; duplicate IDs return first match; no EventEmitter |
-| Tree lifecycle | Add/insert/remove/reparent, typed attach/detach/show/hide/dispose notifications, pre-layout passes, geometry synchronization, one bounded follow-up, one registration cleanup path, paint-order hit regions clipped by ancestor overflow | Invalid operations throw rather than warn; context owns detached nodes; no separate nonrecursive destroy |
-| `Renderable` | Visibility, z-index, opacity, computed bounds, before/after drawing hooks | Context-wide dirty state; drawing hooks cannot mutate tree/style; explicit synchronous rendering |
-| Dimensions | Points, percent, auto, min/max, flex basis | Min/max auto rejected; no intrinsic keyword dimensions or CSS strings |
-| Flex layout | Four directions, grow/shrink, wrapping/reverse wrapping, item/self/content alignment, justification | No baseline callback; invalid alignment/property combinations throw |
-| Edges/layout | Relative/absolute positions, physical insets, padding, margins, all/row/column gaps | No logical start/end edges, RTL, aspect ratio, or configurable box sizing |
-| Overflow | Visible and hidden clipping, including descendants and zero-size bounds | `scroll` omitted until scrolling/input behavior is implemented; hidden clips self as well as children |
-| `BoxRenderable` | Transparent default background, optional fill, single/double/rounded/heavy borders, individual sides, border/title colors, top/bottom titles and alignment | No custom border character arrays or focus-dependent border color |
-| `TextRenderable` / `TextBufferRenderable` / `TextNode` | Mutable plain/styled text, inherited inline composition, native wrapping/measurement/truncation/tab indicators, copied line snapshots, wide/grapheme text, coordinated selection | One Yoga leaf; no per-inline layout/input/events; truncated selection deferred; see the explicit inline/coordinate differences above |
-| Renderer/context | One authoritative Yoga tree, native text/buffer reuse, headless/terminal synchronous frames; hosted demand scheduling/live leases and terminal-size discovery | Low-level context remains synchronous; hosted callbacks use C# leases and `TimeSpan` |
-| Focus | One context target, `Focusable`/`Focused`/`HasFocusedDescendant`, explicit `Focus`/`Blur`, queued revalidation, keyboard/paste routing to the snapshotted target | No automatic Tab traversal. Pointer hit testing, bubbling and drag capture are in the runtime guide; editing defaults belong to the input widgets |
-| `EditBufferRenderable` | Owned native edit buffer and view, Yoga viewport, wrapping, caret scrolling, logical/visual positions, coordinated pointer selection, drained content/cursor events, focus-aware terminal cursor | See [Edit buffer](#edit-buffer); no keyboard defaults, syntax or cursor styles |
-| `InputRenderable` | Single-line textarea specialization, Value/Placeholder, grapheme limits, typed input/commit/Enter events, shared editing and keybindings | See [Single-line input](#single-line-input); validation and Tab traversal are application policy, no secret masking |
-| `SelectRenderable`, key bindings | Typed options, selected index, focused/selected colours, descriptions, item spacing, selection indicator, scroll thumb, wrap, fast movement, `SelectionChanged`/`ItemSelected`, defaults/overrides/aliases | See [Select and key bindings](#select-and-key-bindings); no ASCII fonts or `baseCode` matching |
-| `TabSelectRenderable` | Horizontal typed options, shared selection/replacement/events, focus styles, underline, description, scroll arrows, wrap, shared keybindings, centred resize-aware window and native cell-width truncation | See [Tab select](#tab-select); panels and content switching are application-owned |
-| `SliderRenderable` | Stepped range, both orientations, focus styles, shared keys, captured track/thumb gestures, typed value/completion events, proportional half-cell thumbs | See [Slider](#slider); no continuous/zero step or wheel default |
+| Context, Session, renderer, run loop | Context-owned checked resources; memory, terminal and low-level writer/stream output; delivery fences, start/stop, pause and terminal suspend/resume; synchronous callback pacing and live leases | One host per Session at a time; full renderer controls and split/external modes are [H](https://github.com/moutansos/opentui-dotnet/issues/77) follow-ups. |
+| Scene lifecycle, layout and hit testing | Native Yoga and paint geometry; staged typed size/flex/edges/gap/overflow; stable identity and tree ordering; native clip, z/opacity, hooks and presented hits | No hosted `LayoutNode`, CSS strings, logical edge/RTL style facade, baseline callback or hosted `Display.Contents`. |
+| Standalone Yoga | Isolated `LayoutTree` config/nodes, styled roots, measurement/dirtied callbacks, fractional borders and computed margin/padding/border | Native Yoga status and depth limits apply. No public pointers, hosted attachment or scene-node mapping. |
+| Box and custom bodies, buffers | Native borders, focus color, titles and custom runes; scoped recording, offscreen composition, framebuffer renderable, checked cells/glyphs/text/pixel/grid and matrix drawing | Recording has no framebuffer reads or root slot; offscreen resources and leases are checked and Context-local. |
+| Text, styled content, syntax | Owned and bound native text leaves, inline flow, wrapping/alignment/truncation, tab indicators, copied line info, links, syntax tables and highlights | No scene child per inline span. For visual padding wrap a native text leaf in a padded Box. Rich parsers, themes and extmarks are [I](https://github.com/moutansos/opentui-dotnet/issues/78) work. |
+| Editor, Textarea, Input | Native editor view/caret/wrapping, history and local selection; typed editing keys, single-line normalization, grapheme limits and commit/submit events | Tab traversal and validation are application policy. Caret overflow limit [#156](https://github.com/moutansos/opentui-dotnet/issues/156) applies at this pin. |
+| Focus, keyboard/paste, mouse and selection | Owner-thread typed events; managed parser by default, opt-in checked native and shadow paths; presented target routing, capture, coordinated text/editor ranges | Independent propagation/default cancellation and snapshot-at-entry; legacy terminals have no reliable key release. See [runtime](../Runtime/README.md). |
+| ScrollBox, bars, sliders | Native viewport, content, geometry, bars, arrows, culling and edge follow; managed wheel/key/drag policy, anchor/into-view controls, native proportional half-cells | ScrollBox part facades are configuration/observations, not separate tree identities. See [scroll limits](../../native/CONTEXT-SCROLLBOX.md#native-scrolling-policy-and-limits). |
+| Select, TabSelect | Native recorded rendering and width-aware label fit; typed options/bindings, focus, windowing, navigation and activation | Panels are application-owned. ASCII font support is [#120](https://github.com/moutansos/opentui-dotnet/issues/120); no `baseCode` alias matching. |
+| Code, Markdown, Diff, line numbers, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
+| Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
+| Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and live scheduling are in-repo; widget key overrides are implemented | Separate testing package, timeline, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
+| Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,
 stretch items, start justification/content alignment, relative positioning, visible overflow,
@@ -685,9 +751,11 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
 ```
 
-Native additions were checked against `packages/native/src/yoga.zig` and
-`text-buffer-view.zig` at the ABI pin. The shared measurement callback uses the exported
-`yogaSetMeasureCallback` / `yogaStoreMeasureResult` protocol (cdecl with `uint` modes),
-not the unexported native-measure helper. Routing uses weak references, is serialized with
-native calls, and is removed when nodes are freed. `TextBufferView.Measure(0, 0)` now exposes
-the pin's intrinsic-width mode without allocating a pretend large viewport.
+Standalone `LayoutTree` uses the reviewed [Yoga bridge](../../native/GENERATED-ABI.md#pointer-callback-and-standalone-review),
+including a config-local result protocol and owner-thread release. `LayoutTreeOptions`
+sets web defaults, point scale, errata and rounding origin before creating the root;
+zero point scale preserves fractional geometry. Read-only Yoga queries are permitted
+from measure/dirtied callbacks; mutation, nested solves and disposal are rejected.
+A failed managed measure invalidates its fallback measurement for retry. Hosted
+measurement instead uses the checked scene ABI. `TextBufferView.Measure(0, 0)` queries
+the pin's intrinsic-width mode without allocating an artificial viewport.

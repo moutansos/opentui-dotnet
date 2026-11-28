@@ -16,8 +16,9 @@ public sealed class EditorDemo : IDemo
             return;
         }
 
-        using NativeEventSink events = new();
-        using EditBuffer editor = new(events);
+        using EditBuffer editor = new(host.TextResourceOwner);
+        int eventCount = 0;
+        editor.Changed += (_, _) => Interlocked.Increment(ref eventCount);
         editor.Text = "Type here. Wide text such as 界面 and 👩‍💻 stays intact because the native editor works in graphemes.";
         editor.SetStyle(Palette.Text, Palette.Panel);
 
@@ -35,7 +36,7 @@ public sealed class EditorDemo : IDemo
             (uint row, uint column) = editor.Cursor;
             buffer.DrawText(Ui.Fit($"cursor {row}:{column} · wrap {wrap} · undo {(editor.CanUndo ? "yes" : "no")} · redo {(editor.CanRedo ? "yes" : "no")}", host.Width - 2),
                 1, viewHeight + 5, Palette.Muted);
-            buffer.DrawText(Ui.Fit($"events {events.Drain().Count} · {status}", host.Width - 2), 1, viewHeight + 6, Palette.Muted);
+            buffer.DrawText(Ui.Fit($"events {Interlocked.Exchange(ref eventCount, 0)} · {status}", host.Width - 2), 1, viewHeight + 6, Palette.Muted);
         });
 
         if (!host.IsInteractive)

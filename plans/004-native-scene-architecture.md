@@ -3,11 +3,11 @@
 Tracks [#82](https://github.com/moutansos/opentui-dotnet/issues/82), stage E1 of
 [#74](https://github.com/moutansos/opentui-dotnet/issues/74).
 
-**Status: accepted architecture; production migration not implemented.** The
-isolated [owner-thread prototype](prototypes/native-scene/README.md) has run
-successfully against the real target binary. The package, lock and production
-bindings remain **0.1.0 / OpenTUI 0.5.11**. This ADR governs #83 onwards; it does
-not advertise the scoped features below as currently available.
+**Status: accepted architecture.** The prototype and delivery stages below
+record the decision that led to the **0.2.0 / OpenTUI 0.8.4** cutover (#104).
+The [imperative contract](003-imperative-api-contract.md) and
+[managed parity table](../Bbt.OpenTui/Renderables/README.md#upstream-parity)
+describe actual behavior; this ADR also includes later scope.
 
 ## 1. Reference and decision
 
@@ -116,9 +116,9 @@ threads, but handles and pooled references cannot cross them or native images.
   needing callbacks/atomicity on the context dispatcher. Never hold an application
   lock across a synchronous call if an owner callback could acquire that lock.
 - `RunAsync` acquires exclusive execution synchronously as today, then starts the
-  host loop on the **existing** owner. During a run, direct application tree access
-  still requires UI access; `Post`/`InvokeAsync` are the application dispatch seam,
-  not implicit permission for racing producers to mutate custom widget state.
+  host loop on the **existing** owner. Checked tree operations retain #89's owner
+  dispatch bridge; use `Post`/`InvokeAsync` for compound operations and application
+  state, not implicit permission for racing producers to mutate custom widget state.
   `CheckAccess` identifies the owner/UI thread. Pre-run host `Post`/`InvokeAsync`
   continue to reject; the synchronous setup bridge is a different mechanism.
 - Preserve FIFO posts, owner-inline invocations, synchronous callbacks,
@@ -189,14 +189,15 @@ It is a migration contract, not a description of the current implementation.
 | Style/paint mutation and getters | Requested-style getters see staged values immediately. Outside native callbacks, flush before dependent checked reads and each frame step. **Before entering any measurement-capable native operation (including frame steps and `ot_scene_measure_layout`), flush staged writes for every scene sharing that Context:** a provider in scene A may query scene B. Measurement callback reentry itself permits only the header's read-only scene style/layout/text/provider queries: never flush (even an empty stream), stage/apply writes or otherwise mutate native/managed scene state. Capture callback errors and rethrow only after native returns. `ot_scene_flush` has a bounded **accepted prefix**, not transaction rollback; remove acknowledged records only. Preserve order across chunk limits. An unexpected rejection reports the accepted count and faults the scene's staging pipeline until explicit correction/disposal, rather than painting a silently divergent suffix. Geometry is always a native completed observation, never recomputed from requested style. |
 | `Bounds`, Yoga rounding and viewport synchronization | Map native public/paint layout observations to absolute half-open cell rectangles; do not retain the old managed rounding/translation algorithm. Queries do not run Yoga. Screen/viewport/scroll geometry is native; logical UTF-16, UTF-8 byte, grapheme and display-column units stay distinct as in 003. |
 | Pre-layout lifecycle and frame callbacks | Run host frame callbacks once before starting a frame attempt; retain synchronous callbacks and `TimeProvider` pacing/live leases. `UPDATE` requests drive native-selected node lifecycle work at most once per node per attempt. Unlike 003, native Yoga may already have solved before `UPDATE`; do not promise a managed pre-Yoga traversal or cross-node update/resize ordering. Keep attachment/focus cleanup synchronous at accepted managed mutations. |
-| Geometry notifications | `RESIZE` carries native node dimensions; root `LAYOUT_CHANGED` follows an actual native solve, before updates. Refresh native geometry observations and notify effective bounds changes at these preparation boundaries before painting. Layout-dependent editor/text viewport refresh is native, not a managed geometry setter loop. Use `SCROLL` requests for settled native scroll observations/layout requests. Exact requests and nonzero increasing hook generations must be preserved. |
+| Geometry notifications | `RESIZE` carries native node dimensions; root `LAYOUT_CHANGED` follows an actual native solve. Refresh native geometry observations at these preparation boundaries. For changes with no preparation request (for example a translation without a solve), synchronize at `DONE`; a mutation from that notification affects a later frame. Do not promise cross-node order. Layout-dependent editor/text viewport refresh is native, not a managed geometry setter loop. Use `SCROLL` requests for settled native scroll observations/layout requests in the scroll slice. Exact requests and nonzero increasing hook generations must be preserved. |
 | Bounded follow-up geometry work | Drive `ot_scene_frame_step_with_geometry` through requests until `DONE`. Native handles repeated preparation and limits it; replace the managed “one follow-up solve” algorithm. Choose positive bounded defaults (8 layout rounds, 65,536 host requests, matching Core) with test overrides; keep them fixed within an attempt. `OT_LAYOUT_LIMIT`/`OT_FRAME_REQUEST_LIMIT` fail/cancel before paint, do not clear dirtiness or roll back accepted mutations. |
 | `BeforeRender` → `RenderSelf` → `AfterRender` | Register native hook flags and answer one `RECORD` request with ordered slot/phase commands. Slots supply prepared geometry, inherited clip and opacity; native plays before/self/after before descendants. Self replaces the native body only when registered. Built-ins without custom hooks have no managed paint visit. A missing phase draws nothing. Root paint hooks are unsupported. |
 | Hook buffer access | Replace the hook parameter with a scoped **recording drawing interface**, not a framebuffer. It cannot read/capture cells, expose planes, resize/dispose/commit a renderer or recursively render. For read-modify-draw use an owned offscreen buffer, read it in a checked lease, then record composition. Recording resources stay alive through playback. Enforce native command/text/recording bounds. This is a deliberate source break for hooks that read `OptimizedBuffer`. |
-| Mutation during paint | Keep the stricter managed 003 rule: no tree/style/property/disposal mutation during recording, even though native allows some changes with mixed same/next-frame effects. `RequestRender` remains allowed and schedules a later frame. Preparation callbacks may mutate. Measurement callbacks allow only the header's read-only queries; never let a managed exception unwind through native frames. Capture errors, return a valid fallback, then throw at the managed boundary and cancel the attempt. |
+| Mutation during paint | Keep the stricter managed 003 rule: no direct tree/style/property/disposal mutation during recording, even though native allows some changes with mixed same/next-frame effects. `RequestRender` schedules a later frame. **#91 exception:** a scoped recording may request retirement of a live non-root subtree in the exact Session or a live independently owned same-Context compose buffer. Hooks queue intent only. Once recording and preflush succeed, the owner performs checked destruction before playback, without user callbacks; native skips the stale identities. Accepted retirements are permanent even if the batch or frame later fails. Deliver cleanup and notifications after the draft is consumed by commit or cancelled; reentrant focus requests cannot overtake the disposed focus loss. Report notification errors without undoing accepted commits or suppressing their presentation observations. Preparation callbacks may mutate. Measurement callbacks allow only the header's read-only queries (no retirement); never let a managed exception unwind through native frames. Capture errors, return a valid fallback, then throw at the managed boundary and cancel the attempt. |
 | Managed presented hit grid | Remove it. `ot_scene_hit_test` walks the **presented native hit list**, not candidate layout or a pending draft. Managed code maps nonrecycled node numbers to identities and applies existing target eligibility, capture, focus and bubbling/default policy. A detached/disposed target cannot receive input even if its old presented token exists. A failed/skipped/canceled frame does not publish new hits. |
+| Link lookup (#92) | `GetLinkIdAt` and `GetLinkAt` follow checked `ot_session_get_link_id`, which observes encoder **CURRENT**, not presentation. `GetLinkAt` copies the URL on owner in the same operation; IDs alone do not retain link lifetime. Do not synthesize a presented URL layer from the snapshot or hit data. See [interaction](../native/CONTEXT-INTERACTION.md). |
 | `FrameStatus.Rendered` / `Skipped` | Map explicitly: `OT_RENDER_PRESENTED` → `Rendered`; `PENDING` → new `Pending`; `SKIPPED` → `Skipped`; `FAILED` → new `Failed`. Do not cast native numeric values (legacy `Skipped=1` differs). Check `ot_status` separately. `OT_OK` consumes a draft for **every outcome**; an error status preserves it. Never replay a consumed ticket. Skipped retains dirtiness and needs a fresh draft after pressure drains; failed encoding/oversize must surface, not busy-retry forever. |
-| Commit/frame events | Keep `FrameRendered` as typed commit-attempt observation with the expanded outcome, not a presentation fence. Add a distinct presentation completion/await seam keyed to the accepted frame endpoint. `Pending` is not `Rendered`; input/hit/capture publication waits for delivery acknowledgement. A callback failure retains the existing host/dispatch error boundary. |
+| Commit/frame events (#90 resolution) | `FrameAttempted` is the typed commit-attempt observation with the four outcomes. `FrameRendered` is delivered on the owner at the accepted frame's presentation endpoint, with the same attempt ID and `Rendered` status; it is not signaled for skipped/failed or merely pending commits. The low-level `FrameSubmission.Presentation` is the awaitable fence. Input/hit/capture publication waits for delivery acknowledgement, not queue empty. A callback failure retains the existing host/dispatch error boundary. |
 | Borrowed renderer buffers / capture | A `DONE` **frame ticket** authorizes draft access; a checked **lease** pins storage; an **output ticket** acknowledges copied transport bytes. These are different capabilities. Preserve whole tickets, including reserved/identity/dimension fields. Release all leases in `finally`, including stale leases; qualified leases block commit. Never expose a reusable naked renderer pointer or a lease across `await`. |
 | Last committed frame capture | Keep an owned snapshot of the candidate draft before commit and publish that copy only at presentation completion. `CURRENT` is encoder comparison state, not a guaranteed last-presented frame; `NEXT` is cleared after encoding. `CaptureFrame` returns the last **presented** owned copy, surviving mutation/shutdown, not a live native plane or an implicit paint. Memory output acknowledges delivery synchronously through the same production seam. |
 | Output, input and time | Session owns ordered output/control queues and setup/suspend/close phases. Host owns transport and input modes. A copied ticket completes only after its bytes reach the transport, not merely enqueue; acknowledgements marshal to owner. Pump with monotonic nanoseconds and bounded work; schedule deadlines without native sleeps. Evaluate checked input-feed records through #94's opt-in/shadow rollout, copying borrowed payload spans and preserving bounded single logical paste, cancellation and routing rules. Keep one active event-dispatch pipeline; shadow parsing must not deliver duplicate events. |
@@ -220,6 +221,8 @@ differences, and use that evidence to decide the default and any managed-parser
 removal. This ADR does not make either decision in advance. Shadow results are
 comparison evidence only, never a second event-delivery path. The prohibition on
 parallel layout/paint/hit authorities does not prohibit staged parser evaluation.
+The [#94 implementation evidence](../native/CONTEXT-INPUT.md) records the decision
+to keep Managed as the default and retain the experimental checked path.
 
 ## 5. Public low-level APIs and resource compatibility
 
@@ -296,7 +299,7 @@ failure cleanup and AOT calling conventions with dedicated tests. Do not reuse
 0.5.11 declarations or treat the 270-function `opentui.h` audit as covering this
 separate surface. No standalone binding change is implemented by this ADR.
 
-### Stop does not destroy a reusable scene
+### Stop does not destroy a reusable memory or borrowed scene
 
 The scene belongs to its Session, so an owned backend can no longer be destroyed
 at run completion while retaining that scene. **Deliberate lifetime change from
@@ -311,6 +314,13 @@ by application code, not a hidden managed-tree replay. Terminal setup must prece
 the first accepted frame: a Session already used for memory rendering cannot be
 silently converted into a newly setup terminal Session. Cancellation is not a
 claim that terminal restoration succeeded.
+
+The #90 frame slice implements reusable memory/borrowed scene scheduling. #93
+adds explicit terminal suspend/resume **within** a run. As a deliberate difference
+from the terminal rehosting target above, an owned `CreateTerminal` run is final:
+`RunAsync` awaits `ot_session_close` delivery/retirement before releasing the
+input lease. This follows #93's explicit close-before-run-completion contract;
+it does not claim that a closed native scene can be resumed by another host.
 
 ## 6. Delivery, release and experimental ABI policy
 

@@ -1,127 +1,216 @@
-# Native contract and coverage
+# Native 0.8.4 acquisition and generated ABI contract
 
-## Pin and supported matrix
+The `Bbt.OpenTui` **0.2.0** line uses OpenTUI **0.8.4** at
+`d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI **2**.
+The [migration guide](../MIGRATION-0.2.md) covers changes from the matched
+0.1.0/0.5.11 line. [ADR004](../plans/004-native-scene-architecture.md) records
+the architecture and later scope; the [managed parity table](../Bbt.OpenTui/Renderables/README.md#upstream-parity)
+lists the implemented subset. See the focused contracts for [ownership](CONTEXT-OWNERSHIP.md),
+[buffers](CONTEXT-BUFFERS.md), [documents](CONTEXT-TEXT.md), [Sessions](CONTEXT-SESSIONS.md),
+[frames](CONTEXT-FRAMES.md), [input](CONTEXT-INPUT.md), [interaction](CONTEXT-INTERACTION.md),
+[scene nodes](CONTEXT-SCENE-NODES.md), [text](CONTEXT-TEXT-NODES.md), [editors](CONTEXT-EDITORS.md)
+and [headless testing](CONTEXT-HEADLESS.md).
 
-The source of truth is `opentui.lock.json`: upstream **0.5.11**, source commit
-`6b9863ea7c5fae22bfebb23c242ddcc4c2b0aa0e`. Both npm `@opentui/core` and
-`@opentui/core-linux-x64` metadata report that commit. Source was acquired from
-the exact codeload revision, not a local checkout or upstream main. The lock
-records source SHA-256, npm archive SHA-512, library SHA-256 and every ELF export.
-There is no native version-reporting export; diagnostics report the embedded pin
-whose asset hash is verified before loading. Symbol checks alone are not an ABI
-compatibility claim.
+## Exact artifacts and provenance
 
-| RID | Package status | Runtime verification |
-| --- | --- | --- |
-| linux-x64 (glibc) | included | Ubuntu 24.04 x64; offscreen, memory renderer, package, trimmed self-contained, single-file, NativeAOT |
-| linux-arm64, osx-x64, osx-arm64, win-x64, win-arm64 | deferred | official packages exist; suitable runners not yet verified |
-| linux-musl-x64, linux-musl-arm64 | deferred | official packages exist; suitable runners not yet verified |
+`opentui.lock.json` schema **2** (not the ABI version) locks:
 
-ELF symbol versions require glibc >= 2.17. `libc`, `libm`, `libpthread`, `libdl`
-and `librt`, plus the glibc dynamic loader, are system dependencies. No companion shared libraries are bundled.
-The official prebuild contains Yoga, image, audio and terminal code. The exact
-source requires Zig >= 0.16.0; complete compiler/build flags are not published in
-npm metadata. Native license notices are in `notices/` and included in the NuGet.
+- Core and platform package identity, exact version and identical source commit;
+  archive URLs/SHA-512 and immutable metadata-receipt hash.
+- Library: **8,524,432 bytes**,
+  `11236ed3b21d3e7ea3d3f41d84ffdfc6b1082c41f8cb413438b15b9ed8af683f`.
+- Header: **186,273 bytes**,
+  `fc4890b313b4dc16a964e48688f60582fd74ddb74c760bcbba88b8c070132edb`.
+  The package header must equal the exact source header byte-for-byte.
+- Complete source archive, nested Zig dependency archive, all 15 notices and
+  their exact source member hashes/lengths (including derived miniaudio text).
+- All **1,939** actual ELF exports, **270** checked header functions with their
+  individual return types, and **344** real legacy/standalone symbols (including
+  upstream Yoga C exports), separately from transitive implementation symbols.
+- Corresponding-source bundle, member manifest, build inputs and relink guide.
 
-## ABI and lifetime audit
+The 14 surviving old imported Yoga names are **not compatibility evidence**.
+For example, `yogaStoreMeasureResult` now takes a config argument; old global
+callback registration disappeared. `yoga*Checked` config bookkeeping and raw
+`otYoga*` pointers are not interchangeable. #84 separately reviews/generates 52
+standalone operations; see [GENERATED-ABI.md](GENERATED-ABI.md). `LayoutTree`
+uses that separate bridge through an owned config, owner thread, detached-node
+ledger and config-local callbacks. Clipboard domain codes and ABI-version
+queries are not `ot_status`. The [export inventory](api-coverage.md) records
+binary and declaration provenance; managed coverage is tracked separately.
 
-The authoritative files are under `packages/native/src/` in the pinned source:
+The reviewed platform is **linux-x64/glibc** only. ELF inspection finds highest
+import requirement GLIBC_2.17 and NEEDED `libm.so.6`, `libc.so.6`,
+`ld-linux-x86-64.so.2`, `libpthread.so.0`, `libdl.so.2`. No companion shared
+libraries are bundled; FFmpeg, zlib, Yoga, image/terminal and audio code are
+included statically. ELF inspection is not runtime validation on the oldest
+glibc or a claim of support for upstream's other seven target packages.
 
-| Contract | Source and managed representation |
-| --- | --- |
-| Calling convention | `lib.zig` exported C functions, `[LibraryImport]` + explicit Cdecl |
-| Handles | `handles.zig`: generation-tagged `u32`, invalid 0; `ResourceHandle` stores this ID, not an address |
-| Bool and lengths | Zig `bool` crosses as one byte; strings use `u32` UTF-8 byte lengths; capabilities strings have `usize` lengths (`nuint`) |
-| Color | `ansi.zig`: `[4]u16`, size 8/alignment 2. Low bytes are RGBA8; high bytes preserve palette/default metadata |
-| Attributes | `ansi.zig`: low eight style bits; remaining bits can encode links, preserved by snapshots |
-| Graphemes | `grapheme.zig`: high flags distinguish start/continuation/image; right extent is bits 28–29, pool ID is never a code point |
-| Text | `text-buffer.zig` borrowed memory (`owned=false`) retains pinned append arrays through replacement/destruction. Replacement clears the rope/highlights and replaces managed-owned slots with empty spans before unpinning; append reuses those IDs through `textBufferAppendFromMemId`. Plain `Text` replacement uses a default-style `textBufferSetStyledText` chunk to reclaim the rope arena: `Clear` + `Append` leaks old arena allocations. Never reset a registry that has held views: `text-buffer-view.zig:init` retains its `...` chunk in that registry. A no-view empty replacement may safely reset it to recover append capacity. There are 255 shared lifetime slots (append high-water mark, one per view, one for plain/styled copied replacement); exhausted registration throws rather than silently dropping text. |
-| Styled text | `textBufferSetStyledText(u32,?[*]const StyledChunk,u32) void` synchronously copies text/colors/links. `StyledChunk` is pointer, usize, optional color pointer x2, u32 attributes, optional link pointer, usize (56 bytes on x64). Empty input is cleared explicitly because the export returns early for count zero. Each managed TextBuffer exclusively owns/attaches a syntax registry; destroy text before registry, including finalization. Native chunk names are reused; public registered styles use a separate name prefix and owner-checked tokens. |
-| Text highlights/lines | `ExternalHighlight` has u32 start/end/style, u8 priority, u16 reference (size 16, reference offset 14). Highlight offsets exclude newlines; selection/range offsets include them. `ExternalLineInfo` has four borrowed u32 pointer/length pairs and a maximum-width u32 (size 64). Copy all arrays under the native gate; expose document offsets, widths, source lines and wrap indices, never pointers. Truncation and tab indicators use native view operations. Production `StyledTextTests` and hosted `StyledTextRenderableTests` cover replacement, Unicode, reflow and lifetime behavior. |
-| Editing | `edit-buffer.zig`: copied UTF-8; logical rows/display columns. Views are native owned children, destroyed by parent teardown |
-| Input length integration | `lib.zig:editBufferGetTextRange(u32,u32,u32,?[*]u8,u32) u32` copies a display-column range into caller-owned UTF-8 storage, including whole graphemes intersecting the range. Unlike the comment in `edit-buffer.zig`, the pinned binary includes a wide cluster when the range starts inside it. `editBufferClearHistory(u32) void` drops undo/redo without moving the caret. Both use the existing pin and are exercised through production wrappers in `InputRenderableTests`. |
-| Reusable editor replacement | The pin's `editBufferSetText` allocates a registry slot per replacement and silently stops storing text when its 255 slots fill. `EditBuffer.Text` instead retains one pinned UTF-8 array in a reusable borrowed slot: `textBufferRegisterMemBuffer(u32,?[*]const u8,u32,bool) u16` returns the slot or `0xffff`; `textBufferReplaceMemBuffer(u32,u8,?[*]const u8,u32,bool) bool` swaps it. Clear history and the document through `editBufferClear(u32) void` before reusing the slot, then `editBufferSetTextFromMem(u32,u8) void` resets the editor's add-buffer length/caret. Never reset/clear the whole text registry: that would free the editor's private AddBuffer pointer. Retained memory is unpinned only after native references are replaced or the editor is destroyed, including SafeHandle finalization. Replacement normalizes CRLF/CR to LF as native does, verifies read-back and throws on native failure. Tests cover mixed newlines, hundreds of replacements, GC compaction, subsequent insertion/history and live view identity. |
-| Renderer buffers | Borrowed IDs; independent destroy is prohibited. Managed access invalidates at commit/resize/disposal |
-| Cursor snapshot | `lib.zig:getCursorState(u32,*ExternalCursorState) void` fills `u32 x,y`, three `u8` fields (visible/style/blinking), one padding byte, then four `f32` RGBA channels (size 28, color offset 12). `Renderer.Cursor` exposes native one-based position/visibility; tests check layout and native round-trip plus editor visibility inside/outside scrolled clips. The native pin is unchanged. |
-| Yoga | `yoga.zig`: actual pointers, C enum `u32`, float dimensions. `LayoutTree` owns nodes recursively; node wrappers retain the tree |
-| Events | `event-bus.zig`: C callback `(u8*,u32,u8*,u32)`. Rooted delegate copies bytes, queues events and contains exceptions; sink destroy disconnects editors before releasing delegate |
-
-`VerifyAbi.csx` extracts the exact standalone declarations from the hashed source
-archive and invokes Zig to check sizes/offsets against `abi-layout.json`:
+## Restore, explicit pin and offline replay
 
 ```sh
-dotnet script native/VerifyAbi.csx
+dotnet tool restore
+python3 native/AbiGenerator/toolchain.py
+dotnet script --disable-isolated-load-context build.csx -- --native-pin 0.8.4 --rid linux-x64
+dotnet script --disable-isolated-load-context build.csx -- --native-restore
+dotnet script --disable-isolated-load-context build.csx -- --native-restore --offline
+dotnet script --disable-isolated-load-context build.csx -- --native-pin 0.8.4 --rid linux-x64 --offline
+dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline
 ```
 
-This upgrade-time layout probe was run with Zig 0.15.2 on x64; it compiles only
-the extracted ABI declarations, not the upstream implementation requiring 0.16.
-Normal tests compare the checked native-derived data with managed sizes/offsets
-and exercise the actual published binary. NativeAOT consumer tests exercise
-the delegate callback as well as scalar, string, pointer and output-struct calls.
+Acquisition needs .NET 10 and `nm`/`readelf` (binutils). Explicit pin, immutable
+pin verification and build-time ABI checks additionally need Python, the pinned
+libclang frontend and a C11 compiler; see the [toolchain decision and commands](GENERATED-ABI.md).
+Ordinary restore needs no compiler, **never regenerates** and **never requests metadata**.
+It validates the whole staged library/header and notice/guide/manifest set, not
+just the .so. Missing staged/header/notice files are reconstructed from locked
+archives; corrupt existing files fail without silent repair. Missing committed
+guide/manifest files must be recovered from version control. Cache files are
+named by SHA-512 (npm) or independently pinned SHA-256 (source); a corrupt cache
+is rejected, never hashed and trusted as its own provenance or redownloaded.
 
-All wrappers and finalizer release operations share one lock. This protects
-global handle, grapheme and link pools and prevents native pointer copies from
-racing with mutation. Native modules and global pools remain process-lifetime.
-No managed handler is called from a native event callback; applications drain
-events on their dispatch thread. Do not infer per-resource allocation leaks from
-the arena's retained capacity. Allocator diagnostics are deferred.
+Explicit pin supports only this reviewed recipe. First discovery validates core
+and platform metadata, both archive manifests, the trusted exact source hash,
+source/package header equality, dependencies, notices and actual symbols **before
+publishing outputs**, including candidate binding generation; the lock is published last. Successful discovery is cached
+as an immutable canonical receipt. Its SHA-256 and **both npm archive SHA-512
+integrities are reviewed constants in the acquisition recipe**, independently of
+any prior lock. First online discovery and cached replay must match those anchors,
+including with a legacy or absent lock; there is no trust-on-first-use path.
+Subsequent pins replay the receipt cache-first, including without `--offline`;
+poisoned caches fail without HTTP fallback. Cold online discovery does not
+authorize replacement code, notices, a new commit or a replacement official
+binary. There is no floating range or automatic upgrade.
+With `--offline`, missing cache diagnostics identify the exact missing path/URL
+and **zero HTTP calls** are allowed. It does not turn dotnet-script's own tool/
+NuGet bootstrap into an offline installer; restore the .NET tool beforehand.
 
-## Unicode inspection
+Source archives may contain legitimate symlinks: only selected regular members
+are read, never followed or extracted using archive-controlled paths. Platform
+archives reject links and other nonregular members. Traversal, aliases,
+duplicates, linked destinations and stale/unlisted notices are rejected.
+Outputs use ordinal sorting and normalized source-bundle tar metadata; repeat
+pins are byte-identical without timestamps, machine paths or prior-pin diffs.
+Explicit pin prints ordinal-sorted added/removed exports and old/new header
+SHA-256 values, explicitly marking historical locks without a header. These
+review diagnostics are never included in generated lock/inventory/bundle files.
+`NativeVersion.props` is generated from the root lock version, avoiding ambiguous
+regex matches on nested package versions.
 
-The pin exports `bufferWriteResolvedChars`, but no per-pool-ID resolver. Inspection
-copies scalar cells directly and resolves each packed cluster by composing its
-complete native cell span into a scratch native buffer, then calling the native
-resolver. This preserves cluster boundaries without assuming .NET and native
-Unicode segmentation agree, and without accessing private pool layouts.
-It adds inspection-only interop cost per complex cluster; drawing remains a
-native-sized text-run operation. Continuations preserve colors/attributes and
-have empty text. Image-cell inspection explicitly throws until image snapshot
-semantics are implemented. Tests cover combining sequences, ZWJ emoji, CJK,
-continuations, edge clipping, ownership, and a reviewed structured golden.
+## Licensing and corresponding source
 
-## Headless renderer findings
+The package carries exactly 15 notice files under `native/notices/`, explicitly
+listed in the project and hashed with origins in the lock. `FFMPEG-SOURCE.md`,
+`LICENSE-FFMPEG` and `LICENSE-ZLIB` are included without rewriting upstream text.
+The managed assembly remains MIT; the NuGet license expression also declares
+LGPL-2.1-or-later for the bundled FFmpeg, and individual notices retain the native
+dependencies' additional terms.
+Read [SOURCE-RELINK.md](SOURCE-RELINK.md) for the LGPL distribution decision,
+complete source-bundle contents, exact configuration/toolchain references and
+how to rebuild/repackage a modified binary under strict managed hash checking.
 
-`lib.zig:createRenderer` selects **bufferedDestinationKind=1 (memory)**,
-remoteMode=1 (local), feed=null. There is no legacy testing flag in this pin.
-`Renderer` supplies dimensions, disables native output threading and never calls
-`setupTerminal`. `Terminal.init` receives no environment map; environment
-overrides return immediately. Native shutdown returns before restoring terminal
-state when `terminalSetup` is false, and destroy uses flush_input=false.
+Pin, native CI, `--pack` and full CI produce or verify the **51,118,592-byte**
+corresponding-source bundle in `.build_output/source`, outside git and NuGet.
+`SOURCE-BUNDLE.json` records each bundled archive and critical source input.
+Acquisition checks the exact materials; it does not build FFmpeg or test playback.
 
-The renderer copies completed data into current and resets next. Tests verify
-consecutive/unchanged/forced frames, hit-grid commits and resize. Package smoke
-processes run with redirected stdin/out/err and bogus ambient dimensions and
-require exactly `OK` on stdout, empty stderr. `verify-headless.py` repeats the
-packaged NativeAOT scenario with a pseudo-TTY available under two TERM values
-and asserts unchanged terminal modes. A syscall trace on this runner showed
-only .NET startup TCGETS reads, no terminal-setting ioctls and no native writes.
+## Honest validation gates
 
-ANSI output validation is separate from cell correctness. The explicit
-`Renderer.CreateTerminal` opt-in is a minimal terminal lifecycle host; exercise it
-manually with `dotnet run --project Bbt.OpenTui.Sandbox`. Full ANSI diff
-correctness and terminal interoperability are follow-on tests.
+`--native-ci` is the acquisition gate: complete restore,
+immutable input/source-bundle verification without changing committed outputs,
+fixture tests, read-only ELF/header/dependency/inventory checks and an isolated
+`ot_context_abi_version` load/query (2).
 
-## Coverage and next work
+The separate `native-generated-abi-contract` workflow runs compiler/generator
+negatives and a real source-linked production ABI consumer as JIT, trimmed JIT
+and NativeAOT (`python3 native/AbiVerifier/verify.py`). It is not a NuGet consumer.
 
-`api-coverage.md` inventories every dynamic symbol, including transitive
-C/C++ dependency symbols marked internal. Implemented groups have behavior
-tests in the named test directories; internal dependency exports are not public
-OpenTUI operations. Remaining native exports are deliberately deferred:
+Full `dotnet script build.csx -- --ci` includes the production solution, tests,
+sandbox `--check`/`--host-check`, and `verify-host.py`. It builds a fresh NuGet
+package, checks the selected DLL's embedded lock, the nuspec, native payload,
+notices and guide, requires the exact asset paths and the repository URL and
+commit of the source checkout, and rejects tampered/stale package contents. The isolated
+consumer restores from that package and runs framework-dependent JIT, trimmed
+self-contained, trimmed single-file and NativeAOT, including missing/corrupt
+library negatives and `verify-headless.py` on a real PTY. The eight focused gates
+are acquisition plus `AbiVerifier`, `OwnerVerifier`, `BufferVerifier`,
+`TextVerifier`, `SessionVerifier`, `SceneVerifier` and `FrameVerifier`.
+Each focused consumer runs JIT, trimmed JIT and NativeAOT; the Session and frame
+gates add transport, input and host PTY coverage.
 
-1. Extend core convenience operations: richer cursor/navigation, shared syntax registries,
-   complete renderer
-   capabilities and diagnostics, clip/hit-grid stack convenience methods.
-2. Expand Yoga styles, native text measurement hooks, and callback integration
-   after the initial owned tree is usable. Global layout callbacks remain unbound.
-3. Image decoding/composition/transport and snapshot representation, including
-   licenses and platform behavior verification.
-4. Audio device/mixer/stream services, clipboard async services and OSC52,
-   embedded-terminal emulation, and native span feeds with explicit cancellation
-   and lifetime contracts.
-5. Additional RIDs only after actual runner verification; TypeScript widgets and
-   reconcilers remain a separate managed UI-layer project.
+`VerifyAbi.csx` and `abi-layout.json` have been replaced by whole-header
+compiler-derived checks of actual generated managed types. The [legacy audit](legacy-0.5.11.md)
+is historical comparison only, not runnable current-schema verification.
 
-Milestones 1–3 are covered by native tests; milestone 4 has the styled, wrapped,
-editable scenario, basic Yoga, events/hit grids and imperative sample. Milestone 5
-delivers and verifies the Linux package. This is an initial native surface, not
-full export parity; the inventory records the remaining work explicitly.
+## Matched release inputs
+
+After the merged branch passes full CI, build again from a clean checkout of the
+final release commit and verify the exact resulting files. Record the full
+managed source SHA separately from the pinned OpenTUI source SHA:
+
+```sh
+test -z "$(git status --porcelain)" && git rev-parse --verify 'HEAD^{commit}'
+dotnet script build.csx -- --ci
+dotnet run --project native/PackageVerifier -- --contents-tests .build_output/packages/Bbt.OpenTui.0.2.0.nupkg .
+test -z "$(git status --porcelain)" && git rev-parse --verify 'HEAD^{commit}'
+```
+
+Require both clean checks to succeed and both SHAs to match the intended final
+release commit. The verifier checks the nuspec against the checkout's `HEAD`;
+testing from a dirty checkout still exercises the build but the package can
+name a commit that does not contain its source changes. Rebuild after the final
+merge and record checksums of those exact package bytes. Publish the matched
+inputs as durable release assets, following
+[SOURCE-RELINK.md](SOURCE-RELINK.md) and ADR004's version policy:
+
+| Input | Local path |
+| --- | --- |
+| Assembly and matching native binary/header/notices | `.build_output/packages/Bbt.OpenTui.0.2.0.nupkg` |
+| OpenTUI, FFmpeg, zlib and build-tool sources, plus relink inputs | `.build_output/source/opentui-0.8.4-corresponding-source.tar` |
+| Immutable version, commit, library/header and source checksums | `native/opentui.lock.json` |
+| Source member manifest and relink instructions | `native/SOURCE-BUNDLE.json`, `native/SOURCE-RELINK.md` (also in the package) |
+| Managed breaking changes | `MIGRATION-0.2.md` (also in the package) |
+
+Check bundle size and SHA-256 against `sourceBundle` in the lock. Include
+SHA-256 checksums of the exact published assets. The source bundle
+belongs on the same public download page as the binary and must remain
+available alongside it.
+
+## #83 reproduction evidence
+
+Historical #83 commands/evidence (before #84's intentional compile break):
+
+```sh
+dotnet script --disable-isolated-load-context native/AcquisitionTests.csx -- --cold-online
+dotnet script --disable-isolated-load-context build.csx -- --native-ci
+dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline
+dotnet pack Bbt.OpenTui -c Release -o .build_output/packages
+dotnet run --project native/PackageVerifier -c Release -- --contents-tests .build_output/packages/Bbt.OpenTui.0.1.0.nupkg .
+dotnet run --project plans/prototypes/native-scene/NativeScenePrototype.csproj -c Release -- .build_output/native/0.8.4/linux-x64/libopentui.so
+git diff --check
+```
+
+After `dotnet tool restore`, the first `--cold-online` command also works from a
+clean checkout with **no repository native cache**: it bootstraps a cold isolated
+pin before running offline fixtures against that isolated cache. Without the flag,
+fixtures use the already acquired repository cache and give an explicit bootstrap
+command if it is missing. New acquisition/package-test scratch lives only in
+unique task-owned directories under `/tmp/opencode`, removed on success. Failures
+retain their directory and print its path; `--keep-scratch` explicitly retains a
+successful acquisition run for diagnostics. No old consumer/test trees are pruned.
+
+Observed on the development linux-x64 runner: real cold discovery acquired all
+materials with **8 HTTP requests**; warm offline restore/repin made **zero further
+requests**, with byte-identical lock/inventory/manifest/version props. Offline
+fixtures use a throwing HTTP handler even for cache-first non-offline calls.
+The generated source bundle is **51,118,592 bytes**. Package contents/tampering
+checks passed, including the actual selected DLL's embedded lock. The independent
+scene prototype passed **100 cell assertions / 368 memory-output bytes / 34
+owner-thread checked ABI calls** against the newly staged library.
+
+A valid-library/missing-header plain-build probe failed with the intended
+“Matching OpenTUI header missing” diagnostic. The existing production test
+`BufferTests.DrawAndCaptureExactColors` failed with `EntryPointNotFoundException`
+for `createOptimizedBuffer`, as expected for the unmigrated legacy wrappers.
+That failure is recorded, not skipped or counted as acquisition success. Full
+runtime CI and media/rebuild/platform validation are not claimed by this slice.

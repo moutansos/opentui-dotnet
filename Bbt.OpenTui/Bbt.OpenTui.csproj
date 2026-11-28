@@ -1,25 +1,30 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../native/NativeVersion.props" />
   <PropertyGroup>
     <AssemblyName>Bbt.OpenTui</AssemblyName>
     <RootNamespace>Bbt.OpenTui</RootNamespace>
     <PackageId>Bbt.OpenTui</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Description>Pinned OpenTUI native rendering and editing for .NET.</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <!-- Managed code is MIT; the packaged native library also includes LGPL FFmpeg. -->
+    <PackageLicenseExpression>MIT AND LGPL-2.1-or-later</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/moutansos/opentui-dotnet</RepositoryUrl>
     <NativeRoot>$(MSBuildThisFileDirectory)../.build_output/native</NativeRoot>
-    <NativeVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../native/opentui.lock.json')), '&quot;version&quot;\s*:\s*&quot;([^&quot;]+)&quot;').Groups[1].Value)</NativeVersion>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../native/opentui.lock.json" LogicalName="opentui.lock.json" />
     <None Include="$(NativeRoot)/$(NativeVersion)/linux-x64/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/linux-x64/native/" />
-    <None Include="../README.md" Pack="true" PackagePath="/" />
-    <None Include="../native/opentui.lock.json;../native/api-coverage.md;../native/README.md;../native/abi-layout.json;../native/notices/*" Pack="true" PackagePath="native/" />
+    <None Include="$(NativeRoot)/$(NativeVersion)/linux-x64/opentui.h" Link="opentui.h" Pack="true" PackagePath="native/" />
+    <None Include="../README.md;../MIGRATION-0.2.md" Pack="true" PackagePath="/" />
+    <None Include="../native/opentui.lock.json;../native/api-coverage.md;../native/README.md;../native/GENERATED-ABI.md;../native/abi-policy.json;../native/yoga-policy.json;../native/yoga-abi.h;../native/SOURCE-RELINK.md;../native/SOURCE-BUNDLE.json" Pack="true" PackagePath="native/" />
+    <None Include="../native/notices/AUTHORS-LIBWEBP;../native/notices/FFMPEG-SOURCE.md;../native/notices/LICENSE;../native/notices/LICENSE-FFMPEG;../native/notices/LICENSE-GHOSTTY;../native/notices/LICENSE-LCMS2;../native/notices/LICENSE-LIBWEBP;../native/notices/LICENSE-MINIAUDIO;../native/notices/LICENSE-STB;../native/notices/LICENSE-UUCODE-GHOSTTY;../native/notices/LICENSE-UUCODE-OPENTUI;../native/notices/LICENSE-WUFFS;../native/notices/LICENSE-YOGA;../native/notices/LICENSE-ZLIB;../native/notices/PATENTS-LIBWEBP" Pack="true" PackagePath="native/notices/" />
   </ItemGroup>
   <Target Name="VerifyNativeAsset" BeforeTargets="PrepareForBuild;GenerateNuspec">
     <Error Condition="!Exists('$(NativeRoot)/$(NativeVersion)/linux-x64/libopentui.so')" Text="Locked OpenTUI asset missing. Run: dotnet tool restore &amp;&amp; dotnet script build.csx -- --native-restore --all-rids" />
+    <Error Condition="!Exists('$(NativeRoot)/$(NativeVersion)/linux-x64/opentui.h')" Text="Matching OpenTUI header missing. Run: dotnet script build.csx -- --native-restore --all-rids" />
   </Target>
+  <Import Project="../native/NativeAbi.targets" />
 </Project>

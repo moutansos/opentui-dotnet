@@ -18,7 +18,7 @@ public sealed class StickyScrollDemo : IDemo
             Content = "Scroll away: stop following · End: resume follow · Space: pause stream · A: append · C: clear · Esc: menu",
             Foreground = Palette.Muted
         });
-        TextRenderable status = new(session.Context) { Content = "Following the bottom" };
+        TextRenderable status = new(session.Context) { Content = "Following the bottom", Layout = new() { Height = 1 } };
         session.Screen.Add(status);
         ScrollBoxRenderable box = new(session.Context, "streaming-log")
         {
