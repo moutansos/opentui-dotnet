@@ -1,6 +1,7 @@
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Text;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
@@ -8,7 +9,7 @@ namespace Bbt.OpenTui.Sandbox.Demos;
 public sealed class TextSelectionDemo : IDemo
 {
     public string Title => "Text selection";
-    public string Description => "Drag across wrapped text; drag outside the viewport to scroll. Click the editor to edit; Esc returns.";
+    public string Description => "Drag across wrapped text and a custom badge; double-click words or triple-click lines. Esc returns.";
 
     public void Run(DemoHost host) => host.RunTree(session =>
     {
@@ -24,6 +25,8 @@ public sealed class TextSelectionDemo : IDemo
             Layout = new() { FlexShrink = 0 }
         };
         session.Screen.Add(opening);
+        SelectionBadge badge = new(session.Context);
+        session.Screen.Add(badge);
         ScrollBoxRenderable scroll = new(session.Context)
         {
             Title = " Select across rows; hold beyond an edge ", BorderStyle = BorderStyle.Single,
@@ -49,14 +52,51 @@ public sealed class TextSelectionDemo : IDemo
             Foreground = Palette.Muted, Layout = new() { Height = 2, FlexShrink = 0 }
         };
         session.Screen.Add(status);
-        EventHandler<SelectionChangedEventArgs> changed = (_, _) =>
-            status.Content = "Selected: " + session.Context.Selection.GetSelectedText().Replace("\n", " ↵ ");
+        EventHandler<SelectionChangedEventArgs> changed = (_, change) =>
+        {
+            if (!session.HasExited) status.Content = "Selected: " + change.SelectedText.Replace("\n", " ↵ ");
+        };
         session.Context.Selection.Changed += changed;
         session.Screen.AttachmentChanged += (_, change) =>
         {
             if (!change.IsEffectivelyVisible) session.Context.Selection.Changed -= changed;
         };
         session.KeyDown += (_, key) => { if (key.Key == "escape") session.Exit(); };
-        if (!session.IsInteractive) session.Context.Selection.Set(new(opening, 0), new(opening, 55));
+        if (!session.IsInteractive)
+        {
+            // Headless has no terminal input. Drive the same selection against a real presented hit.
+            session.Context.Render().Presentation.GetAwaiter().GetResult();
+            var point = new CellPoint(badge.Bounds.X + 1, badge.Bounds.Y);
+            if (session.Context.Selection.Start(badge, point, SelectionBehavior.Word))
+                session.Context.Selection.Update(point, finishDragging: true);
+        }
     });
+
+    internal sealed class SelectionBadge : Renderable
+    {
+        private const string Badge = "[custom badge]";
+        private bool selected;
+
+        internal SelectionBadge(RenderContext context) : base(context, recordSelf: true, id: "selection-badge")
+        {
+            Layout = new() { Width = Badge.Length, Height = 1, FlexShrink = 0 };
+            Selectable = true;
+        }
+
+        public override bool ShouldStartSelection(CellPoint position) => position.Y == 0 && position.X >= 0 && position.X < Badge.Length;
+
+        public override void OnSelectionChanged(LocalSelection? selection)
+        {
+            bool next = selection is { } range && (range.Behavior != SelectionBehavior.Cell || range.Anchor != range.Focus);
+            if (selected == next) return;
+            selected = next;
+            RequestRender();
+        }
+
+        public override bool HasSelection => selected;
+        public override string GetSelectedText() => selected ? Badge : "";
+
+        protected override void RenderSelf(RecordingSurface surface) =>
+            surface.DrawText(Badge, surface.Bounds.X, surface.Bounds.Y, Palette.Text, selected ? Palette.Selection : Palette.Panel);
+    }
 }

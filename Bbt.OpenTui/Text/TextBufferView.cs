@@ -31,6 +31,9 @@ public sealed unsafe class TextBufferView : NativeResource
     internal Rune? AcceptedTabIndicator { get; private set; }
     internal Color? AcceptedTabColor { get; private set; }
     internal (double X, double Y) AcceptedOffset { get; private set; }
+    internal long SelectionRevision { get; private set; }
+    internal event Action? SelectionWriting;
+    internal event Action? SelectionWritten;
     // Observe the exact checked binding without retaining the node/Session wrapper.
     private NativeReleaseRecord? boundNode;
 
@@ -202,11 +205,21 @@ public sealed unsafe class TextBufferView : NativeResource
         set { var options = TextAbi.Selection(OT_EDITOR_SELECT_OCCUPANCY); options.behavior = (uint)value; Select(options); }
     }
 
-    private bool Select(ot_editor_selection selection) => Use(NativeOperation.Mutation, (state, handle) =>
+    // The scene records ownership of its own checked writes. Only application
+    // writes go through its additional bound selection admission and notification.
+    internal bool SelectForScene(ot_editor_selection selection) => Select(selection, notifyScene: false);
+
+    private bool Select(ot_editor_selection selection, bool notifyScene = true) => Use(NativeOperation.Mutation, (state, handle) =>
     {
+        bool bound = notifyScene && IsSceneBound(handle);
+        if (bound) SelectionWriting?.Invoke();
         var options = selection;
         uint changed;
         state.Check(Native.ot_text_buffer_view_select(state.Pointer, &handle, &options, &changed), "ot_text_buffer_view_select", handle);
+        // Occupancy transforms the current selection. The other operations take ownership
+        // of its range/anchor, even if the resulting packed offsets happen to be equal.
+        if (options.operation != OT_EDITOR_SELECT_OCCUPANCY) SelectionRevision++;
+        if (bound) SelectionWritten?.Invoke();
         return changed != 0;
     });
 

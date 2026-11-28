@@ -9,17 +9,24 @@ namespace Bbt.OpenTui.Text;
 public sealed unsafe class TextBuffer : NativeResource
 {
     private readonly WidthMethod widthMethod;
-    private readonly TextResourceState lifetime;
+    private readonly TextResourceState<Action> lifetime;
+    private uint[] chunkLengths = [];
     internal TextStyle AcceptedDefaults { get; private set; }
 
     public TextBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode)
         : this(owner, widthMethod, new()) { }
 
-    private TextBuffer(ResourceContext owner, WidthMethod widthMethod, TextResourceState lifetime)
+    private TextBuffer(ResourceContext owner, WidthMethod widthMethod, TextResourceState<Action> lifetime)
         : base(owner, Create(owner, widthMethod, lifetime))
     {
         this.widthMethod = widthMethod;
         this.lifetime = lifetime;
+    }
+
+    internal event Action? DocumentMappingChanged
+    {
+        add => lifetime.Add(this, value);
+        remove => lifetime.Remove(value);
     }
 
     private static NativeRegistration Create(ResourceContext owner, WidthMethod method, TextResourceState lifetime)
@@ -51,7 +58,10 @@ public sealed unsafe class TextBuffer : NativeResource
         get => (byte)Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle).tab_width);
         set => Use(NativeOperation.Mutation, (state, handle) =>
         {
+            var mapping = lifetime.Snapshot();
+            byte previous = mapping is not null ? (byte)Info(state, handle).tab_width : (byte)0;
             state.Check(Native.ot_text_buffer_set_tab_width(state.Pointer, &handle, value), "ot_text_buffer_set_tab_width", handle);
+            if (mapping is not null && previous != Info(state, handle).tab_width) mapping();
             return 0;
         });
     }
@@ -73,6 +83,11 @@ public sealed unsafe class TextBuffer : NativeResource
         {
             fixed (byte* data = bytes)
                 state.Check(Native.ot_text_buffer_append(state.Pointer, &handle, data, (uint)bytes.Length), "ot_text_buffer_append", handle);
+            if (bytes.Length != 0)
+            {
+                chunkLengths = [0]; // Append may add a document segment; do not assume atomic plain upload shape.
+                lifetime.Snapshot()?.Invoke();
+            }
             return 0;
         });
     }
@@ -82,12 +97,15 @@ public sealed unsafe class TextBuffer : NativeResource
 
     private void ReplacePlain(byte[] bytes) => Use(NativeOperation.Mutation, (state, handle) =>
     {
+        Action? mapping = ChangedMapping(state, handle, bytes, []);
         fixed (byte* data = bytes)
             state.Check(Native.ot_text_buffer_set_text(state.Pointer, &handle, data, (uint)bytes.Length), "ot_text_buffer_set_text", handle);
+        chunkLengths = [];
         // 0.8.4 retains user highlights on surviving rows in set_text. Preserve the C#
         // replacement contract with the non-allocating clear, only after native accepts
         // the bytes. Both calls share one owner turn, with no application callback between them.
         ApplyHighlight(state, handle, OT_EDIT_HIGHLIGHT_CLEAR_ALL, 0, null);
+        mapping?.Invoke();
         return 0;
     });
 
@@ -95,14 +113,46 @@ public sealed unsafe class TextBuffer : NativeResource
     public void SetStyledText(StyledText value)
     {
         var (bytes, chunks, urls) = TextAbi.EncodeStyled(value, allowLinks: true);
+        uint[] lengths = chunks.Length > 1 ? chunks.Select(chunk => chunk.byte_count).ToArray() : [];
         Use(NativeOperation.Mutation, (state, handle) =>
         {
+            Action? mapping = ChangedMapping(state, handle, bytes, lengths);
             fixed (byte* text = bytes, link = urls)
             fixed (ot_styled_text_chunk* records = chunks)
                 state.Check(Native.ot_text_buffer_set_styled_text(state.Pointer, &handle, text, (uint)bytes.Length,
                     records, (uint)chunks.Length, link, (uint)urls.Length), "ot_text_buffer_set_styled_text", handle);
+            chunkLengths = lengths;
+            mapping?.Invoke();
             return 0;
         });
+    }
+
+    // Read the document only at accepted upload boundaries when a scene borrows it. This
+    // distinguishes recoloring from text or segment changes without a per-frame scan.
+    private Action? ChangedMapping(NativeOwnerState state, ot_handle handle, byte[] bytes, ReadOnlySpan<uint> lengths)
+    {
+        var mapping = lifetime.Snapshot();
+        return mapping is not null && (!lengths.SequenceEqual(chunkLengths) || !SameDocumentBytes(bytes, TextCoordinates.Utf8.GetBytes(ReadText(state, handle))))
+            ? mapping : null;
+    }
+
+    private static bool SameDocumentBytes(ReadOnlySpan<byte> upload, ReadOnlySpan<byte> native)
+    {
+        if (upload.SequenceEqual(native)) return true;
+        // The checked document stores logical line breaks as LF. Compare raw bytes so
+        // invalid file input still reaches the native validation and rejection path.
+        int at = 0;
+        for (int i = 0; i < upload.Length; i++)
+        {
+            byte next = upload[i];
+            if (next == '\r')
+            {
+                if (i + 1 < upload.Length && upload[i + 1] == '\n') i++;
+                next = (byte)'\n';
+            }
+            if (at == native.Length || next != native[at++]) return false;
+        }
+        return at == native.Length;
     }
 
     /// <summary>Attach a shared table, or detach with null. Existing highlight IDs are not rewritten.</summary>

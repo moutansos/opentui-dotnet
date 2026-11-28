@@ -26,7 +26,8 @@ public sealed partial class RenderContext : IDisposable
     private long paintedRevision;
     private long requestedRevision, paintedRequest;
     private long placementRevision;
-    private (Task<CellFrame?> Endpoint, long Revision, long Request)? pendingPaint;
+    private (Task<CellFrame?> Endpoint, long Revision, long Request, long SelectionGeometry)? pendingPaint;
+    private long selectionGeometry, presentedSelectionGeometry = -1;
     private readonly List<LiveRegistration> live = [];
     private readonly LinkedList<FocusRequest> focusQueue = [];
     private readonly HashSet<Renderable> focusAncestors = new(ReferenceEqualityComparer.Instance);
@@ -146,13 +147,20 @@ public sealed partial class RenderContext : IDisposable
     public NativeSession Session { get; }
     public ResourceContext ResourceContext => Session.ResourceContext;
     public Renderable Root { get; }
+    public SelectionCoordinator Selection { get; }
     /// <summary>The single focused renderable, or null. The hosting <c>CliRenderer</c> exposes the same reference.</summary>
     public Renderable? Focused => Read(() => focused);
     /// <summary>The node that owns the current drag, or null. Motion stays addressed to it until release,
-    /// and its hit region is omitted so the pointer can still identify what is underneath.</summary>
+    /// and ordinary capture omits its hit region so the pointer can identify what is underneath.
+    /// A text selection keeps its owner in the hit grid.</summary>
     public Renderable? Captured => Read(() => captured);
     internal Renderable? CapturedCore => captured;
     internal MouseButton CapturedButton { get; private set; } = MouseButton.None;
+    internal bool SelectionGeometryPresented
+    {
+        get { SettlePaint(); return presentedSelectionGeometry == selectionGeometry && pendingPaint is null && !Session.PreparingScene; }
+    }
+    internal long SelectionGeometryRevision => selectionGeometry;
     public bool IsDirty => Read(() =>
     {
         var owner = ResourceContext.Native.State;
@@ -174,6 +182,7 @@ public sealed partial class RenderContext : IDisposable
     internal RenderContext(NativeSession session)
     {
         Session = session;
+        Selection = new(this);
         try
         {
             Root = new(this, "root", OT_SCENE_ROOT);
@@ -280,6 +289,7 @@ public sealed partial class RenderContext : IDisposable
         var completed = eagerBounds.Select(node => (Node: node, Box: node.ObservePaintBox())).ToArray();
         foreach (var entry in completed) entry.Node.AcceptPaintBox(entry.Box);
         HasCompletedGeometry = true;
+        MarkSelectionGeometryChanged();
     }
 
     internal void RequestFocus(Renderable target)
@@ -596,7 +606,8 @@ public sealed partial class RenderContext : IDisposable
 
     // Structural membership and visibility can change without a new native layout observation.
     // Mark the change before running any synchronous lifecycle/cleanup callbacks.
-    internal void MarkPlacementChanged() => placementRevision++;
+    internal void MarkPlacementChanged() { placementRevision++; MarkSelectionGeometryChanged(); }
+    internal void MarkSelectionGeometryChanged() => selectionGeometry++;
 
     /// <summary>Solve the existing Session root without painting or presenting. No hook phases are driven.</summary>
     public void MeasureLayout() => Mutate(() =>
@@ -629,6 +640,8 @@ public sealed partial class RenderContext : IDisposable
             SettlePaint();
             beforeLayout?.Invoke();
             if (interrupted()) return null;
+            Selection.Reconcile();
+            if (interrupted()) return null;
             FrameAttempt++;
             LastFrameBoundsReads = 0;
             LastFrameBoundsVisits = 0;
@@ -638,16 +651,20 @@ public sealed partial class RenderContext : IDisposable
                 if (node.IsEffectivelyVisibleCore) node.RearmNativeScrollLayout();
             long requestAtStart = requestedRevision;
             long revisionAtDone = revision;
+            long selectionGeometryAtDone = selectionGeometry;
             bool preparationHooks = lifecycle.Count != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0 || scrollHookNodes != 0;
             FrameSubmission? result = null;
             bool completedLayout = false;
             try
             {
-                var frame = Session.BeginSceneFrame(background, useMouse, () => captured?.NativeNumber ?? 0,
+                var frame = Session.BeginSceneFrame(background, useMouse,
+                    () => captured is { } owner && !Selection.OwnsPointer(owner) ? owner.NativeNumber : 0,
                     preparationHooks ? HandleRequest : null, layoutRounds, hostRequests,
                     painted: () =>
                     {
                         completedLayout = true;
+                        presentedSelectionGeometry = -1;
+                        selectionGeometryAtDone = selectionGeometry;
                         HasCompletedGeometry = true;
                         revisionAtDone = revision;
                         // On a retirement attempt, DONE observations also must not call application
@@ -667,7 +684,7 @@ public sealed partial class RenderContext : IDisposable
                     });
                 if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
                 {
-                    pendingPaint = (result.Presentation, revisionAtDone, requestAtStart);
+                    pendingPaint = (result.Presentation, revisionAtDone, requestAtStart, selectionGeometryAtDone);
                     SettlePaint();
                 }
                 else if (result is not null) revision++; // A consumed but unpresented draft is not clean.
@@ -801,6 +818,7 @@ public sealed partial class RenderContext : IDisposable
         pendingPaint = null;
         if (paint.Endpoint.IsCompletedSuccessfully && paint.Endpoint.Result is not null)
         {
+            presentedSelectionGeometry = paint.SelectionGeometry;
             paintedRevision = paint.Revision;
             paintedRequest = paint.Request;
         }
@@ -865,6 +883,7 @@ public sealed partial class RenderContext : IDisposable
         // the already-painted hit list cannot change; keep a later frame dirty for repair.
         List<Exception> failures = [];
         TryCleanup(Invalidate, failures);
+        TryCleanup(() => Selection.CaptureLost(previous), failures);
         if (previous is not null) TryCleanup(previous.NotifyPointerCaptureLost, failures);
         ThrowCleanup(failures);
     }
@@ -896,6 +915,7 @@ public sealed partial class RenderContext : IDisposable
                 disposing = tearingDown = true;
                 try
                 {
+                    TryCleanup(Selection.Retire, failures);
                     // Every identity has an independent cleanup obligation. Recursion handles current
                     // structural children; reentrant detachments can never escape this full sweep.
                     foreach (Renderable node in nodes.Values.ToArray())

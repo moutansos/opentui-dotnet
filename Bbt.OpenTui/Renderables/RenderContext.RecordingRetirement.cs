@@ -98,6 +98,7 @@ public sealed partial class RenderContext
             {
                 if (resetRootHook && context.geometrySubscribers.Count == 0)
                     TryCleanup(() => context.Root.SetHook(OT_SCENE_HOOK_LAYOUT_CHANGED, false), failures);
+                TryCleanup(context.Selection.Reconcile, failures);
                 if (notifications is not null)
                     foreach (Action notify in notifications) TryCleanup(notify, failures);
                 TryCleanup(context.Invalidate, failures);

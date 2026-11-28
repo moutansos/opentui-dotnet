@@ -10,6 +10,8 @@ public sealed unsafe class EditorView : NativeResource
 {
     private readonly TextResourceState<Action> lifetime;
     public EditBuffer Document { get; }
+    // Installed by the owning scene widget; standalone views have no scene guard.
+    internal Action? SelectionWriting { get; set; }
     internal event Action? SelectionChanged
     {
         add => lifetime.Add(this, value);
@@ -17,6 +19,8 @@ public sealed unsafe class EditorView : NativeResource
     }
     internal Color SelectionBackground { get; private set; } = Color.Rgb(0x26, 0x4f, 0x78);
     internal Color SelectionForeground { get; private set; } = Color.White;
+    internal long SelectionResetRevision { get; private set; }
+    internal long SelectionOccupancyRevision { get; private set; }
 
     private EditorView(EditBuffer document, NativeRegistration registration, TextResourceState<Action> lifetime)
         : base(document.ResourceContext, registration)
@@ -35,8 +39,12 @@ public sealed unsafe class EditorView : NativeResource
         }, registration => new EditorView(owner, registration, lifetime), owningDocument: document, retirement: lifetime);
     }
 
-    private T Mutate<T>(Func<NativeOwnerState, ot_handle, T> action, bool selectionChanged = false) =>
-        Use(NativeOperation.Mutation, (state, view) => Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null));
+    private T Mutate<T>(Func<NativeOwnerState, ot_handle, T> action, bool selectionChanged = false, bool sceneProjection = false) =>
+        Use(NativeOperation.Mutation, (state, view) =>
+        {
+            if (selectionChanged && !sceneProjection) SelectionWriting?.Invoke();
+            return Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null, sceneProjection);
+        });
 
     private void NotifySelection()
     {
@@ -83,7 +91,7 @@ public sealed unsafe class EditorView : NativeResource
     public void SetScrollMargin(float margin)
     {
         if (!float.IsFinite(margin)) throw new ArgumentOutOfRangeException(nameof(margin));
-        Use(NativeOperation.Mutation, (state, handle) =>
+        Mutate((state, handle) =>
         {
             state.Check(Native.ot_editor_view_set_scroll_margin(state.Pointer, &handle, margin), "ot_editor_view_set_scroll_margin", handle);
             return 0;
@@ -135,7 +143,12 @@ public sealed unsafe class EditorView : NativeResource
     public void GotoVisualLineEnd() => Command(OT_EDITOR_GOTO_LINE_END);
     /// <summary>Moves the logical caret; scrolling remains due until a native view observation or render.</summary>
     public void SetCursorByOffset(uint offset) => Command(OT_EDITOR_CURSOR_OFFSET, offset);
-    public void SetTabIndicator(Rune? indicator) => Command(OT_EDITOR_TAB_INDICATOR, (uint)(indicator?.Value ?? 0));
+    public void SetTabIndicator(Rune? indicator) => Use(NativeOperation.Mutation, (state, handle) =>
+    {
+        state.Check(Native.ot_editor_view_command(state.Pointer, &handle, OT_EDITOR_TAB_INDICATOR, (uint)(indicator?.Value ?? 0)),
+            "ot_editor_view_command", handle);
+        return 0;
+    });
     public void DeleteSelection() => Command(OT_EDITOR_DELETE_SELECTION, selectionChanged: true);
 
     private void Command(uint command, uint argument = 0, bool selectionChanged = false) => Mutate((state, handle) =>
@@ -168,11 +181,14 @@ public sealed unsafe class EditorView : NativeResource
 
     /// <summary>Half-open native display-column offsets.</summary>
     public void Select(uint start, uint end, Color? background = null, Color? foreground = null)
+        => SelectDocumentRange(start, end, background, foreground, sceneProjection: false);
+
+    internal void SelectDocumentRange(uint start, uint end, Color? background, Color? foreground, bool sceneProjection)
     {
         if (end < start) throw new ArgumentOutOfRangeException(nameof(end));
         var selection = TextAbi.Selection(OT_SELECT_DOCUMENT_SET, background, foreground);
         selection.start = start; selection.end = end;
-        Select(selection, background, foreground);
+        Select(selection, background, foreground, sceneProjection);
     }
 
     public void ClearSelection() => Select(TextAbi.Selection(OT_SELECT_DOCUMENT_RESET));
@@ -203,15 +219,20 @@ public sealed unsafe class EditorView : NativeResource
         set { var options = TextAbi.Selection(OT_EDITOR_SELECT_OCCUPANCY); options.behavior = (uint)value; Select(options); }
     }
 
-    private bool Select(ot_editor_selection selection, Color? background = null, Color? foreground = null) => Mutate((state, handle) =>
+    internal void SelectForScene(ot_editor_selection selection) => Select(selection, sceneProjection: true);
+
+    private bool Select(ot_editor_selection selection, Color? background = null, Color? foreground = null,
+        bool sceneProjection = false) => Mutate((state, handle) =>
     {
         var options = selection;
         uint changed;
         state.Check(Native.ot_editor_view_select(state.Pointer, &handle, &options, &changed), "ot_editor_view_select", handle);
+        if (options.operation is OT_SELECT_DOCUMENT_RESET or OT_SELECT_VIEWPORT_RESET) SelectionResetRevision++;
+        if (options.operation == OT_EDITOR_SELECT_OCCUPANCY) SelectionOccupancyRevision++;
         if (background is { } bg) SelectionBackground = bg;
         if (foreground is { } fg) SelectionForeground = fg;
         return changed != 0;
-    }, selectionChanged: true);
+    }, selectionChanged: true, sceneProjection: sceneProjection);
 
     /// <summary>Copies the selected view text, including placeholder text when shown, without changing the edit document.</summary>
     public string GetSelectedText() => Use(NativeOperation.MeasurementRead, static (state, handle) =>
@@ -249,7 +270,7 @@ public sealed unsafe class EditorView : NativeResource
     public void SetPlaceholder(StyledText value)
     {
         var (bytes, chunks, _) = TextAbi.EncodeStyled(value, allowLinks: false);
-        Use(NativeOperation.Mutation, (state, handle) =>
+        Mutate((state, handle) =>
         {
             fixed (byte* data = bytes)
             fixed (ot_styled_text_chunk* records = chunks)

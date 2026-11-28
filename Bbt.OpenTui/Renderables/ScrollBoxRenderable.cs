@@ -241,6 +241,13 @@ public partial class ScrollBoxRenderable : BoxRenderable
 
     internal T Observe<T>(Func<ot_scene_scroll_state, T> read) => Read(() => read(ReadState()));
 
+    internal override SelectionScroller? GetSelectionScroller() => Observe<SelectionScroller?>(state =>
+    {
+        CellPoint position = Position(state);
+        return new(ViewportBounds(state), position.X > 0, position.X < Maximum(state, 0),
+            position.Y > 0, position.Y < Maximum(state, 1), (x, y) => ScrollBy(x, y));
+    });
+
     private unsafe ot_scene_scroll_state ReadState(bool flush = true)
     {
         if (flush && !Owner.InMeasurementCallback && !Owner.InRecording) Context.Session.SceneProperties.Flush();
@@ -423,6 +430,7 @@ public partial class ScrollBoxRenderable : BoxRenderable
     {
         reportedPosition = current;
         if (previous == current) return;
+        Context.MarkSelectionGeometryChanged();
         bool xMoved = previous.X != current.X, yMoved = previous.Y != current.Y;
         long x = xMoved ? ++horizontalRevision : horizontalRevision;
         long y = yMoved ? ++verticalRevision : verticalRevision;

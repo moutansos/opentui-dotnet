@@ -260,6 +260,7 @@ public sealed class ScrollBoxRenderableTests
         await driver.DispatchAsync(() => box.ScrollChildIntoView("field"));
         await driver.RunUntilIdleAsync();
         await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 2, 4, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 2, 4, MouseButton.Left));
         await driver.DispatchAsync(() =>
         {
             Assert.AreEqual(new CellPoint(2, 0), local);
@@ -270,7 +271,7 @@ public sealed class ScrollBoxRenderableTests
         await driver.RunUntilIdleAsync();
         await driver.DispatchAsync(() =>
         {
-            Assert.AreEqual((1u, 5u, 5u), Cursor(driver.Host.Context), "The focused caret translates with the editor's native paint bounds");
+            Assert.AreEqual((1u, 3u, 5u), Cursor(driver.Host.Context), "The click-to-caret placement translates with the editor's native paint bounds");
             box.ScrollTop = 0;
         });
         await driver.RunUntilIdleAsync();

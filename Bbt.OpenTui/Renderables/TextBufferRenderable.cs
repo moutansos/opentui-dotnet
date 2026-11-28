@@ -10,11 +10,13 @@ public class TextBufferRenderable : TextFlowRenderable
 {
     private TextBufferView? view;
     private TextBuffer? ownedDocument;
+    private Action? documentMappingChanged, viewSelectionWriting, viewSelectionWritten;
 
     /// <summary>Binds a view from this Context without taking ownership of it or its document.</summary>
     public TextBufferRenderable(RenderContext context, TextBufferView view, string? id = null)
         : base(ValidateContext(context, view), id, OT_SCENE_TEXT_VIEW,
-            (node, fresh) => ((TextBufferRenderable)node).Initialize(fresh, view)) { }
+            (node, fresh) => ((TextBufferRenderable)node).Initialize(fresh, view),
+            static node => ((TextBufferRenderable)node).ReleaseTextResources()) { }
 
     /// <summary>Creates and owns a document and view for a derived renderable.</summary>
     protected TextBufferRenderable(RenderContext context, string? id = null)
@@ -42,6 +44,32 @@ public class TextBufferRenderable : TextFlowRenderable
         FlushTextProperties();
         TextBufferView.Bind(Context.ResourceContext, fresh.GetHandle, borrowed);
         view = borrowed;
+        // A borrowed document can outlive the entire scene. Its mutation observer must
+        // not root a dropped widget or a Session through that independent resource.
+        WeakReference<TextBufferRenderable> observer = new(this);
+        documentMappingChanged = () =>
+        {
+            if (observer.TryGetTarget(out var target)) target.OnDocumentMappingChanged();
+        };
+        view.Document.DocumentMappingChanged += documentMappingChanged;
+        viewSelectionWriting = () =>
+        {
+            if (observer.TryGetTarget(out var target) && target.HasNativeNode)
+                target.Context.Selection.CheckLocalSelectionWrite();
+        };
+        viewSelectionWritten = () =>
+        {
+            if (observer.TryGetTarget(out var target) && target.HasNativeNode)
+                target.Context.Selection.BoundSelectionWritten(target);
+        };
+        view.SelectionWriting += viewSelectionWriting;
+        view.SelectionWritten += viewSelectionWritten;
+    }
+
+    private void OnDocumentMappingChanged()
+    {
+        MarkDocumentMappingChanged();
+        if (IsPointerEligible && Context.Session.AcceptsSceneOperations) Context.Invalidate();
     }
 
     protected TextBuffer TextBuffer => View.Document;
@@ -52,7 +80,7 @@ public class TextBufferRenderable : TextFlowRenderable
     private T ReadView<T>(Func<TextBufferView, T> read) => Read(() => view!.Use(NativeOperation.MeasurementRead, (_, _) => read(view)));
 
     private void SetViewOption<T>(Func<TextBufferView, T> read, Action<TextBufferView, T> apply, T value,
-        bool resetHorizontal = false) => Mutate(() =>
+        bool resetHorizontal = false, bool selectionGeometry = false) => Mutate(() =>
     {
         if (EqualityComparer<T>.Default.Equals(ReadView(read), value)) return;
         FlushTextProperties();
@@ -72,13 +100,20 @@ public class TextBufferRenderable : TextFlowRenderable
             apply(source, value);
             changed = true;
         }
-        finally { if (changed) Context.Invalidate(); }
+        finally
+        {
+            if (changed)
+            {
+                if (selectionGeometry) Context.MarkSelectionGeometryChanged();
+                Context.Invalidate();
+            }
+        }
     });
 
     public override TextAlign TextAlign
     {
         get => ReadView(static v => v.AcceptedAlign);
-        set => SetViewOption(static v => v.AcceptedAlign, static (v, value) => v.SetTextAlign(value), value);
+        set => SetViewOption(static v => v.AcceptedAlign, static (v, value) => v.SetTextAlign(value), value, selectionGeometry: true);
     }
 
     public override WrapMode WrapMode
@@ -87,14 +122,14 @@ public class TextBufferRenderable : TextFlowRenderable
         set
         {
             if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
-            SetViewOption(static v => v.AcceptedWrap, static (v, value) => v.SetWrapMode(value), value, value != WrapMode.None);
+            SetViewOption(static v => v.AcceptedWrap, static (v, value) => v.SetWrapMode(value), value, value != WrapMode.None, selectionGeometry: true);
         }
     }
 
     public override bool Truncate
     {
         get => ReadView(static v => v.AcceptedTruncate);
-        set => SetViewOption(static v => v.AcceptedTruncate, static (v, value) => v.SetTruncate(value), value, value);
+        set => SetViewOption(static v => v.AcceptedTruncate, static (v, value) => v.SetTruncate(value), value, value, selectionGeometry: true);
     }
 
     public Rune? TabIndicator
@@ -160,6 +195,14 @@ public class TextBufferRenderable : TextFlowRenderable
     {
         // Node retirement already unbound the view. Document-first retirement also
         // retires its owned view through the checked ledger, including after Session close.
+        if (view is not null)
+        {
+            view.Document.DocumentMappingChanged -= documentMappingChanged;
+            view.SelectionWriting -= viewSelectionWriting;
+            view.SelectionWritten -= viewSelectionWritten;
+        }
+        documentMappingChanged = viewSelectionWriting = viewSelectionWritten = null;
+        ResetBoundSelectionProjection();
         ownedDocument?.Dispose();
         ownedDocument = null;
         view = null;

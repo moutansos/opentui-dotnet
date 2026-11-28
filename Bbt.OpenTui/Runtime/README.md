@@ -448,8 +448,8 @@ hits and delivered capture remain readable before Session teardown.
 
 | Report | Delivery |
 | --- | --- |
-| Down, move | The hit node, then each ancestor. `StopPropagation` ends the walk; `PreventDefault` skips only `OnPointer`. |
-| First left drag | Captures the node under the pointer unless default was prevented. Later drag reports stay on it, including outside its bounds. Slider presses and scrollbar thumb/arrow presses capture immediately. |
+| Down, move | The hit node, then each ancestor. `StopPropagation` ends the walk; `PreventDefault` skips pointer defaults, including a selection start. |
+| First left drag | Captures the node under the pointer unless default was prevented. Later drag reports stay on it, including outside its bounds. Slider, scrollbar thumb/arrow, and selectable-text presses can capture immediately. |
 | Initiating button up while captured | `PointerDragEnd`, then `PointerUp`, on the capture owner, then `PointerDrop` on the node now under the pointer. Other buttons deliver ordinary `PointerUp` without ending capture. An unidentified X10 release ends the current capture. |
 | Move or drag onto a different node | `PointerOut` on the node left, then `PointerOver` on the node entered. The capture owner does not get `PointerOut` while it holds the drag. |
 | Scroll | The hit node, or the focused node when the wheel lands on the root or misses the tree. |
@@ -466,6 +466,11 @@ top native hit while the public bar owns capture; a hit on one of those parts do
 The same eligibility walk releases hover. Host `Mouse` runs after the pointer route if propagation
 of the terminal report hasn't already stopped. `StopPropagation` in a host mouse listener only stops
 subsequent host listeners.
+
+Selection capture keeps its owner in the presented hit grid so native overlap
+and clipping still determine the other selection endpoint. The host's selection
+methods and `Selection` event share the Context's coordinator. See
+[scene selection](../../native/CONTEXT-SELECTION.md) for gesture and copy policy.
 
 ## Deterministic headless driver
 

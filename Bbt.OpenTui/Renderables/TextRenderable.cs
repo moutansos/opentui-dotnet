@@ -95,15 +95,30 @@ public sealed class TextRenderable : TextFlowRenderable
         ot_handle node = NodeHandle(owner);
         Context.Session.SceneProperties.Flush();
         owner.Check(Native.ot_scene_set_text_options(owner.Pointer, &node, &native), "ot_scene_set_text_options", node);
+        if (value.Wrap != options.Wrap || value.Truncate != options.Truncate || value.Align != options.Align)
+            Context.MarkSelectionGeometryChanged();
         options = value;
         Context.Invalidate();
     }
 
     private void SetNativeContent(StyledChunk[] chunks)
     {
+        bool mappingChanged = !SameDocumentShape(root.Gather(default), chunks);
         SceneTextUpload upload = PrepareContent(chunks);
         Context.Session.SceneProperties.Flush();
         upload.Apply(Context.ResourceContext.Native.State);
+        if (mappingChanged) MarkDocumentMappingChanged();
+    }
+
+    // Inline styling alone preserves the display-offset mapping. Chunk boundaries also
+    // matter: a styled upload can segment a grapheme that a plain upload treats as one.
+    internal static bool SameDocumentShape(StyledChunk[] first, StyledChunk[] second)
+    {
+        if (first.Length != second.Length) return false;
+        if (first.Length > 1 && first.All(chunk => chunk.Style == default) != second.All(chunk => chunk.Style == default)) return false;
+        for (int i = 0; i < first.Length; i++)
+            if (first[i].Text != second[i].Text) return false;
+        return true;
     }
 
     internal unsafe SceneTextUpload PrepareContent(StyledChunk[] chunks)
@@ -114,6 +129,13 @@ public sealed class TextRenderable : TextFlowRenderable
 
         var (bytes, records, urls) = TextAbi.EncodeStyled(chunks, allowLinks: true);
         return new(node, bytes, records, urls);
+    }
+
+    internal void CopySelectionDocument(TextBuffer document)
+    {
+        StyledChunk[] chunks = root.Gather(default);
+        if (chunks.All(chunk => chunk.Style == default)) document.Text = string.Concat(chunks.Select(chunk => chunk.Text));
+        else document.SetStyledText(new(chunks));
     }
 
     protected override void DisposeResources() => root.DisposeOwned();

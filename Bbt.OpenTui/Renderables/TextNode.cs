@@ -168,17 +168,20 @@ public sealed class TextNode : IDisposable
         TextNode? source = previousParent?.FindRoot();
         if (ReferenceEquals(source, destination)) source = null;
         bool hasNativeFlow = destination.owner is not null || source?.owner is not null;
+        bool destinationMappingChanged = false, sourceMappingChanged = false;
         if (hasNativeFlow)
         {
             // Inspect both candidates without touching caches or notifying. Restore the original
             // topology before flushing or entering native; these local list edits cannot allocate.
-            SceneTextUpload? oldDestination = source?.owner is not null ? destination.PrepareUpload() : null;
+            StyledChunk[] beforeDestination = destination.owner is not null ? destination.Gather(default) : [];
+            StyledChunk[] beforeSource = source?.owner is not null ? source.Gather(default) : [];
+            SceneTextUpload? oldDestination = source?.owner is not null ? destination.owner?.PrepareContent(beforeDestination) : null;
             SceneTextUpload? newDestination, newSource;
             apply();
             try
             {
-                newDestination = destination.PrepareUpload();
-                newSource = source?.PrepareUpload();
+                newDestination = PrepareUpload(destination, beforeDestination, out destinationMappingChanged);
+                newSource = PrepareUpload(source, beforeSource, out sourceMappingChanged);
             }
             finally { undo(); }
 
@@ -196,6 +199,7 @@ public sealed class TextNode : IDisposable
                     catch (Exception cleanup)
                     {
                         properties.RestoreInlineOnNextBoundary(oldDestination);
+                        destination.owner?.MarkDocumentMappingChanged();
                         throw new AggregateException(primary, cleanup);
                     }
                 }
@@ -206,12 +210,21 @@ public sealed class TextNode : IDisposable
         apply();
         InvalidatePath();
         previousParent?.InvalidatePath();
+        if (destinationMappingChanged) destination.owner!.MarkDocumentMappingChanged();
+        if (sourceMappingChanged) source!.owner!.MarkDocumentMappingChanged();
         if (hasNativeFlow && invalidateFrame) context.Invalidate();
     }
 
     private TextNode FindRoot() => parent is null ? this : parent.FindRoot();
 
-    private SceneTextUpload? PrepareUpload() => owner?.PrepareContent(Gather(default, useCache: false));
+    private static SceneTextUpload? PrepareUpload(TextNode? root, StyledChunk[] before, out bool changed)
+    {
+        changed = false;
+        if (root?.owner is not { } flow) return null;
+        StyledChunk[] after = root.Gather(default, useCache: false);
+        changed = !TextRenderable.SameDocumentShape(before, after);
+        return flow.PrepareContent(after);
+    }
 
     private void InvalidatePath()
     {
