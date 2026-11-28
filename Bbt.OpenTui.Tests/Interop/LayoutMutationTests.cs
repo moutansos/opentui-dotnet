@@ -119,6 +119,36 @@ public sealed class LayoutMutationTests
     }
 
     [TestMethod]
+    public void FailedDirtiedCallbackRollsBackUnpublishedChildButKeepsReachableInsertion()
+    {
+        using LayoutTree tree = new();
+        tree.Root.Apply(new() { Gap = 3 });
+        tree.Root.AddChild().SetHeight(2);
+        tree.Calculate(30, 20);
+
+        IOException failure = new("dirtied callback failed");
+        int callbacks = 0;
+        tree.Root.SetDirtiedFunc(_ => { callbacks++; throw failure; });
+        Assert.AreSame(failure, Assert.ThrowsExactly<IOException>(() => tree.Root.AddChild()));
+        Assert.AreEqual(1, callbacks, "Compensation must not reenter application code");
+        tree.Root.SetDirtiedFunc(null);
+        LayoutNode next = tree.Root.AddChild();
+        next.SetHeight(2);
+        tree.Calculate(30, 20);
+        Assert.AreEqual(5f, next.Layout.Top, "Failed AddChild must not leave an inaccessible Yoga child consuming a gap");
+
+        LayoutNode reachable = tree.CreateNode();
+        reachable.SetHeight(2);
+        tree.Root.SetDirtiedFunc(_ => throw failure);
+        Assert.AreSame(failure, Assert.ThrowsExactly<IOException>(() => tree.Root.InsertChild(reachable, 0)));
+        tree.Root.SetDirtiedFunc(null);
+        tree.Calculate(30, 20);
+        Assert.AreEqual(0f, reachable.Layout.Top);
+        Assert.AreEqual(10f, next.Layout.Top, "Insertion of a caller-owned node was natively accepted");
+        Assert.IsTrue(tree.Root.RemoveChild(reachable));
+    }
+
+    [TestMethod]
     public void StyledRootAndFractionalEdgesUseTheOwnedNativeConfiguration()
     {
         using LayoutTree tree = new(new() { UseWebDefaults = true, PointScaleFactor = 0, Errata = LayoutErrata.Classic });

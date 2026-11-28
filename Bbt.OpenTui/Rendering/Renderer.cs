@@ -69,13 +69,7 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
         if (disposed) return;
         NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         NativeOwnerState.Current?.VerifyOperation(NativeOperation.Release);
-        if (ownsSession)
-        {
-            if (NativeOwnerState.Current is not null)
-                throw new InvalidOperationException("Renderer shutdown cannot join a native owner thread.");
-            if (session.BeginOwnedRendererClose() is { } scene) scene.Dispose();
-            else session.Dispose();
-        }
+        if (ownsSession) session.Dispose();
         disposed = true;
     }
 
@@ -84,13 +78,7 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
         if (disposed) return;
         NativeRuntime.VerifyOutsideStandaloneLayoutCallback();
         NativeOwnerState.Current?.VerifyOperation(NativeOperation.Release);
-        if (ownsSession)
-        {
-            if (NativeOwnerState.Current is not null)
-                throw new InvalidOperationException("Renderer shutdown cannot join a native owner thread.");
-            if (session.BeginOwnedRendererClose() is { } scene) await Task.Run(scene.Dispose).ConfigureAwait(false);
-            else await session.DisposeAsync().ConfigureAwait(false);
-        }
+        if (ownsSession) await session.DisposeAsync().ConfigureAwait(false);
         disposed = true;
     }
 }

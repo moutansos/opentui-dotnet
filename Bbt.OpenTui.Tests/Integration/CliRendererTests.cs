@@ -211,6 +211,93 @@ public sealed class CliRendererTests
     }
 
     [TestMethod]
+    [DataRow("dispose", true)]
+    [DataRow("dispose-async", false)]
+    [DataRow("close-async", true)]
+    [DataRow("concurrent-close", false)]
+    public async Task ExplicitSessionCloseRetiresItsCanonicalSceneOnOwner(string close, bool ownsContext)
+    {
+        using ResourceContext? externalOwner = ownsContext ? null : new();
+        using NativeSession session = externalOwner is null ? new(12, 2) : new(externalOwner, 12, 2);
+        using Renderer renderer = new(session);
+        int ownerThread = 0;
+        session.ResourceContext.Invoke(() => ownerThread = Environment.CurrentManagedThreadId);
+        CleanupNode attached, detached;
+        RenderContext scene;
+        await using (CliRenderer host = new(renderer))
+        {
+            scene = host.Context;
+            attached = new(scene);
+            detached = new(scene);
+            host.Root.Add(attached);
+            Task run = host.RunAsync();
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => session.CloseAsync(Timeout).AsTask());
+            Assert.AreEqual(0, attached.CleanupCount);
+            host.Stop();
+            await run.WaitAsync(Timeout);
+        }
+        renderer.Dispose();
+        Assert.IsFalse(attached.IsDisposed);
+        Assert.AreEqual(0, detached.CleanupCount);
+        switch (close)
+        {
+            case "dispose": session.Dispose(); break;
+            case "dispose-async": await session.DisposeAsync(); break;
+            case "close-async": await session.CloseAsync(Timeout); break;
+            case "concurrent-close": await Task.WhenAll(session.CloseAsync(Timeout).AsTask(), Task.Run(session.Dispose)); break;
+            default: Assert.Fail(close); break;
+        }
+        foreach (CleanupNode node in new[] { attached, detached })
+        {
+            Assert.IsTrue(node.IsDisposed);
+            Assert.AreEqual(1, node.CleanupCount);
+            Assert.AreEqual(ownerThread, node.CleanupThread);
+        }
+        scene.Dispose();
+        Assert.AreEqual(1, attached.CleanupCount);
+        Assert.AreEqual(1, detached.CleanupCount);
+        if (externalOwner is not null)
+        {
+            using OptimizedBuffer independent = new(externalOwner, 2, 1);
+            Assert.AreEqual(2, independent.Width);
+        }
+    }
+
+    private sealed class CleanupNode(RenderContext context) : Renderable(context)
+    {
+        public Exception? CleanupFailure { get; init; }
+        public int CleanupCount { get; private set; }
+        public int CleanupThread { get; private set; }
+        protected override void DisposeResources()
+        {
+            CleanupCount++;
+            CleanupThread = Environment.CurrentManagedThreadId;
+            Assert.AreEqual(SessionState.Open, Context.Session.State, "Explicit close must retire managed resources before native close");
+            if (CleanupFailure is not null) throw CleanupFailure;
+        }
+    }
+
+    [TestMethod]
+    public async Task SceneCleanupFailureDoesNotSuppressSessionCloseOrRepeatCleanup()
+    {
+        using NativeSession session = new(12, 2);
+        using Renderer renderer = new(session);
+        await using CliRenderer host = new(renderer);
+        IOException failure = new("scene cleanup");
+        CleanupNode failing = new(host.Context) { CleanupFailure = failure };
+        CleanupNode other = new(host.Context);
+        host.Root.Add(failing);
+
+        Assert.AreSame(failure, await Assert.ThrowsExactlyAsync<IOException>(() => session.DisposeAsync().AsTask()));
+        Assert.IsTrue(other.IsDisposed);
+        Assert.AreEqual(1, other.CleanupCount);
+        Assert.AreEqual(1, failing.CleanupCount);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => session.ResourceContext.Invoke(() => { }));
+        session.Dispose();
+        Assert.AreEqual(1, failing.CleanupCount);
+    }
+
+    [TestMethod]
     public async Task InputReservationAndInitialHandlerFailuresReleaseExecution()
     {
         foreach (bool failReservation in new[] { true, false })

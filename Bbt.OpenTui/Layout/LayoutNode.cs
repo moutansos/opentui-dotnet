@@ -29,10 +29,15 @@ public sealed unsafe class LayoutNode : IDisposable
         uint count = Native.yogaNodeGetChildCount(Pointer);
         RequireUnmeasured();
         LayoutNode child = tree.CreateNode();
-        try { Check(Native.yogaNodeInsertChildChecked(Pointer, child.Pointer, count)); }
+        try
+        {
+            Check(Native.yogaNodeInsertChildChecked(Pointer, child.Pointer, count));
+            // Publication is part of AddChild: if this operation throws the caller has no child handle.
+            tree.ThrowCallbackErrors();
+        }
         catch (Exception primary)
         {
-            try { child.DisposeCore(); }
+            try { tree.RollBackUnpublishedChild(child); }
             catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
             throw;
         }

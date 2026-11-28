@@ -5,14 +5,15 @@ using System.Text.Json;
 bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--contents-tests";
 if (args.Length != 1 && !contentsOnly) throw new ArgumentException("Usage: PackageVerifier <root> | --contents-only <exact.nupkg> <root> | --contents-tests <exact.nupkg> <root>");
 string root = Path.GetFullPath(contentsOnly ? args[2] : args.Single());
+string sourceCommit = ContentsVerifier.SourceCommit(root);
 string packageVersion = ContentsVerifier.PackageVersion(root);
 string package = contentsOnly ? Path.GetFullPath(args[1]) : Path.Combine(root, $".build_output/packages/Bbt.OpenTui.{packageVersion}.nupkg");
-ContentsVerifier.Verify(package, root);
+ContentsVerifier.Verify(package, root, sourceCommit);
 if (!contentsOnly || args[0] == "--contents-tests")
 {
     string scratch = Path.Combine("/tmp/opencode", "opentui-package-content-tests-" + Guid.NewGuid().ToString("N"));
     bool verified = false;
-    try { ContentsVerifier.TamperingChecks(package, root, scratch); verified = true; }
+    try { ContentsVerifier.TamperingChecks(package, root, sourceCommit, scratch); verified = true; }
     finally
     {
         if (verified) Directory.Delete(scratch, recursive: true); // This run's unique owned directory only.

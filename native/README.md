@@ -128,7 +128,8 @@ and NativeAOT (`python3 native/AbiVerifier/verify.py`). It is not a NuGet consum
 Full `dotnet script build.csx -- --ci` includes the production solution, tests,
 sandbox `--check`/`--host-check`, and `verify-host.py`. It builds a fresh NuGet
 package, checks the selected DLL's embedded lock, the nuspec, native payload,
-notices and guide, and rejects tampered/stale package contents. The isolated
+notices and guide, requires the exact asset paths and the repository URL and
+commit of the source checkout, and rejects tampered/stale package contents. The isolated
 consumer restores from that package and runs framework-dependent JIT, trimmed
 self-contained, trimmed single-file and NativeAOT, including missing/corrupt
 library negatives and `verify-headless.py` on a real PTY. The eight focused gates
@@ -143,8 +144,23 @@ is historical comparison only, not runnable current-schema verification.
 
 ## Matched release inputs
 
-Prepare and verify these files on the release commit, after the merged branch
-passes full CI. Publish them as durable release assets, following
+After the merged branch passes full CI, build again from a clean checkout of the
+final release commit and verify the exact resulting files. Record the full
+managed source SHA separately from the pinned OpenTUI source SHA:
+
+```sh
+test -z "$(git status --porcelain)" && git rev-parse --verify 'HEAD^{commit}'
+dotnet script build.csx -- --ci
+dotnet run --project native/PackageVerifier -- --contents-tests .build_output/packages/Bbt.OpenTui.0.2.0.nupkg .
+test -z "$(git status --porcelain)" && git rev-parse --verify 'HEAD^{commit}'
+```
+
+Require both clean checks to succeed and both SHAs to match the intended final
+release commit. The verifier checks the nuspec against the checkout's `HEAD`;
+testing from a dirty checkout still exercises the build but the package can
+name a commit that does not contain its source changes. Rebuild after the final
+merge and record checksums of those exact package bytes. Publish the matched
+inputs as durable release assets, following
 [SOURCE-RELINK.md](SOURCE-RELINK.md) and ADR004's version policy:
 
 | Input | Local path |
@@ -155,10 +171,8 @@ passes full CI. Publish them as durable release assets, following
 | Source member manifest and relink instructions | `native/SOURCE-BUNDLE.json`, `native/SOURCE-RELINK.md` (also in the package) |
 | Managed breaking changes | `MIGRATION-0.2.md` (also in the package) |
 
-Check bundle size and SHA-256 against `sourceBundle` in the lock. To recheck
-an exact candidate package, run `dotnet run --project native/PackageVerifier
--- --contents-tests .build_output/packages/Bbt.OpenTui.0.2.0.nupkg .`.
-Include SHA-256 checksums of the exact published assets. The source bundle
+Check bundle size and SHA-256 against `sourceBundle` in the lock. Include
+SHA-256 checksums of the exact published assets. The source bundle
 belongs on the same public download page as the binary and must remain
 available alongside it.
 

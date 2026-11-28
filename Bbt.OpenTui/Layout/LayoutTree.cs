@@ -15,6 +15,7 @@ public sealed unsafe class LayoutTree : IDisposable
     private readonly Dictionary<nint, LayoutNode> nodes = [];
     private List<ExceptionDispatchInfo>? callbackErrors;
     private HashSet<LayoutNode>? failedMeasurements;
+    private bool rollingBackChild;
 
     public LayoutNode Root { get; }
 
@@ -122,6 +123,26 @@ public sealed unsafe class LayoutTree : IDisposable
         nodes.Remove((nint)pointer);
     }
 
+    internal void RollBackUnpublishedChild(LayoutNode child)
+    {
+        // Checked detach invalidates layout. Even if it fails, checked single-node free
+        // independently unlinks the leaf in Yoga and keeps the config's ledger consistent.
+        rollingBackChild = true;
+        try
+        {
+            ot_yoga_node* node = child.Pointer;
+            ot_yoga_node* parent = Native.yogaNodeGetParent(node);
+            ExceptionDispatchInfo? detachError = null;
+            try { if (parent != null) Check(Native.yogaNodeRemoveChildChecked(parent, node)); }
+            catch (Exception error) { detachError = ExceptionDispatchInfo.Capture(error); }
+
+            try { Free(node); child.Forget(); }
+            catch (Exception error) when (detachError is not null) { throw new AggregateException(detachError.SourceException, error); }
+            detachError?.Throw();
+        }
+        finally { rollingBackChild = false; }
+    }
+
     internal static uint Flag(bool value) => value ? 1u : 0u;
 
     internal static void Check(uint status, [CallerArgumentExpression(nameof(status))] string call = "")
@@ -152,17 +173,19 @@ public sealed unsafe class LayoutTree : IDisposable
             catch (Exception error) { primary = ExceptionDispatchInfo.Capture(error); }
             finally { activeTree = null; }
 
-            List<ExceptionDispatchInfo>? errors = callbackErrors;
-            callbackErrors = null;
-            if (errors is null) primary?.Throw();
-            else
-            {
-                if (primary is not null) errors.Insert(0, primary);
-                if (errors.Count == 1) errors[0].Throw();
-                throw new AggregateException(errors.Select(error => error.SourceException));
-            }
+            ThrowCallbackErrors(primary);
             return result;
         });
+    }
+
+    internal void ThrowCallbackErrors(ExceptionDispatchInfo? primary = null)
+    {
+        List<ExceptionDispatchInfo>? errors = callbackErrors;
+        callbackErrors = null;
+        if (errors is null) { primary?.Throw(); return; }
+        if (primary is not null) errors.Insert(0, primary);
+        if (errors.Count == 1) errors[0].Throw();
+        throw new AggregateException(errors.Select(error => error.SourceException));
     }
 
     internal void Mutate(Action action) => Invoke(true, () => { action(); return true; });
@@ -204,7 +227,7 @@ public sealed unsafe class LayoutTree : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     internal static void Dirtied(void* pointer)
     {
-        if (activeTree is not { } tree) return;
+        if (activeTree is not { } tree || tree.rollingBackChild) return;
         NativeRuntime.InStandaloneLayoutCallback = true;
         try { tree.NodeAt((ot_yoga_node*)pointer).NotifyDirtied(); }
         catch (Exception error) { (tree.callbackErrors ??= []).Add(ExceptionDispatchInfo.Capture(error)); }
