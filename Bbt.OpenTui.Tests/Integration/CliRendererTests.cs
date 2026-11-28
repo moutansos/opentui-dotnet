@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Runtime;
@@ -295,6 +296,100 @@ public sealed class CliRendererTests
         Assert.ThrowsExactly<ObjectDisposedException>(() => session.ResourceContext.Invoke(() => { }));
         session.Dispose();
         Assert.AreEqual(1, failing.CleanupCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CancelledSessionWaitKeepsCleanupFailureForAnotherCloser(bool closeOwnerWhileBlocked)
+    {
+        using ResourceContext owner = new();
+        using NativeSession session = new(owner, 12, 2);
+        using Renderer renderer = new(session);
+        await using CliRenderer host = new(renderer);
+        using ManualResetEventSlim release = new();
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IOException failure = new("cleanup failed after waiter cancellation");
+        BlockingCleanupNode node = new(host.Context, entered, release, failure);
+        host.Root.Add(node);
+        using CancellationTokenSource cancel = new();
+        Task close = session.CloseAsync(Timeout, cancel.Token).AsTask();
+        Task? ownerClose = null;
+        Task<bool>[] retries;
+        try
+        {
+            await entered.Task.WaitAsync(Timeout);
+            cancel.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => close.WaitAsync(Timeout));
+            if (closeOwnerWhileBlocked) ownerClose = owner.CloseAsync(Timeout).AsTask();
+            retries = closeOwnerWhileBlocked ? [] : [ObserveClose(), ObserveClose()];
+        }
+        finally { release.Set(); }
+
+        if (ownerClose is not null)
+        {
+            await ownerClose.WaitAsync(Timeout);
+            retries = [ObserveClose(), ObserveClose()];
+        }
+        bool[] outcomes = await Task.WhenAll(retries).WaitAsync(Timeout);
+        Assert.AreEqual(1, outcomes.Count(observed => observed));
+        Assert.AreEqual(1, node.CleanupCount);
+        session.Dispose(); // An already reported failure is not replayed.
+
+        async Task<bool> ObserveClose()
+        {
+            try { await session.CloseAsync(Timeout); return false; }
+            catch (IOException error) when (ReferenceEquals(error, failure)) { return true; }
+        }
+    }
+
+    private sealed class BlockingCleanupNode(RenderContext context, TaskCompletionSource entered, ManualResetEventSlim release, IOException failure)
+        : Renderable(context)
+    {
+        internal int CleanupCount { get; private set; }
+        protected override void DisposeResources()
+        {
+            CleanupCount++;
+            entered.TrySetResult();
+            if (!release.Wait(Timeout)) throw new TimeoutException("Test did not release cleanup");
+            throw failure;
+        }
+    }
+
+    [TestMethod]
+    public async Task SceneDisposalAfterExternalOwnerExitDropsReferencesWithoutCallbacks()
+    {
+        using ResourceContext owner = new();
+        using NativeSession session = new(owner, 12, 2);
+        using Renderer renderer = new(session);
+        await using CliRenderer host = new(renderer);
+        CleanupNode sentinel = new(host.Context);
+        host.Root.Add(sentinel);
+        int attachmentEvents = 0;
+        sentinel.AttachmentChanged += (_, _) => attachmentEvents++;
+        (WeakReference attached, WeakReference detached) = CreateUnretainedNodes(host.Context);
+
+        await owner.DisposeAsync();
+        Assert.IsTrue(attached.IsAlive);
+        Assert.IsTrue(detached.IsAlive);
+        await Task.WhenAll(Task.Run(host.Context.Dispose), session.DisposeAsync().AsTask()).WaitAsync(Timeout);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.IsFalse(attached.IsAlive);
+        Assert.IsFalse(detached.IsAlive);
+        Assert.IsTrue(sentinel.IsDisposed);
+        Assert.AreEqual(0, sentinel.CleanupCount);
+        Assert.AreEqual(0, attachmentEvents);
+        GC.KeepAlive(host.Context);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference Attached, WeakReference Detached) CreateUnretainedNodes(RenderContext context)
+    {
+        Renderable attached = new(context);
+        context.Root.Add(attached);
+        return (new(attached), new(new Renderable(context)));
     }
 
     [TestMethod]

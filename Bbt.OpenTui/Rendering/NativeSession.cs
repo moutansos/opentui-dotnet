@@ -16,19 +16,20 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     private readonly SessionOutput output; // The state/owner keep only a weak transport reference.
     private readonly bool ownsContext;
     // Facade-only scene and observer. The owner ledger, output pump and release mailbox never retain them.
-    private sealed record SceneRegistration(object Scene, Action LayoutCompleted, Action Retire);
+    private sealed record SceneRegistration(object Scene, Action LayoutCompleted, Action Retire, Action Discard);
     private SceneRegistration? managedScene;
-    private bool retiringScene;
+    // Kept by the facade until an explicit closer observes it, even if the first wait expires.
+    private ExceptionDispatchInfo? sceneRetirementFailure;
     internal object? ManagedScene => managedScene?.Scene; // Context owner only.
 
-    internal T RegisterManagedScene<T>(object scene, Func<T> createRoot, Action layoutCompleted, Action retire) => WithScene((_, _, _) =>
+    internal T RegisterManagedScene<T>(object scene, Func<T> createRoot, Action layoutCompleted, Action retire, Action discard) => WithScene((_, _, _) =>
     {
         lock (admissionGate)
         {
-            ObjectDisposedException.ThrowIf(retiringScene || ReferenceEquals(admission, CallerClosing), this);
+            ObjectDisposedException.ThrowIf(ReferenceEquals(admission, CallerClosing), this);
             if (managedScene is not null) throw new InvalidOperationException("This Session already has a managed scene.");
             T root = createRoot();
-            Volatile.Write(ref managedScene, new(scene, layoutCompleted, retire));
+            Volatile.Write(ref managedScene, new(scene, layoutCompleted, retire, discard));
             return root;
         }
     });
@@ -293,31 +294,30 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         if (timeout < TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1) throw new ArgumentOutOfRangeException(nameof(timeout));
         if (host is null) AdmitCallerClose();
         else VerifyTerminalHost(host);
-        if (state.IsDestroyed && Volatile.Read(ref managedScene) is null)
-        {
-            if (ownsContext) await ResourceContext.CloseAsync(timeout, cancellationToken).ConfigureAwait(false);
-            GC.SuppressFinalize(this); return;
-        }
-        long started = ResourceContext.Native.State.Clock.GetTimestamp();
-        // The owner may be inside a synchronous writer/kernel call. Bound waiting for
-        // the accepted close request's dispatch too, not merely its later native pumps.
-        (Task close, ExceptionDispatchInfo? sceneFailure) = await RequestCloseTurn()
-            .WaitAsync(timeout, ResourceContext.Native.State.Clock, cancellationToken).ConfigureAwait(false);
+        TimeProvider clock = ResourceContext.Native.State.Clock;
+        long started = clock.GetTimestamp();
         try
         {
-            TimeSpan remaining = timeout - ResourceContext.Native.State.Clock.GetElapsedTime(started);
-            await close.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
-                ResourceContext.Native.State.Clock, cancellationToken).ConfigureAwait(false);
-            if (ownsContext)
+            if (!state.IsDestroyed || Volatile.Read(ref managedScene) is not null)
             {
-                remaining = timeout - ResourceContext.Native.State.Clock.GetElapsedTime(started);
-                await ResourceContext.CloseAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+                // Bound waiting for the dispatched close as well as its later native pumps.
+                Task close = await RequestCloseTurn().WaitAsync(timeout, clock, cancellationToken).ConfigureAwait(false);
+                await close.WaitAsync(Remaining(), clock, cancellationToken).ConfigureAwait(false);
             }
+            if (ownsContext) await ResourceContext.CloseAsync(Remaining(), cancellationToken).ConfigureAwait(false);
             GC.SuppressFinalize(this);
         }
-        catch (Exception error) when (sceneFailure is not null) { throw new AggregateException(sceneFailure.SourceException, error); }
+        catch (Exception error) when (error is not (TimeoutException or OperationCanceledException))
+        {
+            if (Interlocked.Exchange(ref sceneRetirementFailure, null) is { } sceneFailure)
+                throw new AggregateException(sceneFailure.SourceException, error);
+            throw;
+        }
         finally { GC.KeepAlive(output); }
-        sceneFailure?.Throw();
+        cancellationToken.ThrowIfCancellationRequested();
+        Interlocked.Exchange(ref sceneRetirementFailure, null)?.Throw();
+
+        TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, (timeout - clock.GetElapsedTime(started)).Ticks));
     }
 
     // After a terminal host's bounded graceful attempt fails, wait for explicit abandonment
@@ -325,12 +325,12 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     internal async Task AbandonTransportAndWaitAsync(object host)
     {
         VerifyTerminalHost(host);
-        (Task close, _) = await RequestCloseTurn(cancelTransport: true).ConfigureAwait(false);
+        Task close = await RequestCloseTurn(cancelTransport: true).ConfigureAwait(false);
         try { await close.ConfigureAwait(false); }
         finally { GC.KeepAlive(output); }
     }
 
-    private async Task<(Task Completion, ExceptionDispatchInfo? SceneFailure)> RequestCloseTurn(bool cancelTransport = false)
+    private async Task<Task> RequestCloseTurn(bool cancelTransport = false)
     {
         bool entered = false;
         try
@@ -340,31 +340,30 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
                 entered = true;
                 // Emergency transport retirement is also used after a graceful timeout.
                 // The host's explicit close owns managed teardown and its error reporting.
-                ExceptionDispatchInfo? sceneFailure = cancelTransport ? null : RetireManagedScene();
-                try
-                {
-                    if (cancelTransport && !state.IsDestroyed) state.Cancel();
-                    return (state.BeginClose(), sceneFailure);
-                }
-                catch (Exception error) when (sceneFailure is not null) { throw new AggregateException(sceneFailure.SourceException, error); }
+                if (!cancelTransport) RetireManagedScene();
+                else if (!state.IsDestroyed) state.Cancel();
+                return state.BeginClose();
             }).ConfigureAwait(false);
         }
         catch (ObjectDisposedException) when (!entered && ResourceContext.Native.State.IsNativeDestroyed)
         {
-            // A whole-Context close retired the Session before control admission/execution.
-            // This is not a catch around transport completion or caller-supplied timing code.
-            // An independently destroyed owner cannot deliver application callbacks.
-            Volatile.Write(ref managedScene, null);
-            return (Task.CompletedTask, null);
+            // A whole-Context close overtook this queued turn. Do not touch owner-only
+            // managed state until the owner's last work has finished, and never run app cleanup here.
+            await ResourceContext.Native.State.ThreadExited.ConfigureAwait(false);
+            lock (admissionGate)
+            {
+                managedScene?.Discard();
+                Volatile.Write(ref managedScene, null);
+            }
+            return Task.CompletedTask;
         }
     }
 
-    private ExceptionDispatchInfo? RetireManagedScene()
+    private void RetireManagedScene()
     {
-        if (retiringScene) return null;
-        retiringScene = true;
-        try { managedScene?.Retire(); return null; }
-        catch (Exception error) { return ExceptionDispatchInfo.Capture(error); }
+        if (managedScene is not { } scene) return;
+        try { scene.Retire(); }
+        catch (Exception error) { Volatile.Write(ref sceneRetirementFailure, ExceptionDispatchInfo.Capture(error)); }
         finally { Volatile.Write(ref managedScene, null); }
     }
     public void Dispose() => CloseAsync(TimeSpan.FromSeconds(5)).AsTask().GetAwaiter().GetResult();

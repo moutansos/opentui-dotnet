@@ -190,7 +190,8 @@ public sealed partial class RenderContext : IDisposable
         Selection = new(this);
         try
         {
-            Root = session.RegisterManagedScene(this, () => new Renderable(this, "root", OT_SCENE_ROOT), ObserveCompletedLayout, RetireFromSession);
+            Root = session.RegisterManagedScene(this, () => new Renderable(this, "root", OT_SCENE_ROOT), ObserveCompletedLayout,
+                RetireFromSession, DiscardAfterOwnerExit);
         }
         catch (Exception primary) when (closeOnFailure)
         {
@@ -914,6 +915,29 @@ public sealed partial class RenderContext : IDisposable
         }
         finally { tearingDown = false; disposed = true; }
         ThrowCleanup(failures);
+    }
+
+    // The Session calls this only after its Context owner has exited. The native
+    // ledger is already retired; clearing managed references cannot notify application code.
+    private void DiscardAfterOwnerExit()
+    {
+        foreach (Renderable node in nodes.Values) node.DiscardAfterOwnerExit();
+        nodes.Clear();
+        Selection.DiscardAfterOwnerExit();
+        live.Clear();
+        lifecycle.Clear();
+        registrations.Clear();
+        geometrySubscribers.Clear();
+        eagerBounds.Clear();
+        scrollLayout.Clear();
+        focusQueue.Clear();
+        focusAncestors.Clear();
+        focused = captured = null;
+        pendingPaint = null;
+        Invalidated = null;
+        WidgetFocusChanged = null;
+        HoverReleased = null;
+        disposed = true;
     }
 
     internal static void TryCleanup(Action action, List<Exception> failures)
