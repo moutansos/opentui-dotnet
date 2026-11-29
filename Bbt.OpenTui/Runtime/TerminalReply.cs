@@ -88,7 +88,8 @@ internal static class TerminalReply
         if (raw.StartsWith("\x1b[?"u8) && raw.Length >= 4 &&
             (raw[^1] is (byte)'u' or (byte)'c' || (raw[^1] == 'y' && raw[^2] == '$')) ||
             raw.StartsWith("\x1bP"u8) || raw.StartsWith("\x1b_"u8) ||
-            raw.StartsWith("\x1b]99;"u8) || raw.StartsWith("\x1b]1337;"u8)) return TerminalReplyKind.Capability;
+            raw.StartsWith("\x1b]99;"u8) || raw.StartsWith("\x1b]1337;"u8) ||
+            raw.StartsWith("\x1b]7501;"u8)) return TerminalReplyKind.Capability;
         return TerminalReplyKind.Other;
     }
 }

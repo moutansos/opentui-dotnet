@@ -62,6 +62,7 @@ var renderer = new RendererTests();
 var protocol = new HostedProtocolTests();
 var input = new HostedInputTests();
 var terminal = new HostedTerminalLifecycleTests();
+var controls = new TerminalControlTests();
 var parser = new TerminalInputParserTests();
 var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
@@ -75,6 +76,14 @@ var selection = new SelectionTests();
 var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"TerminalControls/{nameof(controls.MemoryControlsProduceNoOutputAndPreserveNativeCursorIntent)}", controls.MemoryControlsProduceNoOutputAndPreserveNativeCursorIntent),
+    ($"TerminalControls/{nameof(controls.FocusedEditorKeepsNativeCursorOwnership)}", controls.FocusedEditorKeepsNativeCursorOwnership),
+    ($"TerminalControls/{nameof(controls.BooleanAdmissionAndOrderFollowActualOutputCapacity)}", controls.BooleanAdmissionAndOrderFollowActualOutputCapacity),
+    ($"TerminalControls/{nameof(controls.ValidationPrecedesTerminalAdmissionAndChecksUtf8Bounds)}", controls.ValidationPrecedesTerminalAdmissionAndChecksUtf8Bounds),
+    ($"TerminalControls/{nameof(controls.CursorPositionUsesFooterCellsAndSuspendRestoresTerminalControls)}", controls.CursorPositionUsesFooterCellsAndSuspendRestoresTerminalControls),
+    ($"TerminalControls/{nameof(frames.TerminalControlsStayBehindAnUnacknowledgedCopiedPrefix)}", frames.TerminalControlsStayBehindAnUnacknowledgedCopiedPrefix),
+    .. Enum.GetValues<TerminalInputParserMode>().Select(mode =>
+        ($"TerminalControls/{nameof(controls.OnlyPositiveNativeCapabilitiesEnableReports)}/{mode}", (Func<Task>)(() => controls.OnlyPositiveNativeCapabilitiesEnableReports(mode)))),
     ($"SplitFooter/{nameof(splitFooter.CapturedAndStructuredSnapshotsShareOrderingWithoutChangingTheFooter)}", splitFooter.CapturedAndStructuredSnapshotsShareOrderingWithoutChangingTheFooter),
     ($"SplitFooter/{nameof(splitFooter.ResizeAndMouseUsePresentedFooterCoordinates)}", splitFooter.ResizeAndMouseUsePresentedFooterCoordinates),
     ($"SplitFooter/{nameof(splitFooter.ResetAndShutdownDrainAcceptedOutputInOrder)}", splitFooter.ResetAndShutdownDrainAcceptedOutputInOrder),

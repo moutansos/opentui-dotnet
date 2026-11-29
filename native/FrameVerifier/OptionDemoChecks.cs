@@ -8,7 +8,7 @@ internal static class OptionDemoChecks
     // can run under trimming/AOT with an explicit catalog in the focused verifier.
     internal static void RunSandbox(string[] args)
     {
-        IDemo[] demos = [new BouncingBallDemo(), new EditorDemo(), new SelectDemo(), new TabSelectDemo()];
+        IDemo[] demos = [new BouncingBallDemo(), new EditorDemo(), new SelectDemo(), new TabSelectDemo(), new TerminalControlsDemo()];
         demos = demos.OrderBy(demo => demo.Title, StringComparer.OrdinalIgnoreCase).ToArray();
         if (args is ["--list"])
         {

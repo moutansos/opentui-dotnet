@@ -1,4 +1,3 @@
-using System.Text;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using Bbt.OpenTui.Interop;
@@ -195,22 +194,83 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     }
     public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => ProcessOwnedCapabilityResponse(response.ToArray());
     internal void ProcessOwnedCapabilityResponse(byte[] response) => SendControl(OT_CONTROL_CAPABILITY_RESPONSE, 0, response);
-    public void SetTitle(string title) { ArgumentNullException.ThrowIfNull(title); SendControl(OT_CONTROL_TITLE, 0, Encoding.UTF8.GetBytes(title)); }
+    public void SetTitle(string title) => SetTerminalTitle(title);
+
+    /// <summary>Queues a title change on an active terminal. An uninitialized memory Session does nothing.</summary>
+    public void SetTerminalTitle(string title)
+    {
+        ArgumentNullException.ThrowIfNull(title);
+        byte[] bytes = TerminalControlEncoding.Text(title, (int)OT_SESSION_CONTROL_PACKET_BYTES - 5, nameof(title));
+        Invoke(core => { core.TerminalPacket(OT_CONTROL_TITLE, bytes); return 0; });
+    }
+
+    /// <summary>Queues an explicit reset of the terminal's default background (OSC 111).</summary>
+    public void ResetTerminalBackground() => Invoke(core => { core.TerminalPacket(OT_CONTROL_RESET_BACKGROUND, []); return 0; });
+
+    /// <summary>Returns whether the active Session queued the notification, not whether the terminal displayed it.</summary>
+    public bool TriggerNotification(string message, string? title = null)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        return Invoke(core => core.TriggerNotification(message, title));
+    }
+
+    /// <summary>Returns whether a terminal that reported OSC 7501 support accepted the report for output.</summary>
+    public bool SetProgramStatus(ProgramStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        byte[] payload = TerminalControlEncoding.EncodeProgramStatus(status);
+        return Invoke(core => core.SetProgramStatus(payload));
+    }
+
     public void EnableMouse(bool movement = true) => SendControl(OT_CONTROL_MOUSE, movement ? 2u : 1, []);
     public void DisableMouse() => SendControl(OT_CONTROL_MOUSE, 0, []);
     public void RestoreTerminalModes() => SendControl(OT_CONTROL_RESTORE_MODES, 0, []);
     public void SetKittyKeyboardFlags(uint flags) => SendControl(OT_CONTROL_KITTY_KEYBOARD_FLAGS, flags, []);
-    internal void SetCursor(int x, int y, bool visible)
+    /// <summary>Updates cursor intent in one-based viewport coordinates. Values below one clamp to one.</summary>
+    public void SetCursorPosition(int x, int y, bool visible = true)
     {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(x, ushort.MaxValue + 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(y, ushort.MaxValue + 1);
         ot_session_cursor_update update = new() { fields = OT_CURSOR_POSITION, x = x, y = y, visible = visible ? (byte)1 : (byte)0 };
-        SendControl(OT_CONTROL_CURSOR, 0, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref update, 1)).ToArray());
+        UpdateCursor(update);
     }
 
-    internal unsafe CursorState GetCursor() => WithHandle<CursorState>((owner, session) =>
+    /// <summary>Updates the cursor's shape and blinking intent for the next frame.</summary>
+    public void SetCursorStyle(CursorShape shape, bool blinking = false)
+    {
+        if (!Enum.IsDefined(shape)) throw new ArgumentOutOfRangeException(nameof(shape));
+        UpdateCursor(new() { fields = OT_CURSOR_STYLE | OT_CURSOR_BLINKING, style = (byte)shape, blinking = blinking ? (byte)1 : (byte)0 });
+    }
+
+    /// <summary>Updates cursor color intent. The terminal sequence uses the color's RGB channels.</summary>
+    public unsafe void SetCursorColor(Color color)
+    {
+        color.ValidatePacked(nameof(color));
+        ot_session_cursor_update update = new() { fields = OT_CURSOR_COLOR };
+        OptimizedBuffer.Pack(update.color, color);
+        UpdateCursor(update);
+    }
+
+    /// <summary>Updates mouse pointer intent for the next frame, independently of mouse reporting.</summary>
+    public void SetMousePointer(MousePointerShape shape)
+    {
+        if (!Enum.IsDefined(shape)) throw new ArgumentOutOfRangeException(nameof(shape));
+        UpdateCursor(new() { fields = OT_CURSOR_MOUSE_POINTER, mouse_pointer = (byte)shape });
+    }
+
+    private void UpdateCursor(ot_session_cursor_update update) => Invoke(core =>
+    {
+        core.Control(OT_CONTROL_CURSOR, 0, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref update, 1)));
+        return 0;
+    });
+
+    /// <summary>Reads native cursor intent, which may be different from the last delivered frame.</summary>
+    public unsafe TerminalCursorState GetCursorState() => WithHandle<TerminalCursorState>((owner, session) =>
     {
         ot_scene_cursor_state result = ot_scene_cursor_state.Init();
         owner.Check(Native.ot_scene_get_cursor_state(owner.Pointer, &session, &result), "ot_scene_get_cursor_state", session);
-        return new(result.x, result.y, result.visible != 0);
+        return new(result.x, result.y, result.visible != 0, (CursorShape)result.style, result.blinking != 0,
+            Color.FromValues(result.r, result.g, result.b, result.a));
     });
 
     private void SendControl(uint kind, uint argument, byte[] bytes) => Invoke(core => { core.Control(kind, argument, bytes); return 0; });

@@ -98,6 +98,8 @@ public sealed record TerminalCapabilities(bool Rgb, bool Ansi256, bool Hyperlink
     public bool ExplicitWidth { get; init; }
     public bool Osc52 { get; init; }
     public bool Notifications { get; init; }
+    /// <summary>The terminal replied to the OSC 7501 program status query.</summary>
+    public bool ProgramStatus { get; init; }
     public bool Remote { get; init; }
     public bool FromXtVersion { get; init; }
 }

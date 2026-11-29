@@ -221,6 +221,90 @@ handler-failure shutdown, exact termios restoration and alternate-screen exit. I
 drives the public keyboard/paste screen (`--input-check`), sandbox menu and editor.
 It runs with the standard `--test`/`--ci` build targets.
 
+## Terminal controls
+
+Use `CliRenderer` on its owner during a run, for example in a key handler or
+through `InvokeAsync`. The same operations are available on `Renderer` and
+`NativeSession` for direct use. After setup, you can change the terminal title
+and cursor or ask the terminal to handle a notification or a status report:
+
+```csharp
+using Bbt.OpenTui.Rendering;
+
+await host.InvokeAsync(() =>
+{
+    host.SetTerminalTitle("Build monitor");
+    host.SetCursorPosition(3, 2, visible: true);
+    host.SetCursorStyle(CursorShape.Line, blinking: true);
+    host.SetCursorColor(Color.Rgb(20, 160, 220));
+    host.SetMousePointer(MousePointerShape.Crosshair);
+    bool notified = host.TriggerNotification("Build started", "Build monitor");
+    bool reported = host.SetProgramStatus(new(ProgramState.Working)
+    { Id = "build/test", App = "monitor", Progress = 0 });
+});
+```
+
+- **Cursor and pointer:** `GetCursorState()` reads native intent (position,
+  visibility, shape, blink, and RGBA snapshot), even before presentation. The
+  original `Renderer.SetCursor` and position-only `Renderer.Cursor` still work.
+  Coordinates are one-based viewport cells; values below 1 clamp to 1, and
+  values above 65,536 throw. The split footer's native offset is added on output.
+  The attached renderer starts at `(1, 1)`, hidden, with the terminal-default
+  shape, no explicit blink, and white. `CursorShape.Default` lets the terminal
+  choose its own shape and blink. The checked encoder uses RGB for cursor color;
+  it does not send alpha or palette intent. A focused native editor can
+  replace cursor intent on the next paint; releasing its caret hides it. Use
+  the editor's own settings to change that caret. The ABI does not expose a
+  mouse-pointer getter or negotiate support for individual OSC 22 shapes.
+- **When bytes are emitted:** cursor and pointer calls only change native
+  intent. In an active terminal run the host requests a paced frame; a paused
+  host applies the intent when painting resumes. A low-level renderer applies
+  it on the next submitted frame. Cursor shape/color output waits until the
+  cursor is visible. Title and `ResetTerminalBackground()` are immediate
+  ordered controls in the active terminal phase, subject to ordinary Session
+  capacity. `NativeSession.SetTitle` is an alias for `SetTerminalTitle()`.
+  The background reset sends OSC 111 and does not change a scene's background.
+  Bytes follow earlier accepted frame or raw bytes, including any copied prefix
+  awaiting acknowledgement. Admission does not wait for delivery.
+- **Notifications and program status:** both return `true` only on admission
+  to an active terminal's ordered queue. `false` covers no capability yet,
+  inactive terminal, or lack of capacity; notifications also return `false`
+  for encoding/packet-size rejection. These results do not confirm display or
+  suppress ownership/disposal errors. Notifications use the protocol selected
+  by native detection or override. `Capabilities.ProgramStatus` requires a
+  recognized OSC 7501 reply, including a late reply; neither `TERM` nor an
+  unsolicited status report is enough. Unlike upstream Core, the .NET method
+  requires positive detection before sending a status report. Neither method
+  retries rejected output automatically.
+- **Text validation:** titles accept up to 4,091 UTF-8 bytes. Program status
+  titles/messages accept 192/2,048 bytes; both controls reject invalid Unicode,
+  C0, DEL, and C1 controls. A program ID is at most 128 bytes in up to eight
+  slash-separated segments; each segment and the optional app name accept 1–32
+  ASCII letters, digits or `_.+-`. Kind requires `Blocked`; progress (0–100)
+  requires `Working` or `Blocked`; `Clear` accepts only an ID. Invalid title or
+  report values throw even before setup. Notification protocol framing,
+  sanitization and multiplexer handling are native, including OSC 99's base64
+  title/body and the total 4 KiB packet limit.
+- **Memory:** in an uninitialized memory Session, title and background reset
+  do nothing, notification and program status return `false`, and cursor and
+  pointer update intent without queuing bytes or requesting a frame. Normal
+  memory frames still use the native ANSI encoder. Explicitly setting up a
+  terminal against a memory sink (as the test driver can) exercises the full
+  protocol and records it in that sink.
+- **Suspend and close:** the native pump sends a default cursor shape and
+  color, shows the cursor, resets the mouse pointer, and clears the title. It
+  cannot recover a previous title or cursor style/color. It does not send OSC
+  111 automatically (the pin intentionally omits that reset because of a
+  Ghostty background-reporting interaction), retract notifications, or clear
+  program status records. Explicit `Clear` can remove a status while still
+  active. Title and mouse pointer are not replayed on resume; the cursor starts
+  hidden again. Its retained shape and color intent can take effect when made
+  visible, unless a native editor sets its own caret intent. A lost
+  transport cannot deliver restoration. An uninitialized memory Session has
+  nothing to restore.
+
+Try `--demo terminal-controls --interactive` in the [sandbox](../../Bbt.OpenTui.Sandbox/README.md).
+
 ## Split footer and external output
 
 ```csharp

@@ -23,6 +23,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-selection --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo terminal-controls --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --split-mode        # styled scrollback, Space appends stdout
 dotnet run --project Bbt.OpenTui.Sandbox -- --streaming-footer  # 16 stdout lines over an animated footer
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
@@ -39,6 +40,11 @@ host's explicit stdout writer while the footer alternates text and color. The
 PTY gate checks ordering, animation, the bounded scroll region and terminal
 restoration, both with and without negotiating focus reporting. See the
 [host API](../Bbt.OpenTui/Runtime/README.md#split-footer-and-external-output).
+
+`terminal-controls` changes the cursor shape, blink, color and visibility, the
+mouse pointer and terminal title, and sends an explicit background reset. It
+shows whether a notification or program status was queued. The PTY gate drives
+the same demo with and without capability replies and checks native restoration.
 
 ## Add a demo
 

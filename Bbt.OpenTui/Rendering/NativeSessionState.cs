@@ -15,6 +15,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     private readonly NativeOwnerState owner;
     private readonly ot_handle handle;
     private readonly WeakReference<SessionOutput> output;
+    private readonly bool memoryOutput;
     private readonly SessionOptions options;
     private readonly NativeSessionShutdown shutdown;
     internal ScenePropertyStream Properties { get; }
@@ -82,6 +83,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options)
     {
         this.owner = owner; this.handle = handle; this.output = new(output); this.options = options;
+        memoryOutput = output.Kind == SessionOutput.OutputKind.Memory;
         tryPostedStdout = output.UsePostedStdout;
         shutdown = new(handle, options.WorkBudget) { Driver = this };
         Properties = new(owner);
@@ -203,10 +205,16 @@ internal sealed class NativeSessionState : INativeSessionDriver
         return new(checked((int)state.width), checked((int)state.height), state.frame_count, state.frame_pending != 0,
             state.image_uploads_pending, state.dropped_frames, state.dropped_frame_bytes);
     }
-    internal unsafe TerminalCapabilities Capabilities()
+    private unsafe ot_session_capabilities ReadCapabilities()
     {
         Verify(false); ot_handle value = handle; ot_session_capabilities caps = ot_session_capabilities.Init();
         owner.Check(Native.ot_session_get_capabilities(owner.Pointer, &value, &caps), "ot_session_get_capabilities", value);
+        return caps;
+    }
+
+    internal unsafe TerminalCapabilities Capabilities()
+    {
+        ot_session_capabilities caps = ReadCapabilities();
         if (caps.term_name_len > 64 || caps.term_version_len > 32 || caps.width_method > 3)
             throw new InvalidDataException("Native capability snapshot has invalid bounds.");
         return new((caps.flags & OT_CAP_RGB) != 0, (caps.flags & OT_CAP_ANSI256) != 0, (caps.flags & OT_CAP_HYPERLINKS) != 0,
@@ -220,6 +228,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
             BracketedPaste = (caps.flags & OT_CAP_BRACKETED_PASTE) != 0, SynchronizedOutput = (caps.flags & OT_CAP_SYNC) != 0,
             ColorSchemeUpdates = (caps.flags & OT_CAP_COLOR_SCHEME_UPDATES) != 0, ExplicitWidth = (caps.flags & OT_CAP_EXPLICIT_WIDTH) != 0,
             Osc52 = (caps.flags & OT_CAP_OSC52) != 0, Notifications = (caps.flags & OT_CAP_NOTIFICATIONS) != 0,
+            ProgramStatus = (caps.flags & OT_CAP_PROGRAM_STATUS) != 0,
             Remote = (caps.flags & OT_CAP_REMOTE) != 0, FromXtVersion = caps.term_from_xtversion != 0
         };
     }
@@ -293,15 +302,63 @@ internal sealed class NativeSessionState : INativeSessionDriver
         shutdown.TerminalNeedsRestoration = true;
         ScheduleOutputWork();
     }
-    internal unsafe void Control(uint kind, uint argument, byte[] bytes)
+    internal unsafe void Control(uint kind, uint argument, ReadOnlySpan<byte> bytes)
     {
         Verify(); ot_handle value = handle; ot_session_control_options control = ot_session_control_options.Init();
         control.kind = kind; control.argument = argument;
         fixed (byte* payload = bytes)
             owner.Check(Native.ot_session_control(owner.Pointer, &value, &control, payload, (uint)bytes.Length), "ot_session_control", value);
+        // Cursor commands only change native intent; the frame encoder emits the bytes.
+        if (kind == OT_CONTROL_CURSOR) return;
         WidthMethod = (WidthMethod)Capabilities().UnicodeWidthMethod;
         ScheduleOutputWork();
     }
+
+    internal void TerminalPacket(uint kind, ReadOnlySpan<byte> bytes)
+    {
+        Verify();
+        if (memoryOutput && Terminal() == TerminalState.Uninitialized) return;
+        Control(kind, 0, bytes);
+    }
+
+    private bool SupportsTerminalControl(uint capability) =>
+        Terminal() == TerminalState.Active && (ReadCapabilities().flags & capability) != 0;
+
+    internal unsafe bool TriggerNotification(string message, string? title)
+    {
+        Verify();
+        if (!SupportsTerminalControl(OT_CAP_NOTIFICATIONS)) return false;
+        title ??= "";
+        if (message.Length > OT_SESSION_CONTROL_PACKET_BYTES || title.Length > OT_SESSION_CONTROL_PACKET_BYTES - message.Length)
+            return false;
+        UTF8Encoding utf8 = TerminalControlEncoding.Utf8;
+        byte[] body, heading;
+        try
+        {
+            if (utf8.GetByteCount(message) + utf8.GetByteCount(title) > OT_SESSION_CONTROL_PACKET_BYTES) return false;
+            body = utf8.GetBytes(message);
+            heading = utf8.GetBytes(title);
+        }
+        catch (EncoderFallbackException) { return false; }
+        ot_handle value = handle;
+        uint written = 0;
+        fixed (byte* bodyBytes = body, titleBytes = heading)
+            owner.Check(Native.ot_session_notification(owner.Pointer, &value, bodyBytes, (uint)body.Length,
+                titleBytes, (uint)heading.Length, &written), "ot_session_notification", value);
+        if (written == 0) return false;
+        ScheduleOutputWork();
+        return true;
+    }
+
+    internal bool SetProgramStatus(byte[] bytes)
+    {
+        Verify();
+        if (!SupportsTerminalControl(OT_CAP_PROGRAM_STATUS)) return false;
+        try { Control(OT_CONTROL_PROGRAM_STATUS, 0, bytes); }
+        catch (NativeException error) when (error.Error.Status == OT_OUTPUT_BACKPRESSURE) { return false; }
+        return true;
+    }
+
     internal unsafe void Write(byte[] bytes)
     {
         Verify(); ot_handle value = handle;
