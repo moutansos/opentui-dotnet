@@ -140,6 +140,29 @@ Accepted host I/O is a managed destruction blocker even when native cancel would
 otherwise make destruction eligible. The worker settles on owner before Context
 destruction is permitted.
 
+The [split-footer host](../Bbt.OpenTui/Runtime/README.md#split-footer-and-external-output)
+can use checked `ot_session_post_stdout` on supported blocking stdout TTYs. It collects
+the native writer's prefix on the owner, using the same Session pump and
+presentation fence, and selects the hosted copied-output fallback only if no
+bytes were consumed. The host reads descriptor flags before setup and uses the
+cancellable copied-output route for `O_NONBLOCK`: the pinned writer can poll
+indefinitely after `EAGAIN`. It does not change the flags. On the pinned ABI,
+direct cancellation would abandon a
+posted copy without joining it. The host defers that cancellation until the
+copy settles instead of releasing the terminal lease early. `wait=1` is a
+process-exit operation and is never used for ordinary shutdown. The native
+writer pins its loaded image until process exit.
+
+Split footer commits pass the full checked `DONE` ticket and same-Context
+snapshot handles through `ot_session_render_split`. Detached scenes use
+`ot_session_sync_detached` and copy their painted draft into an owned buffer
+before canceling it, without ever presenting the detached scene. Normal frame
+delivery publishes only footer cells/hits. Shutdown waits for older endpoints
+and then uses null-ticket batches for queued snapshots, without publishing a
+new footer draft. The host checks `frame_pending` first because the pinned ABI
+can otherwise return `PENDING` for an earlier submission without accepting the
+caller’s snapshots. Reset, offset and viewport transitions use `split_control`.
+
 Options default to 4 KiB chunks / 1 MiB queue / 512 spans / 4 KiB reserved control,
 8 pump work units, 16 KiB read/drain turns. These deliberately smaller managed
 defaults are configurable, not a change to native storage/admission policy. Max

@@ -10,6 +10,8 @@ if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParse
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
 if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
+if (args is ["--split-mode"] or ["--streaming-footer"])
+{ Environment.ExitCode = await SplitFooterExample.RunAsync(streaming: args[0] == "--streaming-footer"); return; }
 if (args is ["--sandbox", .. var sandboxArgs]) { OptionDemoChecks.RunSandbox(sandboxArgs); return; }
 if (args is ["--text-demo-snapshot", var demoName])
 {
@@ -70,8 +72,21 @@ var bar = new ScrollBarRenderableTests();
 var scroll = new ScrollBoxRenderableTests();
 var scrollLifecycle = new ScrollLifecycleTests();
 var selection = new SelectionTests();
+var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"SplitFooter/{nameof(splitFooter.CapturedAndStructuredSnapshotsShareOrderingWithoutChangingTheFooter)}", splitFooter.CapturedAndStructuredSnapshotsShareOrderingWithoutChangingTheFooter),
+    ($"SplitFooter/{nameof(splitFooter.ResizeAndMouseUsePresentedFooterCoordinates)}", splitFooter.ResizeAndMouseUsePresentedFooterCoordinates),
+    ($"SplitFooter/{nameof(splitFooter.ResetAndShutdownDrainAcceptedOutputInOrder)}", splitFooter.ResetAndShutdownDrainAcceptedOutputInOrder),
+    ($"SplitFooter/{nameof(splitFooter.PassthroughIsExplicitAndOpaque)}", splitFooter.PassthroughIsExplicitAndOpaque),
+    ($"SplitFooter/{nameof(splitFooter.ResizeWaitsForSplitPresentationAndNativeBufferOwnershipSurvivesBackpressure)}", splitFooter.ResizeWaitsForSplitPresentationAndNativeBufferOwnershipSurvivesBackpressure),
+    ($"SplitFooter/{nameof(splitFooter.EarlyStopDoesNotClearUnclaimedMainScreen)}", splitFooter.EarlyStopDoesNotClearUnclaimedMainScreen),
+    ($"SplitFooter/{nameof(splitFooter.GrowingFooterScrollsVisibleOutputBeforeDrawingIntoThoseRows)}", splitFooter.GrowingFooterScrollsVisibleOutputBeforeDrawingIntoThoseRows),
+    ($"SplitFooter/{nameof(splitFooter.SuspendClearsTheFooterAndDefersUnadmittedScrollbackUntilResume)}", splitFooter.SuspendClearsTheFooterAndDefersUnadmittedScrollbackUntilResume),
+    ($"SplitFooter/{nameof(splitFooter.InitialViewportUsesAcceptedSizeOfBorrowedRenderer)}", splitFooter.InitialViewportUsesAcceptedSizeOfBorrowedRenderer),
+    ($"SplitFooter/{nameof(splitFooter.CoalescedResizeWaitsForPriorOutputButLaterFrameWritesCannotStarveIt)}", splitFooter.CoalescedResizeWaitsForPriorOutputButLaterFrameWritesCannotStarveIt),
+    ($"SplitFooter/{nameof(splitFooter.CapturedOutputFromFrameCallbacksIsAnnouncedBeforeItsNativeSubmission)}", splitFooter.CapturedOutputFromFrameCallbacksIsAnnouncedBeforeItsNativeSubmission),
+    ($"SplitFooter/{nameof(splitFooter.DetachedTransportCancellationRejectsBeforeExplicitAndHostCleanup)}", splitFooter.DetachedTransportCancellationRejectsBeforeExplicitAndHostCleanup),
     Test($"BufferDrawing/{nameof(drawing.ColorValuesKeepPinnedSnapshotsAndIntent)}", drawing.ColorValuesKeepPinnedSnapshotsAndIntent),
     Test($"BufferDrawing/{nameof(drawing.CellsFittedTextAndOwnedSpansFollowNativeGlyphsAndStacks)}", drawing.CellsFittedTextAndOwnedSpansFollowNativeGlyphsAndStacks),
     Test($"BufferDrawing/{nameof(drawing.GridPixelsAndGrayscaleDrawThroughNativeNarrowClips)}", drawing.GridPixelsAndGrayscaleDrawThroughNativeNarrowClips),

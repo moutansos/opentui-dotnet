@@ -39,7 +39,8 @@ await host.RunAsync();
 ```
 
 - [Runtime guide](Bbt.OpenTui/Runtime/README.md): owner dispatch, terminal
-  lifecycle and protocol negotiation, focus, pointer capture and deterministic
+  lifecycle, [split footer and scrollback](Bbt.OpenTui/Runtime/README.md#split-footer-and-external-output),
+  protocol negotiation, focus, pointer capture and deterministic
   headless testing. The managed parser is the default; checked native and
   shadow modes are explicit options.
 - [Renderable guide and upstream parity](Bbt.OpenTui/Renderables/README.md#upstream-parity):

@@ -628,13 +628,18 @@ public sealed partial class RenderContext : IDisposable
     /// <remarks>Retirement notification failures may throw after commit. They do not undo an accepted frame.</remarks>
     public FrameSubmission Render(Color? background = null, bool force = false) => Mutate(() =>
     {
-        if (Session.Hosted) throw new InvalidOperationException("The host owns frame submission during its run.");
+        if (Session.Hosted || Session.IsDetached) throw new InvalidOperationException("The host owns frame submission for this scene.");
         return RenderAttempt(background, force, true, static () => false,
             NativeSession.DefaultLayoutRounds, NativeSession.DefaultHostRequests)!;
     });
 
+    internal void CopyScrollbackFrame(OptimizedBuffer destination, Color background) => Mutate(() =>
+        RenderAttempt(background, false, false, static () => false, NativeSession.DefaultLayoutRounds, NativeSession.DefaultHostRequests,
+            submit: frame => { frame.CopyTo(destination); return null; }));
+
     internal FrameSubmission? RenderAttempt(Color? background, bool force, bool useMouse, Func<bool> interrupted,
-        uint layoutRounds, uint hostRequests, Action? beforeLayout = null, Action<Exception>? reportPostCommitFailure = null)
+        uint layoutRounds, uint hostRequests, Action? beforeLayout = null, Action<Exception>? reportPostCommitFailure = null,
+        Func<FrameDraft, FrameSubmission?>? submit = null)
     {
         CheckMutable();
         if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
@@ -685,7 +690,7 @@ public sealed partial class RenderContext : IDisposable
                 if (frame is not null)
                     OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
                     {
-                        if (!interrupted()) result = frame.CommitScene(force);
+                        if (!interrupted()) result = submit is null ? frame.CommitScene(force) : submit(frame);
                     });
                 if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
                 {
@@ -898,7 +903,7 @@ public sealed partial class RenderContext : IDisposable
     internal event Action<Renderable>? HoverReleased;
 
     public void Dispose() => Session.Dispose();
-    internal void DisposeFromHost(object host) => Session.DisposeFromHost(host);
+    internal void DisposeFromHost(object host, TimeSpan? timeout = null) => Session.DisposeFromHost(host, timeout);
 
     private void RetireFromSession()
     {

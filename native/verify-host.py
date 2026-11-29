@@ -10,6 +10,7 @@ import termios
 import time
 
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
+modes += ("split-mode", "streaming-footer")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
 modes += ("unicode-early-stop", "diagnostics-early-stop") * 5
 parser = argparse.ArgumentParser(description=__doc__)
@@ -31,11 +32,15 @@ def shortcut(demo_id):
 
 
 for mode in selected:
+    split = mode in ("split-mode", "streaming-footer")
+    negotiate_focus = mode == "split-mode"
     master, slave = pty.openpty()
     process = None
     try:
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        rows, columns = (10, 42) if split else (24, 80)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         before = termios.tcgetattr(slave)
+        before_flags = fcntl.fcntl(slave, fcntl.F_GETFL)
         arguments = {
             "cancel": ["--host-check", "--interactive"],
             "fail": ["--host-check", "--interactive", "--fail-handler"],
@@ -49,13 +54,22 @@ for mode in selected:
             "menu-animation-stop": [],
             "menu-select": [],
             "editor": ["--demo", "editable-wrapped-text", "--interactive"],
+            "split-mode": ["--split-mode"],
+            "streaming-footer": ["--streaming-footer"],
             "unicode-early-stop": ["--demo", "unicode-cells-and-inspection", "--interactive"],
             "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
         }[mode]
+        env = {**os.environ, "TERM": "xterm-256color"}
+        if split:
+            # The fixture is the terminal endpoint, not the developer's surrounding tmux/SSH session.
+            terminal_hints = {"TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM",
+                              "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
+                              "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_CONNECTION"}
+            env = {key: value for key, value in env.items() if key not in terminal_hints and not key.startswith("OPENTUI_")}
         process = subprocess.Popen(
             command + arguments,
             stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-            env={**os.environ, "TERM": "xterm-256color"},
+            env=env,
         )
         output = bytearray()
         saw_raw = False
@@ -76,6 +90,17 @@ for mode in selected:
                 sent_stop = True
             if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
                 output.extend(os.read(master, 65536))
+            if split and not replied and b"\x1b[?1004$p" in output and b"\x1b[c" in output:
+                replied = True
+                focus_reply = b"\x1b[?1004;2$y" if negotiate_focus else b""
+                os.write(master, b"\x1b[2;1R" + focus_reply + b"\x1b[1;1R\x1b[1;1R\x1b[?1;2c")
+            if mode == "split-mode" and b"Styled scrollback" in output and b"\x1b[?1004h" in output and not sent_input:
+                os.write(master, b" ")
+                sent_input = True
+            if not sent_stop and ((mode == "split-mode" and b"A captured stdout line" in output) or
+                                  (mode == "streaming-footer" and b"scrollback-line-16" in output)):
+                os.write(master, b"q")
+                sent_stop = True
             if mode == "protocol" and not replied and b"\x1b[?u" in output:
                 # Act as a kitty-compatible terminal: answer the startup queries, fragmented, including
                 # the three cursor reports, so negotiation runs through the real stdin source.
@@ -150,8 +175,37 @@ for mode in selected:
         else:
             assert process.returncode == 0, (mode, error, bytes(output[-3000:]))
         assert termios.tcgetattr(slave) == before, "Host failed to restore stdin termios"
-        assert b"\x1b[?1049h" in output, "Native alternate screen setup missing"
-        assert b"\x1b[?1049l" in output, "Native alternate screen restoration missing"
+        assert fcntl.fcntl(slave, fcntl.F_GETFL) == before_flags, "Host changed shared terminal descriptor flags"
+        if split:
+            assert sent_stop and replied, (mode, "Split footer did not complete its input/output exchange", output)
+            assert b"\x1b[?1049" not in output, "Split footer switched away from the main screen"
+            cleared = output.rfind(b"\x1b[r\x1b[0m")
+            assert cleared >= 0 and b"\x1b[J" in output[cleared:], (mode, "Footer was not cleared", output)
+            restore = output[cleared:]
+            for number in (1000, 1002, 1003, 1006, 2004, 2031):
+                control = f"\x1b[?{number}".encode()
+                assert control + b"h" in output[:cleared], (mode, "Mode was not enabled", number, output)
+                assert control + b"l" in restore, (mode, "Mode restoration missing", number, restore)
+            if negotiate_focus:
+                assert b"\x1b[?1004h" in output[:cleared] and b"\x1b[?1004l" in restore, (mode, "Negotiated focus mode was not enabled and restored", restore)
+            else:
+                assert b"\x1b[?1004h" not in output and b"\x1b[?1004l" not in output, (mode, "Unnegotiated focus mode changed", output)
+            assert b"\x1b[?25h" in restore, (mode, "Cursor restoration missing", restore)
+            if mode == "streaming-footer":
+                limit = 0
+                for line in range(1, 17):
+                    marker = f"scrollback-line-{line:02}".encode()
+                    offset = output.find(marker, limit)
+                    assert offset >= limit and output.count(marker) == 1, (mode, marker, output)
+                    if line > 1:
+                        anim = b"FOOTER-ALPHA" if line % 2 == 0 else b"FOOTER-BRAVO"
+                        assert anim in output[limit:offset], (mode, "Missing intervening footer animation", line, output[limit:offset])
+                    limit = offset + len(marker)
+                assert b"\x1b[1;7r" in output, (mode, "Scrollback did not overflow the bounded upper region", output)
+                assert b"\x1b[8;1H\x1b[J" in restore, (mode, "Shutdown did not clear just the footer", restore)
+        else:
+            assert b"\x1b[?1049h" in output, "Native alternate screen setup missing"
+            assert b"\x1b[?1049l" in output, "Native alternate screen restoration missing"
         if mode != "fail":
             assert saw_raw, "Input reader never entered raw mode"
             # Native diff output can skip unchanged cells and insert cursor moves mid-word.

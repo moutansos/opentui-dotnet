@@ -17,10 +17,12 @@ public sealed partial class SessionOutput
     internal SessionOutputWriter? Write { get; }
     internal MemoryStream? Memory { get; }
     internal int MemoryLimit { get; }
+    internal bool UsePostedStdout { get; }
     private int bound;
     private volatile bool cancelHostedStdout;
-    private SessionOutput(OutputKind kind, Stream? stream = null, SessionOutputWriter? writer = null, int memoryLimit = 8_388_608)
-    { Kind = kind; Stream = stream; Write = writer; MemoryLimit = memoryLimit; if (kind == OutputKind.Memory) Memory = new(); }
+    private SessionOutput(OutputKind kind, Stream? stream = null, SessionOutputWriter? writer = null, int memoryLimit = 8_388_608,
+        bool postedStdout = false)
+    { Kind = kind; Stream = stream; Write = writer; MemoryLimit = memoryLimit; UsePostedStdout = postedStdout; if (kind == OutputKind.Memory) Memory = new(); }
     /// <summary>Bounded retained ANSI bytes. Exceeding the bound fails transport rather than dropping/replaying bytes.</summary>
     public static SessionOutput MemoryOutput(int maxRetainedBytes = 8_388_608)
     {
@@ -28,8 +30,16 @@ public sealed partial class SessionOutput
         return new(OutputKind.Memory, memoryLimit: maxRetainedBytes);
     }
     public static SessionOutput StandardOutput() => new(OutputKind.StandardOutput);
-    internal static SessionOutput HostedStandardOutput() => new(OutputKind.HostedStandardOutput);
+    internal static SessionOutput HostedStandardOutput(bool posted = false) => new(OutputKind.HostedStandardOutput, postedStdout: posted);
     internal void CancelHostedStdout() => cancelHostedStdout = true;
+
+    // The pinned native writer polls indefinitely after EAGAIN and cannot be joined by
+    // cancellation. An already nonblocking stdout needs the cancellable copied-output sink.
+    internal static bool CanPostHostedStdout()
+    {
+        int flags = GetFileFlags(1, 3); // Linux F_GETFL
+        return flags >= 0 && (flags & 0x800) == 0; // O_NONBLOCK
+    }
 
     // Runs on the existing copied-output worker, not the Context owner. Neither poll nor
     // write changes fd flags. A blocking write that has already entered the kernel must
@@ -60,6 +70,8 @@ public sealed partial class SessionOutput
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PollFd { public int Descriptor; public short Events, ReturnedEvents; }
+    [LibraryImport("libc", EntryPoint = "fcntl")]
+    private static partial int GetFileFlags(int fd, int command);
     [LibraryImport("libc", EntryPoint = "poll", SetLastError = true)]
     private static partial int Poll(ref PollFd fd, nuint count, int timeout);
     [LibraryImport("libc", EntryPoint = "write", SetLastError = true)]

@@ -10,7 +10,7 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 namespace Bbt.OpenTui;
 
 /// <summary>Hosts one persistent tree on a serialized UI thread. A host can be run once.</summary>
-public sealed class CliRenderer : IAsyncDisposable
+public sealed partial class CliRenderer : IAsyncDisposable
 {
     private readonly object gate = new();
     private readonly object admissionIdentity = new();
@@ -64,7 +64,7 @@ public sealed class CliRenderer : IAsyncDisposable
 
     /// <summary>Creates an owned context and memory backend. No terminal operations are performed.</summary>
     public CliRenderer(int width, int height, CliRendererOptions? options = null)
-        : this(CreateScene(width, height, options), null, true, options) { }
+        : this(CreateScene(width, height, options), null, true, options, initialSize: new(width, height)) { }
 
     /// <summary>Supplied resources are borrowed and must outlive the host, including asynchronous shutdown.</summary>
     public CliRenderer(Renderer renderer, RenderContext? context = null, CliRendererOptions? options = null)
@@ -78,10 +78,17 @@ public sealed class CliRenderer : IAsyncDisposable
         return RenderContext.ForSession(renderer.Session);
     }
 
-    private static RenderContext CreateScene(int width, int height, CliRendererOptions? options, SessionOutput? output = null)
+    private static RenderContext CreateScene(int width, int height, CliRendererOptions? options)
     {
         var settings = Validate(options);
-        return new(new NativeSession(width, height, output, timeProvider: settings.TimeProvider));
+        return new(new NativeSession(width, InitialViewportHeight(height, settings), timeProvider: settings.TimeProvider));
+    }
+
+    private static int InitialViewportHeight(int height, CliRendererOptions settings)
+    {
+        if (settings.ScreenMode != ScreenMode.SplitFooter) return height;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(height, ushort.MaxValue);
+        return Math.Min(height, settings.FooterHeight);
     }
 
     private static CliRendererOptions Validate(CliRendererOptions? options)
@@ -90,6 +97,12 @@ public sealed class CliRenderer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options.TimeProvider);
         ArgumentNullException.ThrowIfNull(options.Input);
         if (!Enum.IsDefined(options.SynchronizedOutput)) throw new ArgumentOutOfRangeException(nameof(options.SynchronizedOutput));
+        if (options.ScreenMode is { } screen && !Enum.IsDefined(screen)) throw new ArgumentOutOfRangeException(nameof(options.ScreenMode));
+        if (options.ExternalOutputMode is { } external && !Enum.IsDefined(external)) throw new ArgumentOutOfRangeException(nameof(options.ExternalOutputMode));
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.FooterHeight, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.FooterHeight, ushort.MaxValue);
+        if (options.ExternalOutputMode == ExternalOutputMode.CaptureStdout && options.ScreenMode != ScreenMode.SplitFooter)
+            throw new ArgumentException("Stdout capture requires split-footer mode.", nameof(options));
         options.Input.Validate();
         ArgumentOutOfRangeException.ThrowIfLessThan(options.TargetFps, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.TargetFps, 1000);
@@ -102,9 +115,13 @@ public sealed class CliRenderer : IAsyncDisposable
 
     internal CliRenderer(RenderContext context, Renderer? renderer, bool ownsContext, CliRendererOptions? options,
         Func<IHostInput>? createInput = null, bool? setupAlternateScreen = null, bool terminalDimensions = false,
-        int startupCursorReports = 3, bool hostMultiplexer = false)
+        int startupCursorReports = 3, bool hostMultiplexer = false, TerminalSize? initialSize = null)
     {
         this.options = Validate(options);
+        ScreenMode = this.options.ScreenMode ?? (setupAlternateScreen == false ? ScreenMode.MainScreen : ScreenMode.AlternateScreen);
+        ExternalOutputMode = this.options.ExternalOutputMode ?? (ScreenMode == ScreenMode.SplitFooter ? ExternalOutputMode.CaptureStdout : ExternalOutputMode.Passthrough);
+        if (ScreenMode == ScreenMode.SplitFooter && !ownsContext)
+            throw new ArgumentException("Split-footer mode requires the host to own its scene's Session.", nameof(options));
         if (this.options.Input.ParserMode == TerminalInputParserMode.Shadow) inputShadow = new();
         if (setupAlternateScreen is not null && !ownsContext)
             throw new ArgumentException("Terminal setup requires the host to own the scene's Session.", nameof(ownsContext));
@@ -114,13 +131,18 @@ public sealed class CliRenderer : IAsyncDisposable
         this.renderer = renderer ?? new(context.Session);
         ownsRenderer = renderer is null;
         this.createInput = createInput;
-        this.setupAlternateScreen = setupAlternateScreen;
+        this.setupAlternateScreen = setupAlternateScreen is null ? null : ScreenMode == ScreenMode.AlternateScreen;
         this.terminalDimensions = terminalDimensions;
         this.startupCursorReports = startupCursorReports;
         this.hostMultiplexer = hostMultiplexer;
         useMouse = this.options.Input.UseMouse;
         this.ownsContext = ownsContext;
         Context = context;
+        RendererState initial = context.Session.RendererState;
+        viewport = MakeViewport(initialSize?.Width ?? initial.Width, initialSize?.Height ?? initial.Height, this.options.FooterHeight);
+        if (initial.Height != viewport.FooterRows) context.Session.ResizeRenderer(viewport.Columns, viewport.FooterRows);
+        footerHeight = this.options.FooterHeight;
+        ExternalOutputWriter = new HostOutputWriter(this);
         focusChanged = (_, change) =>
             Context.NotifyFocusSubscribers(this, FocusChanged, change, change.Current, () => stopping.IsCancellationRequested);
         selectionChanged = (_, change) => Context.Selection.NotifySubscribers(this, selectionHandlers, change,
@@ -131,7 +153,7 @@ public sealed class CliRenderer : IAsyncDisposable
     /// <summary>Defers terminal setup until RunAsync. The native backend owns ANSI setup/restoration;
     /// the managed input source owns stdin raw mode. Supported on Linux x64.</summary>
     public static CliRenderer CreateTerminal(bool alternateScreen = true, CliRendererOptions? options = null) =>
-        CreateTerminal(SessionOutput.HostedStandardOutput(), () => new TerminalInput(),
+        CreateTerminal(SessionOutput.HostedStandardOutput(posted: options?.ScreenMode == ScreenMode.SplitFooter), () => new TerminalInput(),
             alternateScreen, options, terminalDimensions: true);
 
     internal static CliRenderer CreateTerminal(SessionOutput output, Func<IHostInput> input, bool alternateScreen,
@@ -146,8 +168,8 @@ public sealed class CliRenderer : IAsyncDisposable
         };
         bool skipWidthProbes = environment.Any(pair => pair.Key == "OPENTUI_FORCE_EXPLICIT_WIDTH" && pair.Value is "0" or "false");
         bool multiplexer = terminalDimensions && new[] { "TMUX", "STY", "ZELLIJ" }.Any(key => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)));
-        RenderContext scene = new(new NativeSession(width, height, output, sessionOptions, hints, settings.TimeProvider));
-        return new(scene, null, true, settings, input, alternateScreen, terminalDimensions, skipWidthProbes ? 1 : 3, multiplexer);
+        RenderContext scene = new(new NativeSession(width, InitialViewportHeight(height, settings), output, sessionOptions, hints, settings.TimeProvider));
+        return new(scene, null, true, settings, input, alternateScreen, terminalDimensions, skipWidthProbes ? 1 : 3, multiplexer, new(width, height));
     }
 
     // Same detection allowlist as pinned Core. Neither an explicit client map nor Remote=true
@@ -172,8 +194,8 @@ public sealed class CliRenderer : IAsyncDisposable
         Owner.VerifyOperation(NativeOperation.Mutation);
     }
 
-    /// <summary>Delivered on the UI thread after the backend is resized, before the next paint.
-    /// Includes initial dimensions. Handler failures stop the host and fault RunAsync.</summary>
+    /// <summary>Delivered on the UI thread after the viewport is resized, before the next paint.
+    /// Includes initial viewport dimensions. Handler failures stop the host and fault RunAsync.</summary>
     public event EventHandler<TerminalSize>? Resized;
     /// <summary>Delivered on the Context owner at the frame's actual presentation endpoint.</summary>
     public event EventHandler<FrameRenderedEventArgs>? FrameRendered;
@@ -256,7 +278,7 @@ public sealed class CliRenderer : IAsyncDisposable
             lock (gate) ending = !accepting;
             return (acquired ? scheduler!.State : default, ending,
                 !ending && (!initialStarted || pendingResize is not null || transition is not null ||
-                    terminalControls.Count != 0 || mouseBlockedAt is not null),
+                     terminalControls.Count != 0 || mouseBlockedAt is not null || splitOutput.Count != 0),
                 !ending && transition is { Resume: false } && inputTask is not null);
         }
     }
@@ -273,7 +295,10 @@ public sealed class CliRenderer : IAsyncDisposable
                 Stop(); break;
             case KeyEventArgs key: NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key); break;
             case PasteEventArgs paste: NotifyInput(Paste, paste); break;
-            case MouseEventArgs mouse: if (routeMouse && useMouse) pointers?.Dispatch(this, mouse, Mouse, mouseEpoch); break;
+            case MouseEventArgs mouse:
+                if (routeMouse && useMouse) pointers?.Dispatch(this, mouse, Mouse, mouseEpoch, presentedSplitOffset,
+                    ScreenMode == ScreenMode.SplitFooter ? new(Width, splitRepaintPending ? 0 : Height) : null);
+                break;
             case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
             case TerminalReplyEventArgs reply: ProcessReply(reply); break;
         }
@@ -285,7 +310,8 @@ public sealed class CliRenderer : IAsyncDisposable
     internal bool TryStopOnTerminalCancellation()
     {
         var session = Context.Session;
-        if (setupAlternateScreen is null || session.AcceptsSceneOperations || session.TerminalState != TerminalState.Cancelled) return false;
+        if (setupAlternateScreen is null || session.AcceptsSceneOperations ||
+            (!session.TransportCancellationPending && session.TerminalState != TerminalState.Cancelled)) return false;
         transportLost = true;
         RequestStop();
         return true;
@@ -315,6 +341,11 @@ public sealed class CliRenderer : IAsyncDisposable
         if (reply.Kind == TerminalReplyKind.CursorPosition)
         {
             if (cursorReportsRemaining == 0) return;
+            if (awaitingSplitSeed && splitSeed is null)
+            {
+                splitSeed = CursorReportRow(reply.Bytes);
+                QueueOutputPulse();
+            }
             cursorReportsRemaining--;
             UpdateInputExpectations();
         }
@@ -417,6 +448,7 @@ public sealed class CliRenderer : IAsyncDisposable
 
     private void EndStartupReplies()
     {
+        if (awaitingSplitSeed && splitSeed is null) { splitSeed = 0; QueueOutputPulse(); }
         capabilityTimer?.Dispose();
         capabilityTimer = null;
         awaitingStartupDa1 = false;
@@ -729,7 +761,8 @@ public sealed class CliRenderer : IAsyncDisposable
         }
         else
         {
-            Context.Session.SuspendTerminal();
+            if (ScreenMode == ScreenMode.SplitFooter) splitSuspendPending = true;
+            else Context.Session.SuspendTerminal();
             transition = (resume, settled);
             try
             {
@@ -749,6 +782,7 @@ public sealed class CliRenderer : IAsyncDisposable
                 DiscardTerminalControls();
                 pointers?.Suspend();
                 if (inputTask is { } reader) _ = PulseAfterReaderAsync(reader);
+                if (splitSuspendPending) QueueOutputPulse();
             }
             catch (Exception error) { Finish(error); throw; }
         }
@@ -803,29 +837,45 @@ public sealed class CliRenderer : IAsyncDisposable
         Context.RequestRender();
     }
 
-    /// <summary>Requests a resize. During preparation or pending presentation, only the latest size
+    /// <summary>Requests a resize in terminal cells. During preparation or pending presentation, only the latest size
     /// is applied, after the active work and before the next frame.</summary>
     public void Resize(int width, int height)
     {
         VerifyAccess();
-        OptimizedBuffer.Dimensions(width, height);
-        pendingResize = new(width, height);
+        _ = MakeViewport(width, height, FooterHeight);
+        QueueResize(new(width, height));
         ApplyPendingResize();
+    }
+
+    private void QueueResize(TerminalSize size)
+    {
+        // The first request fences the current FIFO prefix. Coalescing a newer size must
+        // not extend that prefix with writes from later frame or presentation callbacks.
+        if (!pendingResize.HasValue) splitResizeEntries = splitOutput.Count;
+        pendingResize = size;
     }
 
     private void ApplyPendingResize() => ApplyPendingResizeCore(whileResuming: false);
 
     private bool ApplyPendingResizeCore(bool whileResuming)
     {
-        if (pendingResize is not { } size || !initialStarted || (inputPaused && !whileResuming) || stopping.IsCancellationRequested ||
+        if (pendingResize is not { } size || applyingResize || !initialStarted || (inputPaused && !whileResuming) || stopping.IsCancellationRequested ||
             Context.Session.PreparingScene || scheduler!.HasUnpublishedFrame ||
-            Context.Session.RendererState.FramePending) return false;
+            Context.Session.RendererState.FramePending || (splitResizeEntries != 0 && !whileResuming)) return false;
+        int resizeEntries = splitResizeEntries;
         pendingResize = null;
-        renderer.Resize(size.Width, size.Height);
-        Context.MarkSelectionGeometryChanged();
-        Context.RequestRender();
-        Resized?.Invoke(this, size);
-        return true;
+        splitResizeEntries = 0;
+        applyingResize = true;
+        try
+        {
+            if (!ApplyViewport(size)) { pendingResize = size; splitResizeEntries = resizeEntries; return false; }
+            Context.MarkSelectionGeometryChanged();
+            Context.RequestRender();
+            Resized?.Invoke(this, new(Width, Height));
+            if (pendingResize is not null && !whileResuming) QueueOutputPulse();
+            return true;
+        }
+        finally { applyingResize = false; }
     }
 
     /// <summary>Returns the last delivered native frame. Call through InvokeAsync while running.</summary>
@@ -849,8 +899,9 @@ public sealed class CliRenderer : IAsyncDisposable
         Context.HoverReleased += pointers.HoverEnded;
         scheduler = new(Context, this, options, Deliver, frame => FrameAttempted?.Invoke(this, frame), frame =>
         {
+            UpdateSplitPosition();
             Context.Selection.Presented();
-            pointers.Recheck(); // Revalidates admission before the hit query and between callbacks.
+            pointers.Recheck(presentedSplitOffset); // Revalidates admission before the hit query and between callbacks.
             FrameRendered?.Invoke(this, frame);
         }, () => stopping.IsCancellationRequested, ApplyPendingResize);
         Context.Session.ObserveOutput(outputObserver);
@@ -867,9 +918,8 @@ public sealed class CliRenderer : IAsyncDisposable
         if (stopping.IsCancellationRequested) return;
         if (setupAlternateScreen is { } alternate)
         {
-            RendererState current = Context.Session.RendererState;
-            TerminalSize size = terminalDimensions ? TerminalInput.GetSize() : new(current.Width, current.Height);
-            Context.Session.SetScreen(alternate, size.Width, size.Height);
+            TerminalSize size = terminalDimensions ? TerminalInput.GetSize() : new(TerminalWidth, TerminalHeight);
+            SetInitialViewport(size, alternate);
             TerminalOptions flags = alternate ? TerminalOptions.AlternateScreen : TerminalOptions.None;
             if (options.Input.CapabilityTimeout > TimeSpan.Zero) flags |= TerminalOptions.ReplySentinel;
             if (useMouse) flags |= TerminalOptions.Mouse | (options.Input.MouseMovement ? TerminalOptions.MouseMovement : 0);
@@ -883,8 +933,11 @@ public sealed class CliRenderer : IAsyncDisposable
             Context.Session.SetupHostTerminal(admissionIdentity, flags, (uint)options.Input.KittyKeyboard);
             terminalSetupRequested = true;
             mouseEnabled = useMouse;
+            awaitingSplitSeed = ScreenMode == ScreenMode.SplitFooter && ExternalOutputMode == ExternalOutputMode.CaptureStdout &&
+                options.Input.CapabilityTimeout > TimeSpan.Zero;
             ExpectStartupReplies();
         }
+        else if (ScreenMode == ScreenMode.SplitFooter) SetInitialViewport(new(TerminalWidth, TerminalHeight), alternate: false);
         StartReader(); // The native query pump is already queued, and raw mode precedes all terminal output.
         OnOutputProgress();
     }
@@ -939,6 +992,18 @@ public sealed class CliRenderer : IAsyncDisposable
         ApplyMouse();
         if (transition is { } pending)
         {
+            if (splitSuspendPending)
+            {
+                if (!Context.Session.OutputIdle) return;
+                if (splitOutput.Any(static item => item is ReplayReset))
+                {
+                    FlushSplitHead(); // Accepted replay must clear while this host still owns the active screen.
+                    return;
+                }
+                ClearSplitFooter();
+                Context.Session.SuspendTerminal();
+                splitSuspendPending = false;
+            }
             if (Context.Session.TerminalState != (pending.Resume ? TerminalState.Active : TerminalState.Suspended)) return;
             if (!pending.Resume)
             {
@@ -959,7 +1024,7 @@ public sealed class CliRenderer : IAsyncDisposable
                 if (!resumeSizeSampled)
                 {
                     resumeSizeSampled = true;
-                    if (terminalDimensions) pendingResize = TerminalInput.GetSize();
+                    if (terminalDimensions) QueueResize(TerminalInput.GetSize());
                 }
                 bool resized = ApplyPendingResizeCore(whileResuming: true);
                 // Resized may accept controls or stop/revoke the host. Keep input and frames
@@ -986,14 +1051,17 @@ public sealed class CliRenderer : IAsyncDisposable
         }
         if (initialStarted) return;
         if (Context.Session.TerminalState != TerminalState.Uninitialized && !Context.Session.TerminalReady.IsCompletedSuccessfully) return;
+        if (!FinishSplitStartup()) return;
+        RendererState size = Context.Session.RendererState;
+        if (ScreenMode != ScreenMode.SplitFooter)
+            viewport = MakeViewport(size.Width, size.Height, FooterHeight);
         initialStarted = true;
         RefreshProtocols(notify: true);
         if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
         ApplyMouse();
         ArmCapabilityTimeout();
-        RendererState size = Context.Session.RendererState;
         if (pendingResize.HasValue && !size.FramePending) ApplyPendingResize();
-        else Resized?.Invoke(this, new(size.Width, size.Height));
+        else Resized?.Invoke(this, new(Width, Height));
         scheduler.RenderInitial();
     }
 
@@ -1015,6 +1083,7 @@ public sealed class CliRenderer : IAsyncDisposable
         transition = null;
         DiscardTerminalControls();
         RenderContext.TryCleanup(() => capabilityTimer?.Dispose(), errors);
+        RenderContext.TryCleanup(() => splitSeedTimer?.Dispose(), errors);
         RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
         RenderContext.TryCleanup(() => scheduler?.Dispose(), errors);
         pendingResize = null;
@@ -1032,6 +1101,8 @@ public sealed class CliRenderer : IAsyncDisposable
             acquired = false;
         }
         RenderContext.TryCleanup(() => Context.ReleaseLive(this), errors);
+        foreach (ScrollbackSurface surface in scrollbackSurfaces.ToArray())
+            RenderContext.TryCleanup(surface.Dispose, errors);
         if (ownsRenderer) RenderContext.TryCleanup(renderer.Dispose, errors); // This facade only borrows the Session.
         _ = FinishTransportAsync(errors);
     }
@@ -1042,14 +1113,22 @@ public sealed class CliRenderer : IAsyncDisposable
         catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
         try { if (disconnectWatch is not null) await disconnectWatch.ConfigureAwait(false); }
         catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
+        TimeSpan grace = TimeSpan.FromSeconds(5);
+        long started = options.TimeProvider.GetTimestamp();
+        TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, (grace - options.TimeProvider.GetElapsedTime(started)).Ticks));
+        bool split = ScreenMode == ScreenMode.SplitFooter;
+        if (split) await FinishSplitOutputAsync(errors, Remaining).ConfigureAwait(false);
         if (terminalSetupRequested)
         {
             if (terminalDimensions && IsOutputLoss(Context.Session.OutputFailure))
                 transportLost = true;
             try
             {
-                if (transportLost) await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false);
-                await Task.Run(() => Context.DisposeFromHost(admissionIdentity)).ConfigureAwait(false);
+                bool expired = split && Remaining() == TimeSpan.Zero;
+                if (expired && !transportLost && !errors.Any(static error => error is TimeoutException))
+                    errors.Add(new TimeoutException("The split-footer terminal shutdown exceeded its graceful deadline."));
+                if (transportLost || expired) await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false);
+                await Task.Run(() => Context.DisposeFromHost(admissionIdentity, split && !expired && !transportLost ? Remaining() : grace)).ConfigureAwait(false);
             }
             catch (Exception error)
             {

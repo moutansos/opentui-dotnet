@@ -155,7 +155,9 @@ Terminal construction allocates the native scene but does no terminal I/O until
 `RunAsync`. Linux x64 stdin is an exclusive managed input lease. It saves termios,
 enters raw mode before native setup output, polls for readiness with a bounded
 timeout off the owner and observes size through stdin. `CreateTerminal(alternateScreen: false)`
-selects the main screen; there is no split footer. The checked Session and its existing
+selects the main screen. `CliRendererOptions.ScreenMode` selects alternate-screen,
+main-screen or split-footer explicitly, and takes precedence over the legacy argument.
+The checked Session and its existing
 pump own ANSI setup, output delivery and restoration. Do not write through the
 host's Session outside the active terminal lease.
 
@@ -218,6 +220,90 @@ production terminal host in a PTY, verifies raw mode, output, cancellation and
 handler-failure shutdown, exact termios restoration and alternate-screen exit. It also
 drives the public keyboard/paste screen (`--input-check`), sandbox menu and editor.
 It runs with the standard `--test`/`--ci` build targets.
+
+## Split footer and external output
+
+```csharp
+await using CliRenderer host = CliRenderer.CreateTerminal(options: new()
+{
+    ScreenMode = ScreenMode.SplitFooter,
+    FooterHeight = 3,
+    ExitOnCtrlC = true,
+});
+host.Root.Add(new TextRenderable(host.Context) { Content = "Working…" });
+host.KeyDown += (_, key) => { if (key.Key == "q") host.Stop(); };
+host.Resized += (_, _) => host.ExternalOutputWriter.WriteLine("Terminal viewport ready");
+await host.RunAsync();
+```
+
+- `Width`, `Height`, the `Resized` payload and frame captures are viewport cells.
+  `TerminalWidth`, `TerminalHeight` and `Resize(width, height)` describe the full
+  terminal. `FooterHeight` requests a positive height (default 12), capped at
+  the terminal height. Change it during a run on the owner. The viewport starts
+  below the reported startup cursor when available and moves toward the bottom
+  as rows arrive. Startup waits at most 120 ms for that report; if none arrives
+  or capability detection is disabled, the native offset starts at the top.
+  Host `Mouse` reports retain terminal coordinates; routed pointer events and
+  `Context.HitTest` use footer-local cells.
+- Mode is chosen at construction. Use a host-owned Session for split-footer mode.
+  A sized memory host can exercise split rendering without changing terminal
+  modes. The default terminal factory and the `alternateScreen` argument keep
+  their earlier behavior.
+- `ExternalOutputWriter` is an explicit `TextWriter`. Capture is the split default
+  and requires split mode; the other modes default to passthrough. Pass the writer
+  to your log producer or use it directly. `Console.Out`, stderr, descriptors, and
+  native/child-process writes are left alone. Passthrough writes UTF-8 to the same
+  Session sink; in split mode they are raw terminal bytes and may disturb the
+  footer until it repaints. They do not emit a capture event. The route accepts
+  writes during the active run, after initial `Resized`; `Flush()` seals a partial
+  captured line. A completed `WriteLine` or `Flush` acknowledges admission only.
+- Capture treats output as plain text. It filters ANSI controls across writes,
+  handles CRLF and replacement of the current unfinished line by bare CR, and
+  uses native text for tab expansion, wrapping and display widths. LF, `Flush`,
+  a later structured append/reset, or shutdown seals the partial line. A write
+  is bounded to 65,536 UTF-16 code units. Unlike upstream Core's streaming byte
+  decoder and `stdout` interception, there is no process-global redirect or
+  automatic dropping of old lines. The queue holds up to 64 entries and the
+  native split copy budget (default 1 MiB at 24 bytes per cell); an over-limit
+  submission throws. A snapshot that cannot be encoded into an empty native
+  output queue faults the run instead of silently discarding output.
+- Structured output uses `WriteToScrollback(text)` or
+  `WriteToScrollback(height, scene => …)`; build renderables against the supplied
+  scene. A disposable `CreateScrollbackSurface(height)` is reusable: populate
+  its root and call `Append()` to snapshot it at the current width. Pass
+  `startOnNewLine` / `trailingNewline` explicitly to control snapshot boundaries.
+  Surfaces share `ResourceContext` and the owner, but have separate native
+  Sessions/roots. They have no terminal transport or host of their own. Capture
+  and append on the host owner, and dispose surfaces when finished. The host
+  also retires forgotten surfaces at shutdown. Detached Sessions reject transport
+  cancellation. `ExternalOutput` reports queued snapshots on the owner with source,
+  optional text and dimensions before native submission. A handler can write
+  again without nesting notifications. Stop can suppress queued notifications
+  while still draining accepted snapshots.
+- Resizes wait for any outstanding footer presentation; regular resizing also
+  waits for the scrollback already queued when the first resize was requested.
+  Later writes do not extend that wait, even when resize requests coalesce.
+  A snapshot retains the width at which it was captured. Native owns the append cursor
+  and scroll region. Existing terminal history is not reflowed by the host. If
+  the terminal is only as tall as the footer, there is no persistent visible
+  output pane. `ResetSplitFooterForReplay(clearSavedLines: …)` places an ordered,
+  explicit display reset before later scrollback; saved terminal lines are only
+  requested to clear when opted in, and support depends on the terminal.
+- Frame-only `Pause()` leaves output queued for the next paint. Terminal suspend
+  clears a previously drawn footer and restores the input modes. Queued snapshots
+  can wait for resume; an already queued replay reset drains before suspension.
+  Normal stop drains accepted snapshots and a final partial line, clears the
+  displayed footer, and then delivers native restoration before releasing stdin.
+  The scrollback flush and native close share the five-second graceful deadline.
+  Split mode over a blocking stdout TTY first tries checked `ot_session_post_stdout`;
+  an already nonblocking descriptor, or an unsupported result before delivery,
+  selects the existing cancellable copied-output sink. The pinned ABI has no
+  asynchronous completion notification for a posted prefix, so the owner uses a
+  bounded-rate timer to collect it. Cancel/close never releases stdin while that
+  accepted prefix can still write, even if the underlying write stalls past the
+  graceful deadline. Process fd flags stay unchanged.
+
+Try `--split-mode` or `--streaming-footer` in the [sandbox](../../Bbt.OpenTui.Sandbox/README.md).
 
 ## Keyboard and paste input
 

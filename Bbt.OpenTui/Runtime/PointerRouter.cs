@@ -11,6 +11,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     private Renderable? hovered;
     private bool hasPointer;
     private CellPoint pointer;
+    private uint viewportOffset;
     private KeyModifiers modifiers;
     private object inputEpoch = new();
 
@@ -20,19 +21,23 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     private bool Interrupted(long epoch) => epoch != MouseEpoch || interrupted() ||
         !context.Session.AcceptsSceneOperations || context.Session.OutputFailure is not null;
 
-    internal void Dispatch(object publisher, MouseEventArgs mouse, EventHandler<MouseEventArgs>? hostHandlers, long epoch)
+    internal void Dispatch(object publisher, MouseEventArgs mouse, EventHandler<MouseEventArgs>? hostHandlers, long epoch,
+        uint offset = 0, TerminalSize? footer = null)
     {
         if (Interrupted(epoch)) return;
-        CellPoint position = new(mouse.X, mouse.Y);
-        pointer = position;
+        pointer = new(mouse.X, mouse.Y);
+        viewportOffset = offset;
+        CellPoint position = ViewportPosition;
+        bool outsideFooter = footer is { } size && ((uint)position.X >= (uint)size.Width || (uint)position.Y >= (uint)size.Height);
         hasPointer = true;
         modifiers = mouse.Modifiers;
-        var (hit, part) = context.GetPointerHit(position);
+        var (hit, part) = outsideFooter ? (null, null) : context.GetPointerHit(position);
 
         if (mouse.Kind == MouseEventKind.Scroll)
         {
             // A miss (including the managed root if reported) falls back to eligible focus.
-            Renderable? target = hit is null || ReferenceEquals(hit, context.Root) ? Focused() ?? hit : hit;
+            Renderable? target = hit;
+            if (!outsideFooter && (hit is null || ReferenceEquals(hit, context.Root))) target = Focused() ?? hit;
             if (target is not null) Bubble(Pointer(PointerEventKind.Scroll, position, mouse, target), epoch);
             NotifyHost(publisher, hostHandlers, mouse, epoch);
             return;
@@ -69,7 +74,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         if (hit is not { IsPointerEligible: true })
         {
             hovered = null;
-            if (mouse.Kind == MouseEventKind.Down && mouse.Button == MouseButton.Left && !mouse.DefaultPrevented)
+            if (!outsideFooter && mouse.Kind == MouseEventKind.Down && mouse.Button == MouseButton.Left && !mouse.DefaultPrevented)
                 context.Selection.Press(null, position, () => Interrupted(epoch));
             NotifyHost(publisher, hostHandlers, mouse, epoch);
             return;
@@ -112,7 +117,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     {
         Renderable? previous = hovered, held = Captured;
         MouseButton button = context.CapturedButton;
-        CellPoint position = pointer;
+        CellPoint position = ViewportPosition;
         KeyModifiers previousModifiers = modifiers;
         long epoch = ResetMouse();
         // Interruption is not a successful release/drop. Clear state before notifying so
@@ -125,14 +130,18 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
 
     /// <summary>Re-reads the native hit list after a presentation, so a mutation under a still
     /// pointer produces the same enter/leave a move would. Capture suppresses this; the drag owns the pointer.</summary>
-    internal void Recheck()
+    private CellPoint ViewportPosition => new(pointer.X, pointer.Y - (int)viewportOffset);
+
+    internal void Recheck(uint offset = 0)
     {
         long epoch = MouseEpoch;
+        viewportOffset = offset;
         if (Interrupted(epoch) || !hasPointer || context.CapturedCore is not null) return;
-        Renderable? hit = Hit(pointer);
+        CellPoint position = ViewportPosition;
+        Renderable? hit = Hit(position);
         if (ReferenceEquals(hovered, hit)) return;
         MouseEventArgs synthetic = new(MouseEventKind.Move, pointer.X, pointer.Y, modifiers: modifiers);
-        Transition(hovered, hit, pointer, synthetic, null, epoch);
+        Transition(hovered, hit, position, synthetic, null, epoch);
     }
 
     private void Release(Renderable owner, Renderable? hit, CellPoint position, MouseEventArgs mouse, long epoch)

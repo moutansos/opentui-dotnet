@@ -22,6 +22,7 @@ internal sealed class FrameScheduler : IDisposable
     private long repaintVersion, committedRepaint;
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
+    private bool splitControlBlocked;
     private (FrameRenderedEventArgs Attempt, FrameSubmission Submission, Exception? CallbackFailure)? awaiting;
     private readonly CliRendererOptions options;
 
@@ -100,7 +101,8 @@ internal sealed class FrameScheduler : IDisposable
         if (callbackError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackError).Throw();
         if (stopping() || host.TryStopOnTerminalCancellation()) return;
         ObjectDisposedException.ThrowIf(!context.Session.AcceptsSceneOperations || context.Session.State != SessionState.Open, context.Session);
-        if (skippedAt is { } version && version != context.Session.DeliveryVersion) skippedAt = null;
+        if (skippedAt is { } version && (version != context.Session.DeliveryVersion || (splitControlBlocked && context.Session.OutputIdle)))
+        { skippedAt = null; splitControlBlocked = false; }
         applyPendingResize();
         UpdateSchedule();
     }
@@ -190,14 +192,23 @@ internal sealed class FrameScheduler : IDisposable
             // A queued tick can see a foreign presentation settle before its output pulse runs.
             applyPendingResize();
             if (Interrupted()) return;
+            bool split = host.ScreenMode == ScreenMode.SplitFooter;
+            if (split && !host.PrepareSplitFrame())
+            {
+                skippedAt = context.Session.DeliveryVersion;
+                splitControlBlocked = true;
+                return;
+            }
             long now = clock.GetTimestamp();
             TimeSpan elapsed = lastCallback is { } previous ? clock.GetElapsedTime(previous, now) : TimeSpan.Zero;
             lastAttempt = lastCallback = now;
             long repaint = repaintVersion;
+            bool force = repaint != committedRepaint;
             Exception? retirementError = null;
-            FrameSubmission? submission = context.RenderAttempt(null, repaint != committedRepaint, useMouse: true, Interrupted,
+            void ReportCleanup(Exception error) => retirementError = Combine(retirementError, error);
+            FrameSubmission? submission = context.RenderAttempt(null, force, useMouse: true, Interrupted,
                 options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted),
-                error => retirementError = error);
+                ReportCleanup, split ? frame => host.SubmitSplitFrame(frame, force, ReportCleanup) : null);
             if (submission is null)
             {
                 // Pause can abandon a native request without any transport notification.
