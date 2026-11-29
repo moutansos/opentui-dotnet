@@ -2,6 +2,7 @@ using System.Text;
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Sandbox;
 using Bbt.OpenTui.Tests.Harness;
 
 namespace Bbt.OpenTui.Tests.Integration;
@@ -15,7 +16,10 @@ public sealed class TerminalControlTests
     private const string WorkingPacket = "\x1b]7501;state=working:id=test/child-1:progress=0:app=sandbox:title=aMOp:msg=d29yaw==\x1b\\";
 
     [TestMethod]
-    public async Task MemoryControlsProduceNoOutputAndPreserveNativeCursorIntent()
+    public Task ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor() => MemoryTerminalControlsCheck.RunAsync();
+
+    [TestMethod]
+    public async Task MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged()
     {
         await using HostedRuntimeDriver driver = new();
         CliRenderer host = driver.Host;
@@ -35,7 +39,7 @@ public sealed class TerminalControlTests
             host.SetCursorStyle(CursorShape.Underline, blinking: true);
             host.SetCursorColor(Color.FromIndex(42, Color.Rgb(12, 34, 56, 78)));
             host.SetMousePointer(MousePointerShape.ZoomOut);
-            Assert.AreEqual(new TerminalCursorState(1, 65536, false, CursorShape.Underline, true, Color.Rgb(12, 34, 56, 78)), host.GetCursorState());
+            Assert.AreEqual(new TerminalCursorState(1, 1, false, CursorShape.Default, false, Color.White), host.GetCursorState());
         });
         Assert.AreEqual(0, await driver.RunUntilIdleAsync(), "Memory controls did not initiate a frame.");
         Assert.AreEqual(0, session.TakeMemoryOutput().Length);
@@ -44,34 +48,44 @@ public sealed class TerminalControlTests
     }
 
     [TestMethod]
-    public async Task FocusedEditorKeepsNativeCursorOwnership()
+    public async Task FocusedEditorKeepsNativeCaretAndPointerOwnership()
     {
-        await using HostedRuntimeDriver driver = new(terminal: true);
+        await using HostedRuntimeDriver driver = new(terminal: true, input: new() { CapabilityTimeout = TimeSpan.Zero });
         CliRenderer host = driver.Host;
+        NativeSession session = host.Context.Session;
         using TextareaRenderable editor = new(host.Context) { Layout = new() { Width = 12, Height = 2 } };
         host.Root.Add(editor);
         editor.Focus();
         await driver.StartAsync();
         var caret = new TerminalCursorState(1, 1, true, CursorShape.Block, true, Color.White);
         Assert.AreEqual(caret, await driver.ReadAsync(host.GetCursorState));
+        const string textPointer = "\x1b]22;text\x1b\\", crosshair = "\x1b]22;crosshair\x1b\\";
+        StringAssert.Contains(Encoding.UTF8.GetString(session.TakeMemoryOutput()), textPointer);
         await driver.DispatchAsync(() =>
         {
             host.SetCursorStyle(CursorShape.Line);
             host.SetCursorColor(Color.Rgb(12, 34, 56));
+            host.SetMousePointer(MousePointerShape.Crosshair);
             Assert.AreEqual(CursorShape.Line, host.GetCursorState().Shape, "Controls update native intent before paint.");
         });
         await driver.AdvanceAsync();
         Assert.AreEqual(caret, await driver.ReadAsync(host.GetCursorState));
+        Assert.IsFalse(Encoding.UTF8.GetString(session.TakeMemoryOutput()).Contains(crosshair, StringComparison.Ordinal),
+            "The focused editor replaces the explicit pointer before it reaches the encoder.");
         await driver.DispatchAsync(editor.Blur);
         await driver.AdvanceAsync();
         Assert.IsFalse((await driver.ReadAsync(host.GetCursorState)).Visible);
+        Assert.IsFalse(Encoding.UTF8.GetString(session.TakeMemoryOutput()).Contains("\x1b]22;", StringComparison.Ordinal),
+            "Blur leaves the previously painted text pointer in place.");
         await driver.DispatchAsync(() =>
         {
             host.SetCursorPosition(5, 2);
             host.SetCursorStyle(CursorShape.Underline);
+            host.SetMousePointer(MousePointerShape.Crosshair);
         });
         await driver.AdvanceAsync();
         Assert.AreEqual(new TerminalCursorState(5, 2, true, CursorShape.Underline, false, Color.White), await driver.ReadAsync(host.GetCursorState));
+        StringAssert.Contains(Encoding.UTF8.GetString(session.TakeMemoryOutput()), crosshair);
     }
 
     [TestMethod]
@@ -132,6 +146,13 @@ public sealed class TerminalControlTests
         await driver.SettleTerminalTransitionAsync(host.ResumeAsync());
         Assert.IsTrue(await driver.ReadAsync(() => host.SetProgramStatus(new(ProgramState.Clear) { Id = "test/child-1" })));
         StringAssert.Contains(Encoding.UTF8.GetString(session.TakeMemoryOutput()), "\x1b]7501;state=clear:id=test/child-1\x1b\\");
+        await driver.DispatchAsync(() =>
+        {
+            Assert.IsTrue(host.SetProgramStatus(new(ProgramState.Clear)));
+            Assert.IsTrue(host.SetProgramStatus(new(ProgramState.Clear) { Id = "" }));
+        });
+        const string unscopedClear = "\x1b]7501;state=clear\x1b\\";
+        Assert.AreEqual(unscopedClear + unscopedClear, Encoding.UTF8.GetString(session.TakeMemoryOutput()));
     }
 
     [TestMethod]
@@ -209,11 +230,21 @@ public sealed class TerminalControlTests
         StringAssert.Contains(restoration, "\x1b]22;\x1b\\");
         StringAssert.Contains(restoration, "\x1b]0;\a\x1b]12;default\a\x1b]112\a\x1b[0 q\x1b[?25h");
         Assert.IsFalse(restoration.Contains("\x1b]111\a", StringComparison.Ordinal));
+
+        await driver.DispatchAsync(() =>
+        {
+            host.SetMousePointer(MousePointerShape.ZoomIn);
+            host.SetCursorPosition(5, 2);
+            Assert.AreEqual(new TerminalCursorState(5, 2, true, CursorShape.Line, true, Color.White), host.GetCursorState());
+        });
+        Assert.AreEqual(0, session.TakeMemoryOutput().Length, "Suspended cursor and pointer changes only update intent.");
         await driver.SettleTerminalTransitionAsync(host.ResumeAsync());
+        await driver.RunUntilIdleAsync();
         Assert.IsFalse((await driver.ReadAsync(host.GetCursorState)).Visible);
         string resumed = Encoding.UTF8.GetString(session.TakeMemoryOutput());
         Assert.IsFalse(resumed.Contains("footer-title", StringComparison.Ordinal));
         Assert.IsFalse(resumed.Contains("\x1b]22;grab", StringComparison.Ordinal));
+        StringAssert.Contains(resumed, "\x1b]22;zoom-in\x1b\\");
     }
 
     [TestMethod]
@@ -246,6 +277,9 @@ public sealed class TerminalControlTests
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => renderer.SetProgramStatus(Working with { Message = new string('é', 1025) }));
         Assert.AreEqual(new CursorState(1, 1, false), renderer.Cursor);
         Assert.AreEqual(0, memory.TakeMemoryOutput().Length);
+        await memory.DisposeAsync();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => renderer.SetCursorPosition(1, 1));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => renderer.SetMousePointer(MousePointerShape.Text));
 
         await using HostedRuntimeDriver driver = new(terminal: true);
         await driver.StartAsync();
@@ -255,6 +289,8 @@ public sealed class TerminalControlTests
         _ = session.TakeMemoryOutput();
         await driver.DispatchAsync(() =>
         {
+            session.SetCursorPosition(int.MinValue, ushort.MaxValue + 1, visible: false);
+            Assert.AreEqual(new TerminalCursorState(1, 65536, false, CursorShape.Default, false, Color.White), session.GetCursorState());
             session.SetTitle(new string('é', 2045) + "x"); // 4091 bytes exactly
             string part = new('a', 31);
             Assert.IsTrue(session.SetProgramStatus(new(ProgramState.Blocked)

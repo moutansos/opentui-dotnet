@@ -314,7 +314,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         ScheduleOutputWork();
     }
 
-    internal void TerminalPacket(uint kind, ReadOnlySpan<byte> bytes)
+    internal void TerminalControl(uint kind, ReadOnlySpan<byte> bytes)
     {
         Verify();
         if (memoryOutput && Terminal() == TerminalState.Uninitialized) return;

@@ -41,7 +41,12 @@ public enum ProgramStatusKind : uint
     Permission = OT_PROGRAM_KIND_PERMISSION, Question = OT_PROGRAM_KIND_QUESTION, Auth = OT_PROGRAM_KIND_AUTH,
 }
 
-/// <summary>An OSC 7501 record. Null or empty strings omit a field; an omitted ID addresses the root.</summary>
+/// <summary>An OSC 7501 report. Null or empty strings omit their fields.</summary>
+/// <remarks>
+/// For states other than <see cref="ProgramState.Clear"/>, an omitted ID addresses the root record.
+/// A clear with an ID removes that record and its descendants. A clear with a null or empty ID
+/// removes every record in the terminal, including records left by other programs.
+/// </remarks>
 public sealed record ProgramStatus(ProgramState State)
 {
     public string? Id { get; init; }

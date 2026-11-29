@@ -94,11 +94,42 @@ def verify(command, supported):
         os.close(master)
 
 
+def verify_memory(command):
+    command = [*command, '--memory-terminal-controls-check']
+    detached = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True, timeout=15)
+    assert (detached.returncode, detached.stdout, detached.stderr) == (0, b'', b''), detached
+
+    master, slave = pty.openpty()
+    try:
+        # Leave input waiting on a real controlling terminal, with echo disabled by the fixture.
+        settings = termios.tcgetattr(slave)
+        settings[3] &= ~termios.ECHO
+        termios.tcsetattr(slave, termios.TCSANOW, settings)
+        flags = fcntl.fcntl(slave, fcntl.F_GETFL)
+        sentinel = b'memory-input-sentinel\n'
+        os.write(master, sentinel)
+        result = subprocess.run(command, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                                start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), timeout=15)
+        assert (result.returncode, result.stderr) == (0, b''), result
+        assert termios.tcgetattr(slave) == settings, 'Memory controls changed terminal modes'
+        assert fcntl.fcntl(slave, fcntl.F_GETFL) == flags, 'Memory controls changed terminal flags'
+        if select.select([master], [], [], 0)[0]:
+            assert not os.read(master, 65536), 'Memory controls wrote to their controlling terminal'
+        assert select.select([slave], [], [], 0)[0], 'Memory controls consumed terminal input'
+        assert os.read(slave, 4096) == sentinel, 'Memory controls changed terminal input'
+        print('Terminal controls memory frame equivalence and PTY isolation passed')
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('executable')
     parser.add_argument('--executable-arg', action='append', default=[])
     args = parser.parse_args()
-    command = [os.path.abspath(args.executable), *args.executable_arg, '--demo', 'terminal-controls', '--interactive']
+    executable = os.path.abspath(args.executable)
+    command = [executable, *args.executable_arg, '--demo', 'terminal-controls', '--interactive']
     for supported in (True, False):
         verify(command, supported)
+    verify_memory([executable])

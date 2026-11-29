@@ -7,6 +7,7 @@ namespace Bbt.OpenTui.Rendering;
 
 /// <summary>Checked Session/scene/renderer/output ownership. Memory construction is inert: no
 /// stdin, terminal setup, mode changes, geometry ioctls or output. Transport is fixed for life.</summary>
+/// <remarks>Terminal cursor and pointer setters validate their arguments and do nothing in an uninitialized memory Session.</remarks>
 public sealed class NativeSession : IDisposable, IAsyncDisposable
 {
     internal const uint DefaultLayoutRounds = 8, DefaultHostRequests = 65_536;
@@ -201,11 +202,11 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(title);
         byte[] bytes = TerminalControlEncoding.Text(title, (int)OT_SESSION_CONTROL_PACKET_BYTES - 5, nameof(title));
-        Invoke(core => { core.TerminalPacket(OT_CONTROL_TITLE, bytes); return 0; });
+        Invoke(core => { core.TerminalControl(OT_CONTROL_TITLE, bytes); return 0; });
     }
 
     /// <summary>Queues an explicit reset of the terminal's default background (OSC 111).</summary>
-    public void ResetTerminalBackground() => Invoke(core => { core.TerminalPacket(OT_CONTROL_RESET_BACKGROUND, []); return 0; });
+    public void ResetTerminalBackground() => Invoke(core => { core.TerminalControl(OT_CONTROL_RESET_BACKGROUND, []); return 0; });
 
     /// <summary>Returns whether the active Session queued the notification, not whether the terminal displayed it.</summary>
     public bool TriggerNotification(string message, string? title = null)
@@ -226,23 +227,29 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     public void DisableMouse() => SendControl(OT_CONTROL_MOUSE, 0, []);
     public void RestoreTerminalModes() => SendControl(OT_CONTROL_RESTORE_MODES, 0, []);
     public void SetKittyKeyboardFlags(uint flags) => SendControl(OT_CONTROL_KITTY_KEYBOARD_FLAGS, flags, []);
-    /// <summary>Updates cursor intent in one-based viewport coordinates. Values below one clamp to one.</summary>
-    public void SetCursorPosition(int x, int y, bool visible = true)
+    /// <summary>Updates terminal cursor intent in one-based viewport coordinates. Values below one clamp to one.
+    /// Does nothing in an uninitialized memory Session.</summary>
+    public void SetCursorPosition(int x, int y, bool visible = true) => SetCursorPosition(x, y, visible, allowMemory: false);
+
+    // Preserve the original low-level Renderer.SetCursor behavior in memory frames.
+    internal void SetCursor(int x, int y, bool visible) => SetCursorPosition(x, y, visible, allowMemory: true);
+
+    private void SetCursorPosition(int x, int y, bool visible, bool allowMemory)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(x, ushort.MaxValue + 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(y, ushort.MaxValue + 1);
         ot_session_cursor_update update = new() { fields = OT_CURSOR_POSITION, x = x, y = y, visible = visible ? (byte)1 : (byte)0 };
-        UpdateCursor(update);
+        UpdateCursor(update, allowMemory);
     }
 
-    /// <summary>Updates the cursor's shape and blinking intent for the next frame.</summary>
+    /// <summary>Updates the cursor's shape and blinking intent for the next terminal frame.</summary>
     public void SetCursorStyle(CursorShape shape, bool blinking = false)
     {
         if (!Enum.IsDefined(shape)) throw new ArgumentOutOfRangeException(nameof(shape));
         UpdateCursor(new() { fields = OT_CURSOR_STYLE | OT_CURSOR_BLINKING, style = (byte)shape, blinking = blinking ? (byte)1 : (byte)0 });
     }
 
-    /// <summary>Updates cursor color intent. The terminal sequence uses the color's RGB channels.</summary>
+    /// <summary>Updates cursor color intent for the next terminal frame. The sequence uses the color's RGB channels.</summary>
     public unsafe void SetCursorColor(Color color)
     {
         color.ValidatePacked(nameof(color));
@@ -251,16 +258,19 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         UpdateCursor(update);
     }
 
-    /// <summary>Updates mouse pointer intent for the next frame, independently of mouse reporting.</summary>
+    /// <summary>Updates mouse pointer intent for the next terminal frame, independently of mouse reporting.
+    /// While focused, a built-in editor can set its own pointer on paint. Blur does not reset that pointer.</summary>
     public void SetMousePointer(MousePointerShape shape)
     {
         if (!Enum.IsDefined(shape)) throw new ArgumentOutOfRangeException(nameof(shape));
         UpdateCursor(new() { fields = OT_CURSOR_MOUSE_POINTER, mouse_pointer = (byte)shape });
     }
 
-    private void UpdateCursor(ot_session_cursor_update update) => Invoke(core =>
+    private void UpdateCursor(ot_session_cursor_update update, bool allowMemory = false) => Invoke(core =>
     {
-        core.Control(OT_CONTROL_CURSOR, 0, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref update, 1)));
+        ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref update, 1));
+        if (allowMemory) core.Control(OT_CONTROL_CURSOR, 0, bytes);
+        else core.TerminalControl(OT_CONTROL_CURSOR, bytes);
         return 0;
     });
 

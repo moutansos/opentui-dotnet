@@ -254,8 +254,11 @@ await host.InvokeAsync(() =>
   choose its own shape and blink. The checked encoder uses RGB for cursor color;
   it does not send alpha or palette intent. A focused native editor can
   replace cursor intent on the next paint; releasing its caret hides it. Use
-  the editor's own settings to change that caret. The ABI does not expose a
-  mouse-pointer getter or negotiate support for individual OSC 22 shapes.
+  the editor's own settings to change that caret. A focused built-in editor
+  also sets the mouse pointer to `Text` when it paints. Blurring the editor
+  leaves that pointer in place; call `SetMousePointer` again after blur to
+  change it. The ABI does not expose a mouse-pointer getter or negotiate
+  support for individual OSC 22 shapes.
 - **When bytes are emitted:** cursor and pointer calls only change native
   intent. In an active terminal run the host requests a paced frame; a paused
   host applies the intent when painting resumes. A low-level renderer applies
@@ -281,25 +284,33 @@ await host.InvokeAsync(() =>
   C0, DEL, and C1 controls. A program ID is at most 128 bytes in up to eight
   slash-separated segments; each segment and the optional app name accept 1–32
   ASCII letters, digits or `_.+-`. Kind requires `Blocked`; progress (0–100)
-  requires `Working` or `Blocked`; `Clear` accepts only an ID. Invalid title or
-  report values throw even before setup. Notification protocol framing,
+  requires `Working` or `Blocked`; `Clear` accepts only an ID. For other
+  states, a null or empty ID addresses the root record. `Clear` with an ID
+  removes that record and its descendants; a null or empty ID clears every
+  record in the terminal, including records left by other programs. Invalid
+  title or report values throw even before setup. Notification protocol framing,
   sanitization and multiplexer handling are native, including OSC 99's base64
   title/body and the total 4 KiB packet limit.
-- **Memory:** in an uninitialized memory Session, title and background reset
-  do nothing, notification and program status return `false`, and cursor and
-  pointer update intent without queuing bytes or requesting a frame. Normal
-  memory frames still use the native ANSI encoder. Explicitly setting up a
-  terminal against a memory sink (as the test driver can) exercises the full
-  protocol and records it in that sink.
+- **Memory:** in an uninitialized memory Session, `SetCursorPosition`,
+  `SetCursorStyle`, `SetCursorColor`, `SetMousePointer`, title, and background
+  reset validate their arguments and leave native intent and output unchanged.
+  Notification and program status return `false`. These controls contribute
+  no bytes to a later explicitly submitted memory frame. The legacy
+  `Renderer.SetCursor` and editor-driven cursor and pointer still work in
+  memory frames through the native encoder. The transcript stays in memory;
+  these calls and frames neither write to a process TTY nor acquire terminal
+  modes. A Session explicitly set up as a terminal with a memory sink (as the
+  test driver can do) uses the same controls as a terminal with a real sink.
 - **Suspend and close:** the native pump sends a default cursor shape and
   color, shows the cursor, resets the mouse pointer, and clears the title. It
   cannot recover a previous title or cursor style/color. It does not send OSC
   111 automatically (the pin intentionally omits that reset because of a
   Ghostty background-reporting interaction), retract notifications, or clear
   program status records. Explicit `Clear` can remove a status while still
-  active. Title and mouse pointer are not replayed on resume; the cursor starts
-  hidden again. Its retained shape and color intent can take effect when made
-  visible, unless a native editor sets its own caret intent. A lost
+  active. Resume does not replay the former title or pointer; a new pointer
+  request made while suspended can take effect on the next frame. The cursor
+  starts hidden again. Its retained shape and color intent can take effect when
+  made visible, unless a native editor sets its own caret intent. A lost
   transport cannot deliver restoration. An uninitialized memory Session has
   nothing to restore.
 

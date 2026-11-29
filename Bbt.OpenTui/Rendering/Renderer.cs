@@ -51,8 +51,8 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
     public CellFrame CaptureFrame() => Session.CaptureFrame();
     public TerminalCapabilities Capabilities => Session.Capabilities;
     public void Resize(int width, int height) => Session.ResizeRenderer(width, height);
-    /// <summary>Sets the renderer cursor in one-based terminal coordinates.</summary>
-    public void SetCursor(int x, int y, bool visible) => SetCursorPosition(x, y, visible);
+    /// <summary>Sets cursor intent in one-based viewport coordinates, including for memory frames.</summary>
+    public void SetCursor(int x, int y, bool visible) => Session.SetCursor(x, y, visible);
     public void SetCursorPosition(int x, int y, bool visible = true) => Session.SetCursorPosition(x, y, visible);
     public void SetCursorStyle(CursorShape shape, bool blinking = false) => Session.SetCursorStyle(shape, blinking);
     public void SetCursorColor(Color color) => Session.SetCursorColor(color);
