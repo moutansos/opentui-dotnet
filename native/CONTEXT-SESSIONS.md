@@ -141,10 +141,13 @@ otherwise make destruction eligible. The worker settles on owner before Context
 destruction is permitted.
 
 The [split-footer host](../Bbt.OpenTui/Runtime/README.md#split-footer-and-external-output)
-can use checked `ot_session_post_stdout` on supported stdout TTYs. It collects
+can use checked `ot_session_post_stdout` on supported blocking stdout TTYs. It collects
 the native writer's prefix on the owner, using the same Session pump and
 presentation fence, and selects the hosted copied-output fallback only if no
-bytes were consumed. On the pinned ABI, direct cancellation would abandon a
+bytes were consumed. The host reads descriptor flags before setup and uses the
+cancellable copied-output route for `O_NONBLOCK`: the pinned writer can poll
+indefinitely after `EAGAIN`. It does not change the flags. On the pinned ABI,
+direct cancellation would abandon a
 posted copy without joining it. The host defers that cancellation until the
 copy settles instead of releasing the terminal lease early. `wait=1` is a
 process-exit operation and is never used for ordinary shutdown. The native

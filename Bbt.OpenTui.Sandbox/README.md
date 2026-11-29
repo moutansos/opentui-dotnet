@@ -37,7 +37,8 @@ The split-footer examples use the main screen and have their own terminal host.
 Both exit with `q`, Escape or Ctrl+C. The streaming example writes through the
 host's explicit stdout writer while the footer alternates text and color. The
 PTY gate checks ordering, animation, the bounded scroll region and terminal
-restoration. See the [host API](../Bbt.OpenTui/Runtime/README.md#split-footer-and-external-output).
+restoration, both with and without negotiating focus reporting. See the
+[host API](../Bbt.OpenTui/Runtime/README.md#split-footer-and-external-output).
 
 ## Add a demo
 

@@ -278,6 +278,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         Verify();
         if (detached) throw new InvalidOperationException("A detached scrollback Session cannot set up a terminal.");
         if (hostTerminal && !fromHost) throw new InvalidOperationException("CliRenderer owns terminal setup for this Session.");
+        if (tryPostedStdout) tryPostedStdout = SessionOutput.CanPostHostedStdout();
         ot_handle value = handle; ot_session_terminal_options setup = ot_session_terminal_options.Init();
         setup.flags = (uint)flags; setup.kitty_keyboard_flags = kittyFlags;
         owner.Check(Native.ot_session_setup_terminal(owner.Pointer, &value, &setup), "ot_session_setup_terminal", value);

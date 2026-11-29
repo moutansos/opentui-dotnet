@@ -33,6 +33,7 @@ def shortcut(demo_id):
 
 for mode in selected:
     split = mode in ("split-mode", "streaming-footer")
+    negotiate_focus = mode == "split-mode"
     master, slave = pty.openpty()
     process = None
     try:
@@ -58,10 +59,17 @@ for mode in selected:
             "unicode-early-stop": ["--demo", "unicode-cells-and-inspection", "--interactive"],
             "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
         }[mode]
+        env = {**os.environ, "TERM": "xterm-256color"}
+        if split:
+            # The fixture is the terminal endpoint, not the developer's surrounding tmux/SSH session.
+            terminal_hints = {"TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM",
+                              "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
+                              "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_CONNECTION"}
+            env = {key: value for key, value in env.items() if key not in terminal_hints and not key.startswith("OPENTUI_")}
         process = subprocess.Popen(
             command + arguments,
             stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-            env={**os.environ, "TERM": "xterm-256color"},
+            env=env,
         )
         output = bytearray()
         saw_raw = False
@@ -82,10 +90,11 @@ for mode in selected:
                 sent_stop = True
             if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
                 output.extend(os.read(master, 65536))
-            if split and not replied and b"\x1b[6n" in output:
+            if split and not replied and b"\x1b[?1004$p" in output and b"\x1b[c" in output:
                 replied = True
-                os.write(master, b"\x1b[2;1R\x1b[1;1R\x1b[1;1R\x1b[?1;2c")
-            if mode == "split-mode" and b"Styled scrollback" in output and not sent_input:
+                focus_reply = b"\x1b[?1004;2$y" if negotiate_focus else b""
+                os.write(master, b"\x1b[2;1R" + focus_reply + b"\x1b[1;1R\x1b[1;1R\x1b[?1;2c")
+            if mode == "split-mode" and b"Styled scrollback" in output and b"\x1b[?1004h" in output and not sent_input:
                 os.write(master, b" ")
                 sent_input = True
             if not sent_stop and ((mode == "split-mode" and b"A captured stdout line" in output) or
@@ -173,8 +182,15 @@ for mode in selected:
             cleared = output.rfind(b"\x1b[r\x1b[0m")
             assert cleared >= 0 and b"\x1b[J" in output[cleared:], (mode, "Footer was not cleared", output)
             restore = output[cleared:]
-            for packet in (b"\x1b[?1000l", b"\x1b[?1002l", b"\x1b[?1003l", b"\x1b[?1006l", b"\x1b[?2004l", b"\x1b[?1004l", b"\x1b[?25h"):
-                assert packet in restore, (mode, "Mode/cursor restoration missing", packet, restore)
+            for number in (1000, 1002, 1003, 1006, 2004, 2031):
+                control = f"\x1b[?{number}".encode()
+                assert control + b"h" in output[:cleared], (mode, "Mode was not enabled", number, output)
+                assert control + b"l" in restore, (mode, "Mode restoration missing", number, restore)
+            if negotiate_focus:
+                assert b"\x1b[?1004h" in output[:cleared] and b"\x1b[?1004l" in restore, (mode, "Negotiated focus mode was not enabled and restored", restore)
+            else:
+                assert b"\x1b[?1004h" not in output and b"\x1b[?1004l" not in output, (mode, "Unnegotiated focus mode changed", output)
+            assert b"\x1b[?25h" in restore, (mode, "Cursor restoration missing", restore)
             if mode == "streaming-footer":
                 limit = 0
                 for line in range(1, 17):

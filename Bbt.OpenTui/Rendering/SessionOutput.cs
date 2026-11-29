@@ -33,6 +33,14 @@ public sealed partial class SessionOutput
     internal static SessionOutput HostedStandardOutput(bool posted = false) => new(OutputKind.HostedStandardOutput, postedStdout: posted);
     internal void CancelHostedStdout() => cancelHostedStdout = true;
 
+    // The pinned native writer polls indefinitely after EAGAIN and cannot be joined by
+    // cancellation. An already nonblocking stdout needs the cancellable copied-output sink.
+    internal static bool CanPostHostedStdout()
+    {
+        int flags = GetFileFlags(1, 3); // Linux F_GETFL
+        return flags >= 0 && (flags & 0x800) == 0; // O_NONBLOCK
+    }
+
     // Runs on the existing copied-output worker, not the Context owner. Neither poll nor
     // write changes fd flags. A blocking write that has already entered the kernel must
     // still settle; the copied ticket keeps the terminal lease held even after cancellation.
@@ -62,6 +70,8 @@ public sealed partial class SessionOutput
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PollFd { public int Descriptor; public short Events, ReturnedEvents; }
+    [LibraryImport("libc", EntryPoint = "fcntl")]
+    private static partial int GetFileFlags(int fd, int command);
     [LibraryImport("libc", EntryPoint = "poll", SetLastError = true)]
     private static partial int Poll(ref PollFd fd, nuint count, int timeout);
     [LibraryImport("libc", EntryPoint = "write", SetLastError = true)]

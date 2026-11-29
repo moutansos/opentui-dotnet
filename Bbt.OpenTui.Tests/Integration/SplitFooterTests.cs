@@ -235,6 +235,127 @@ public sealed class SplitFooterTests
         Ordered(wire, "\x1b[?1000l", "retained snapshot", "original footer");
     }
 
+    [TestMethod]
+    public async Task InitialViewportUsesAcceptedSizeOfBorrowedRenderer()
+    {
+        using RenderContext scene = new(20, 8);
+        using Renderer renderer = new(scene.Session);
+        await using HostedRuntimeDriver driver = new(borrowedScene: scene);
+        CliRenderer host = driver.Host;
+        List<(TerminalSize Resize, TerminalSize Terminal)> sizes = [];
+        host.Resized += (_, size) => sizes.Add((size, new(host.TerminalWidth, host.TerminalHeight)));
+        renderer.Resize(13, 5);
+        await driver.StartAsync();
+        CollectionAssert.AreEqual(new[] { (new TerminalSize(13, 5), new TerminalSize(13, 5)) }, sizes);
+        FrameSnapshot frame = await driver.CaptureAsync();
+        Assert.AreEqual(13, host.Width);
+        Assert.AreEqual(5, host.Height);
+        Assert.AreEqual(13, frame.Width);
+        Assert.AreEqual(5, frame.Height);
+    }
+
+    [TestMethod]
+    public async Task CoalescedResizeWaitsForPriorOutputButLaterFrameWritesCannotStarveIt()
+    {
+        await using HostedRuntimeDriver driver = new(width: 20, height: 8, options: Settings);
+        CliRenderer host = driver.Host;
+        List<TerminalSize> resizes = [];
+        List<int> frameWidths = [];
+        host.Resized += (_, size) => resizes.Add(size);
+        host.FrameRendered += (_, _) =>
+        {
+            frameWidths.Add(host.Width);
+            if (frameWidths.Count <= 3) host.WriteToScrollback($"frame-line-{frameWidths.Count}");
+            if (frameWidths.Count == 1)
+            {
+                host.Resize(15, 7);
+                host.WriteToScrollback("after-request");
+                host.Resize(13, 6);
+            }
+        };
+        await driver.StartAsync();
+        await driver.AdvanceAsync();
+        Assert.AreEqual(13, host.Width, "Only the pre-request line should delay resize.");
+        Assert.AreEqual(6, host.TerminalHeight);
+        string wire = Encoding.UTF8.GetString(host.Context.Session.GetMemoryOutput());
+        StringAssert.Contains(wire, "frame-line-1");
+        Assert.IsFalse(wire.Contains("after-request", StringComparison.Ordinal));
+        await driver.RunUntilIdleAsync();
+        CollectionAssert.AreEqual(new TerminalSize[] { new(20, 2), new(13, 2) }, resizes);
+        CollectionAssert.AreEqual(new[] { 20, 20, 13, 13 }, frameWidths);
+        wire = Encoding.UTF8.GetString(host.Context.Session.GetMemoryOutput());
+        Ordered(wire, "frame-line-1", "after-request", "frame-line-2", "frame-line-3");
+    }
+
+    [TestMethod]
+    public async Task CapturedOutputFromFrameCallbacksIsAnnouncedBeforeItsNativeSubmission()
+    {
+        await using HostedRuntimeDriver driver = new(width: 30, height: 8, options: Settings);
+        CliRenderer host = driver.Host;
+        bool captured = false, notifying = false;
+        List<string> order = [];
+        int wireAtLastAttempt = 0;
+        using IDisposable live = host.AddFrameCallback(_ =>
+        {
+            if (captured) return;
+            captured = true;
+            host.ExternalOutputWriter.WriteLine("original marker");
+        });
+        host.ExternalOutput += (_, change) =>
+        {
+            Assert.IsTrue(host.CheckAccess());
+            Assert.IsFalse(notifying, "A reentrant write must not nest an enqueue notification.");
+            notifying = true;
+            string marker = change.Text!.TrimEnd('\n');
+            order.Add(marker);
+            string wire = Encoding.UTF8.GetString(host.Context.Session.GetMemoryOutput());
+            Assert.IsFalse(wire.Contains(marker, StringComparison.Ordinal));
+            if (marker == "original marker") host.WriteToScrollback("nested marker");
+            else live.Dispose();
+            notifying = false;
+        };
+        host.FrameAttempted += (_, _) => wireAtLastAttempt = order.Count;
+        await driver.StartAsync();
+        await driver.RunUntilIdleAsync();
+        CollectionAssert.AreEqual(new[] { "original marker", "nested marker" }, order);
+        Assert.AreEqual(2, wireAtLastAttempt);
+        Ordered(Encoding.UTF8.GetString(host.Context.Session.GetMemoryOutput()), "original marker", "nested marker");
+    }
+
+    [TestMethod]
+    public async Task DetachedTransportCancellationRejectsBeforeExplicitAndHostCleanup()
+    {
+        await using HostedRuntimeDriver driver = new(options: Settings);
+        CliRenderer host = driver.Host;
+        int explicitCleanup = 0, shutdownCleanup = 0;
+        using OptimizedBuffer unrelated = new(host.Context.ResourceContext, 8, 1);
+        await driver.StartAsync();
+        await driver.DispatchAsync(() =>
+        {
+            using ScrollbackSurface disposed = host.CreateScrollbackSurface(1);
+            disposed.Root.Add(new CleanupProbe(disposed.Context, () => explicitCleanup++));
+            ScrollbackSurface forgotten = host.CreateScrollbackSurface(1);
+            forgotten.Root.Add(new CleanupProbe(forgotten.Context, () => shutdownCleanup++));
+            Assert.ThrowsExactly<InvalidOperationException>(disposed.Context.Session.CancelTransport);
+            Assert.ThrowsExactly<InvalidOperationException>(forgotten.Context.Session.CancelTransport);
+            disposed.Append();
+            forgotten.Append();
+            disposed.Dispose();
+            Assert.AreEqual(1, explicitCleanup);
+            Assert.AreEqual(0, shutdownCleanup);
+        });
+        await driver.StopAsync();
+        Assert.AreEqual(1, explicitCleanup);
+        Assert.AreEqual(1, shutdownCleanup);
+        unrelated.DrawText("live", 0, 0, Color.White);
+        StringAssert.Contains(unrelated.Capture().ToPlainText(), "live");
+    }
+
+    private sealed class CleanupProbe(RenderContext context, Action cleanup) : BoxRenderable(context)
+    {
+        protected override void DisposeResources() { cleanup(); base.DisposeResources(); }
+    }
+
     private static void Ordered(string wire, params string[] fragments)
     {
         int cursor = 0;

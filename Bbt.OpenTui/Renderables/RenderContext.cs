@@ -903,7 +903,7 @@ public sealed partial class RenderContext : IDisposable
     internal event Action<Renderable>? HoverReleased;
 
     public void Dispose() => Session.Dispose();
-    internal void DisposeFromHost(object host) => Session.DisposeFromHost(host);
+    internal void DisposeFromHost(object host, TimeSpan? timeout = null) => Session.DisposeFromHost(host, timeout);
 
     private void RetireFromSession()
     {

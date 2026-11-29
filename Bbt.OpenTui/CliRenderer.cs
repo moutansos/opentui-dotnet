@@ -843,8 +843,16 @@ public sealed partial class CliRenderer : IAsyncDisposable
     {
         VerifyAccess();
         _ = MakeViewport(width, height, FooterHeight);
-        pendingResize = new(width, height);
+        QueueResize(new(width, height));
         ApplyPendingResize();
+    }
+
+    private void QueueResize(TerminalSize size)
+    {
+        // The first request fences the current FIFO prefix. Coalescing a newer size must
+        // not extend that prefix with writes from later frame or presentation callbacks.
+        if (!pendingResize.HasValue) splitResizeEntries = splitOutput.Count;
+        pendingResize = size;
     }
 
     private void ApplyPendingResize() => ApplyPendingResizeCore(whileResuming: false);
@@ -853,12 +861,14 @@ public sealed partial class CliRenderer : IAsyncDisposable
     {
         if (pendingResize is not { } size || applyingResize || !initialStarted || (inputPaused && !whileResuming) || stopping.IsCancellationRequested ||
             Context.Session.PreparingScene || scheduler!.HasUnpublishedFrame ||
-            Context.Session.RendererState.FramePending || (splitOutput.Count != 0 && !whileResuming)) return false;
+            Context.Session.RendererState.FramePending || (splitResizeEntries != 0 && !whileResuming)) return false;
+        int resizeEntries = splitResizeEntries;
         pendingResize = null;
+        splitResizeEntries = 0;
         applyingResize = true;
         try
         {
-            if (!ApplyViewport(size)) { pendingResize = size; return false; }
+            if (!ApplyViewport(size)) { pendingResize = size; splitResizeEntries = resizeEntries; return false; }
             Context.MarkSelectionGeometryChanged();
             Context.RequestRender();
             Resized?.Invoke(this, new(Width, Height));
@@ -1014,7 +1024,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
                 if (!resumeSizeSampled)
                 {
                     resumeSizeSampled = true;
-                    if (terminalDimensions) pendingResize = TerminalInput.GetSize();
+                    if (terminalDimensions) QueueResize(TerminalInput.GetSize());
                 }
                 bool resized = ApplyPendingResizeCore(whileResuming: true);
                 // Resized may accept controls or stop/revoke the host. Keep input and frames
@@ -1042,12 +1052,14 @@ public sealed partial class CliRenderer : IAsyncDisposable
         if (initialStarted) return;
         if (Context.Session.TerminalState != TerminalState.Uninitialized && !Context.Session.TerminalReady.IsCompletedSuccessfully) return;
         if (!FinishSplitStartup()) return;
+        RendererState size = Context.Session.RendererState;
+        if (ScreenMode != ScreenMode.SplitFooter)
+            viewport = MakeViewport(size.Width, size.Height, FooterHeight);
         initialStarted = true;
         RefreshProtocols(notify: true);
         if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
         ApplyMouse();
         ArmCapabilityTimeout();
-        RendererState size = Context.Session.RendererState;
         if (pendingResize.HasValue && !size.FramePending) ApplyPendingResize();
         else Resized?.Invoke(this, new(Width, Height));
         scheduler.RenderInitial();
@@ -1101,16 +1113,22 @@ public sealed partial class CliRenderer : IAsyncDisposable
         catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
         try { if (disconnectWatch is not null) await disconnectWatch.ConfigureAwait(false); }
         catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
-        if (ScreenMode == ScreenMode.SplitFooter)
-            await FinishSplitOutputAsync(errors).ConfigureAwait(false);
+        TimeSpan grace = TimeSpan.FromSeconds(5);
+        long started = options.TimeProvider.GetTimestamp();
+        TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, (grace - options.TimeProvider.GetElapsedTime(started)).Ticks));
+        bool split = ScreenMode == ScreenMode.SplitFooter;
+        if (split) await FinishSplitOutputAsync(errors, Remaining).ConfigureAwait(false);
         if (terminalSetupRequested)
         {
             if (terminalDimensions && IsOutputLoss(Context.Session.OutputFailure))
                 transportLost = true;
             try
             {
-                if (transportLost) await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false);
-                await Task.Run(() => Context.DisposeFromHost(admissionIdentity)).ConfigureAwait(false);
+                bool expired = split && Remaining() == TimeSpan.Zero;
+                if (expired && !transportLost && !errors.Any(static error => error is TimeoutException))
+                    errors.Add(new TimeoutException("The split-footer terminal shutdown exceeded its graceful deadline."));
+                if (transportLost || expired) await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false);
+                await Task.Run(() => Context.DisposeFromHost(admissionIdentity, split && !expired && !transportLost ? Remaining() : grace)).ConfigureAwait(false);
             }
             catch (Exception error)
             {

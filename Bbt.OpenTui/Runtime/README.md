@@ -275,11 +275,15 @@ await host.RunAsync();
   Surfaces share `ResourceContext` and the owner, but have separate native
   Sessions/roots. They have no terminal transport or host of their own. Capture
   and append on the host owner, and dispose surfaces when finished. The host
-  also retires forgotten surfaces at shutdown. `ExternalOutput` reports queued
-  snapshots on the owner with source, optional text and dimensions. It is not a
-  presentation event.
+  also retires forgotten surfaces at shutdown. Detached Sessions reject transport
+  cancellation. `ExternalOutput` reports queued snapshots on the owner with source,
+  optional text and dimensions before native submission. A handler can write
+  again without nesting notifications. Stop can suppress queued notifications
+  while still draining accepted snapshots.
 - Resizes wait for any outstanding footer presentation; regular resizing also
-  waits for queued snapshots at the previous width. Native owns the append cursor
+  waits for the scrollback already queued when the first resize was requested.
+  Later writes do not extend that wait, even when resize requests coalesce.
+  A snapshot retains the width at which it was captured. Native owns the append cursor
   and scroll region. Existing terminal history is not reflowed by the host. If
   the terminal is only as tall as the footer, there is no persistent visible
   output pane. `ResetSplitFooterForReplay(clearSavedLines: …)` places an ordered,
@@ -290,9 +294,10 @@ await host.RunAsync();
   can wait for resume; an already queued replay reset drains before suspension.
   Normal stop drains accepted snapshots and a final partial line, clears the
   displayed footer, and then delivers native restoration before releasing stdin.
-  The scrollback flush has a bounded wait before native close. Split mode over a
-  real stdout TTY first tries checked `ot_session_post_stdout`; when unsupported
-  before delivery it uses the existing copied-output sink. The pinned ABI has no
+  The scrollback flush and native close share the five-second graceful deadline.
+  Split mode over a blocking stdout TTY first tries checked `ot_session_post_stdout`;
+  an already nonblocking descriptor, or an unsupported result before delivery,
+  selects the existing cancellable copied-output sink. The pinned ABI has no
   asynchronous completion notification for a posted prefix, so the owner uses a
   bounded-rate timer to collect it. Cancel/close never releases stdin while that
   accepted prefix can still write, even if the underlying write stalls past the

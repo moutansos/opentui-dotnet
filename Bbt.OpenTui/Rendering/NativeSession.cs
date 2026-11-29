@@ -316,11 +316,16 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     public void NotifyWritable() => Control(core => { core.Verify(false); core.Schedule(); return 0; });
     /// <summary>Explicit deadline policy. Preserves any outstanding copied prefix and restoration;
     /// it does NOT acknowledge that prefix or imply restoration completed.</summary>
-    public void DropOutput() => Control(core => { AdmitCallerClose(); core.DropOutput(); return 0; });
+    public void DropOutput() => Control(core => { RequireOutputTransport(); AdmitCallerClose(); core.DropOutput(); return 0; });
     /// <summary>Explicit transport-loss/abandon-restoration policy. Never reports restoration.</summary>
-    public void CancelTransport() => Control(core => { core.Cancel(); return 0; });
+    public void CancelTransport() => Control(core => { RequireOutputTransport(); core.Cancel(); return 0; });
     /// <summary>Process exit fallback ONLY. Still requires ordered delivery; normal disposal uses close/pump.</summary>
-    public SessionPumpStatus PumpProcessExit() => Control(core => { AdmitCallerClose(); return core.PumpExit(); });
+    public SessionPumpStatus PumpProcessExit() => Control(core => { RequireOutputTransport(); AdmitCallerClose(); return core.PumpExit(); });
+
+    private void RequireOutputTransport()
+    {
+        if (IsDetached) throw new InvalidOperationException("A detached scrollback Session has no output transport. Dispose its surface to retire it.");
+    }
 
     public ValueTask CloseAsync(TimeSpan timeout, CancellationToken cancellationToken = default) => CloseCoreAsync(timeout, cancellationToken, host: null);
 
@@ -406,7 +411,8 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     }
     public void Dispose() => CloseAsync(TimeSpan.FromSeconds(5)).AsTask().GetAwaiter().GetResult();
     public ValueTask DisposeAsync() => CloseAsync(TimeSpan.FromSeconds(5));
-    internal void DisposeFromHost(object host) => CloseCoreAsync(TimeSpan.FromSeconds(5), default, host).AsTask().GetAwaiter().GetResult();
+    internal void DisposeFromHost(object host, TimeSpan? timeout = null) =>
+        CloseCoreAsync(timeout ?? TimeSpan.FromSeconds(5), default, host).AsTask().GetAwaiter().GetResult();
 
     internal void PostCancel(ot_scene_frame_request ticket)
     {
