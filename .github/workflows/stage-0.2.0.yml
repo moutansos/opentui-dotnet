@@ -1,0 +1,39 @@
+name: Stage Bbt.OpenTui 0.2.0 artifacts
+on:
+  push:
+    branches: [artifacts/0.2.0]
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d708c99d4b8417dc8ddea453b4b906b1fb966e1c
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - run: dotnet tool restore
+      - run: python3 native/AbiGenerator/toolchain.py
+      - name: Build and verify matched package and source
+        run: |
+          test "$(git rev-parse HEAD)" = d708c99d4b8417dc8ddea453b4b906b1fb966e1c
+          test -z "$(git status --porcelain)"
+          dotnet script --disable-isolated-load-context build.csx -- --pack
+          test -z "$(git status --porcelain)"
+      - name: Stage checked assets and checksums
+        run: |
+          mkdir release-assets
+          cp .build_output/packages/Bbt.OpenTui.0.2.0.nupkg release-assets/
+          cp .build_output/source/opentui-0.8.4-corresponding-source.tar release-assets/
+          cp native/opentui.lock.json native/SOURCE-BUNDLE.json native/SOURCE-RELINK.md MIGRATION-0.2.md release-assets/
+          cd release-assets
+          sha256sum Bbt.OpenTui.0.2.0.nupkg opentui-0.8.4-corresponding-source.tar opentui.lock.json SOURCE-BUNDLE.json SOURCE-RELINK.md MIGRATION-0.2.md > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bbt.OpenTui-0.2.0-linux-x64
+          path: release-assets/
+          if-no-files-found: error
