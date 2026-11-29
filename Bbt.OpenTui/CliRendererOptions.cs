@@ -4,10 +4,21 @@ using Bbt.OpenTui.Rendering;
 namespace Bbt.OpenTui;
 
 public enum SynchronizedOutputPolicy { Auto, Always, Never }
+public enum ScreenMode { AlternateScreen, MainScreen, SplitFooter }
+public enum ExternalOutputMode { Passthrough, CaptureStdout }
 
-/// <summary>Immutable scheduling settings, shared by memory and terminal hosts.</summary>
+/// <summary>Immutable host settings.</summary>
 public sealed record CliRendererOptions
 {
+    /// <summary>Screen selected at construction. Null preserves the terminal factory's alternateScreen argument.</summary>
+    public ScreenMode? ScreenMode { get; init; }
+
+    /// <summary>Requested split-footer rows, capped at the available terminal height.</summary>
+    public int FooterHeight { get; init; } = 12;
+
+    /// <summary>Defaults to CaptureStdout in split-footer mode and Passthrough elsewhere.</summary>
+    public ExternalOutputMode? ExternalOutputMode { get; init; }
+
     /// <summary>Maximum scheduled frame attempts per second (1–1000), including skipped commits.</summary>
     public int TargetFps { get; init; } = 30;
 

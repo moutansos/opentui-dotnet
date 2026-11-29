@@ -17,10 +17,12 @@ public sealed partial class SessionOutput
     internal SessionOutputWriter? Write { get; }
     internal MemoryStream? Memory { get; }
     internal int MemoryLimit { get; }
+    internal bool UsePostedStdout { get; }
     private int bound;
     private volatile bool cancelHostedStdout;
-    private SessionOutput(OutputKind kind, Stream? stream = null, SessionOutputWriter? writer = null, int memoryLimit = 8_388_608)
-    { Kind = kind; Stream = stream; Write = writer; MemoryLimit = memoryLimit; if (kind == OutputKind.Memory) Memory = new(); }
+    private SessionOutput(OutputKind kind, Stream? stream = null, SessionOutputWriter? writer = null, int memoryLimit = 8_388_608,
+        bool postedStdout = false)
+    { Kind = kind; Stream = stream; Write = writer; MemoryLimit = memoryLimit; UsePostedStdout = postedStdout; if (kind == OutputKind.Memory) Memory = new(); }
     /// <summary>Bounded retained ANSI bytes. Exceeding the bound fails transport rather than dropping/replaying bytes.</summary>
     public static SessionOutput MemoryOutput(int maxRetainedBytes = 8_388_608)
     {
@@ -28,7 +30,7 @@ public sealed partial class SessionOutput
         return new(OutputKind.Memory, memoryLimit: maxRetainedBytes);
     }
     public static SessionOutput StandardOutput() => new(OutputKind.StandardOutput);
-    internal static SessionOutput HostedStandardOutput() => new(OutputKind.HostedStandardOutput);
+    internal static SessionOutput HostedStandardOutput(bool posted = false) => new(OutputKind.HostedStandardOutput, postedStdout: posted);
     internal void CancelHostedStdout() => cancelHostedStdout = true;
 
     // Runs on the existing copied-output worker, not the Context owner. Neither poll nor

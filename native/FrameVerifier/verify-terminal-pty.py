@@ -11,7 +11,8 @@ import sys
 import termios
 import time
 
-for mode in ('alternate', 'main', 'signal', 'hangup', 'pipe', 'cancel-batch', 'suspended-hangup', 'blocked-pipe'):
+for mode in ('alternate', 'main', 'signal', 'hangup', 'pipe', 'cancel-batch', 'suspended-hangup', 'blocked-pipe',
+             'split-pipe', 'split-cancel-batch'):
     master, slave = pty.openpty()
     process = None
     pipe_reader = pipe_writer = None
@@ -24,10 +25,11 @@ for mode in ('alternate', 'main', 'signal', 'hangup', 'pipe', 'cancel-batch', 's
             pipe_reader, pipe_writer = os.pipe()
             filler = b'z' * fcntl.fcntl(pipe_writer, fcntl.F_GETPIPE_SZ)
             assert os.write(pipe_writer, filler) == len(filler)
+        pipe = mode in ('pipe', 'split-pipe')
         process = subprocess.Popen([os.path.abspath(sys.argv[1]), '--terminal-lifecycle', mode],
-                                   stdin=slave, stdout=pipe_writer if mode == 'blocked-pipe' else subprocess.PIPE if mode == 'pipe' else slave,
+                                   stdin=slave, stdout=pipe_writer if mode == 'blocked-pipe' else subprocess.PIPE if pipe else slave,
                                    stderr=subprocess.PIPE, env={**os.environ, 'TERM': 'xterm-256color'})
-        fd = process.stdout.fileno() if mode == 'pipe' else master
+        fd = process.stdout.fileno() if pipe else master
         deadline = time.monotonic() + 10
 
         def until(marker):
@@ -72,10 +74,10 @@ for mode in ('alternate', 'main', 'signal', 'hangup', 'pipe', 'cancel-batch', 's
         elif mode == 'hangup':
             os.close(master)
             master = -1
-        elif mode == 'pipe':
+        elif pipe:
             process.stdout.close()
             os.write(master, b'w')  # A new frame now writes to the disconnected transport.
-        elif mode == 'cancel-batch':
+        elif mode in ('cancel-batch', 'split-cancel-batch'):
             os.write(master, b'ab')
             until(b'CLOSE FENCE')
         elif mode == 'suspended-hangup':

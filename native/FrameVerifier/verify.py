@@ -31,7 +31,7 @@ def main():
             run('python3', 'native/FrameVerifier/verify-drag-pty.py', output / 'FrameVerifier', '--selection')
             run('python3', 'native/verify-host.py', output / 'FrameVerifier',
                 '--case', 'cancel', '--case', 'fail', '--case', 'input', '--case', 'input-delayed',
-                '--case', 'input-invalid', '--case', 'protocol')
+                '--case', 'input-invalid', '--case', 'protocol', '--case', 'split-mode', '--case', 'streaming-footer')
             run('python3', 'native/verify-host.py', output / 'FrameVerifier', '--executable-arg=--sandbox',
                 '--case', 'menu', '--case', 'menu-stop', '--case', 'menu-editor-stop', '--case', 'menu-animation-stop',
                 '--case', 'menu-select', '--case', 'editor')

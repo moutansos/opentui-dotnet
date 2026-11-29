@@ -15,6 +15,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     private readonly NativeSessionState state;
     private readonly SessionOutput output; // The state/owner keep only a weak transport reference.
     private readonly bool ownsContext;
+    private readonly ulong splitCopyLimit;
     // Facade-only scene and observer. The owner ledger, output pump and release mailbox never retain them.
     private sealed record SceneRegistration(object Scene, Action LayoutCompleted, Action Retire, Action Discard);
     private SceneRegistration? managedScene;
@@ -37,6 +38,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     public ResourceContext ResourceContext { get; }
     internal bool IsDestroyed => state.IsDestroyed || ResourceContext.Native.State.IsNativeDestroyed;
     internal bool AcceptsSceneOperations => state.AcceptsSceneOperations; // owner only
+    internal bool TransportCancellationPending => state.TransportCancellationPending; // owner only
 
     /// <summary>Own one complete resource group; never an ambient owner or one owner per buffer.</summary>
     public NativeSession(int width, int height, SessionOutput? output = null, SessionOptions? options = null,
@@ -49,11 +51,12 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         SessionOptions? options = null, SessionRendererOptions? renderer = null)
         : this(Create(owner, false, width, height, output, options, renderer)) { }
 
-    private sealed record Creation(ResourceContext Owner, bool Owns, NativeRegistration Registration, NativeSessionState State, SessionOutput Output);
+    private sealed record Creation(ResourceContext Owner, bool Owns, NativeRegistration Registration, NativeSessionState State, SessionOutput Output, ulong SplitCopyLimit);
     private NativeSession(Creation created)
     {
         ResourceContext = created.Owner; ownsContext = created.Owns; registration = created.Registration;
         state = created.State; output = created.Output;
+        splitCopyLimit = created.SplitCopyLimit;
     }
     private static Creation CreateOwned(int width, int height, SessionOutput? output, SessionOptions? options,
         SessionRendererOptions? renderer, TimeProvider? clock)
@@ -90,7 +93,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
             NativeOwnerState worker = owner.Native.State;
             NativeSessionState state = new(worker, registration.GetHandle(worker), output, options);
             state.Attach(width, height, renderer, environment, entries);
-            return new(owner, owns, registration, state, output);
+            return new(owner, owns, registration, state, output, options.MaxBytes);
         });
     }
 
@@ -148,8 +151,42 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         Invoke(core => { VerifyTerminalHost(host); core.Setup(options, kittyKeyboardFlags, fromHost: true); return 0; });
     internal void SuspendTerminal() => Invoke(core => { core.ChangeTerminal(resume: false); return 0; });
     internal void ResumeTerminal() => Invoke(core => { core.ChangeTerminal(resume: true); return 0; });
-    internal void SetScreen(bool alternate, int width, int height) =>
-        Invoke(core => { core.SetScreen(alternate, width, height); return 0; });
+    internal void SetScreen(bool alternate, int width, int height, byte[]? trailing = null) =>
+        Invoke(core => { core.SetScreen(alternate, width, height, trailing); return 0; });
+    internal ulong SplitCopyLimit => splitCopyLimit;
+    internal uint ResetSplit(uint seed, uint pinned) => Invoke(core => core.ControlSplit(SplitCommand.Reset, seed, pinned));
+    internal uint SynchronizeSplit(uint pinned) => Invoke(core => core.ControlSplit(SplitCommand.Synchronize, pinned));
+    internal uint GetSplitOutputOffset(uint offset) => Invoke(core => core.ControlSplit(SplitCommand.OutputOffset, offset));
+    internal void SetSplitOffset(uint offset) => Invoke(core => core.ControlSplit(SplitCommand.RenderOffset, offset));
+    internal void ScrollSplitViewport(uint sourceTop, uint sourceHeight, uint targetTop, uint targetHeight, uint scrollRows) =>
+        Invoke(core => core.ControlSplit(SplitCommand.Transition, 1, sourceTop, sourceHeight, targetTop, targetHeight, scrollRows));
+    internal void ClearSplitTransition() => Invoke(core => core.ControlSplit(SplitCommand.ClearTransition));
+    internal FrameStatus AppendSplit(ot_split_snapshot[] snapshots, uint pinned) =>
+        Invoke(core => core.AppendSplit(snapshots, pinned));
+
+    internal bool IsDetached { get; private set; }
+    internal void MarkDetached() { state.MarkDetached(); IsDetached = true; }
+    internal void SynchronizeDetached(NativeSession parent) => parent.WithHandle((_, source) => Invoke(core =>
+    {
+        core.SynchronizeDetached(source);
+        return 0;
+    }));
+
+    // The detached scene has no terminal or transport work; revoke it and its root on owner.
+    internal void RetireDetached() => Control(core =>
+    {
+        if (core.IsDestroyed) return 0;
+        AdmitCallerClose();
+        RetireManagedScene();
+        try { core.Cancel(); core.Drive(); }
+        catch (Exception error) when (sceneRetirementFailure is not null)
+        { throw new AggregateException(Interlocked.Exchange(ref sceneRetirementFailure, null)!.SourceException, error); }
+        Interlocked.Exchange(ref sceneRetirementFailure, null)?.Throw();
+        GC.SuppressFinalize(this);
+        return 0;
+    });
+    internal async Task WaitForOutputIdleAsync() =>
+        await (await ResourceContext.Native.ControlAsync(_ => state.WhenOutputIdle()).ConfigureAwait(false)).ConfigureAwait(false);
     public Task TerminalReady => state.TerminalReady;
     public Task SetupTerminalAsync(TerminalOptions options = TerminalOptions.AlternateScreen, uint kittyKeyboardFlags = 5, CancellationToken cancellationToken = default)
     {
@@ -202,6 +239,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     {
         lock (admissionGate)
         {
+            if (IsDetached) throw new InvalidOperationException("A detached scrollback Session cannot be hosted.");
             if (terminalHost is not null && !ReferenceEquals(terminalHost, host))
                 throw new InvalidOperationException("An owned terminal Session cannot be rehosted or run by a borrower.");
             if (admission is not null) return false;
@@ -235,7 +273,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         ? throw new InvalidOperationException("Dispose or commit the existing frame draft before starting a host.") : 0);
     public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => Invoke(_ =>
     {
-        if (Hosted || PreparingScene) throw new InvalidOperationException("The scene already owns frame submission.");
+        if (Hosted || PreparingScene || IsDetached) throw new InvalidOperationException("The scene owns frame submission.");
         return BeginSceneFrame(background, useMouse)!;
     });
     internal FrameDraft? BeginSceneFrame(Color? background, bool useMouse, Func<uint>? getExcludedHitNumber = null,

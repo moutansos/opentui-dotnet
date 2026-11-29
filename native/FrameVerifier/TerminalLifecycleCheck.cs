@@ -8,6 +8,7 @@ internal static class TerminalLifecycleCheck
         {
             ExitOnCtrlC = true,
             ExitOnSignals = true,
+            ScreenMode = mode.StartsWith("split-", StringComparison.Ordinal) ? ScreenMode.SplitFooter : null,
         });
         TextRenderable text = new(host.Context) { Content = "LEASE ACTIVE" };
         host.Root.Add(text);
@@ -17,7 +18,7 @@ internal static class TerminalLifecycleCheck
             if (key.Key == "s") suspend.TrySetResult();
             if (key.Key == "w") text.Content = "NEW FRAME AFTER PIPE CLOSED";
             if (key.Key == "c") throw new InvalidOperationException("Opt-in Ctrl+C was dispatched.");
-            if (mode == "cancel-batch")
+            if (mode is "cancel-batch" or "split-cancel-batch")
             {
                 if (key.Key == "a") host.Context.Session.CancelTransport();
                 if (key.Key == "b") throw new InvalidOperationException("A cancelled input batch continued.");
@@ -58,8 +59,8 @@ internal static class TerminalLifecycleCheck
         catch (TimeoutException) when (mode == "blocked-pipe" && host.Context.Session.TerminalState == TerminalState.Cancelled) { return; }
         limit.Token.ThrowIfCancellationRequested();
         if (mode == "blocked-pipe") throw new InvalidOperationException("Blocked output did not reach the graceful close deadline.");
-        if (mode == "cancel-batch" && host.Context.Session.TerminalState != TerminalState.Cancelled)
+        if ((mode is "cancel-batch" or "split-cancel-batch") && host.Context.Session.TerminalState != TerminalState.Cancelled)
             throw new InvalidOperationException("The cancelling key did not cancel transport.");
-        if (mode is not ("hangup" or "pipe" or "suspended-hangup")) Console.WriteLine("CLOSE FENCE");
+        if (mode is not ("hangup" or "pipe" or "suspended-hangup" or "split-pipe")) Console.WriteLine("CLOSE FENCE");
     }
 }

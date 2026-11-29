@@ -6,6 +6,8 @@ using static Bbt.OpenTui.Interop.NativeConstants;
 
 namespace Bbt.OpenTui.Rendering;
 
+internal enum SplitCommand : uint { Reset = 0, Synchronize = 1, OutputOffset = 2, RenderOffset = 3, Transition = 4, ClearTransition = 5 }
+
 // The owner and timer may retain this independent state, NEVER a public facade, registration,
 // ResourceContext, Stream or application writer. Only accepted in-flight I/O retains its transport.
 internal sealed class NativeSessionState : INativeSessionDriver
@@ -22,13 +24,15 @@ internal sealed class NativeSessionState : INativeSessionDriver
     private int scheduled;
     private int abandoned;
     private volatile bool destroyed;
-    private bool closing, inFlight, hostTerminal;
+    private bool closing, inFlight, hostTerminal, detached, postedStdout, cancelAfterPost, tryPostedStdout;
     private uint storageEpoch;
+    private long postedSince;
     private ulong activeFrame;
     private CellFrame? presented, candidate;
     private ulong candidateEndpoint;
     private TaskCompletionSource<CellFrame?>? presentation;
     private TaskCompletionSource? closeCompletion;
+    private TaskCompletionSource? outputIdleCompletion;
     private readonly TaskCompletionSource terminalReady = NewCompletion();
     private SessionState lastState;
     private TerminalState lastTerminal;
@@ -53,6 +57,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal bool IsDestroyed => destroyed;
     internal TerminalState RetiredTerminalState => lastTerminal; // Read only after acquiring IsDestroyed.
     internal bool AcceptsSceneOperations => !closing && !destroyed;
+    internal bool TransportCancellationPending => cancelAfterPost;
     internal bool HasRetainedFrame => activeFrame != 0;
     // Owner-only observation for the manual-clock harness, not another pump or timer.
     internal TimeSpan? LifecyclePumpDelay => lifecyclePumpDeadline is { } deadline ? UntilPumpDeadline(deadline) : null;
@@ -66,17 +71,18 @@ internal sealed class NativeSessionState : INativeSessionDriver
             TimeSpan? delay = LifecyclePumpDelay;
             // Failed output cannot be unblocked by a writer notification. A copied write/flush,
             // however, still owns its transport fence until the worker settles on the owner.
-            return (!destroyed && (inFlight || (failure is null && !OutputIdle && delay is null)),
-                inFlight, delay, LastPump.Status, failure);
+            return (!destroyed && (HasOutstandingTransport || (failure is null && !OutputIdle && delay is null)),
+                HasOutstandingTransport, delay, LastPump.Status, failure);
         }
     }
     internal Task TerminalReady => terminalReady.Task;
-    public bool HasOutstandingTransport => inFlight;
+    public bool HasOutstandingTransport => inFlight || postedStdout;
     private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options)
     {
         this.owner = owner; this.handle = handle; this.output = new(output); this.options = options;
+        tryPostedStdout = output.UsePostedStdout;
         shutdown = new(handle, options.WorkBudget) { Driver = this };
         Properties = new(owner);
     }
@@ -230,18 +236,47 @@ internal sealed class NativeSessionState : INativeSessionDriver
         Verify();
         hostTerminal = true;
     }
-    internal unsafe void SetScreen(bool alternate, int width, int height)
+    internal void MarkDetached() { Verify(); detached = true; }
+    internal unsafe void SetScreen(bool alternate, int width, int height, byte[]? trailing)
     {
         Verify(); ot_handle value = handle;
         RendererState before = RendererState();
-        owner.Check(Native.ot_session_set_screen(owner.Pointer, &value, alternate ? 1u : 0, (uint)width, (uint)height, null, 0),
-            "ot_session_set_screen", value);
+        fixed (byte* bytes = trailing)
+            owner.Check(Native.ot_session_set_screen(owner.Pointer, &value, alternate ? 1u : 0, (uint)width, (uint)height,
+                bytes, (uint)(trailing?.Length ?? 0)), "ot_session_set_screen", value);
         if (before.Width != width || before.Height != height) storageEpoch++;
         ScheduleOutputWork();
+    }
+
+    internal unsafe uint ControlSplit(SplitCommand command, uint first = 0, uint second = 0, uint third = 0,
+        uint fourth = 0, uint fifth = 0, uint sixth = 0)
+    {
+        Verify();
+        ot_handle value = handle;
+        ot_split_control options = ot_split_control.Init();
+        options.command = (uint)command;
+        options.arguments[0] = first;
+        options.arguments[1] = second;
+        options.arguments[2] = third;
+        options.arguments[3] = fourth;
+        options.arguments[4] = fifth;
+        options.arguments[5] = sixth;
+        uint offset = 0;
+        owner.Check(Native.ot_session_split_control(owner.Pointer, &value, &options, &offset), "ot_session_split_control", value);
+        return offset;
+    }
+
+    internal unsafe void SynchronizeDetached(ot_handle parent)
+    {
+        Verify();
+        ot_handle value = handle;
+        owner.Check(Native.ot_session_sync_detached(owner.Pointer, &value, &parent), "ot_session_sync_detached", value);
+        WidthMethod = (WidthMethod)Capabilities().UnicodeWidthMethod;
     }
     internal unsafe void Setup(TerminalOptions flags, uint kittyFlags, bool fromHost = false)
     {
         Verify();
+        if (detached) throw new InvalidOperationException("A detached scrollback Session cannot set up a terminal.");
         if (hostTerminal && !fromHost) throw new InvalidOperationException("CliRenderer owns terminal setup for this Session.");
         ot_handle value = handle; ot_session_terminal_options setup = ot_session_terminal_options.Init();
         setup.flags = (uint)flags; setup.kitty_keyboard_flags = kittyFlags;
@@ -269,6 +304,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal unsafe void Write(byte[] bytes)
     {
         Verify(); ot_handle value = handle;
+        if (detached) throw new InvalidOperationException("A detached scrollback Session has no output.");
         RequireHostTerminalActive();
         fixed (byte* payload = bytes)
             owner.Check(Native.ot_session_write(owner.Pointer, &value, payload, (uint)bytes.Length), "ot_session_write", value);
@@ -420,21 +456,19 @@ internal sealed class NativeSessionState : INativeSessionDriver
         return copy!;
     }
 
-    internal unsafe FrameSubmission Commit(ResourceContext context, ot_scene_frame_request request, uint epoch, bool force)
+    internal unsafe FrameSubmission Commit(ResourceContext context, ot_scene_frame_request request, uint epoch, bool force,
+        ot_split_snapshot[]? snapshots, uint pinned)
     {
         VerifyDraft(request, epoch); ot_handle value = handle;
         RendererState size = RendererState();
         CellFrame copy = CopyDraft(context, request, size);
         ulong endpoint = checked(size.PresentedFrames + 1);
         uint outcome = uint.MaxValue;
-        owner.Check(Native.ot_scene_frame_commit(owner.Pointer, &value, &request, force ? 1u : 0, &outcome), "ot_scene_frame_commit", value);
+        if (snapshots is null)
+            owner.Check(Native.ot_scene_frame_commit(owner.Pointer, &value, &request, force ? 1u : 0, &outcome), "ot_scene_frame_commit", value);
+        else outcome = RenderSplit(&request, snapshots, pinned, force);
         activeFrame = 0; // OT_OK consumes EVERY outcome. An ot_status exception above preserves it.
-        FrameStatus status = outcome switch
-        {
-            OT_RENDER_PRESENTED => FrameStatus.Rendered, OT_RENDER_PENDING => FrameStatus.Pending,
-            OT_RENDER_SKIPPED => FrameStatus.Skipped, OT_RENDER_FAILED => FrameStatus.Failed,
-            _ => throw new InvalidDataException("Unknown native render outcome " + outcome)
-        };
+        FrameStatus status = RenderStatus(outcome);
         if (status is FrameStatus.Skipped or FrameStatus.Failed) return new(status, Task.FromResult<CellFrame?>(null));
         candidate = copy; candidateEndpoint = endpoint;
         presentation = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -443,6 +477,33 @@ internal sealed class NativeSessionState : INativeSessionDriver
         ScheduleOutputWork();
         return new(status, completion);
     }
+
+    internal unsafe FrameStatus AppendSplit(ot_split_snapshot[] snapshots, uint pinned)
+    {
+        Verify();
+        // A null-frame PENDING can refer to an earlier submission. Never claim it for this batch.
+        if (RendererState().FramePending) throw new InvalidOperationException("A presentation is already pending.");
+        FrameStatus result = RenderStatus(RenderSplit(null, snapshots, pinned, false));
+        if (result is FrameStatus.Rendered or FrameStatus.Pending) ScheduleOutputWork();
+        return result;
+    }
+
+    private unsafe uint RenderSplit(ot_scene_frame_request* request, ot_split_snapshot[] snapshots, uint pinned, bool force)
+    {
+        ot_handle value = handle;
+        uint outcome = uint.MaxValue;
+        fixed (ot_split_snapshot* records = snapshots)
+            owner.Check(Native.ot_session_render_split(owner.Pointer, &value, request, records, (uint)snapshots.Length,
+                pinned, force ? 1u : 0, &outcome), "ot_session_render_split", value);
+        return outcome;
+    }
+
+    private static FrameStatus RenderStatus(uint outcome) => outcome switch
+    {
+        OT_RENDER_PRESENTED => FrameStatus.Rendered, OT_RENDER_PENDING => FrameStatus.Pending,
+        OT_RENDER_SKIPPED => FrameStatus.Skipped, OT_RENDER_FAILED => FrameStatus.Failed,
+        _ => throw new InvalidDataException("Unknown native render outcome " + outcome)
+    };
     internal CellFrame Capture()
     { Verify(); return PresentedFrame ?? throw new InvalidOperationException("No frame has been presented."); }
 
@@ -456,6 +517,15 @@ internal sealed class NativeSessionState : INativeSessionDriver
         // Native frame_count is the actual frame endpoint, even if later controls are still queued.
         presented = candidate; candidate = null;
         presentation!.TrySetResult(presented); presentation = null;
+    }
+
+    internal Task WhenOutputIdle()
+    {
+        owner.VerifyOperation(NativeOperation.Control);
+        if (failure is { } error) return Task.FromException(error);
+        if (closing || destroyed) return Task.FromException(new ObjectDisposedException(nameof(NativeSession)));
+        if (OutputIdle) return Task.CompletedTask;
+        return (outputIdleCompletion ??= NewCompletion()).Task;
     }
 
     internal Task BeginClose()
@@ -488,12 +558,22 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal unsafe void Cancel()
     {
         Verify(false); ot_handle value = handle;
+        if (postedStdout)
+        {
+            // Native cancellation abandons the writer without a join. Do not release the
+            // host lease while this prefix could still write to the terminal.
+            cancelAfterPost = true; closing = true; activeFrame = 0; failure = null;
+            OutputChanged();
+            Schedule();
+            return;
+        }
         owner.Check(Native.ot_session_cancel(owner.Pointer, &value), "ot_session_cancel", value);
         closing = true; activeFrame = 0; failure = null;
         candidate = null; presentation?.TrySetResult(null); presentation = null;
         shutdown.TerminalNeedsRestoration = false;
         if (output.TryGetTarget(out SessionOutput? target)) target.CancelHostedStdout();
         OutputIdle = false;
+        outputIdleCompletion?.TrySetCanceled(); outputIdleCompletion = null;
         OutputChanged();
         Schedule(); owner.WakeClose();
     }
@@ -549,13 +629,25 @@ internal sealed class NativeSessionState : INativeSessionDriver
         lifecyclePumpDeadline = null;
         if (Volatile.Read(ref abandoned) != 0) { closing = true; activeFrame = 0; }
         if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        ot_handle value = handle;
+        uint postedBytes = 0;
+        if (postedStdout)
+        {
+            uint posted = 0;
+            int status = Native.ot_session_post_stdout(owner.Pointer, &value, 0, 0, &posted, &postedBytes);
+            SetPostedStdout(status == OT_OK && posted == OT_STDOUT_IN_FLIGHT);
+            if (postedStdout) { ArmPostedPoll(); return LastPump; }
+            if (cancelAfterPost) { cancelAfterPost = false; Cancel(); }
+            else owner.Check(status, "ot_session_post_stdout collect", value);
+            if (postedBytes != 0) { DeliveryVersion++; owner.WakeClose(); }
+            ObservePresentation();
+        }
         SessionState state = State();
         if (state == SessionState.Cancelled)
         {
             if (!inFlight) Destroy();
             return LastPump = new(SessionPumpStatus.Closed, 0);
         }
-        ot_handle value = handle;
         if (closing && state == SessionState.Open)
             owner.Check(Native.ot_session_close(owner.Pointer, &value), "ot_session_close", value);
         ot_session_pump_result pump = ot_session_pump_result.Init();
@@ -565,12 +657,13 @@ internal sealed class NativeSessionState : INativeSessionDriver
         shutdown.ObservePump(pump.status);
         LastPump = new((SessionPumpStatus)pump.status, pump.deadline_ns);
         OutputIdle = pump.status == OT_PUMP_IDLE && !inFlight;
+        if (OutputIdle) { outputIdleCompletion?.TrySetResult(); outputIdleCompletion = null; }
         if (pump.status == OT_PUMP_CLOSED)
         {
             if (closing && !inFlight) Destroy();
             return LastPump;
         }
-        uint written = inFlight ? 0 : Drain();
+        uint written = inFlight || (tryPostedStdout && pump.status != OT_PUMP_OUTPUT_PENDING) ? 0 : Drain();
         ObservePresentation();
         switch (Terminal())
         {
@@ -578,12 +671,12 @@ internal sealed class NativeSessionState : INativeSessionDriver
             case TerminalState.Suspended: shutdown.TerminalNeedsRestoration = false; break;
         }
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        if (written != 0 || pump.status == OT_PUMP_AGAIN) Schedule();
+        if (postedStdout) ArmPostedPoll();
+        else if (written != 0 || pump.status == OT_PUMP_AGAIN) Schedule();
         else if (pump.status == OT_PUMP_WAIT_UNTIL)
         {
             lifecyclePumpDeadline = pump.deadline_ns;
-            timer ??= owner.Clock.CreateTimer(static value => ((NativeSessionState)value!).Schedule(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            timer.Change(UntilPumpDeadline(pump.deadline_ns), Timeout.InfiniteTimeSpan);
+            ArmPump(UntilPumpDeadline(pump.deadline_ns));
         }
         // IDLE has no polling; OUTPUT_PENDING waits for actual write completion / NotifyWritable.
         if (written != 0) owner.WakeClose();
@@ -591,6 +684,21 @@ internal sealed class NativeSessionState : INativeSessionDriver
         OutputChanged();
         return LastPump;
     }
+
+    private void ArmPump(TimeSpan delay)
+    {
+        timer ??= owner.Clock.CreateTimer(static value => ((NativeSessionState)value!).Schedule(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        timer.Change(delay, Timeout.InfiniteTimeSpan);
+    }
+
+    private void SetPostedStdout(bool pending)
+    {
+        if (pending && !postedStdout) postedSince = owner.Clock.GetTimestamp();
+        shutdown.CopiedOutputPending = postedStdout = pending;
+    }
+
+    private void ArmPostedPoll() => ArmPump(TimeSpan.FromMilliseconds(
+        Math.Clamp(owner.Clock.GetElapsedTime(postedSince).TotalMilliseconds / 8, 1, 50)));
 
     private TimeSpan UntilPumpDeadline(ulong deadline)
     {
@@ -604,6 +712,18 @@ internal sealed class NativeSessionState : INativeSessionDriver
         if (!output.TryGetTarget(out SessionOutput? target)) return 0; // Abandonment is not transport loss.
         ot_handle value = handle;
         uint written = 0;
+        if (tryPostedStdout)
+        {
+            uint posted = 0;
+            int status = Native.ot_session_post_stdout(owner.Pointer, &value, options.DrainMaxBytes, 0, &posted, &written);
+            if (status != OT_UNSUPPORTED_RESOURCE)
+            {
+                owner.Check(status, "ot_session_post_stdout", value);
+                SetPostedStdout(posted == OT_STDOUT_IN_FLIGHT);
+                return written;
+            }
+            tryPostedStdout = false; // No delivery occurred. Permanently select the existing copied-output worker.
+        }
         switch (target.Kind)
         {
             case SessionOutput.OutputKind.StandardOutput:
@@ -747,6 +867,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         owner.VerifyOwner(); failure = error;
         candidate = null; presentation?.TrySetException(error); presentation = null;
         terminalReady.TrySetException(error);
+        outputIdleCompletion?.TrySetException(error); outputIdleCompletion = null;
         closeCompletion?.TrySetException(error);
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         lifecyclePumpDeadline = null;
@@ -755,7 +876,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     }
     private unsafe void Destroy()
     {
-        if (inFlight) throw owner.Error(OT_CONTEXT_BUSY, "accepted host output has not settled", handle, query: false);
+        if (HasOutstandingTransport) throw owner.Error(OT_CONTEXT_BUSY, "accepted host output has not settled", handle, query: false);
         ot_handle value = handle;
         _ = State(); _ = Terminal();
         owner.Check(Native.ot_session_destroy(owner.Pointer, &value), "ot_session_destroy", value);
@@ -768,6 +889,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         destroyed = true; activeFrame = 0; candidate = null; presented = null;
         if (lastState is not SessionState.Cancelled) lastState = SessionState.Closed;
         if (!terminalReady.Task.IsCompleted) terminalReady.TrySetCanceled();
+        outputIdleCompletion?.TrySetCanceled(); outputIdleCompletion = null;
         presentation?.TrySetResult(null); presentation = null;
         timer?.Dispose(); timer = null;
         lifecyclePumpDeadline = null;

@@ -5,6 +5,8 @@ using Bbt.OpenTui.Sandbox;
 if (args.Contains("--host-check")) return await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler"));
 if (args.Contains("--input-check")) return await KeyboardScreenCheck.RunAsync();
 if (args.Contains("--protocol-check")) return await ProtocolScreenCheck.RunAsync(args.Contains("--verify"));
+if (args is ["--split-mode"]) return await SplitFooterExample.RunAsync(streaming: false);
+if (args is ["--streaming-footer"]) return await SplitFooterExample.RunAsync(streaming: true);
 
 IReadOnlyList<IDemo> demos = DemoCatalog.Discover();
 
@@ -134,6 +136,8 @@ static void Help() => Console.WriteLine("""
       --demo <id> --interactive   run one demo in the terminal
       --check                     render every demo headlessly (CI smoke test)
       --protocol-check            live terminal protocol diagnostic: capabilities, kitty keyboard, focus, mouse
+      --split-mode                styled scrollback and a main-screen footer (Space adds a line)
+      --streaming-footer          stream stdout above an animated footer
       --frames <n>                headless frames to run (default 1)
       --width <n> --height <n>    headless frame size (default 80x24)
 

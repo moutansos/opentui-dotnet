@@ -23,6 +23,8 @@
     <None Include="../../Bbt.OpenTui.Tests/Snapshots/unicode.json" Link="Snapshots/unicode.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedInputParserModeTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/SplitFooterTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/SplitFooterExample.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/HostedTreeCheck.cs;../../Bbt.OpenTui.Sandbox/ProtocolScreenCheck.cs;../../Bbt.OpenTui.Sandbox/KeyboardScreenCheck.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/PointerRoutingTests.cs;../../Bbt.OpenTui.Tests/Integration/FocusDispatchTests.cs;../../Bbt.OpenTui.Tests/Integration/RendererTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Rendering/RecordedPaintTests.cs;../../Bbt.OpenTui.Tests/Rendering/BufferDrawingTests.cs" Link="Cases/%(Filename)%(Extension)" />

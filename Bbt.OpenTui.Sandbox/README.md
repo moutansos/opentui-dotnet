@@ -23,6 +23,8 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-selection --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --split-mode        # styled scrollback, Space appends stdout
+dotnet run --project Bbt.OpenTui.Sandbox -- --streaming-footer  # 16 stdout lines over an animated footer
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
 ```
 
@@ -30,6 +32,12 @@ Menu keys: `↑`/`↓` or `j`/`k` move, `Shift`+`↑`/`↓` jump five, `home`/`e
 runs, `1`-`9` jump straight to a demo, `q` quits. The menu is a `SelectRenderable<IDemo>` on the
 host's persistent tree: the widget owns rows, scrolling and navigation; the menu only handles its
 `SelectionChanged` (detail panel) and `ItemSelected` (launch) events and a few host-level keys.
+
+The split-footer examples use the main screen and have their own terminal host.
+Both exit with `q`, Escape or Ctrl+C. The streaming example writes through the
+host's explicit stdout writer while the footer alternates text and color. The
+PTY gate checks ordering, animation, the bounded scroll region and terminal
+restoration. See the [host API](../Bbt.OpenTui/Runtime/README.md#split-footer-and-external-output).
 
 ## Add a demo
 
