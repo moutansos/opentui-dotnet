@@ -44,8 +44,11 @@ The installer verifies package SHA-256
 `19258e33c2e785c59e6aec7d9851938a4e2c0c4ff27d2a878f43a890c2c2d34e`;
 every frontend load also verifies extracted library SHA-256
 `e837f01f74f2306a2904394c4641bc64c4ad93a1426e5f7226995030f9f2ce09`.
-Installation is explicit and scoped to `/tmp/opencode/opentui-abi-toolchain`,
-never a system install or a normal restore/build side effect. `LIBCLANG_PATH`
+Installation writes only `/tmp/opencode/opentui-abi-toolchain`. It is not a
+system install. `build.csx` runs the installer before `--build`, `--test`,
+`--pack`, `--ci`, `--native-pin`, and `--native-ci`. `--offline` does not
+download; the pinned library must already be installed. A direct `dotnet build`
+or `--native-restore` does not install it. `LIBCLANG_PATH`
 may name another copy of those **same exact bytes**, not another compiler.
 The independent probe uses `CC` (default `cc`), GCC/Clang C11 on linux-x64.
 Observed locally with GCC 16.2; Ubuntu CI supplies Clang and system headers.

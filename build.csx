@@ -31,6 +31,8 @@ root.SetAction(result =>
         if (result.GetValue(all) && result.GetValue(rid) != null) throw new ArgumentException("Use either --rid or --all-rids.");
         if (n && (b || t || p || c || version != null)) throw new ArgumentException("--native-ci is an acquisition-only gate, not full CI; run separately.");
         if (version != null && (b || t || p || c || result.GetValue(restore))) throw new ArgumentException("Run --native-pin separately, then review and test the ABI.");
+        // Compiling and regenerating both load the checksum-pinned libclang. Restore alone does not.
+        if (b || t || p || c || n || version != null) Stage("Pinned libclang", () => EnsurePinnedLibclang(off));
         if (version != null) Stage("Native pin", () => Acquisition.Pin(rootPath, version, result.GetValue(rid) ?? Acquisition.HostRid(), off).GetAwaiter().GetResult());
         else if (n)
         {
@@ -66,6 +68,16 @@ root.SetAction(result =>
 return root.Parse(Args.ToArray()).Invoke();
 
 void Stage(string name, Action action) { Console.WriteLine($"[{name}]"); action(); }
+void EnsurePinnedLibclang(bool offline)
+{
+    if (!offline)
+    {
+        Run("python3", "native/AbiGenerator/toolchain.py");
+        return;
+    }
+    // Leave AbiGenerator/*.py unchanged: those bytes are part of the generated ABI fingerprint.
+    Run("python3", "-c", "import sys; sys.path.insert(0, 'native/AbiGenerator'); from pathlib import Path; from toolchain import LIBRARY; raise SystemExit(0 if Path(LIBRARY).is_file() else 'Pinned libclang missing; --offline refuses download. Run python3 native/AbiGenerator/toolchain.py while online.')");
+}
 void Run(string file, params string[] args)
 {
     ProcessStartInfo info = new(file) { WorkingDirectory = rootPath, RedirectStandardOutput = true, RedirectStandardError = true };

@@ -59,8 +59,10 @@ dotnet script --disable-isolated-load-context build.csx -- --native-ci --offline
 ```
 
 Acquisition needs .NET 10 and `nm`/`readelf` (binutils). Explicit pin, immutable
-pin verification and build-time ABI checks additionally need Python, the pinned
-libclang frontend and a C11 compiler; see the [toolchain decision and commands](GENERATED-ABI.md).
+pin verification and build-time ABI checks additionally need Python and a C11
+compiler. `build.csx` installs the pinned libclang frontend for those commands;
+see the [toolchain decision and commands](GENERATED-ABI.md). Direct generator
+and verifier runs still need `python3 native/AbiGenerator/toolchain.py` first.
 Ordinary restore needs no compiler, **never regenerates** and **never requests metadata**.
 It validates the whole staged library/header and notice/guide/manifest set, not
 just the .so. Missing staged/header/notice files are reconstructed from locked
