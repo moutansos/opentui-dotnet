@@ -5,7 +5,9 @@ using Bbt.OpenTui.Sandbox;
 if (args.Contains("--host-check")) return await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler"));
 if (args.Contains("--input-check")) return await KeyboardScreenCheck.RunAsync();
 if (args.Contains("--protocol-check")) return await ProtocolScreenCheck.RunAsync(args.Contains("--verify"));
-if (args is ["--memory-terminal-controls-check"]) { await MemoryTerminalControlsCheck.RunAsync(); return 0; }
+if (args is ["--memory-terminal-controls-check"]) { await UninitializedTerminalControlsCheck.RunMemoryAsync(); return 0; }
+if (args is ["--stdout-terminal-controls-check", "baseline" or "controls"])
+{ await UninitializedTerminalControlsCheck.RunStdoutAsync(args[1] == "controls"); return 0; }
 if (args is ["--split-mode"]) return await SplitFooterExample.RunAsync(streaming: false);
 if (args is ["--streaming-footer"]) return await SplitFooterExample.RunAsync(streaming: true);
 

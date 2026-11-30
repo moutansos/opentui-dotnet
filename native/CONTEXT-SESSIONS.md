@@ -213,7 +213,10 @@ headless driver; `native/verify-terminal-controls.py` drives the actual sandbox
 demo on a PTY for supported and unsupported cases. Its separate memory check
 compares native frame transcripts with and without the new controls, proves the
 legacy cursor still reaches a memory frame, and checks zero external output and
-untouched terminal modes and stdin on a real PTY. These checks run in full `--ci`.
+untouched terminal modes and stdin on a real PTY. The PTY gate also compares
+actual stdout frames before terminal setup. The borrowed host regression
+checks the same uninitialized phase on both a synchronous writer and a copied
+stream sink. These checks run in full `--ci`.
 `native/FrameVerifier/verify.py` source-links the same tests and sandbox demo in
 JIT, trimmed JIT and NativeAOT. `native/SessionVerifier/verify.py` covers the
 low-level wrappers and output regressions in those three modes.

@@ -94,11 +94,7 @@ def verify(command, supported):
         os.close(master)
 
 
-def verify_memory(command):
-    command = [*command, '--memory-terminal-controls-check']
-    detached = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True, timeout=15)
-    assert (detached.returncode, detached.stdout, detached.stderr) == (0, b'', b''), detached
-
+def capture_uninitialized_pty(command):
     master, slave = pty.openpty()
     try:
         # Leave input waiting on a real controlling terminal, with echo disabled by the fixture.
@@ -111,16 +107,32 @@ def verify_memory(command):
         result = subprocess.run(command, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
                                 start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), timeout=15)
         assert (result.returncode, result.stderr) == (0, b''), result
-        assert termios.tcgetattr(slave) == settings, 'Memory controls changed terminal modes'
-        assert fcntl.fcntl(slave, fcntl.F_GETFL) == flags, 'Memory controls changed terminal flags'
-        if select.select([master], [], [], 0)[0]:
-            assert not os.read(master, 65536), 'Memory controls wrote to their controlling terminal'
-        assert select.select([slave], [], [], 0)[0], 'Memory controls consumed terminal input'
-        assert os.read(slave, 4096) == sentinel, 'Memory controls changed terminal input'
-        print('Terminal controls memory frame equivalence and PTY isolation passed')
+        assert termios.tcgetattr(slave) == settings, 'Uninitialized Session changed terminal modes'
+        assert fcntl.fcntl(slave, fcntl.F_GETFL) == flags, 'Uninitialized Session changed terminal flags'
+        assert select.select([slave], [], [], 0)[0], 'Uninitialized Session consumed terminal input'
+        assert os.read(slave, 4096) == sentinel, 'Uninitialized Session changed terminal input'
+        wire = bytearray()
+        while select.select([master], [], [], 0)[0]:
+            wire.extend(os.read(master, 65536))
+        return bytes(wire)
     finally:
         os.close(slave)
         os.close(master)
+
+
+def verify_uninitialized(executable):
+    memory = [executable, '--memory-terminal-controls-check']
+    detached = subprocess.run(memory, stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True, timeout=15)
+    assert (detached.returncode, detached.stdout, detached.stderr) == (0, b'', b''), detached
+    assert not capture_uninitialized_pty(memory), 'Memory controls wrote to their controlling terminal'
+    print('Terminal controls memory frame equivalence and PTY isolation passed')
+
+    stdout = [executable, '--stdout-terminal-controls-check']
+    baseline = capture_uninitialized_pty([*stdout, 'baseline'])
+    controlled = capture_uninitialized_pty([*stdout, 'controls'])
+    assert b'\x1b[1;2H\x1b[?25h' in baseline, baseline  # Legacy cursor in a real stdout frame.
+    assert controlled == baseline, (controlled, baseline)
+    print('Terminal controls uninitialized stdout frame equivalence on a PTY passed')
 
 
 if __name__ == '__main__':
@@ -132,4 +144,4 @@ if __name__ == '__main__':
     command = [executable, *args.executable_arg, '--demo', 'terminal-controls', '--interactive']
     for supported in (True, False):
         verify(command, supported)
-    verify_memory([executable])
+    verify_uninitialized(executable)

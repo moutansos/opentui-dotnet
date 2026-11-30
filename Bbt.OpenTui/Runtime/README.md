@@ -265,7 +265,8 @@ await host.InvokeAsync(() =>
   it on the next submitted frame. Cursor shape/color output waits until the
   cursor is visible. Title and `ResetTerminalBackground()` are immediate
   ordered controls in the active terminal phase, subject to ordinary Session
-  capacity. `NativeSession.SetTitle` is an alias for `SetTerminalTitle()`.
+  capacity. The legacy `NativeSession.SetTitle` retains checked native
+  validation and reports a native phase error before terminal setup.
   The background reset sends OSC 111 and does not change a scene's background.
   Bytes follow earlier accepted frame or raw bytes, including any copied prefix
   awaiting acknowledgement. Admission does not wait for delivery.
@@ -279,11 +280,11 @@ await host.InvokeAsync(() =>
   unsolicited status report is enough. Unlike upstream Core, the .NET method
   requires positive detection before sending a status report. Neither method
   retries rejected output automatically.
-- **Text validation:** titles accept up to 4,091 UTF-8 bytes. Program status
-  titles/messages accept 192/2,048 bytes; both controls reject invalid Unicode,
-  C0, DEL, and C1 controls. A program ID is at most 128 bytes in up to eight
-  slash-separated segments; each segment and the optional app name accept 1–32
-  ASCII letters, digits or `_.+-`. Kind requires `Blocked`; progress (0–100)
+- **Text validation:** `SetTerminalTitle` accepts up to 4,091 UTF-8 bytes.
+  Program status titles/messages accept 192/2,048 bytes; both controls reject
+  invalid Unicode, C0, DEL, and C1 controls. A program ID is at most 128 bytes
+  in up to eight slash-separated segments; each segment and the optional app
+  name accept 1–32 ASCII letters, digits or `_.+-`. Kind requires `Blocked`; progress (0–100)
   requires `Working` or `Blocked`; `Clear` accepts only an ID. For other
   states, a null or empty ID addresses the root record. `Clear` with an ID
   removes that record and its descendants; a null or empty ID clears every
@@ -291,16 +292,16 @@ await host.InvokeAsync(() =>
   title or report values throw even before setup. Notification protocol framing,
   sanitization and multiplexer handling are native, including OSC 99's base64
   title/body and the total 4 KiB packet limit.
-- **Memory:** in an uninitialized memory Session, `SetCursorPosition`,
-  `SetCursorStyle`, `SetCursorColor`, `SetMousePointer`, title, and background
-  reset validate their arguments and leave native intent and output unchanged.
-  Notification and program status return `false`. These controls contribute
-  no bytes to a later explicitly submitted memory frame. The legacy
-  `Renderer.SetCursor` and editor-driven cursor and pointer still work in
-  memory frames through the native encoder. The transcript stays in memory;
-  these calls and frames neither write to a process TTY nor acquire terminal
-  modes. A Session explicitly set up as a terminal with a memory sink (as the
-  test driver can do) uses the same controls as a terminal with a real sink.
+- **Before terminal setup:** `SetCursorPosition`, `SetCursorStyle`,
+  `SetCursorColor`, `SetMousePointer`, `SetTerminalTitle`, and
+  `ResetTerminalBackground` validate their arguments and leave native intent
+  and output unchanged, regardless of the Session's sink. Notification and
+  program status return `false`. These controls contribute no bytes to later
+  frames. The legacy `Renderer.SetCursor` and editor-driven cursor and
+  pointer still work in ordinary frames through the native encoder. A memory
+  sink retains that transcript in memory without writing to a process TTY or
+  acquiring terminal modes. A Session explicitly set up as a terminal can
+  use the controls with any sink, including a memory sink for capture.
 - **Suspend and close:** the native pump sends a default cursor shape and
   color, shows the cursor, resets the mouse pointer, and clears the title. It
   cannot recover a previous title or cursor style/color. It does not send OSC
@@ -311,7 +312,7 @@ await host.InvokeAsync(() =>
   request made while suspended can take effect on the next frame. The cursor
   starts hidden again. Its retained shape and color intent can take effect when
   made visible, unless a native editor sets its own caret intent. A lost
-  transport cannot deliver restoration. An uninitialized memory Session has
+  transport cannot deliver restoration. An uninitialized Session has
   nothing to restore.
 
 Try `--demo terminal-controls --interactive` in the [sandbox](../../Bbt.OpenTui.Sandbox/README.md).

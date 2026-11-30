@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Bbt.OpenTui.Interop;
 using static Bbt.OpenTui.Interop.NativeConstants;
 
@@ -7,7 +8,7 @@ namespace Bbt.OpenTui.Rendering;
 
 /// <summary>Checked Session/scene/renderer/output ownership. Memory construction is inert: no
 /// stdin, terminal setup, mode changes, geometry ioctls or output. Transport is fixed for life.</summary>
-/// <remarks>Terminal cursor and pointer setters validate their arguments and do nothing in an uninitialized memory Session.</remarks>
+/// <remarks>Terminal cursor and pointer setters validate their arguments and do nothing before terminal setup.</remarks>
 public sealed class NativeSession : IDisposable, IAsyncDisposable
 {
     internal const uint DefaultLayoutRounds = 8, DefaultHostRequests = 65_536;
@@ -195,9 +196,14 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     }
     public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => ProcessOwnedCapabilityResponse(response.ToArray());
     internal void ProcessOwnedCapabilityResponse(byte[] response) => SendControl(OT_CONTROL_CAPABILITY_RESPONSE, 0, response);
-    public void SetTitle(string title) => SetTerminalTitle(title);
+    /// <summary>Queues a title change; the checked Session requires an active terminal.</summary>
+    public void SetTitle(string title)
+    {
+        ArgumentNullException.ThrowIfNull(title);
+        SendControl(OT_CONTROL_TITLE, 0, Encoding.UTF8.GetBytes(title));
+    }
 
-    /// <summary>Queues a title change on an active terminal. An uninitialized memory Session does nothing.</summary>
+    /// <summary>Queues a title change on an active terminal. Before terminal setup, validates the title and does nothing.</summary>
     public void SetTerminalTitle(string title)
     {
         ArgumentNullException.ThrowIfNull(title);
@@ -228,19 +234,19 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     public void RestoreTerminalModes() => SendControl(OT_CONTROL_RESTORE_MODES, 0, []);
     public void SetKittyKeyboardFlags(uint flags) => SendControl(OT_CONTROL_KITTY_KEYBOARD_FLAGS, flags, []);
     /// <summary>Updates terminal cursor intent in one-based viewport coordinates. Values below one clamp to one.
-    /// Does nothing in an uninitialized memory Session.</summary>
-    public void SetCursorPosition(int x, int y, bool visible = true) => SetCursorPosition(x, y, visible, allowMemory: false);
-
-    // Preserve the original low-level Renderer.SetCursor behavior in memory frames.
-    internal void SetCursor(int x, int y, bool visible) => SetCursorPosition(x, y, visible, allowMemory: true);
-
-    private void SetCursorPosition(int x, int y, bool visible, bool allowMemory)
+    /// Does nothing before terminal setup.</summary>
+    public void SetCursorPosition(int x, int y, bool visible = true)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(x, ushort.MaxValue + 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(y, ushort.MaxValue + 1);
-        ot_session_cursor_update update = new() { fields = OT_CURSOR_POSITION, x = x, y = y, visible = visible ? (byte)1 : (byte)0 };
-        UpdateCursor(update, allowMemory);
+        UpdateCursorPosition(x, y, visible, terminalOnly: true);
     }
+
+    // Renderer.SetCursor preserves native validation and works without terminal setup.
+    internal void SetCursor(int x, int y, bool visible) => UpdateCursorPosition(x, y, visible, terminalOnly: false);
+
+    private void UpdateCursorPosition(int x, int y, bool visible, bool terminalOnly) =>
+        UpdateCursor(new() { fields = OT_CURSOR_POSITION, x = x, y = y, visible = visible ? (byte)1 : (byte)0 }, terminalOnly);
 
     /// <summary>Updates the cursor's shape and blinking intent for the next terminal frame.</summary>
     public void SetCursorStyle(CursorShape shape, bool blinking = false)
@@ -266,11 +272,11 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         UpdateCursor(new() { fields = OT_CURSOR_MOUSE_POINTER, mouse_pointer = (byte)shape });
     }
 
-    private void UpdateCursor(ot_session_cursor_update update, bool allowMemory = false) => Invoke(core =>
+    private void UpdateCursor(ot_session_cursor_update update, bool terminalOnly = true) => Invoke(core =>
     {
         ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref update, 1));
-        if (allowMemory) core.Control(OT_CONTROL_CURSOR, 0, bytes);
-        else core.TerminalControl(OT_CONTROL_CURSOR, bytes);
+        if (terminalOnly) core.TerminalControl(OT_CONTROL_CURSOR, bytes);
+        else core.Control(OT_CONTROL_CURSOR, 0, bytes);
         return 0;
     });
 

@@ -36,6 +36,6 @@
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/ScrollBoxDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/StickyScrollDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Menu.cs;../../Bbt.OpenTui.Sandbox/Demos/SelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TabSelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/EditorDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/BouncingBallDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TerminalControlsDemo.cs" Link="Sandbox/TerminalControlsDemo.cs" />
-    <Compile Include="../../Bbt.OpenTui.Sandbox/MemoryTerminalControlsCheck.cs" Link="Sandbox/MemoryTerminalControlsCheck.cs" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
   </ItemGroup>
 </Project>

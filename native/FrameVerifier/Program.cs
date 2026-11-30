@@ -9,7 +9,9 @@ if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.R
 if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParserStartupCheck.RunAsync(Enum.Parse<TerminalInputParserMode>(parserMode)); return; }
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
-if (args is ["--memory-terminal-controls-check"]) { await MemoryTerminalControlsCheck.RunAsync(); return; }
+if (args is ["--memory-terminal-controls-check"]) { await UninitializedTerminalControlsCheck.RunMemoryAsync(); return; }
+if (args is ["--stdout-terminal-controls-check", "baseline" or "controls"])
+{ await UninitializedTerminalControlsCheck.RunStdoutAsync(args[1] == "controls"); return; }
 if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
 if (args is ["--split-mode"] or ["--streaming-footer"])
 { Environment.ExitCode = await SplitFooterExample.RunAsync(streaming: args[0] == "--streaming-footer"); return; }
@@ -79,6 +81,8 @@ var splitFooter = new SplitFooterTests();
 [
     ($"TerminalControls/{nameof(controls.MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged)}", controls.MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged),
     ($"TerminalControls/{nameof(controls.ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor)}", controls.ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor),
+    ($"TerminalControls/{nameof(controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls)}/writer", () => controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls(false)),
+    ($"TerminalControls/{nameof(controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls)}/copied", () => controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls(true)),
     ($"TerminalControls/{nameof(controls.FocusedEditorKeepsNativeCaretAndPointerOwnership)}", controls.FocusedEditorKeepsNativeCaretAndPointerOwnership),
     ($"TerminalControls/{nameof(controls.BooleanAdmissionAndOrderFollowActualOutputCapacity)}", controls.BooleanAdmissionAndOrderFollowActualOutputCapacity),
     ($"TerminalControls/{nameof(controls.ValidationPrecedesTerminalAdmissionAndChecksUtf8Bounds)}", controls.ValidationPrecedesTerminalAdmissionAndChecksUtf8Bounds),

@@ -6,7 +6,7 @@
     <PackageReference Include="MSTest.TestFramework" />
     <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
     <Compile Include="../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs" Link="Sandbox/DemoPaintSurface.cs" />
-    <Compile Include="../Bbt.OpenTui.Sandbox/MemoryTerminalControlsCheck.cs" Link="Sandbox/MemoryTerminalControlsCheck.cs" />
+    <Compile Include="../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
     <None Include="Snapshots/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

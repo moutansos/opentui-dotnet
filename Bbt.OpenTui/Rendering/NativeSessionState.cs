@@ -15,7 +15,6 @@ internal sealed class NativeSessionState : INativeSessionDriver
     private readonly NativeOwnerState owner;
     private readonly ot_handle handle;
     private readonly WeakReference<SessionOutput> output;
-    private readonly bool memoryOutput;
     private readonly SessionOptions options;
     private readonly NativeSessionShutdown shutdown;
     internal ScenePropertyStream Properties { get; }
@@ -83,7 +82,6 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options)
     {
         this.owner = owner; this.handle = handle; this.output = new(output); this.options = options;
-        memoryOutput = output.Kind == SessionOutput.OutputKind.Memory;
         tryPostedStdout = output.UsePostedStdout;
         shutdown = new(handle, options.WorkBudget) { Driver = this };
         Properties = new(owner);
@@ -317,7 +315,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
     internal void TerminalControl(uint kind, ReadOnlySpan<byte> bytes)
     {
         Verify();
-        if (memoryOutput && Terminal() == TerminalState.Uninitialized) return;
+        if (Terminal() == TerminalState.Uninitialized) return;
         Control(kind, 0, bytes);
     }
 

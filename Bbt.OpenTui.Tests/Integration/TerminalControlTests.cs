@@ -1,5 +1,6 @@
 using System.Text;
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Sandbox;
@@ -16,7 +17,72 @@ public sealed class TerminalControlTests
     private const string WorkingPacket = "\x1b]7501;state=working:id=test/child-1:progress=0:app=sandbox:title=aMOp:msg=d29yaw==\x1b\\";
 
     [TestMethod]
-    public Task ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor() => MemoryTerminalControlsCheck.RunAsync();
+    public Task ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor() => UninitializedTerminalControlsCheck.RunMemoryAsync();
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls(bool copiedOutput)
+    {
+        byte[] baseline = await RenderWithBorrowedSink(useControls: false);
+        byte[] actual = await RenderWithBorrowedSink(useControls: true);
+        CollectionAssert.AreEqual(baseline, actual);
+
+        async Task<byte[]> RenderWithBorrowedSink(bool useControls)
+        {
+            using MemoryStream transcript = new();
+            SessionOutput output = copiedOutput ? SessionOutput.ToStream(transcript) : SessionOutput.ToWriter(bytes =>
+            {
+                transcript.Write(bytes);
+                return bytes.Length;
+            });
+            using RenderContext scene = new(new NativeSession(20, 4, output));
+            NativeSession session = scene.Session;
+            using Renderer legacy = new(session);
+            legacy.SetCursor(2, 1, true);
+            TextRenderable label = new(scene) { Content = "before" };
+            scene.Root.Add(label);
+            await using HostedRuntimeDriver driver = new(borrowedScene: scene);
+            await driver.StartAsync();
+            await WaitForOutputAsync();
+            Assert.AreEqual(TerminalState.Uninitialized, session.TerminalState);
+            int before = checked((int)transcript.Length);
+            int attempts = await driver.ReadAsync(() => driver.Attempts.Count);
+
+            if (useControls)
+            {
+                await driver.DispatchAsync(() =>
+                {
+                    CliRenderer host = driver.Host;
+                    TerminalCursorState original = host.GetCursorState();
+                    host.SetCursorPosition(7, 3);
+                    host.SetCursorStyle(CursorShape.Line, blinking: true);
+                    host.SetCursorColor(Color.Rgb(0x12, 0xab, 0x34));
+                    host.SetMousePointer(MousePointerShape.Crosshair);
+                    Assert.AreEqual(original, host.GetCursorState());
+                    host.SetTerminalTitle("no terminal");
+                    host.ResetTerminalBackground();
+                    Assert.IsFalse(host.TriggerNotification("no terminal"));
+                    Assert.IsFalse(host.SetProgramStatus(Working));
+                    var legacyError = Assert.ThrowsExactly<NativeException>(() => session.SetTitle("legacy title"));
+                    Assert.AreEqual(NativeConstants.OT_INVALID_PHASE, legacyError.Error.Status);
+                });
+            }
+
+            await driver.AdvanceAsync();
+            await WaitForOutputAsync();
+            Assert.AreEqual(attempts, await driver.ReadAsync(() => driver.Attempts.Count));
+            Assert.AreEqual(before, (int)transcript.Length);
+            await driver.DispatchAsync(() => label.Content = "updated");
+            await driver.AdvanceAsync();
+            await WaitForOutputAsync();
+            Assert.AreEqual("updated", (await driver.CaptureAsync()).GetText(0, 0, 7));
+            await driver.StopAsync();
+            return transcript.ToArray()[before..];
+
+            Task WaitForOutputAsync() => session.WaitForOutputIdleAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
 
     [TestMethod]
     public async Task MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged()
@@ -252,6 +318,10 @@ public sealed class TerminalControlTests
     {
         await using NativeSession memory = new(10, 4);
         using Renderer renderer = new(memory);
+        var legacyTitleError = Assert.ThrowsExactly<NativeException>(() => memory.SetTitle("uninitialized"));
+        Assert.AreEqual(NativeConstants.OT_INVALID_PHASE, legacyTitleError.Error.Status);
+        var legacyCursorError = Assert.ThrowsExactly<NativeException>(() => renderer.SetCursor(65537, 1, true));
+        Assert.AreEqual(NativeConstants.OT_INVALID_ARGUMENT, legacyCursorError.Error.Status);
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => renderer.SetCursorPosition(65537, 1));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => renderer.SetCursorPosition(1, 65537));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => renderer.SetCursorStyle((CursorShape)256));
