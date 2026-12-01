@@ -27,6 +27,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo terminal-controls --interacti
 dotnet run --project Bbt.OpenTui.Sandbox -- --palette-check    # palette, live theme, pixels and OSC
 dotnet run --project Bbt.OpenTui.Sandbox -- --split-mode        # styled scrollback, Space appends stdout
 dotnet run --project Bbt.OpenTui.Sandbox -- --streaming-footer  # 16 stdout lines over an animated footer
+dotnet run --project Bbt.OpenTui.Sandbox -- --console-overlay   # capture Console.Out, Console.Error and ILogger
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
 ```
 
@@ -51,6 +52,12 @@ the same demo with and without capability replies and checks native restoration.
 terminal window pixels. Escape, `q`, or Ctrl+C exits. In `--verify` mode,
 `native/verify-host.py` answers the actual terminal probes on a PTY and checks a
 late theme change, custom OSC delivery, and private late capability replies.
+
+`--console-overlay` starts with captured stdout, stderr and an `ILogger` message.
+Backtick toggles the overlay; `l` logs another entry, `f` demonstrates a final
+error frame and `q` exits. Escape blurs the console. Select text with the mouse
+and use Ctrl+Shift+C or `[Copy]` to preview it in the scene. The example does not
+access the clipboard. See the [console guide](../native/CONTEXT-CONSOLE.md).
 
 ## Add a demo
 

@@ -5,6 +5,7 @@
   </PropertyGroup>
   <Import Project="../SceneVerifier/ProductionSources.props" />
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <Compile Include="../../Bbt.OpenTui/CliRenderer.cs;../../Bbt.OpenTui/CliRendererOptions.cs;../../Bbt.OpenTui/FrameRenderedEventArgs.cs;../../Bbt.OpenTui/Runtime/*.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Animation/Timeline*.cs;../../Bbt.OpenTui/Animation/Easing.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/PostProcessing/*.cs" Link="Production/%(Filename)%(Extension)" />
@@ -15,6 +16,7 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/FrameSchedulingTests.cs;../../Bbt.OpenTui.Tests/Rendering/LifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HeadlessDriverTests.cs" Link="Cases/HeadlessDriverTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/RenderingDiagnosticsTests.cs" Link="Cases/RenderingDiagnosticsTests.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/ConsoleOverlayTests.cs" Link="Cases/ConsoleOverlayTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SelectionTests.cs" Link="Cases/SelectionTests.cs" />
     <Compile Include="../../Bbt.OpenTui/Renderables/SliderRenderable.cs;../../Bbt.OpenTui/Renderables/ScrollBarRenderable.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SliderRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/ScrollBarRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
@@ -47,6 +49,7 @@
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TimelineDemo.cs" Link="Sandbox/TimelineDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/PostProcessingDemo.cs" Link="Sandbox/PostProcessingDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/DiagnosticsDemo.cs" Link="Sandbox/DiagnosticsDemo.cs" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/ConsoleOverlayExample.cs" Link="Sandbox/ConsoleOverlayExample.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
   </ItemGroup>
 </Project>

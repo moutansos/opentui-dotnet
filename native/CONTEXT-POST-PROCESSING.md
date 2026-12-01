@@ -6,6 +6,8 @@ return `DONE`, before output is encoded. The callback sees the whole draft. The
 effects and presets in `Bbt.OpenTui.PostProcessing` target OpenTUI **0.8.4**
 (`d4a2af24ba50636da5f222367f91746a1bf89644`). Layout, clipping, drawing and presented
 hits still belong to the native scene. Moving visible cells does not move hit targets.
+The [console overlay](CONTEXT-CONSOLE.md) is composited after the last callback,
+so effects do not transform the console's cells.
 
 ```csharp
 using Bbt.OpenTui.PostProcessing;

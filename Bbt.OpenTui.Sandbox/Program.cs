@@ -11,6 +11,7 @@ if (args is ["--stdout-terminal-controls-check", "baseline" or "controls"])
 { await UninitializedTerminalControlsCheck.RunStdoutAsync(args[1] == "controls"); return 0; }
 if (args is ["--split-mode"]) return await SplitFooterExample.RunAsync(streaming: false);
 if (args is ["--streaming-footer"]) return await SplitFooterExample.RunAsync(streaming: true);
+if (args is ["--console-overlay"] or ["--console-overlay", "--verify"]) return await ConsoleOverlayExample.RunAsync(args.Length == 2);
 
 IReadOnlyList<IDemo> demos = DemoCatalog.Discover();
 
@@ -143,6 +144,7 @@ static void Help() => Console.WriteLine("""
       --palette-check             live palette, theme, pixel resolution and OSC diagnostic
       --split-mode                styled scrollback and a main-screen footer (Space adds a line)
       --streaming-footer          stream stdout above an animated footer
+      --console-overlay           capture Console.Out, Console.Error and ILogger in a terminal overlay
       --frames <n>                headless frames to run (default 1)
       --width <n> --height <n>    headless frame size (default 80x24)
 

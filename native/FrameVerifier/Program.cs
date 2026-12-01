@@ -9,6 +9,7 @@ if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.R
 if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParserStartupCheck.RunAsync(Enum.Parse<TerminalInputParserMode>(parserMode)); return; }
 if (args is ["--diagnostics-env", var overlay]) { await RenderingDiagnosticsTests.CheckEnvironmentAsync(bool.Parse(overlay)); return; }
 if (args is ["--diagnostics-dump"]) { await RenderingDiagnosticsTests.CheckPresentedHitDumpAsync(); return; }
+if (args is ["--console-overlay", "--verify"]) { Environment.ExitCode = await ConsoleOverlayExample.RunAsync(verify: true); return; }
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
 if (args.Contains("--palette-check")) { Environment.ExitCode = await TerminalPaletteCheck.RunAsync(args); return; }
@@ -58,6 +59,7 @@ var animation = new AnimationTests();
 var post = new PostProcessingTests();
 var headless = new HeadlessDriverTests();
 var diagnostics = new RenderingDiagnosticsTests();
+var consoleOverlay = new ConsoleOverlayTests();
 var box = new NativeBoxTests();
 var golden = new GoldenTests();
 var styled = new StyledTextRenderableTests();
@@ -87,6 +89,22 @@ var selection = new SelectionTests();
 var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"Console/{nameof(consoleOverlay.TerminalCapturesBothWritersWhileHiddenAndRestoresTheOriginals)}", consoleOverlay.TerminalCapturesBothWritersWhileHiddenAndRestoresTheOriginals),
+    ($"Console/{nameof(consoleOverlay.NativeOverlayFollowsPostProcessingAndOwnsOnlyItsPresentedInput)}", consoleOverlay.NativeOverlayFollowsPostProcessingAndOwnsOnlyItsPresentedInput),
+    ($"Console/{nameof(consoleOverlay.ScrollAndResizeUseBoundedCapturedHistory)}", consoleOverlay.ScrollAndResizeUseBoundedCapturedHistory),
+    ($"Console/{nameof(consoleOverlay.ABlockedRestorationKeepsCaptureAndRejectsASecondTerminalOwner)}", consoleOverlay.ABlockedRestorationKeepsCaptureAndRejectsASecondTerminalOwner),
+    ($"Console/{nameof(consoleOverlay.SuspendReleasesWritersAndOnlySuccessfulResumeCanReacquireThem)}", consoleOverlay.SuspendReleasesWritersAndOnlySuccessfulResumeCanReacquireThem),
+    ($"Console/{nameof(consoleOverlay.PreCancellationAndSetupTransportFailureRestoreWriters)}", consoleOverlay.PreCancellationAndSetupTransportFailureRestoreWriters),
+    ($"Console/{nameof(consoleOverlay.DisabledHostIsInertAndNativeWriterCanLogIntoAVisibleOverlay)}", consoleOverlay.DisabledHostIsInertAndNativeWriterCanLogIntoAVisibleOverlay),
+    ($"Console/{nameof(consoleOverlay.OverlayCanExplicitlyCopyThroughTheCheckedClipboard)}", consoleOverlay.OverlayCanExplicitlyCopyThroughTheCheckedClipboard),
+    ($"Console/{nameof(consoleOverlay.CopySubscriberThatStopsTheHostCannotDeliverToLaterSubscribers)}", consoleOverlay.CopySubscriberThatStopsTheHostCannotDeliverToLaterSubscribers),
+    ($"Console/{nameof(consoleOverlay.ConsoleReflowsAfterALateNativeWidthReply)}", consoleOverlay.ConsoleReflowsAfterALateNativeWidthReply),
+    ($"Console/{nameof(consoleOverlay.AnOwnerClosedOutsideTheHostStillReleasesCapture)}", consoleOverlay.AnOwnerClosedOutsideTheHostStillReleasesCapture),
+    ($"Console/{nameof(consoleOverlay.SplitFooterKeepsTheConsoleAndExplicitExternalOutputSeparate)}", consoleOverlay.SplitFooterKeepsTheConsoleAndExplicitExternalOutputSeparate),
+    ($"Console/{nameof(consoleOverlay.UnhandledFailurePresentsAQuietDiagnosticAndPreservesTheRunError)}/Disabled", () => consoleOverlay.UnhandledFailurePresentsAQuietDiagnosticAndPreservesTheRunError("Post", false)),
+    .. new[] { "Post", "Presentation", "PostProcessSubscriber", "Measurement" }.Select(site =>
+        ($"Console/{nameof(consoleOverlay.UnhandledFailurePresentsAQuietDiagnosticAndPreservesTheRunError)}/{site}",
+            (Func<Task>)(() => consoleOverlay.UnhandledFailurePresentsAQuietDiagnosticAndPreservesTheRunError(site, true)))),
     ("PostProcessing/Scanlines", () => post.ColorFiltersPreservePackedIntentAndAlpha("scanlines", 100, 50, 150, 40, 20, 10)),
     ("PostProcessing/Invert", () => post.ColorFiltersPreservePackedIntentAndAlpha("invert", 155, 205, 105, 48, 88, 108)),
     ("PostProcessing/Noise", () => post.ColorFiltersPreservePackedIntentAndAlpha("noise", 75, 37, 112, 60, 30, 15)),

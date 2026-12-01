@@ -19,6 +19,11 @@ public sealed record CliRendererOptions
     /// <summary>Defaults to CaptureStdout in split-footer mode and Passthrough elsewhere.</summary>
     public ExternalOutputMode? ExternalOutputMode { get; init; }
 
+    /// <summary>Opt in to the console overlay. An owned terminal also captures Console.Out and Console.Error.</summary>
+    public ConsoleMode ConsoleMode { get; init; } = ConsoleMode.Disabled;
+
+    public ConsoleOverlayOptions ConsoleOverlay { get; init; } = new();
+
     /// <summary>Maximum scheduled frame attempts per second (1–1000), including skipped commits.</summary>
     public int TargetFps { get; init; } = 30;
 

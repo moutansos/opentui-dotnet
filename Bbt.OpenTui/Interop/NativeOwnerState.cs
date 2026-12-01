@@ -266,6 +266,9 @@ internal sealed class NativeOwnerState
 
     internal bool InMeasurementCallback => callbackPhase == NativeCallbackPhase.Measure;
     internal bool InRecording => callbackPhase == NativeCallbackPhase.Record;
+    // Only during the final diagnostic frame. The native measurement callback returns
+    // its initialized NaNs, so Yoga uses its fallback and retries a later normal solve.
+    internal bool SuppressMeasurementCallbacks { get; set; }
 
     internal T? FindRetirement<T>(ot_handle handle) where T : NativeRetirementState =>
         ledger.TryGetValue(IdentityOf(handle), out NativeReleaseRecord? record) &&
