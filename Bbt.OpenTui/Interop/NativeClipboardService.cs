@@ -28,6 +28,7 @@ internal sealed class NativeClipboardService(NativeOwnerState owner, ClipboardOp
     {
         owner.VerifyOperation(NativeOperation.Mutation);
         if (token.IsCancellationRequested) { complete(new(ClipboardHostStatus.Cancelled)); return; }
+        if (options.TimeoutMilliseconds == 0) { complete(new(ClipboardHostStatus.TimedOut)); return; }
         if (!created)
         {
             fixed (byte* seatName = seat)

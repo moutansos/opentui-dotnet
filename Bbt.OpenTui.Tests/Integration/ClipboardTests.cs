@@ -14,6 +14,31 @@ public sealed class ClipboardTests
     private const string ClearPacket = "\x1b]52;p;\x1b\\";
 
     [TestMethod]
+    public async Task ZeroHostTimeoutSkipsServiceAndOperationSlots()
+    {
+        await using ResourceContext owner = new(new ResourceContextOptions
+        {
+            Clipboard = new() { TimeoutMilliseconds = 0, MaxConcurrentOperations = 1 },
+        });
+        ClipboardService clipboard = owner.Clipboard;
+        using CancellationTokenSource cancelled = new();
+        cancelled.Cancel();
+        var (first, second, write, clear) = owner.Native.Invoke(NativeOperation.Mutation, _ =>
+            (clipboard.ReadAsync(["text/plain"]), clipboard.ReadAsync(["text/plain"]),
+                clipboard.WriteTextAsync("text", ClipboardDestination.HostOnly), clipboard.ClearAsync(ClipboardDestination.HostOnly)));
+
+        Assert.AreEqual(ClipboardHostStatus.TimedOut, (await first).Status);
+        Assert.AreEqual(ClipboardHostStatus.TimedOut, (await second).Status, "The first read must not occupy the only slot.");
+        Assert.AreEqual(ClipboardHostStatus.TimedOut, (await write).Host.Status);
+        Assert.AreEqual(ClipboardHostStatus.TimedOut, (await clear).Host.Status);
+        Assert.AreEqual(ClipboardHostStatus.Cancelled, (await clipboard.ReadAsync(["text/plain"], cancellationToken: cancelled.Token)).Status);
+        Assert.ThrowsExactly<ArgumentException>(() => clipboard.ReadAsync(["not-a-mime-essence"]));
+        Assert.IsFalse(owner.Native.Invoke(NativeOperation.Read, state => state.Clipboard.IsCreated));
+        await owner.DisposeAsync();
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(async () => await clipboard.ReadAsync(["text/plain"]));
+    }
+
+    [TestMethod]
     public async Task ValidationAndUninitializedOutputAreInert()
     {
         await using ResourceContext owner = new(new ResourceContextOptions { Clipboard = new() { MaxWriteBytes = 4 } });

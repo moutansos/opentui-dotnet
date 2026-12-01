@@ -1057,17 +1057,15 @@ internal static class Program
 
     private static unsafe void ClipboardShutdown()
     {
-        ResourceContextOptions options = new() { Clipboard = new() { TimeoutMilliseconds = 0 } };
+        ResourceContextOptions options = new() { Clipboard = new() { TimeoutMilliseconds = 30_000 } };
         ResourceContext owner = new(options);
-        Check(owner.Clipboard.ReadAsync(["text/plain"]).WaitAsync(Guard).GetAwaiter().GetResult().Status == ClipboardHostStatus.TimedOut,
-            "real clipboard service create and immediate timeout");
+        VerifyServiceCreated(owner);
         Wait(owner.CloseAsync(Guard).AsTask());
         Console.WriteLine("Real clipboard service cleanup passed; no deterministic native-worker BUSY claim.");
         ResourceContext blocked = new(options);
         using Probe buffer = Probe.Buffer(blocked);
         Probe lease = buffer.Lease();
-        Check(blocked.Clipboard.ReadAsync(["text/plain"]).WaitAsync(Guard).GetAwaiter().GetResult().Status == ClipboardHostStatus.TimedOut,
-            "clipboard plus lease scenario create");
+        VerifyServiceCreated(blocked);
         Throws<NativeContextBusyException>(blocked.Dispose);
         blocked.Native.Control(state =>
         {
@@ -1080,6 +1078,14 @@ internal static class Program
         blocked.Dispose();
         Check(NativeClipboardService.ShutdownRetryMilliseconds(0) == 1 && NativeClipboardService.ShutdownRetryMilliseconds(1) == 2
             && NativeClipboardService.ShutdownRetryMilliseconds(100) == 128, "clipboard scheduled retry backoff policy (controller-only, NOT native BUSY proof)");
+
+        static void VerifyServiceCreated(ResourceContext context)
+        {
+            // The pin rejects this MIME without needing a live display. A positive timeout still exercises the native service.
+            var result = context.Clipboard.ReadAsync(["application/octet-stream"]).WaitAsync(Guard).GetAwaiter().GetResult();
+            Check(result.Status == ClipboardHostStatus.Unsupported, "real clipboard operation reaches native backend selection");
+            Check(context.Native.Invoke(NativeOperation.Read, state => state.Clipboard.IsCreated), "native clipboard service is live before Context close");
+        }
     }
 
     // Clock/transport are test seams, never native resource or geometry substitutes.

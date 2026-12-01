@@ -44,6 +44,7 @@ try:
             os.write(master, b'\x1bP1+r4d73=78\x1b\\\x1b[?1;2c')
             sent_caps = True
         if selection and not sent_drag and badge in output and (match := re.search(rb'SELECTION-DEMO-READY (\d+) (\d+)\r?\n', diagnostics)):
+            assert b'Alt+C: copy' in output and b'Alt+V: paste into focused editor' in output, 'Clipboard shortcuts missing from the presented frame.'
             col, row = map(int, match.groups())
             os.write(master, f'\x1b[<0;{col};{row}M\x1b[<32;{col + 3};{row}M\x1b[<0;{col + 3};{row}m'.encode())
             sent_drag = True

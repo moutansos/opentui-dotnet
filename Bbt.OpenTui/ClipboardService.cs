@@ -35,7 +35,7 @@ public sealed record ClipboardOptions
     public uint MaxConversionBytes { get; init; } = 512 * 1024 * 1024;
     public int MaxConcurrentOperations { get; init; } = 16;
     public uint MaxProviderTransfers { get; init; } = 16;
-    /// <summary>Cooperative native deadline in milliseconds; zero makes host operations time out immediately.</summary>
+    /// <summary>Cooperative host deadline in milliseconds; zero returns an immediate timeout without starting native clipboard work.</summary>
     public uint TimeoutMilliseconds { get; init; } = 1000;
     public string? WaylandSeat { get; init; }
 
@@ -90,12 +90,17 @@ public sealed class ClipboardService
     }
 
     /// <summary>Writes nonempty Unicode text. Cancellation is cooperative and cannot retract an accepted write.</summary>
+    /// <remarks>On X11, <see cref="ClipboardHostStatus.Cancelled"/> or <see cref="ClipboardHostStatus.TimedOut"/>
+    /// can mean confirmation was abandoned after dispatch; the write may still take effect.</remarks>
     public Task<ClipboardMutationResult> WriteTextAsync(string text, ClipboardDestination destination,
         ClipboardSelection selection = ClipboardSelection.Clipboard, bool allowRemoteHost = false,
         CancellationToken cancellationToken = default) =>
         MutateAsync(ClipboardOperation.Write, text, destination, selection, allowRemoteHost, cancellationToken);
 
     /// <summary>Clears the chosen selections explicitly. Clipboard managers may retain earlier content.</summary>
+    /// <remarks>On X11, cancellation or timeout after dispatch does not roll back a clear. On Wayland,
+    /// <see cref="ClipboardHostStatus.Cleared"/> means the native client queued or flushed the request.
+    /// It does not confirm compositor processing; immediate Context shutdown can discard a pending clear.</remarks>
     public Task<ClipboardMutationResult> ClearAsync(ClipboardDestination destination,
         ClipboardSelection selection = ClipboardSelection.Clipboard, bool allowRemoteHost = false,
         CancellationToken cancellationToken = default) =>

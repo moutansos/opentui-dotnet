@@ -19,7 +19,7 @@ public sealed class TextSelectionDemo : IDemo
         session.Screen.Add(new TextRenderable(session.Context)
         {
             Content = "Drag to select · Alt+C: copy · Alt+V: paste into focused editor · Esc: menu",
-            Selectable = false, Foreground = Palette.Muted
+            Selectable = false, Foreground = Palette.Muted, Layout = new() { FlexShrink = 0 }
         });
         TextRenderable opening = new(session.Context)
         {

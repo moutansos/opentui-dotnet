@@ -73,9 +73,10 @@ without attaching an operation diagnostic.
 `ResourceContextOptions.Clipboard` defaults to 8 MiB each for read and UTF-8
 write, 64 Mi pixels, 512 MiB conversion bytes, 16 concurrent operations and
 provider transfers (each configurable up to 64), and a cooperative 1,000 ms
-native deadline. Zero timeout is an immediate host timeout. Writes reject empty
-text, NUL and invalid Unicode; use `ClearAsync` to clear. Native copies the start
-request. The owner copies the result before destroying the operation; bytes survive
+native deadline. For an admitted, validated host operation, zero returns `TimedOut`
+after the cancellation check without creating the host service or consuming a slot.
+Writes reject empty text, NUL and invalid Unicode; use `ClearAsync` to clear.
+Native copies the start request. The owner copies the result before destroying the operation; bytes survive
 Context shutdown. Limits are per operation; raw encoded images are byte-limited,
 and conversion limits apply on backends that transcode.
 
@@ -93,9 +94,16 @@ and conversion limits apply on backends that transcode.
   The owner continues bounded provider turns while native reports work. Keep the
   Context alive while offering data. Closing a borrowed Session leaves the Context
   service running. Clear does not erase a clipboard manager's history.
-- Cancellation runs on the owner. An X11 connection handshake is shared and can
-  remain in flight after caller cancellation. Context shutdown cancels remaining
-  operations, releases providers and destroys the service only after retirement
+- Cancellation runs on the owner. On X11, `Cancelled` or `TimedOut` after a
+  mutation is dispatched can mean the pin abandoned confirmation; the write or
+  clear may still take effect. The X11 connection handshake is shared and can
+  remain in flight after caller cancellation.
+- On Wayland, `Cleared` reports that the native client queued or flushed the
+  request. The pin requests a compositor round trip in the background; it does
+  not wait for that confirmation before returning `Cleared`. Immediate Context
+  shutdown can disconnect before the compositor processes the clear.
+- Context shutdown cancels remaining operations, releases providers and destroys
+  the service only after retirement
   of its workers, independently of Session output and storage leases. Synchronous
   Context disposal can report busy; timing out or cancelling `CloseAsync` cancels
   the wait while worker retirement continues. Finalizers only post owner work.
