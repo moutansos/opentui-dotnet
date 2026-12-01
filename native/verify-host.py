@@ -10,7 +10,7 @@ import termios
 import time
 
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
-modes += ("split-mode", "streaming-footer", "palette")
+modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
 modes += ("unicode-early-stop", "diagnostics-early-stop") * 5
 parser = argparse.ArgumentParser(description=__doc__)
@@ -33,6 +33,7 @@ def shortcut(demo_id):
 
 for mode in selected:
     split = mode in ("split-mode", "streaming-footer")
+    palette_case = mode in ("palette", "palette-native", "palette-shadow")
     negotiate_focus = mode == "split-mode"
     master, slave = pty.openpty()
     process = None
@@ -49,6 +50,8 @@ for mode in selected:
             "input-invalid": ["--input-check"],
             "protocol": ["--protocol-check", "--verify"],
             "palette": ["--palette-check", "--verify"],
+            "palette-native": ["--palette-check", "--verify", "--native-input"],
+            "palette-shadow": ["--palette-check", "--verify", "--shadow-input"],
             "menu": [],
             "menu-stop": [],
             "menu-editor-stop": [],
@@ -61,13 +64,13 @@ for mode in selected:
             "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
         }[mode]
         env = {**os.environ, "TERM": "xterm-256color"}
-        if split or mode == "palette":
+        if split or palette_case:
             # The fixture is the terminal endpoint, not the developer's surrounding tmux/SSH session.
             terminal_hints = {"TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM",
                               "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
                               "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_CONNECTION"}
             env = {key: value for key, value in env.items() if key not in terminal_hints and not key.startswith("OPENTUI_")}
-        if mode == "palette":
+        if palette_case:
             env["COLORTERM"] = "truecolor"  # Keep the diagnostic's explicit four-color sweep.
         process = subprocess.Popen(
             command + arguments,
@@ -90,11 +93,13 @@ for mode in selected:
             assert time.monotonic() < deadline, (mode, "Host failed to shut down", select_stage, bytes(output[-3000:]))
             current = termios.tcgetattr(slave)
             saw_raw |= not bool(current[3] & (termios.ICANON | termios.ECHO))
-            if early_stop and saw_raw and not sent_stop:
-                os.write(master, b"\x03")
-                sent_stop = True
             if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
                 output.extend(os.read(master, 65536))
+            # Raw mode precedes alternate-screen output. Stop as soon as we observe
+            # the mode this case checks for restoration, without waiting for a frame.
+            if early_stop and saw_raw and not sent_stop and b"\x1b[?1049h" in output:
+                os.write(master, b"\x03")
+                sent_stop = True
             if split and not replied and b"\x1b[?1004$p" in output and b"\x1b[c" in output:
                 replied = True
                 focus_reply = b"\x1b[?1004;2$y" if negotiate_focus else b""
@@ -120,26 +125,30 @@ for mode in selected:
                     os.write(master, bytes([value]))
                     time.sleep(0.002)
                 next_input = time.monotonic() + 0.3
-            if mode == "palette" and palette_stage == 0 and theme_query in output and b"\x1b[c" in output:
+            if palette_case and palette_stage == 0 and theme_query in output:
                 palette_stage = 1
-                os.write(master, b"\x1b]10;#dddddd\x07\x1b]11;rgb:0/0/0\x1b\\\x1b[?1;2c")
-            if mode == "palette" and palette_stage == 1 and b"\x1b[14t" in output and b"\x1b]19;?\x07" in output:
+                os.write(master, b"\x1b]10;#dddddd\x07\x1b]11;rgb:0/0/")
+                time.sleep(0.045)  # Exceeds the ordinary Escape timeout in either parser.
+                os.write(master, b"0\x1b\\\x1b[?1;2c")
+            if palette_case and palette_stage == 1 and b"\x1b[14t" in output and b"\x1b]19;?\x07" in output:
                 palette_stage = 2
                 for index in range(4):
                     assert output.count(f"\x1b]4;{index};?\x07".encode()) == 1, output
-                answers = b"\x1b[4;480;800t\x1b]4;0;#123456\x07\x1b]4;1;#440000\x07\x1b]4;2;rgb:0/8/0\x1b\\\x1b]4;3;#550099\x07"
+                for prefix, tail in ((b"\x1b[", b"4;480;800t"), (b"\x1b]", b"104\x07"), (b"\x1b]", b"4;0;#123456\x07")):
+                    os.write(master, prefix)
+                    time.sleep(0.045)
+                    os.write(master, tail)
+                answers = b"\x1b]4;1;#440000\x07\x1b]4;2;rgb:0/8/0\x1b\\\x1b]4;3;#550099\x07"
                 answers += b"\x1b]10;#dddddd\x07\x1b]11;#000000\x1b\\"
                 for code in (12, 13, 14, 15, 16, 17, 19):
                     answers += f"\x1b]{code};#112233\x07".encode()
-                for value in answers:
-                    os.write(master, bytes([value]))
-                    time.sleep(0.001)
-            if mode == "palette" and palette_stage == 2 and b"#123456" in output:
+                os.write(master, answers)
+            if palette_case and palette_stage == 2 and b"#123456" in output:
                 palette_stage = 3
                 theme_queries_before = output.count(theme_query)
                 # Both late native capability replies and the theme update are private to the host.
-                os.write(master, b"\x1b[?2031;2$y\x1b]7501;?:states=idle,working\x07\x1b[?997;1n\x1b]777;opentui-fixture\x1b\\")
-            if mode == "palette" and palette_stage == 3 and output.count(theme_query) > theme_queries_before:
+                os.write(master, b"\x1b]99;i=app:p=title;2031;2$y\x07\x1b[?2031;2$y\x1b]7501;?:states=idle,working\x07\x1b[?997;1n\x1b]777;opentui-fixture\x1b\\")
+            if palette_case and palette_stage == 3 and output.count(theme_query) > theme_queries_before:
                 palette_stage = 4
                 os.write(master, b"\x1b]10;#222222\x07\x1b]11;#ffffff\x1b\\")
             ready = b"Input ready" if mode.startswith("input") else b"Sandbox" if mode.startswith("menu") else b"edit buffer" if mode == "editor" else None
@@ -246,7 +255,7 @@ for mode in selected:
                 assert output.count(b"\x1b[?1006h") > restores_before, "Focus-in did not restore terminal modes"
                 for restore in (b"\x1b[<u", b"\x1b[?1000l", b"\x1b[?1006l", b"\x1b[?1004l"):
                     assert restore in output, f"Terminal mode not restored: {restore!r}"
-            if mode == "palette":
+            if palette_case:
                 assert palette_stage == 4 and b"#123456" in output and b"800x480" in output, (mode, palette_stage, output)
             if mode == "menu-select":
                 assert select_stage == 4, f"Select demo flow stopped at stage {select_stage}"

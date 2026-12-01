@@ -30,8 +30,8 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     private bool PendingReply => state is State.ControlString or State.Csi &&
         (sequence.Count == 2 && sequence[1] != '^' ||
          sequence.Count >= 3 && TerminalReply.BeginsReply(sequence[1], sequence[2]));
-    private bool PendingServiceReply => sequence.Count >= 3 &&
-        (state == State.Csi && AwaitingPixelReply && sequence[2] == '4' && (sequence.Count == 3 || sequence[3] == ';') ||
+    private bool PendingServiceReply => sequence.Count >= 2 &&
+        (state == State.Csi && AwaitingPixelReply && TerminalReply.IsPixelReplyPrefix(CollectionsMarshal.AsSpan(sequence)[2..]) ||
          state == State.ControlString && AwaitingColorReply && sequence[1] == ']' && TerminalReply.IsColorReplyPrefix(CollectionsMarshal.AsSpan(sequence)[2..]));
     private bool DeferrableReply => AwaitingStartupReply && PendingReply || PendingServiceReply;
     internal bool NeedsEscapeTimeout => state is State.Escape or State.Csi or State.Ss3 or State.ControlString or State.Mouse;
@@ -57,7 +57,8 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         if (recoverReply)
         {
             recoverReply = false;
-            if (AwaitingStartupReply && value is (byte)'[' or (byte)']' or (byte)'P' or (byte)'_')
+            if (AwaitingStartupReply && value is (byte)'[' or (byte)']' or (byte)'P' or (byte)'_' ||
+                AwaitingColorReply && value == ']' || AwaitingPixelReply && value == '[')
             {
                 sequence.Add(27);
                 sequence.Add(value);
@@ -281,7 +282,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         }
         byte[] tail = sequence.Skip(1).ToArray();
         EmitEscape();
-        if (tail.Length == 0 && AwaitingStartupReply && !Interrupted) recoverReply = true;
+        if (tail.Length == 0 && (AwaitingStartupReply || AwaitingColorReply || AwaitingPixelReply) && !Interrupted) recoverReply = true;
         Feed(tail); // Deterministic recovery: Escape followed by the unfinished literal suffix.
     }
 

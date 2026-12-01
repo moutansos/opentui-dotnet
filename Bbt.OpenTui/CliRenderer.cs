@@ -448,14 +448,14 @@ public sealed partial class CliRenderer : IAsyncDisposable
 
     private void ExpectStartupReplies()
     {
-        if (setupAlternateScreen is null || options.Input.CapabilityTimeout <= TimeSpan.Zero) return;
-        awaitingStartupDa1 = true;
-        cursorReportsRemaining = startupCursorReports;
+        startupThemeOutstanding = true; // Native setup sends OSC 10/11 even without the DA1 sentinel.
+        awaitingStartupDa1 = options.Input.CapabilityTimeout > TimeSpan.Zero;
+        cursorReportsRemaining = awaitingStartupDa1 ? startupCursorReports : 0;
         UpdateInputExpectations();
     }
 
     private void UpdateInputExpectations() => decoder!.Expect(awaitingStartupDa1, cursorReportsRemaining,
-        negotiatedKitty != KittyKeyboardFlags.None, themeOutstanding || paletteProbe is { IndexedSent: > 0 }, pixelOutstanding && !pixelExpired);
+        negotiatedKitty != KittyKeyboardFlags.None, startupThemeOutstanding || themeOutstanding || paletteProbe is { IndexedSent: > 0 }, pixelOutstanding && !pixelExpired);
 
     private void EndStartupReplies()
     {

@@ -42,11 +42,27 @@ public sealed class TerminalPaletteTests
         await driver.StartAsync();
         await driver.InputAsync(Da1);
         await driver.AdvanceAsync(TimeSpan.FromSeconds(6));
-        foreach (byte value in Encoding.ASCII.GetBytes("\x1b[?2031;2$y\x1bP>|fake-term 1.2\x1b\\\x1b[?0u\x1b]99;i=opentui-notifications:p=?;p=title\a\x1b]7501;?:states=idle,working\x1b\\" + Da1))
+        TerminalCapabilities before = await driver.ReadAsync(() => host.Capabilities);
+        string[] lookalikes =
+        [
+            "\x1b]99;i=app:p=title;2031;2$y\a", "\x1b]99;i=opentui-notifications-other:p=?;p=title\a",
+            "\x1b]99;i=opentui-notifications:p=title;p=?\x1b\\", "\x1b]7501;state=working\a", "\x1b]7501;?text\a",
+            "\x1bP1+r544e=78\x1b\\", "\x1bP0+r544e\x1b\\", "\x1b[?u", "\x1b[?9999;2$y",
+        ];
+        foreach (string lookalike in lookalikes)
+            foreach (byte value in Encoding.ASCII.GetBytes(lookalike)) await driver.InputAsync(new[] { value });
+        CollectionAssert.AreEqual(lookalikes, retained.Select(bytes => Encoding.ASCII.GetString(bytes.Span)).ToArray());
+        Assert.AreEqual(5, trace.Count(item => item == "osc"));
+        Assert.AreEqual(before, await driver.ReadAsync(() => host.Capabilities));
+        Assert.IsEmpty(keys);
+        trace.Clear();
+        retained.Clear();
+
+        foreach (byte value in Encoding.ASCII.GetBytes("\x1b[?2031;2$y\x1bP>|fake-term 1.2\x1b\\\x1b[?0u\x1bP0+r4d73\x1b\\\x1bP1+r4D73=78\x1b\\\x1b]99;i=opentui-notifications:p=?;p=title\a\x1b]7501; ? :states=idle,working\x1b\\" + Da1))
             await driver.InputAsync(new[] { value });
         Assert.IsEmpty(trace, "No capability bytes escaped after DA1 or the startup timeout.");
         TerminalCapabilities caps = await driver.ReadAsync(() => host.Capabilities);
-        Assert.IsTrue(caps.ColorSchemeUpdates && caps.Notifications && caps.ProgramStatus && caps.KittyKeyboard && caps.FromXtVersion);
+        Assert.IsTrue(caps.ColorSchemeUpdates && caps.Notifications && caps.ProgramStatus && caps.KittyKeyboard && caps.FromXtVersion && caps.Osc52);
 
         byte[] binary = [27, (byte)']', (byte)'5', (byte)'2', (byte)';', 0, 255, 27, (byte)'\\'];
         foreach (byte value in binary) await driver.InputAsync(new[] { value });
@@ -76,6 +92,7 @@ public sealed class TerminalPaletteTests
         NativeSession session = host.Context.Session;
         List<string> osc = [];
         using var subscription = host.SubscribeOsc(bytes => osc.Add(Encoding.ASCII.GetString(bytes.Span)));
+        host.KeyDown += (_, key) => Assert.Fail($"Unexpected key from an OSC: {key.Key}");
         await driver.StartAsync();
         await driver.InputAsync(Da1 + "\x1b[4;480;800t");
         _ = session.TakeMemoryOutput();
@@ -98,6 +115,12 @@ public sealed class TerminalPaletteTests
         for (int i = 0; i < 4; i++) Assert.AreEqual(1, Count(output, $"\x1b]4;{i};?\a"));
         foreach (int code in new[] { 10, 11, 12, 13, 14, 15, 16, 17, 19 }) Assert.AreEqual(1, Count(output, $"\x1b]{code};?\a"));
 
+        const string NumericBel = "\x1b]104\a", NumericSt = "\x1b]104\x1b\\";
+        await driver.InputAsync(NumericBel);
+        await driver.InputAsync("\x1b]");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(45));
+        await driver.InputAsync("104\x1b");
+        await driver.InputAsync("\\");
         await driver.InputAsync("\x1b]4;0;rgb:1/80/");
         await driver.AdvanceAsync(TimeSpan.FromMilliseconds(45));
         await driver.InputAsync("ffff\x1b\\\x1b]4;2;#aa00fe\a\x1b]12;#abcd09\a\x1b]11;#101010\x1b\\\x1b]10;#ededed\a");
@@ -116,9 +139,9 @@ public sealed class TerminalPaletteTests
         Assert.AreSame(palette, await host.GetPaletteAsync(4).WaitAsync(Bound));
         Assert.AreEqual(2, (await host.GetPaletteAsync(2).WaitAsync(Bound)).Palette.Count);
         Assert.IsFalse(Take(session).Contains("\x1b]4;"));
-        CollectionAssert.AreEqual(new[] { OutOfRange, Malformed, Unrequested }, osc);
+        CollectionAssert.AreEqual(new[] { NumericBel, NumericSt, OutOfRange, Malformed, Unrequested }, osc);
         await driver.InputAsync("\x1b]4;2;#ffffff\a");
-        Assert.AreEqual(4, osc.Count, "A valid but no longer solicited indexed reply is available to applications.");
+        Assert.AreEqual(6, osc.Count, "A valid but no longer solicited indexed reply is available to applications.");
         Assert.AreEqual(Color.Rgb(170, 0, 254), palette.Palette[2]);
     }
 
@@ -186,6 +209,99 @@ public sealed class TerminalPaletteTests
         Assert.IsNull(host.Resolution);
         await driver.InputAsync("\x1b[4;620;1420t");
         Assert.AreEqual(new PixelResolution(1420, 620), host.Resolution, "A late reply still describes the current query.");
+    }
+
+    [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task IssuedQueriesKeepBarePrefixesWithStartupSentinelDisabled(TerminalInputParserMode mode)
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true,
+            input: new() { ParserMode = mode, CapabilityTimeout = TimeSpan.Zero });
+        CliRenderer host = driver.Host;
+        NativeSession session = host.Context.Session;
+        List<string> raw = [], keys = [];
+        using var handler = host.AddInputHandler(bytes => { raw.Add(Encoding.ASCII.GetString(bytes.Span)); return false; });
+        host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+        string startup = Take(session);
+        StringAssert.Contains(startup, ThemeQuery);
+        StringAssert.Contains(startup, PixelQuery);
+
+        TimeSpan split = TimeSpan.FromMilliseconds(45);
+        await driver.InputAsync("\x1b]11;rgb:ffff/ffff/");
+        await driver.AdvanceAsync(split);
+        await driver.InputAsync("ffff\a");
+        Assert.AreEqual(ThemeMode.Light, host.ThemeMode);
+        await driver.InputAsync("\x1b[");
+        await driver.AdvanceAsync(split);
+        await driver.InputAsync("4");
+        await driver.AdvanceAsync(split);
+        await driver.InputAsync(";480;800t");
+        Assert.AreEqual(new PixelResolution(800, 480), host.Resolution);
+        Assert.IsEmpty(raw);
+
+        Task<TerminalPalette> palette = null!;
+        await driver.DispatchAsync(() => palette = host.GetPaletteAsync(2));
+        StringAssert.Contains(Take(session), "\x1b]4;0;?\a\x1b]4;1;?\a");
+        await driver.InputAsync("\x1b]");
+        await driver.AdvanceAsync(split);
+        await driver.InputAsync("4;0;#123456\a");
+        await driver.InputAsync("\x1b");
+        await driver.AdvanceAsync(split);
+        CollectionAssert.AreEqual(new[] { "escape" }, keys, "A lone Escape still expires at the ordinary key deadline.");
+        await driver.InputAsync("]4;1;#654321\x1b\\x");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(300));
+        CollectionAssert.AreEqual(new Color?[] { Color.FromHex("#123456"), Color.FromHex("#654321") },
+            (await palette.WaitAsync(Bound)).Palette.ToArray());
+        CollectionAssert.AreEqual(new[] { "\x1b", "x" }, raw);
+        CollectionAssert.AreEqual(new[] { "escape", "x" }, keys);
+        Assert.IsEmpty(host.DrainInputParserDifferences().Differences);
+    }
+
+    [TestMethod]
+    public async Task CoalescedThemeNotificationStillSupersedesAnAlreadyAdmittedPalette()
+    {
+        const string Indexed = "\x1b]4;0;?\a";
+        StringBuilder transcript = new();
+        TaskCompletionSource replacement = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using HostedRuntimeDriver driver = new(terminal: true, output: SessionOutput.ToWriter(bytes =>
+        {
+            transcript.Append(Encoding.ASCII.GetString(bytes));
+            if (Count(transcript.ToString(), Indexed) == 2) replacement.TrySetResult();
+            return bytes.Length;
+        }));
+        CliRenderer host = driver.Host;
+        await driver.StartAsync();
+        await driver.InputAsync(Da1 + "\x1b]11;#000000\a");
+        await driver.InputAsync("\x1b[?997;1n");
+        Assert.AreEqual(2, Count(transcript.ToString(), ThemeQuery)); // Startup and one refresh.
+        Task<TerminalPalette> waiting = null!;
+        using CancellationTokenSource cancellation = new();
+        Task<TerminalPalette> cancelled = null!;
+        await driver.DispatchAsync(() =>
+        {
+            waiting = host.GetPaletteAsync(1);
+            cancelled = host.GetPaletteAsync(1, cancellation.Token);
+        });
+        Assert.AreEqual(1, Count(transcript.ToString(), Indexed));
+        int beforeSecond = transcript.Length;
+        await driver.InputAsync("\x1b[?997;2n");
+        Assert.AreEqual(beforeSecond, transcript.Length, "The second scheme notification did not send another theme query.");
+        cancellation.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await cancelled.WaitAsync(Bound));
+        await driver.InputAsync("\x1b]4;0;#123456\a\x1b]11;#000000\a");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(300));
+        await replacement.Task.WaitAsync(Bound);
+        Assert.IsFalse(waiting.IsCompleted, "Callers of the superseded sweep are waiting for fresh data.");
+        Assert.AreEqual(PaletteDetectionStatus.Detecting, host.PaletteDetectionStatus);
+        await driver.InputAsync("\x1b]4;0;#654321\a\x1b]11;#ffffff\a");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(300));
+        TerminalPalette latest = await waiting.WaitAsync(Bound);
+        Assert.AreEqual(Color.FromHex("#654321"), latest.Palette.Single());
+        Assert.AreSame(latest, await host.GetPaletteAsync(1).WaitAsync(Bound));
+        Assert.AreEqual(2, Count(transcript.ToString(), Indexed));
     }
 
     [TestMethod]

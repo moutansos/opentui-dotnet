@@ -255,9 +255,11 @@ The reply state, timers, caches, native calls and events are driven on the exist
 Context owner. `TerminalPaletteTests` and `FrameSchedulingTests` observe real
 native ANSI fallback selection, resize ordering, capability precedence after
 startup, partial/missing replies, cancellation and copied-output backpressure.
-The `palette` case in `native/verify-host.py` answers actual native probes on a
-real PTY and exercises the public sandbox, with restoration. `FrameVerifier`
-runs these cases with the same production sources under JIT, trim and NativeAOT.
+The `palette`, `palette-native` and `palette-shadow` cases in `native/verify-host.py`
+answer actual native probes on a real PTY. They exercise delayed reply prefixes,
+an unrelated OSC capability lookalike, semicolonless OSC and restoration through
+the public sandbox. `FrameVerifier` runs these cases with the same production
+sources under JIT, trim and NativeAOT.
 
 ## Pump, deadline, shutdown and collection
 

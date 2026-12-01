@@ -24,21 +24,43 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     private int retired;
     private List<byte>? paste;
     private readonly MouseDecoder mouse = new(options.SgrPixelCellSize);
-    private uint expectations, discarded;
-    private bool haveDiscardBaseline;
+    private uint baseExpectations, expectations, discarded;
+    private bool haveDiscardBaseline, awaitColor, awaitPixels, expiredEscape;
+    private byte[]? numericOscFragment;
 
     internal bool KittyKeyboard { get; set; }
-    internal bool AwaitingStartupReply => (expectations & OT_INPUT_EXPECT_SENTINEL) != 0;
+    internal bool AwaitingStartupReply => (baseExpectations & OT_INPUT_EXPECT_SENTINEL) != 0;
     internal ulong Deadline { get; private set; }
 
     internal void Expect(bool startup, bool cursor, bool kitty, bool color = false, bool pixels = false)
     {
         KittyKeyboard = kitty;
-        uint flags = (startup || color ? OT_INPUT_EXPECT_SENTINEL : 0) | (cursor ? OT_INPUT_EXPECT_CURSOR_POSITION : 0) |
+        awaitColor = color;
+        awaitPixels = pixels;
+        baseExpectations = (startup ? OT_INPUT_EXPECT_SENTINEL : 0) | (cursor ? OT_INPUT_EXPECT_CURSOR_POSITION : 0) |
             (pixels ? OT_INPUT_EXPECT_REPLIES : 0) |
             (kitty ? OT_INPUT_EXPECT_KITTY_KEYBOARD : 0);
-        if (flags == expectations) return;
-        SetExpectations(flags);
+        UpdateExpectations();
+    }
+
+    private void UpdateExpectations(byte recoveryIntroducer = 0)
+    {
+        uint flags = baseExpectations;
+        if (!AwaitingStartupReply && paste is null && (awaitColor || awaitPixels))
+        {
+            ReadOnlySpan<byte> wire = CollectionsMarshal.AsSpan(pending)[retired..];
+            if (!wire.IsEmpty && wire[0] == 27) wire = wire[1..];
+            // A recovered native unit may omit the already-delivered lone Escape.
+            byte introducer = wire.IsEmpty ? recoveryIntroducer : wire[0];
+            bool hold = introducer switch
+            {
+                (byte)']' => awaitColor && (wire.Length < 2 || TerminalReply.Digit(wire[1])),
+                (byte)'[' => awaitPixels && (wire.Length < 2 || TerminalReply.IsPixelReplyPrefix(wire[1..])),
+                _ => false,
+            };
+            if (hold) flags |= OT_INPUT_EXPECT_SENTINEL;
+        }
+        if (flags != expectations) SetExpectations(flags);
     }
 
     private unsafe void SetExpectations(uint flags)
@@ -69,6 +91,9 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         {
             // The host already bounds a segment and stops before the next Escape so a reply
             // can change expectations before parsing the following protocol unit.
+            bool loneEscapeDue = Deadline != 0 && now >= Deadline && CollectionsMarshal.AsSpan(pending).SequenceEqual("\x1b"u8);
+            UpdateExpectations(!bytes.IsEmpty && (expiredEscape || loneEscapeDue) ? bytes[0] : (byte)0);
+            bool sentinel = (expectations & OT_INPUT_EXPECT_SENTINEL) != 0;
             ot_input_drain drain = FeedChecked(bytes, now);
             Append(pending, bytes[..checked((int)drain.consumed)]);
             Deadline = drain.deadline_ns;
@@ -78,11 +103,14 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
             for (int i = 0; i < drain.count && !interrupted(); i++)
             {
                 ot_input_event record = records[i];
-                Translate(record, Slice(written, record.raw_offset, record.raw_len), Slice(written, record.text_offset, record.text_len), overflow);
+                Translate(record, Slice(written, record.raw_offset, record.raw_len), Slice(written, record.text_offset, record.text_len), overflow, sentinel);
             }
             if (interrupted()) return;
             if (overflow) throw SequenceOverflow();
             if (retired != 0) { pending.RemoveRange(0, retired); retired = 0; }
+            if (drain.consumed != 0) expiredEscape = false;
+            else if (loneEscapeDue) expiredEscape = true;
+            UpdateExpectations();
             if (paste is null) CheckLimit(pending.Count);
             else if (pending.Count >= PasteEnd.Length || !PasteEnd.StartsWith(CollectionsMarshal.AsSpan(pending)))
                 throw new IOException("The native parser returned an invalid pending paste suffix.");
@@ -126,8 +154,10 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         retired += raw.Length;
     }
 
-    private void Translate(ot_input_event record, ReadOnlySpan<byte> raw, ReadOnlySpan<byte> text, bool overflow)
+    private void Translate(ot_input_event record, ReadOnlySpan<byte> raw, ReadOnlySpan<byte> text, bool overflow, bool sentinel)
     {
+        byte[]? priorOsc = numericOscFragment;
+        numericOscFragment = null;
         if (record.kind == OT_INPUT_PASTE)
         {
             if ((record.flags & OT_INPUT_PASTE_START) != 0)
@@ -154,6 +184,25 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         if (raw.StartsWith("\x1b\x1b"u8)) CheckLimit(raw.Length - 1);
         else CheckLimit(raw.Length);
 
+        if (priorOsc is not null && record.kind == OT_INPUT_KEY &&
+            (raw.SequenceEqual("\x07"u8) || raw.SequenceEqual("\x1b\\"u8)))
+        {
+            CheckLimit(priorOsc.Length + raw.Length);
+            byte[] complete = new byte[priorOsc.Length + raw.Length];
+            priorOsc.CopyTo(complete, 0);
+            raw.CopyTo(complete.AsSpan(priorOsc.Length));
+            emit(new TerminalReplyEventArgs(TerminalReplyKind.Other, complete));
+            return;
+        }
+        if (sentinel && record.kind == OT_INPUT_REPLY && (record.flags & OT_INPUT_REPLY_FRAGMENT) != 0 &&
+            IsSplitNumericOsc(raw, CollectionsMarshal.AsSpan(pending)[retired..]))
+        {
+            // ABI 2 may split a semicolonless OSC into an OSC fragment and a key
+            // record for its actual wire terminator when the reply hint is active.
+            numericOscFragment = raw.ToArray();
+            return;
+        }
+
         // Constructors/ToArray own the bytes before any following feed reuses the sink.
         InputEventArgs? input = ((uint)record.kind) switch
         {
@@ -170,6 +219,14 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
             _ => throw new IOException($"Unexpected native input record kind {record.kind}."),
         };
         if (input is not null) emit(input);
+    }
+
+    private static bool IsSplitNumericOsc(ReadOnlySpan<byte> raw, ReadOnlySpan<byte> suffix)
+    {
+        if (raw.Length < 3 || !raw.StartsWith("\x1b]"u8) || suffix.IsEmpty || suffix[0] is not (7 or 27)) return false;
+        foreach (byte b in raw[2..])
+            if (!TerminalReply.Digit(b)) return false;
+        return true;
     }
 
     private KeyEventArgs Key(ot_input_event record, ReadOnlySpan<byte> raw, ReadOnlySpan<byte> text)
@@ -287,7 +344,8 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
 
     internal unsafe void Reset(bool nativeAvailable)
     {
-        pending.Clear(); retired = 0; paste = null; Deadline = 0; mouse.Reset();
+        pending.Clear(); retired = 0; paste = null; numericOscFragment = null; Deadline = 0; mouse.Reset();
+        baseExpectations = 0; awaitColor = awaitPixels = expiredEscape = false;
         if (!nativeAvailable) return;
         session.WithHandle((owner, handle) =>
         {

@@ -70,9 +70,21 @@ internal static class TerminalReply
 
     internal static bool IsColorReplyPrefix(ReadOnlySpan<byte> body)
     {
+        if (body.IsEmpty) return true;
         int delimiter = body.IndexOf((byte)';');
+        if (delimiter < 0 && body[^1] == 27) body = body[..^1];
         if (delimiter < 0 && body.SequenceEqual("1"u8)) return true;
         return ReadNumber(delimiter < 0 ? body : body[..delimiter], out int number) && (number == 4 || IsSpecialColor(number));
+    }
+
+    internal static bool IsPixelReplyPrefix(ReadOnlySpan<byte> body) =>
+        body.IsEmpty || body.SequenceEqual("4"u8) || body.StartsWith("4;"u8) && DigitsAndSeparators(body);
+
+    private static bool DigitsAndSeparators(ReadOnlySpan<byte> body)
+    {
+        foreach (byte b in body)
+            if (!Digit(b) && b != ';') return false;
+        return true;
     }
 
     private static bool ReadNumber(ReadOnlySpan<byte> bytes, out int value)
@@ -139,9 +151,14 @@ internal static class TerminalReply
             case (byte)']':
                 int delimiter = body.IndexOf((byte)';');
                 if (delimiter == 0) return false;
-                foreach (byte digit in delimiter < 0 ? body : body[..delimiter])
+                ReadOnlySpan<byte> command = delimiter < 0 ? body : body[..delimiter];
+                if (delimiter < 0 && command[^1] == 27) command = command[..^1];
+                if (command.IsEmpty) return false;
+                foreach (byte digit in command)
                     if (!Digit(digit)) return false;
-                return delimiter > 0 || Digit(next) || next == ';';
+                // Semicolonless OSC commands also end in BEL or ST. Let the string
+                // parser handle its terminator or resynchronize on a fresh Escape.
+                return delimiter > 0 || body[^1] == 27 || Digit(next) || next is (byte)';' or 7 or 27;
 
             case (byte)'P':
                 if (body[0] == '>') return body.Length == 1 ? next == '|' : body[1] == '|';
@@ -162,11 +179,82 @@ internal static class TerminalReply
 
     internal static TerminalReplyKind Classify(ReadOnlySpan<byte> raw)
     {
-        if (raw.StartsWith("\x1b[?"u8) && raw.Length >= 4 &&
-            (raw[^1] is (byte)'u' or (byte)'c' || (raw[^1] == 'y' && raw[^2] == '$')) ||
-            raw.StartsWith("\x1bP>|"u8) || raw.StartsWith("\x1bP0+r"u8) || raw.StartsWith("\x1bP1+r"u8) ||
-            raw.StartsWith("\x1b_G"u8) || raw.StartsWith("\x1b]99;"u8) || raw.StartsWith("\x1b]1337;Capabilities="u8) ||
-            raw.StartsWith("\x1b]7501;"u8)) return TerminalReplyKind.Capability;
-        return TerminalReplyKind.Other;
+        return IsCapabilityReply(raw) ? TerminalReplyKind.Capability : TerminalReplyKind.Other;
+    }
+
+    // Follow the pin's Core probe signatures before handing opaque input to the
+    // native capability scanner, which searches for values even inside other protocols.
+    private static bool IsCapabilityReply(ReadOnlySpan<byte> raw)
+    {
+        if (raw.Length < 4 || raw[0] != 27) return false;
+        if (raw[1] == '[')
+        {
+            if (raw[2] != '?') return false;
+            if (raw[^1] == 'c') return IsDa1(raw);
+            ReadOnlySpan<byte> parameters = raw[3..^1];
+            int separator = parameters.IndexOf((byte)';');
+            if (raw[^1] == 'u') return separator < 0 ? ReadNumber(parameters, out _) :
+                ReadNumber(parameters[..separator], out _) && ReadNumber(parameters[(separator + 1)..], out _);
+            return raw[^1] == 'y' && parameters.EndsWith("$"u8) && separator >= 0 &&
+                ReadNumber(parameters[..separator], out int mode) && mode is 1004 or 1016 or 2004 or 2026 or 2027 or 2031 &&
+                ReadNumber(parameters[(separator + 1)..^1], out int status) && status <= 4;
+        }
+
+        ReadOnlySpan<byte> body;
+        if (raw[1] == ']' && raw[^1] == 7) body = raw[2..^1];
+        else if (raw.EndsWith("\x1b\\"u8)) body = raw[2..^2];
+        else return false;
+        foreach (byte b in body)
+            if (b is < 0x20 or > 0x7e) return false;
+
+        return raw[1] switch
+        {
+            (byte)']' => IsOscCapability(body),
+            (byte)'P' => body.Length > 2 && body.StartsWith(">|"u8) || IsXtGetTcapReply(body),
+            (byte)'_' => body.StartsWith("G"u8) && body.IndexOf((byte)';') > 1,
+            _ => false,
+        };
+    }
+
+    private static bool IsOscCapability(ReadOnlySpan<byte> body)
+    {
+        if (body.StartsWith("1337;Capabilities="u8)) return true;
+        if (body.StartsWith("7501;"u8))
+        {
+            ReadOnlySpan<byte> status = body[5..];
+            int colon = status.IndexOf((byte)':');
+            return (colon < 0 ? status : status[..colon]).Trim((byte)' ').SequenceEqual("?"u8);
+        }
+        if (!body.StartsWith("99;"u8)) return false;
+
+        ReadOnlySpan<byte> metadata = body[3..];
+        int end = metadata.IndexOf((byte)';');
+        if (end >= 0) metadata = metadata[..end];
+        bool notificationQuery = false, queryPayload = false;
+        foreach (Range range in metadata.Split((byte)':'))
+        {
+            ReadOnlySpan<byte> parameter = metadata[range];
+            notificationQuery |= parameter.SequenceEqual("i=opentui-notifications"u8);
+            queryPayload |= parameter.SequenceEqual("p=?"u8);
+        }
+        return notificationQuery && queryPayload;
+    }
+
+    private static bool IsXtGetTcapReply(ReadOnlySpan<byte> body)
+    {
+        bool success = body.StartsWith("1+r"u8) || body.StartsWith("1+R"u8);
+        if (!success && !body.StartsWith("0+r"u8) && !body.StartsWith("0+R"u8)) return false;
+        ReadOnlySpan<byte> result = body[3..];
+        if (!success && result.IsEmpty) return true;
+        int separator = result.IndexOf((byte)'=');
+        ReadOnlySpan<byte> name = separator < 0 ? result : result[..separator];
+        // Only Ms, RGB and Tc are queried by Core. Hex names may use lowercase.
+        if (!name.SequenceEqual("4d73"u8) && !name.SequenceEqual("4D73"u8) &&
+            !name.SequenceEqual("524742"u8) && !name.SequenceEqual("5463"u8)) return false;
+        if (separator < 0) return true;
+        if (!success || (result.Length - separator - 1) % 2 != 0) return false;
+        foreach (byte b in result[(separator + 1)..])
+            if (!char.IsAsciiHexDigit((char)b)) return false;
+        return true;
     }
 }

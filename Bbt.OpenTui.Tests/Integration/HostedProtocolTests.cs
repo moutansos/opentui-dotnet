@@ -319,7 +319,7 @@ public sealed class HostedProtocolTests
         await using (HostedRuntimeDriver owned = new(terminal: true))
         {
             await owned.StartAsync();
-            Assert.AreEqual(2, owned.Clock.PendingTimers); // Capability window and pixel probe.
+            Assert.AreEqual(3, owned.Clock.PendingTimers); // Capability window and theme/pixel probes.
             await owned.StopAsync();
             await owned.WaitForTimerDisposalsAsync();
             Assert.AreEqual(0, owned.Clock.PendingTimers);

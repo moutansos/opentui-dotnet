@@ -5,33 +5,41 @@ namespace Bbt.OpenTui.Sandbox;
 
 internal static class TerminalPaletteCheck
 {
-    internal static async Task<int> RunAsync(bool verify)
+    internal static async Task<int> RunAsync(string[] args)
     {
+        bool verify = args.Contains("--verify");
+        TerminalInputParserMode parser = args.Contains("--native-input") ? TerminalInputParserMode.Native :
+            args.Contains("--shadow-input") ? TerminalInputParserMode.Shadow : TerminalInputParserMode.Managed;
+        TerminalInputOptions input = new() { ParserMode = parser };
         await using CliRenderer host = CliRenderer.CreateTerminal(options: new()
         {
             ExitOnCtrlC = true,
-            Input = verify ? new() { EscapeTimeout = TimeSpan.FromMilliseconds(150) } : new TerminalInputOptions(),
+            Input = verify ? input with { CapabilityTimeout = TimeSpan.Zero } : input,
         });
         using TextRenderable label = new(host.Context) { Content = "Terminal palette — Escape or Ctrl+C exits" };
         host.Root.Add(label);
         TerminalPalette? palette = null;
-        bool verified = false, leaked = false, observedOsc = false;
+        bool verified = false, leaked = false, observedOsc = false, observedNumeric = false, observedLookalike = false;
         List<ThemeMode> themes = [];
         using IDisposable osc = host.SubscribeOsc(bytes =>
         {
             if (bytes.Span.SequenceEqual("\x1b]777;opentui-fixture\x1b\\"u8)) observedOsc = true;
+            if (bytes.Span.SequenceEqual("\x1b]104\a"u8)) observedNumeric = true;
+            if (bytes.Span.SequenceEqual("\x1b]99;i=app:p=title;2031;2$y\a"u8)) observedLookalike = !host.Capabilities.ColorSchemeUpdates;
             Show();
         });
         using IDisposable raw = host.PrependInputHandler(bytes =>
         {
-            if (verify && bytes.Span[0] == 27 && !bytes.Span.SequenceEqual("\x1b]777;opentui-fixture\x1b\\"u8)) leaked = true;
+            if (verify && !bytes.Span.SequenceEqual("\x1b]777;opentui-fixture\x1b\\"u8) &&
+                !bytes.Span.SequenceEqual("\x1b]104\a"u8) && !bytes.Span.SequenceEqual("\x1b]99;i=app:p=title;2031;2$y\a"u8)) leaked = true;
             return false;
         });
         host.KeyDown += (_, key) => { if (key.Key is "escape" or "q") host.Stop(); };
         host.ThemeModeChanged += (_, mode) => { if (verify) themes.Add(mode); Show(); };
         host.FrameRendered += (_, _) =>
         {
-            if (verify && !leaked && observedOsc && themes.SequenceEqual(new[] { ThemeMode.Dark, ThemeMode.Light }) &&
+            if (verify && !leaked && observedOsc && observedNumeric && observedLookalike && host.Capabilities.ColorSchemeUpdates &&
+                themes.SequenceEqual(new[] { ThemeMode.Dark, ThemeMode.Light }) &&
                 host.Resolution == new PixelResolution(800, 480) && palette?.Palette[0] == Color.Rgb(18, 52, 86) &&
                 palette.DefaultForeground == Color.Rgb(221, 221, 221) && palette.CursorColor == Color.Rgb(17, 34, 51))
             {

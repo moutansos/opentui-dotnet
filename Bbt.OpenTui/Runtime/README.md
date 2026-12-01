@@ -349,7 +349,8 @@ PixelResolution? pixels = host.Resolution;
   cancels its own wait; suspending or ending the run cancels the shared sweep.
   The cache is cleared on suspend, a scheme notification, or a changed default
   color; a sweep already sent when a scheme notification arrives is not cached
-  and callers join its replacement. Palette detection requires a hosted terminal
+  and callers join its replacement. This also happens when another theme refresh
+  is pending and its wire query is coalesced. Palette detection requires a hosted terminal
   run (it can be requested while startup is in progress).
 - `ThemeMode` starts `null`. A valid OSC 11 reply updates it using the pinned
   weighted RGB threshold (>128 is `Light`); OSC 10 is foreground and cannot
@@ -357,6 +358,8 @@ PixelResolution? pixels = host.Resolution;
   and subsequent changes. `CSI ?997;1n`/`?997;2n` request fresh OSC 10/11 colors
   through the Session; they do not directly set a mode. A pending refresh is
   coalesced until a background reply or its 250 ms response window elapses.
+  Startup OSC 10/11 have their own response window even if the DA1 capability
+  timeout is disabled.
   Valid OSC 10/11 replies are consumed even after startup. `WaitForThemeModeAsync`
   returns the known mode immediately, or waits (one second by default; zero
   checks the current value and `Timeout.InfiniteTimeSpan` waits without a deadline).
@@ -384,7 +387,9 @@ PixelResolution? pixels = host.Resolution;
   handlers. Registration during delivery starts with the next sequence.
 - Native capability replies, solicited pixel and palette replies, and supported
   theme reports take precedence over **all** app handlers (including prepends and
-  OSC subscriptions), even after DA1 and the capability timeout. Ordinary
+  OSC subscriptions), even after DA1 and the capability timeout. An OSC 99 app
+  message, an OSC 7501 status report or an XTGETTCAP reply for a different capability
+  is available to applications. Ordinary
   output pressure and rejected recognized capability packets do not expose those
   packets to applications. Parser-classified incomplete reply fragments are not
   sent to OSC subscribers or raw handlers. An unrelated OSC, unsolicited indexed

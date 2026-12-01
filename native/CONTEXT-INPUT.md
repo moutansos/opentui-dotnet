@@ -87,15 +87,26 @@ error is reported and disables observation; the Managed lane continues unchanged
 | Mouse | **Adapted**: native `sgrMouse` subtracts one and saturates to u16; its record cannot say whether coordinates are cells or pixels. Core `rawMouseEvent` also passes zero-based numbers without converting units. Both .NET modes use the wire bytes for common C# range/drag/X10-release normalization and explicitly declared pixel units. Pixel `X/Y = floor((wire - 1) / cellSize)`, `Pixels = wire - 1`; X10 stays cell-based. Button extension bit 128 gives `8 + (code & 3)`. The pin tracks only the first three held buttons and can infer an X10 release button; C# preserves unidentified X10 release and tracks extended presses too. Malformed SGR/zero/wheel-release reports do not route; Native can classify malformed reports as internal replies. |
 | 1016 activation | **Not available in this checked ABI**. `terminal.zig:setMouseMode` explicitly documents that pixel mode cannot be enabled by the higher levels and emits 1006 only. The `OT_CAP_SGR_PIXELS` bit and `OT_CONTROL_QUERY_PIXEL_RESOLUTION` are feature/geometry observations, not a checked SET mode or a report-unit discriminator. DEC 1016 input is therefore supported only with explicit caller-provided cell dimensions from a source already sending it. No unmanaged terminal writes or implied emulator support. |
 
-During checked palette/theme probes the host also gives the native parser its
-`SENTINEL` string-deferral hint, without adding a DA1 or a cursor expectation.
-An outstanding pixel query adds `REPLIES`. Managed defers recognizable pending
-color and pixel prefixes within their query windows. The ordinary Escape rules
-and exact pin limitations still apply: e.g. a lone Escape can time out, the
-Native parser needs sufficient shape to defer a CSI, and the ABI cannot ask for
-an arbitrary OSC string to wait indefinitely outside an active query. After
-framing, internal reply processing has priority in all three parser modes;
-Shadow still invokes application handlers only from the Managed lane.
+An outstanding pixel query adds `REPLIES`. Outside the DA1 window the host
+scopes the native `SENTINEL` hint to an unresolved numeric OSC during a color
+query or a possible pixel CSI, including a bare introducer; the checked parser
+still frames each unit.
+If ABI 2 splits a numeric OSC without a semicolon into a fragment and a key
+record for the actual adjacent BEL or ST, the adapter joins those checked
+records so applications get the complete OSC once. The pending bytes and the
+combined size use the existing sequence limits. The pin's deferred OSC parser
+allows at most seven bytes before the delimiter; the supported query command
+numbers fit that prefix. Managed also defers potential
+reply prefixes within the active query windows. A lone Escape still expires
+at the normal key deadline; the following introducer can recover the awaited
+reply. Startup OSC 10/11 reserve their own response window even when DA1
+expectations are disabled.
+
+After framing, the host recognizes the pinned Core capability query signatures
+before asking the native scanner to process them. Unrelated OSC 99 metadata,
+OSC 7501 status reports, and XTGETTCAP replies outside Ms/RGB/Tc do not reach the
+native scanner. Host replies take priority in all three parser modes; Shadow
+still invokes application handlers only from the Managed lane.
 
 ## Verification
 

@@ -21,7 +21,7 @@ public sealed partial class CliRenderer
     private TerminalPalette? paletteCache;
     private PaletteProbe? paletteProbe;
     private uint paletteEpoch;
-    private bool themeRequested, themeOutstanding, pixelRequested, pixelOutstanding, pixelExpired;
+    private bool startupThemeOutstanding, themeRequested, themeOutstanding, pixelRequested, pixelOutstanding, pixelExpired;
     private ulong? queriesBlockedAt;
     private PixelResolution? resolution;
 
@@ -76,7 +76,7 @@ public sealed partial class CliRenderer
     private PaletteProbe RequestPalette(int size)
     {
         PaletteProbe probe = paletteProbe ??= new();
-        if (size > probe.Size)
+        if (!probe.Superseded && size > probe.Size)
         {
             probe.Size = size;
             paletteTimer.Cancel();
@@ -117,6 +117,11 @@ public sealed partial class CliRenderer
             if (admission == QueryAdmission.Blocked) return;
             themeRequested = false;
             themeOutstanding = admission == QueryAdmission.Accepted;
+            if (themeOutstanding)
+            {
+                startupThemeOutstanding = false;
+                themeTimer.Cancel();
+            }
             UpdateInputExpectations();
         }
 
@@ -124,7 +129,7 @@ public sealed partial class CliRenderer
         {
             if (pixelOutstanding && !pixelExpired && !pixelTimer.IsArmed)
                 pixelTimer.Arm(options.TimeProvider, QueryTimeout, DeliverTerminalService, ExpirePixelQuery);
-            if (themeOutstanding && !themeTimer.IsArmed)
+            if ((themeOutstanding || startupThemeOutstanding) && !themeTimer.IsArmed)
                 themeTimer.Arm(options.TimeProvider, QueryTimeout, DeliverTerminalService, FinishThemeQuery);
         }
 
@@ -276,12 +281,9 @@ public sealed partial class CliRenderer
 
         if (TerminalReply.IsThemeNotification(raw))
         {
-            if (!themeRequested && !themeOutstanding)
-            {
-                themeRequested = true;
-                if (paletteProbe is { IndexedSent: > 0 } old) old.Superseded = true;
-                InvalidatePalette();
-            }
+            if (!themeOutstanding) themeRequested = true;
+            if (paletteProbe is { IndexedSent: > 0 } old) old.Superseded = true;
+            InvalidatePalette();
             return true;
         }
         if (pixelOutstanding && TerminalReply.ReadPixelResolution(raw) is { } size)
@@ -336,7 +338,7 @@ public sealed partial class CliRenderer
         }
         if (reportedBackground != color && paletteCache is not null) InvalidatePalette();
         reportedBackground = color;
-        if (themeOutstanding) FinishThemeQuery();
+        if (themeOutstanding || startupThemeOutstanding) FinishThemeQuery();
         ThemeMode mode = color.Red * 299 + color.Green * 587 + color.Blue * 114 > 128_000 ? Bbt.OpenTui.ThemeMode.Light : Bbt.OpenTui.ThemeMode.Dark;
         if (mode == ThemeMode) return;
         Volatile.Write(ref themeMode, (int)mode);
@@ -352,7 +354,7 @@ public sealed partial class CliRenderer
     private void FinishThemeQuery()
     {
         themeTimer.Cancel();
-        themeOutstanding = false;
+        themeOutstanding = startupThemeOutstanding = false;
         UpdateInputExpectations();
     }
 
@@ -389,7 +391,7 @@ public sealed partial class CliRenderer
         paletteProbe = null;
         paletteCache = null;
         PublishPaletteStatus();
-        themeRequested = themeOutstanding = pixelRequested = pixelOutstanding = pixelExpired = false;
+        startupThemeOutstanding = themeRequested = themeOutstanding = pixelRequested = pixelOutstanding = pixelExpired = false;
         queriesBlockedAt = null;
         Volatile.Write(ref resolution, null);
         List<Exception> failures = [];
