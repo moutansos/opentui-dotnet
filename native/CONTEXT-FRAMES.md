@@ -40,6 +40,9 @@ inline on owner while accepting; its task acknowledges the callback, not output.
   native preparation and share the existing pacing and presentation barriers.
   A native `UPDATE` observation also enrolls opted-in nodes for later ticks;
   it does not replace `OnLifecyclePass` or add a managed geometry walk.
+- [Post-process callbacks (#110)](CONTEXT-POST-PROCESSING.md) read or transform
+  the native `DONE` draft before submission. A callback failure cancels the draft
+  and reports `PostProcessFailed` after lease cleanup; a later attempt can proceed.
 - `RESIZE` uses the native request's separate PAINT observation (or a checked
   native layout read). `LAYOUT_CHANGED` is a root hook and follows a native Yoga
   solve; registered geometry listeners receive changed native paint rectangles.
@@ -82,8 +85,9 @@ inline on owner while accepting; its task acknowledges the callback, not output.
 **delivered** and uses the same ID/elapsed and `Rendered` status; skipped/failed
 commits have no corresponding event. This resolves the earlier ADR naming in
 favor of #90's presentation-endpoint requirement. Before-commit failures and
-cancellations are not reported as commits. Callback exceptions fault `RunAsync`;
-observe a rejection/execution failure in `InvokeAsync` through that task.
+cancellations are not reported as commits. Apart from the recoverable post-process
+failures above, callback exceptions fault `RunAsync`; observe a rejection or
+execution failure in `InvokeAsync` through that task.
 
 The endpoint belongs to the frame, not the whole Session queue. The retained
 snapshot/hits become visible after delivery of the frame's bytes (including an

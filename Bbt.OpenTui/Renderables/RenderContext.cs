@@ -26,8 +26,10 @@ public sealed partial class RenderContext : IDisposable
     private long paintedRevision;
     private long requestedRevision, paintedRequest;
     private long placementRevision;
-    private (Task<CellFrame?> Endpoint, long Revision, long Request, long SelectionGeometry)? pendingPaint;
+    private (Task<CellFrame?> Endpoint, long Revision, long Request, long SelectionGeometry,
+        (ulong LayoutEpoch, uint StorageEpoch) GeometryStamp)? pendingPaint;
     private long selectionGeometry, presentedSelectionGeometry = -1;
+    private (ulong LayoutEpoch, uint StorageEpoch) presentedGeometryStamp;
     private readonly List<LiveRegistration> live = [];
     private readonly LinkedList<FocusRequest> focusQueue = [];
     private readonly HashSet<Renderable> focusAncestors = new(ReferenceEqualityComparer.Instance);
@@ -169,6 +171,7 @@ public sealed partial class RenderContext : IDisposable
         if (!owner.InMeasurementCallback && !owner.InRecording) SettlePaint();
         return pendingPaint is not null || revision != paintedRevision || requestedRevision != paintedRequest;
     });
+    internal (long Revision, long Request) PaintDemandVersion => (revision, requestedRevision);
     internal bool IsDisposed => disposed || Session.IsDestroyed;
     internal bool IsOwnerTeardown => ResourceContext.CheckAccess() && tearingDown;
 
@@ -646,7 +649,8 @@ public sealed partial class RenderContext : IDisposable
 
     internal FrameSubmission? RenderAttempt(Color? background, bool force, bool useMouse, Func<bool> interrupted,
         uint layoutRounds, uint hostRequests, Action? beforeLayout = null, Action<Exception>? reportPostCommitFailure = null,
-        Func<FrameDraft, FrameSubmission?>? submit = null, Action<Renderable>? observeAnimationNode = null)
+        Func<FrameDraft, FrameSubmission?>? submit = null, Action<Renderable>? observeAnimationNode = null,
+        Action<FrameDraft>? afterPaint = null)
     {
         CheckMutable();
         if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
@@ -669,12 +673,14 @@ public sealed partial class RenderContext : IDisposable
             long requestAtStart = requestedRevision;
             long revisionAtDone = revision;
             long selectionGeometryAtDone = selectionGeometry;
+            long previousSelectionGeometry = presentedSelectionGeometry;
             bool preparationHooks = updateHookNodes != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0 || scrollHookNodes != 0;
             FrameSubmission? result = null;
+            FrameDraft? frame = null;
             bool completedLayout = false;
             try
             {
-                var frame = Session.BeginSceneFrame(background, useMouse,
+                frame = Session.BeginSceneFrame(background, useMouse,
                     () => captured is { } owner && !Selection.OwnsPointer(owner) ? owner.NativeNumber : 0,
                     preparationHooks ? HandleRequest : null, layoutRounds, hostRequests,
                     painted: () =>
@@ -697,11 +703,12 @@ public sealed partial class RenderContext : IDisposable
                 if (frame is not null)
                     OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
                     {
+                        if (!interrupted()) afterPaint?.Invoke(frame);
                         if (!interrupted()) result = submit is null ? frame.CommitScene(force) : submit(frame);
                     });
-                if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
+                if (frame is not null && result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
                 {
-                    pendingPaint = (result.Presentation, revisionAtDone, requestAtStart, selectionGeometryAtDone);
+                    pendingPaint = (result.Presentation, revisionAtDone, requestAtStart, selectionGeometryAtDone, frame.GeometryStamp);
                     SettlePaint();
                 }
                 else if (result is not null) revision++; // A consumed but unpresented draft is not clean.
@@ -711,6 +718,13 @@ public sealed partial class RenderContext : IDisposable
                 // The draft/attempt has already been cancelled (or cancellation attempted).
                 try { retirements?.Settle(); }
                 catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
+                // A post-process exception did not touch the presented cells/hit list. Keep
+                // selection against them only if neither managed inputs nor native layout/storage
+                // changed. For example, intrinsic measurement can advance native layout alone.
+                if (primary is PostProcessCallbackException && previousSelectionGeometry == selectionGeometry &&
+                    frame is not null && frame.GeometryStamp == presentedGeometryStamp &&
+                    presentedGeometryStamp.StorageEpoch == Session.StorageEpoch && Session.AcceptsSceneOperations)
+                    presentedSelectionGeometry = previousSelectionGeometry;
                 throw;
             }
             if (retirements?.HasAccepted == true)
@@ -837,6 +851,7 @@ public sealed partial class RenderContext : IDisposable
         if (paint.Endpoint.IsCompletedSuccessfully && paint.Endpoint.Result is not null)
         {
             presentedSelectionGeometry = paint.SelectionGeometry;
+            presentedGeometryStamp = paint.GeometryStamp;
             paintedRevision = paint.Revision;
             paintedRequest = paint.Request;
         }
@@ -965,3 +980,7 @@ public sealed partial class RenderContext : IDisposable
         if (failures.Count > 1) throw new AggregateException(failures);
     }
 }
+
+// Only this pre-commit application failure is recoverable. A draft cancellation or other
+// cleanup failure aggregates with it and still goes through the fatal host error boundary.
+internal sealed class PostProcessCallbackException(Exception cause) : Exception("A post-process callback failed.", cause);

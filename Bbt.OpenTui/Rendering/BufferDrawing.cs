@@ -36,8 +36,8 @@ internal static unsafe class BufferDrawing
         return draw;
     }
 
-    internal static void CellCore(NativeOwnerState owner, ot_handle target, ot_buffer_draw_cell draw) =>
-        owner.Check(Native.ot_buffer_draw(owner.Pointer, &target, null, &draw.header, null, null, 0, null, 0),
+    internal static void CellCore(NativeOwnerState owner, ot_handle target, ot_buffer_draw_cell draw, ot_scene_frame_request* frame = null) =>
+        owner.Check(Native.ot_buffer_draw(owner.Pointer, &target, frame, &draw.header, null, null, 0, null, 0),
             "ot_buffer_draw cell", target);
 
     internal static ReadOnlySpan<uint> BorderCharacters(BorderStyle style) => style switch

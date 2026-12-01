@@ -14,7 +14,7 @@ public sealed partial class CliRenderer
     public IDisposable OnAnimationTick(double fps, Action<TimeSpan, long, TimeSpan> callback, TimeSpan? tolerance = null)
     {
         ArgumentNullException.ThrowIfNull(callback);
-        return MutateAnimation(() => AnimationClock.Register(fps, (elapsed, ticks, now, _) => callback(elapsed, ticks, now), tolerance));
+        return MutateRegistration(() => AnimationClock.Register(fps, (elapsed, ticks, now, _) => callback(elapsed, ticks, now), tolerance));
     }
 
     /// <summary>Requests one paced frame and runs the callback before native preparation. The argument is
@@ -22,7 +22,7 @@ public sealed partial class CliRenderer
     public IDisposable RequestAnimationFrame(Action<TimeSpan> callback)
     {
         ArgumentNullException.ThrowIfNull(callback);
-        return MutateAnimation(() => AnimationClock.RequestFrame(callback));
+        return MutateRegistration(() => AnimationClock.RequestFrame(callback));
     }
 
     /// <summary>Cancels a one-shot request from this host. Disposing the request has the same effect.</summary>
@@ -61,7 +61,7 @@ public sealed partial class CliRenderer
         if (stopping.IsCancellationRequested) await run.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    internal T MutateAnimation<T>(Func<T> action) => Context.Mutate(() =>
+    internal T MutateRegistration<T>(Func<T> action) => Context.Mutate(() =>
     {
         lock (gate)
         {

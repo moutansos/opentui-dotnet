@@ -143,6 +143,9 @@ while (true)
 ```
 
 For an animated persistent tree, use the host's [Timeline and shared clock](../Bbt.OpenTui/Runtime/README.md#timeline).
+Run `--demo post-processing --interactive` to switch finished-frame effects with
+Space. The [post-processing guide](../native/CONTEXT-POST-PROCESSING.md) covers
+callback registration, timing and scoped draft access.
 Run `--demo timeline --interactive`: Space pauses/resumes the marker, R restarts it,
 and Q or Escape returns. The headless check presents the same screen's initial state.
 

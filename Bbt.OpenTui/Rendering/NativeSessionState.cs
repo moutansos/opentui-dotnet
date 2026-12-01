@@ -59,6 +59,7 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
     internal bool AcceptsSceneOperations => !closing && !destroyed;
     internal bool TransportCancellationPending => cancelAfterPost;
     internal bool HasRetainedFrame => activeFrame != 0;
+    internal uint StorageEpoch => storageEpoch; // Owner only.
     // Owner-only observation for the manual-clock harness, not another pump or timer.
     internal TimeSpan? LifecyclePumpDelay => lifecyclePumpDeadline is { } deadline ? UntilPumpDeadline(deadline) : null;
     internal (bool Pending, bool InFlight, TimeSpan? PumpDelay, SessionPumpStatus LastPump, Exception? Failure) OutputWork

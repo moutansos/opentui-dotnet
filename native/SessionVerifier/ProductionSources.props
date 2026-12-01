@@ -30,6 +30,7 @@
     <Compile Include="../../Bbt.OpenTui/Rendering/ScenePropertyStream.cs" Link="Production/ScenePropertyStream.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/SceneRecording.cs" Link="Production/SceneRecording.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/FrameDraft.cs" Link="Production/FrameDraft.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/FrameDrawingSurface.Colors.cs;../../Bbt.OpenTui/Rendering/FrameColors.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Rendering/Renderer.cs" Link="Production/Renderer.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Harness/FrameSnapshot.cs" Link="Harness/FrameSnapshot.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Harness/RendererHarness.cs" Link="Harness/RendererHarness.cs" />

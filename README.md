@@ -45,6 +45,8 @@ await host.RunAsync();
   shadow modes are explicit options.
 - [Animation and Timeline](Bbt.OpenTui/Runtime/README.md#shared-animation-clock):
   shared rate-based ticks, one-shot frame requests, idle waits and numeric interpolation.
+- [Post-processing](native/CONTEXT-POST-PROCESSING.md): finished-frame callbacks,
+  color matrices, filters and animated effects.
 - [Palette and theme](Bbt.OpenTui/Runtime/README.md#palette-theme-pixel-resolution-and-raw-input):
   terminal colors, theme changes, pixel resolution and raw input subscriptions.
 - [Clipboard guide](native/CONTEXT-CLIPBOARD.md): explicit host clipboard access,

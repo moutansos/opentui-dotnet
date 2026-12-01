@@ -7,6 +7,8 @@
   <ItemGroup>
     <Compile Include="../../Bbt.OpenTui/CliRenderer.cs;../../Bbt.OpenTui/CliRendererOptions.cs;../../Bbt.OpenTui/FrameRenderedEventArgs.cs;../../Bbt.OpenTui/Runtime/*.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Animation/Timeline*.cs;../../Bbt.OpenTui/Animation/Easing.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/PostProcessing/*.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Rendering/PostProcessingTests.cs" Link="Cases/PostProcessingTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/AnimationTests.cs" Link="Cases/AnimationTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver.cs;../../Bbt.OpenTui.Tests/Harness/ManualTimeProvider.cs;../../Bbt.OpenTui.Tests/Harness/InputParserHarness.cs;../../Bbt.OpenTui.Tests/Harness/BufferHarness.cs" Link="Harness/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Input/TerminalInputParserTests.cs;../../Bbt.OpenTui.Tests/Input/TerminalProtocolParserTests.cs" Link="Cases/%(Filename)%(Extension)" />
@@ -42,6 +44,7 @@
     <Compile Include="../../Bbt.OpenTui.Sandbox/Menu.cs;../../Bbt.OpenTui.Sandbox/Demos/SelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TabSelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/EditorDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/BouncingBallDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TerminalControlsDemo.cs" Link="Sandbox/TerminalControlsDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TimelineDemo.cs" Link="Sandbox/TimelineDemo.cs" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/PostProcessingDemo.cs" Link="Sandbox/PostProcessingDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
   </ItemGroup>
 </Project>
