@@ -1,6 +1,7 @@
 using System.Text;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Runtime;
 using Bbt.OpenTui.Tests.Harness;
 
 namespace Bbt.OpenTui.Tests.Integration;
@@ -8,6 +9,48 @@ namespace Bbt.OpenTui.Tests.Integration;
 [TestClass]
 public sealed class RenderingDiagnosticsTests
 {
+    [TestMethod]
+    public async Task InitialResizeReportsDeferredStartupUntilTheSchedulerIsReady()
+    {
+        bool blocked = true;
+        await using HostedRuntimeDriver driver = new(output: SessionOutput.ToWriter(bytes => blocked ? 0 : bytes.Length),
+            options: new() { DebugOverlayEnabled = false });
+        CliRenderer host = driver.Host;
+        host.Root.Add(new TextRenderable(host.Context) { Content = "startup" });
+        SchedulerState? startup = null;
+        Task? idle = null;
+        host.Resized += (_, _) => { startup = host.GetSchedulerState(); idle = host.IdleAsync(); };
+
+        try
+        {
+            await driver.StartAsync();
+            Assert.IsNotNull(startup);
+            Assert.AreEqual(0L, startup.Value.FrameId);
+            Assert.IsTrue(startup.Value.HasDeferredHostWork);
+            Assert.IsFalse(startup.Value.IsIdle);
+            Assert.IsFalse(startup.Value.HasScheduledFrame || startup.Value.HasFrameDemand || startup.Value.IsRendering);
+
+            SchedulerState waiting = await driver.ReadAsync(host.GetSchedulerState);
+            Assert.AreEqual(1L, waiting.FrameId);
+            Assert.IsFalse(waiting.HasDeferredHostWork);
+            Assert.IsTrue(waiting.WaitingForOutput);
+            Assert.IsFalse(waiting.IsIdle);
+            Assert.IsNotNull(idle);
+            Assert.IsFalse(idle.IsCompleted);
+
+            await driver.DispatchAsync(() => { blocked = false; host.Context.Session.NotifyWritable(); });
+            await idle.WaitAsync(TimeSpan.FromSeconds(10));
+            SchedulerState presented = await driver.ReadAsync(host.GetSchedulerState);
+            Assert.AreEqual(1L, presented.FrameId);
+            Assert.IsTrue(presented.IsIdle);
+            Assert.AreEqual("startup", (await driver.CaptureAsync()).GetText(0, 0, 7));
+        }
+        finally
+        {
+            await host.Context.ResourceContext.InvokeAsync(() => { blocked = false; host.Context.Session.NotifyWritable(); });
+        }
+    }
+
     [TestMethod]
     public async Task RetainedIdleSmallAndForcedFramesReportActualWork()
     {

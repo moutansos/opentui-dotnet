@@ -119,6 +119,7 @@ var splitFooter = new SplitFooterTests();
     ($"PostProcessing/{nameof(post.FailedCallbackRequestsDoNotSpinButFailureHandlerRequestsCanRetry)}", post.FailedCallbackRequestsDoNotSpinButFailureHandlerRequestsCanRetry),
     ($"PostProcessing/{nameof(post.OwnerScopedCallbacksSeeNativePlaybackAndRunInStableRegistrationOrder)}", post.OwnerScopedCallbacksSeeNativePlaybackAndRunInStableRegistrationOrder),
     ($"PostProcessing/{nameof(post.LowLevelLeaseCannotCommitUntilReleasedAndRejectsRevokedStorage)}", post.LowLevelLeaseCannotCommitUntilReleasedAndRejectsRevokedStorage),
+    ($"Diagnostics/{nameof(diagnostics.InitialResizeReportsDeferredStartupUntilTheSchedulerIsReady)}", diagnostics.InitialResizeReportsDeferredStartupUntilTheSchedulerIsReady),
     ($"Diagnostics/{nameof(diagnostics.RetainedIdleSmallAndForcedFramesReportActualWork)}", diagnostics.RetainedIdleSmallAndForcedFramesReportActualWork),
     ($"Diagnostics/{nameof(diagnostics.PendingStatisticsResetAndMemoryFollowPresentation)}", diagnostics.PendingStatisticsResetAndMemoryFollowPresentation),
     ($"Diagnostics/{nameof(diagnostics.NativeOverlayChangesEncodingWithoutChangingDraftCaptureOrHits)}", diagnostics.NativeOverlayChangesEncodingWithoutChangingDraftCaptureOrHits),

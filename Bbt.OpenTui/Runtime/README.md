@@ -874,8 +874,10 @@ await host.RunAsync();
   frames or wait for output. `Renderer.GetStats()` and `NativeSession.GetStats()`
   read the native part without a host. The native count, cell updates and native
   timings describe completed Session presentations (including split scrollback);
-  `FrameWork` advances only when a scene frame presents. An unchanged submitted
-  frame can present with zero damaged rows. A truly idle scheduler presents nothing.
+  `OutputWriteTime` measures enqueue into the native output feed and excludes
+  transport wait and terminal delivery. `FrameWork` advances only when a scene
+  frame presents. An unchanged submitted frame can present with zero damaged
+  rows. A truly idle scheduler presents nothing.
   `RequestFullRepaint()` forces encoding of the viewport without forcing native
   layout or repaint of unchanged scene content.
 - Host `FrameAttempts` counts entries to preparation, including interrupted or

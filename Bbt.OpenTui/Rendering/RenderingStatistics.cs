@@ -27,7 +27,8 @@ public readonly record struct NativeFrameWork(ulong FrameId, ulong CandidateVisi
     ulong HitCellsWritten, ulong HitCellsCleared, ulong HitCellsCompared, ulong RowsCompared, ulong RowsDiffed,
     FullFrameReasons FullPathReasons, uint HostRequests, uint LayoutRounds, uint DamageRows);
 
-/// <summary>Native presentation counters and timings. Null timings were not reported by the Session.</summary>
+/// <summary>Native presentation counters and timings. Null timings were not reported by the Session.
+/// <see cref="OutputWriteTime"/> measures enqueue into the native output feed and excludes terminal delivery.</summary>
 public sealed record NativeRenderStats(ulong FrameCount, uint CellsUpdated, uint AverageCellsUpdated,
     TimeSpan LastFrameInterval, TimeSpan AverageFrameInterval, TimeSpan? RenderTime, TimeSpan? OutputWriteTime,
     NativeFrameWork FrameWork);

@@ -55,6 +55,7 @@ internal sealed class FrameScheduler : IDisposable
     private bool FrameDemand => initial || retrySkipped || Live || animation.HasFrameDemand ||
         ((repaintVersion != committedRepaint || context.IsDirty) && failedPostProcess != context.PaintDemandVersion);
     private bool AnimationDue => animation.NextTickMilliseconds() <= animation.Now(clock.GetTimestamp()).TotalMilliseconds;
+    internal bool IsReady => ready;
     internal bool HasUnpublishedFrame => awaiting is not null;
     internal bool HasFutureAnimationWake => timer is not null && !scheduled && !AnimationDue;
     internal SchedulerState State => new(frameId, context.IsDirty, Live, Paused, scheduled || (wakeAt is not null && AnimationDue),

@@ -16,6 +16,12 @@ OpenTUI **0.8.4**, `d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context A
 | `NativeDiagnostics.GetContextLimits(owner)` | Creation-time limits passed to checked `ot_context_create`. The initial object table can grow to the greater of that initial count and 4,194,304, subject to allocation success. The cell limit applies per renderer, not to Context memory. It is a copied configuration snapshot, independent of resource lifetime. |
 | `NativeDiagnostics.GetAllocatorStats(owner)` | Exact-pin `getAllocatorStats` from `runtime-abi.zig` (outside `opentui.h`): four `u64` fields, one byte of Zig `bool`, padded to 40 bytes on the packaged linux-x64 ABI. Resolved in the verified module and called via the supplied live Context's owner. The numbers are for the **standalone process allocator** and are normally zero in this host. The release asset does not track requested bytes, so `RequestedBytes` is `null`. `getArenaAllocatedBytes` always returns zero at this pin. No checked API reports the Context's actual allocator usage; the Context uses separate allocation and neither these figures nor .NET GC counts can stand in for it. |
 
+`NativeRenderStats.OutputWriteTime` comes from the ABI's `stdout_write_time`.
+`renderer-output.zig:FeedBackend.endFrame` measures enqueue into the native
+feed; that timing is published at presentation but excludes output draining,
+transport writes and flushes. Use the host's `LastFrameTime` to include the
+wait for presentation in a frame's observed duration.
+
 The standalone allocator snapshot traverses Zig allocator bookkeeping without
 locking it against native writers. The managed package does not use its sole
 allocation path, the standalone span feed (checked Sessions do not use that
