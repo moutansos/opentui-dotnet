@@ -126,7 +126,7 @@ public sealed class MyDemo : IDemo
 | `RequireSize(w, h)` | draws a notice and returns false when the terminal is too small |
 | `Width` / `Height` / `IsInteractive` / `Capabilities` | current frame size, mode and reported terminal capabilities |
 
-For a buffer demo, loop on `NextFrame`. It returns false when a key arrives (or when a
+For an animated buffer demo, loop on `NextFrame`. It returns false when a key arrives (or when a
 headless budget runs out), and `LastKey` says which key, so a demo can add its own controls
 without blocking, as `BouncingBallDemo` does:
 
