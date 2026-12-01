@@ -129,6 +129,12 @@ internal sealed class FrameScheduler : IDisposable
         context.RequestRender();
     }
 
+    /// <summary>Re-arms still-held work when a later control changes the conditions of a failed draft.</summary>
+    internal void RetryFailedPostProcess()
+    {
+        if (failedPostProcess == context.PaintDemandVersion) context.RequestRender();
+    }
+
     internal void Start()
     {
         started = true;
@@ -249,7 +255,12 @@ internal sealed class FrameScheduler : IDisposable
         }
         rendering = true;
         int active = interruption;
+        Dictionary<Renderable, ulong>? animated = null;
         bool Interrupted() => interruption != active || Paused || stopping() || host.TryStopOnTerminalCancellation();
+        void ObserveAnimationNodes()
+        {
+            if (animated is not null || animation.HasObservedNodes) animation.ObserveNodes(animated);
+        }
         try
         {
             // A queued tick can see a foreign presentation settle before its output pulse runs.
@@ -268,7 +279,6 @@ internal sealed class FrameScheduler : IDisposable
             long repaint = repaintVersion;
             bool force = repaint != committedRepaint;
             TimeSpan animationTime = animation.Now(now);
-            Dictionary<Renderable, ulong>? animated = null;
             Exception? retirementError = null;
             void ReportCleanup(Exception error) => retirementError = Combine(retirementError, error);
             FrameSubmission? submission = context.RenderAttempt(null, force, useMouse: true, Interrupted,
@@ -285,12 +295,13 @@ internal sealed class FrameScheduler : IDisposable
                 applyPendingResize();
                 return;
             }
-            if (animated is not null || animation.HasObservedNodes) animation.ObserveNodes(animated);
+            ObserveAnimationNodes();
             FrameRenderedEventArgs frame = new(++frameId, elapsed, submission.Status);
             switch (submission.Status)
             {
                 case FrameStatus.Pending or FrameStatus.Rendered:
                     initial = retrySkipped = false;
+                    failedPostProcess = null;
                     committedRepaint = repaint;
                     awaiting = (frame, submission, retirementError);
                     retirementError = null; // Report at the endpoint, or at teardown if it never settles.
@@ -318,10 +329,13 @@ internal sealed class FrameScheduler : IDisposable
         }
         catch (PostProcessCallbackException error)
         {
-            // Keep the failed scene dirty but do not spin on the same work when idle.
-            // A mutation, an explicit request (including from the error handler), or live demand retries it.
+            // Keep the failed scene dirty, without retrying requests made by the rejected attempt itself.
+            // Later invalidate/resize/removal signals and the failure handler can still re-arm work.
             initial = retrySkipped = false;
             failedPostProcess = context.PaintDemandVersion;
+            // Native completed preparation and painting. Enroll the same UPDATE observations as
+            // a committed attempt, while still checking each node's current rate and visibility.
+            ObserveAnimationNodes();
             host.ReportPostProcessFailure(error.InnerException!);
             applyPendingResize();
         }

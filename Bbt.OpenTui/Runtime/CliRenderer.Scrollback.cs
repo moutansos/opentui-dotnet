@@ -57,7 +57,7 @@ public sealed partial class CliRenderer
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value, ushort.MaxValue);
             if (value == footerHeight) return;
             Volatile.Write(ref footerHeight, value);
-            if (!pendingResize.HasValue) QueueResize(new(TerminalWidth, TerminalHeight));
+            QueueResize(pendingResize ?? new(TerminalWidth, TerminalHeight));
             ApplyPendingResize();
         }
     }

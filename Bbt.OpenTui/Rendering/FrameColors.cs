@@ -64,7 +64,8 @@ public readonly unsafe ref struct FrameColors
     internal bool IsImage(int index) => (characters[index] & CharacterTagMask) == ImageTag;
     internal bool IsGrapheme(int index) => characters[index] >= GraphemeTag;
     internal bool IsContinuation(int index) => (characters[index] & CharacterTagMask) == ContinuationTag;
-    internal bool IsPlainAscii(int index) => characters[index] is >= ' ' and <= '~' && attributes[index] <= byte.MaxValue;
+    internal bool IsUnlinkedScalar(int index) => (characters[index] & CharacterTagMask) == 0 && attributes[index] <= byte.MaxValue;
+    internal bool IsPlainAscii(int index) => characters[index] is >= ' ' and <= '~' && IsUnlinkedScalar(index);
     internal Rune PlainCharacter(int index) => new((int)characters[index]);
     internal TextAttributes Attributes(int index) => (TextAttributes)attributes[index];
 

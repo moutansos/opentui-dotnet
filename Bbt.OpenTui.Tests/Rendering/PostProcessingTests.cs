@@ -1,4 +1,5 @@
 using System.Text;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.PostProcessing;
 using Bbt.OpenTui.Renderables;
@@ -114,20 +115,62 @@ public sealed class PostProcessingTests
     [TestMethod]
     public async Task AsciiArtUsesLuminanceAndCheckedClippingWithoutBreakingUnicode()
     {
-        var frame = await Render(6, 1, buffer =>
+        var frame = await Render(7, 1, buffer =>
         {
             buffer.Clear(Color.White);
             buffer.SetCell(0, 0, new Rune('X'), Ink, Color.Black, TextAttributes.Bold);
-            buffer.SetCell(1, 0, new Rune('Y'), Ink, Color.White);
-            buffer.DrawText("界e\u0301Z", 2, 0, Color.White);
-        }, (surface, _) => surface.WithClip(0, 0, 5, 1,
+            buffer.SetCell(1, 0, new Rune('é'), Ink, Color.White, TextAttributes.Italic);
+            buffer.DrawText("é界e\u0301Z", 2, 0, Color.White);
+        }, (surface, _) => surface.WithClip(0, 0, 6, 1,
             clipped => PostProcessFilters.ApplyAsciiArt(clipped, " .#", Color.Rgb(0, 255, 0))));
         Assert.AreEqual(new Cell(" ", Indexed(0, 255, 0), Color.Black, TextAttributes.Bold, false), frame[0, 0]);
-        Assert.AreEqual(new Cell("#", Indexed(0, 255, 0), Color.Black, TextAttributes.None, false), frame[1, 0]);
-        Assert.AreEqual("界e\u0301Z", frame.GetText(2, 0, 4));
-        Assert.IsTrue(frame[3, 0].IsContinuation);
-        Assert.AreEqual(Color.Rgb(0, 255, 0), frame[5, 0].Foreground); // Color matrix is whole-frame.
+        Assert.AreEqual(new Cell("#", Indexed(0, 255, 0), Color.Black, TextAttributes.Italic, false), frame[1, 0]);
+        Assert.AreEqual("é界e\u0301Z", frame.GetText(2, 0, 5));
+        Assert.IsTrue(frame[4, 0].IsContinuation);
+        Assert.AreEqual(Color.Rgb(0, 255, 0), frame[6, 0].Foreground); // Color matrix is whole-frame.
     }
+
+    [TestMethod]
+    public unsafe void AsciiArtKeepsNativeImageTagsAndTransformsTheirColorPlanes()
+    {
+        using Renderer renderer = new(2, 1);
+        using NativeRegistration image = renderer.ResourceContext.Native.CreateResource(NativeResourceKind.Image,
+            (context, result) =>
+            {
+                byte* rgba = stackalloc byte[4] { 200, 100, 50, 255 };
+                return Native.ot_image_create_pixels(context, rgba, 4, 1, 1, 4, OT_IMAGE_RGBA8, OT_IMAGE_ALPHA_STRAIGHT, result);
+            }, registration => registration);
+        using FrameDraft draft = renderer.BeginFrame(background: Color.Black);
+        draft.Use((owner, target, ticket) =>
+        {
+            // The checked native fixture creates a real placement; the managed image API is outside this slice.
+            ot_handle source = image.GetHandle(owner);
+            ot_image_draw_options options = ot_image_draw_options.Init();
+            options.width = options.height = options.pixel_width = options.pixel_height = 1;
+            options.protocol = OT_IMAGE_PROTOCOL_KITTY;
+            uint drawn = 0;
+            owner.Check(Native.ot_buffer_draw_image(owner.Pointer, &target, &ticket, &source, &options, &drawn), "draw image fixture");
+            Assert.AreEqual(1u, drawn);
+            return 0;
+        });
+
+        uint imageTag = ReadDraftCharacter(draft, 0);
+        Assert.AreEqual(0x40000000u, imageTag & 0xc0000000u);
+        Color red = Color.Rgb(255, 0, 0);
+        PostProcessFilters.ApplyAsciiArt(draft.Surface, ".", background: red);
+        Assert.AreEqual(imageTag, ReadDraftCharacter(draft, 0), "The tag, placement ID and fallback bits survive.");
+        Assert.AreEqual((uint)'.', ReadDraftCharacter(draft, 1));
+        draft.Surface.WithColors(cells => Assert.AreEqual(red, cells.GetBackground(0, 0)));
+    }
+
+    private static unsafe uint ReadDraftCharacter(FrameDraft draft, int x) => draft.Use((owner, target, ticket) =>
+    {
+        ot_buffer_lease_snapshot snapshot = ot_buffer_lease_snapshot.Init();
+        owner.Check(Native.ot_scene_frame_acquire_buffer_lease(owner.Pointer, &target, &ticket, OT_SESSION_BUFFER_NEXT, &snapshot),
+            "read image fixture tag");
+        try { return new ReadOnlySpan<uint>((void*)snapshot.char_ptr, checked((int)snapshot.width))[x]; }
+        finally { BufferCapture.Release(owner, snapshot.lease, null); }
+    });
 
     [TestMethod]
     public async Task VignetteUsesCornerAttenuationAndOneWeightForWideGlyphs()
@@ -194,6 +237,31 @@ public sealed class PostProcessingTests
         Assert.AreEqual(Indexed(150, 75, 225), next[0, 1].Foreground);
         Assert.AreEqual(Default(120, 60, 30), next[0, 1].Background);
         Assert.AreEqual(Indexed(150, 75, 225), first[0, 0].Foreground, "The earlier snapshot is owned.");
+    }
+
+    [TestMethod]
+    public async Task CrtRollingBarUsesSignedRemainderWhenSpeedIsNegativeOrReverses()
+    {
+        await using HostedRuntimeDriver driver = new(1, 4);
+        CrtRollingBarEffect effect = new(speed: -1, height: .5, intensity: .5, fadeDistance: 0);
+        Color gray = Color.Rgb(100, 100, 100);
+        Mount(driver.Host, 1, 4, buffer => Fill(buffer, gray, gray));
+        driver.Host.AddPostProcess(effect.Apply);
+        driver.Host.PostProcessFailed += (_, error) => throw new InvalidOperationException("Unexpected CRT failure.", error);
+        await driver.StartAsync();
+        Assert.AreEqual(Color.Rgb(150, 150, 150), (await driver.CaptureAsync())[0, 0].Background);
+
+        await driver.DispatchAsync(driver.Host.RequestRender);
+        await driver.AdvanceAsync(TimeSpan.FromSeconds(7.5));
+        var negative = await driver.CaptureAsync();
+        for (int y = 0; y < 4; y++)
+            Assert.AreEqual(new Cell("A", gray, gray, TextAttributes.Bold, false), negative[0, y]);
+
+        await driver.DispatchAsync(() => { effect.Speed = 1; driver.Host.RequestRender(); });
+        await driver.AdvanceAsync(TimeSpan.FromSeconds(9));
+        var reversed = await driver.CaptureAsync();
+        Color bright = Color.Rgb(135, 135, 135);
+        CollectionAssert.AreEqual(new[] { gray, bright, bright, gray }, reversed.GetRegion(0, 0, 1, 4).Select(cell => cell.Background).ToArray());
     }
 
     [TestMethod]
@@ -350,6 +418,188 @@ public sealed class PostProcessingTests
     }
 
     [TestMethod]
+    [DataRow("remove")]
+    [DataRow("resize")]
+    [DataRow("both")]
+    public async Task FailedSplitDraftKeepsTheFifoAndRecoveryRespectsTheResizeFence(string trigger)
+    {
+        bool writable = true;
+        using MemoryStream wire = new();
+        await using HostedRuntimeDriver driver = new(20, 8, options: new()
+        {
+            ScreenMode = ScreenMode.SplitFooter, FooterHeight = 2, Input = new() { CapabilityTimeout = TimeSpan.Zero }
+        }, output: SessionOutput.ToWriter(bytes =>
+        {
+            if (!writable) return 0;
+            wire.Write(bytes);
+            return bytes.Length;
+        }));
+        CliRenderer host = driver.Host;
+        host.Root.Add(new TextRenderable(host.Context) { Content = "footer" });
+        await driver.StartAsync();
+        bool fail = true;
+        int failures = 0;
+        List<string> events = [];
+        host.PostProcessFailed += (_, _) => failures++;
+        host.FrameRendered += (_, _) => events.Add($"present:{host.Width}");
+        host.Resized += (_, size) => events.Add($"resize:{size.Width}");
+        void Effect(FrameDrawingSurface surface, TimeSpan _) => surface.WithColors(cells =>
+        {
+            cells.SetForeground(0, 0, Color.Rgb(80, 100, 120));
+            if (fail) throw new ApplicationException("failed split effect");
+        });
+        await driver.DispatchAsync(() =>
+        {
+            wire.SetLength(0);
+            host.AddPostProcess(Effect);
+            host.WriteToScrollback("first-prefix");
+            host.WriteToScrollback("second-prefix");
+        });
+        await driver.AdvanceAsync();
+        await driver.AdvanceAsync(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(1, failures, "An unchanged failed prefix must not start a retry loop.");
+        Assert.AreEqual(1, driver.Attempts.Count);
+        Assert.AreEqual(0L, wire.Length);
+
+        bool resize = trigger != "remove";
+        await driver.DispatchAsync(() =>
+        {
+            fail = false;
+            writable = false;
+            if (trigger != "resize") host.RemovePostProcess(Effect);
+            if (resize) host.Resize(13, 6);
+        });
+        Assert.AreEqual(2, driver.Attempts.Count, "The recovery control re-arms the held old-width prefix.");
+        Assert.AreEqual(FrameStatus.Pending, driver.Attempts[^1].Status);
+        Assert.AreEqual(1, driver.Frames.Count);
+        Assert.AreEqual(20, host.Width);
+        Assert.AreEqual(0L, wire.Length);
+        Assert.AreEqual(0, events.Count);
+
+        await driver.DispatchAsync(() => { writable = true; host.Context.Session.NotifyWritable(); });
+        await driver.RunUntilIdleAsync();
+        string output = Encoding.UTF8.GetString(wire.ToArray());
+        int first = output.IndexOf("first-prefix", StringComparison.Ordinal);
+        Assert.IsTrue(first >= 0 && output.IndexOf("second-prefix", StringComparison.Ordinal) > first);
+        Assert.AreEqual(1, failures);
+        Assert.AreEqual(resize ? 13 : 20, host.Width);
+        CollectionAssert.AreEqual(resize ? new[] { "present:20", "resize:13", "present:13" } : new[] { "present:20" }, events);
+        Assert.AreEqual(resize ? 13 : 20, (await driver.CaptureAsync()).Width);
+    }
+
+    [TestMethod]
+    [DataRow("none")]
+    [DataRow("content")]
+    [DataRow("measure")]
+    public async Task CancelledDraftKeepsSelectionOnlyForStillPresentedGeometry(string change)
+    {
+        await using HostedRuntimeDriver driver = new(20, 4);
+        CliRenderer host = driver.Host;
+        TextRenderable text = new(host.Context) { Content = "word", Layout = new() { Width = 16, Height = 1 } };
+        host.Root.Add(text);
+        float measuredWidth = 2;
+        Renderable measured = new(host.Context)
+        {
+            Layout = new() { Position = PositionType.Absolute, Inset = new() { Top = 2 } }
+        };
+        measured.SetMeasureProvider((_, _, _, _) => new(measuredWidth, 1));
+        host.Root.Add(measured);
+        await driver.StartAsync();
+        Assert.AreEqual(2, measured.Bounds.Width);
+        Assert.IsTrue(await driver.ReadAsync(() => host.Context.SelectionGeometryPresented));
+        long revision = await driver.ReadAsync(() => host.Context.SelectionGeometryRevision);
+        int failures = 0;
+        host.PostProcessFailed += (_, _) => failures++;
+        host.AddPostProcess((_, _) => throw new ApplicationException("cancel the candidate"));
+        await driver.DispatchAsync(() =>
+        {
+            if (change == "content") text.Content = "different";
+            if (change == "measure") { measuredWidth = 6; measured.InvalidateIntrinsicSize(); }
+            host.RequestRender();
+        });
+        await driver.AdvanceAsync();
+        Assert.AreEqual(1, failures);
+        Assert.AreEqual(1, driver.Attempts.Count);
+        Assert.AreEqual("word", (await driver.CaptureAsync()).GetText(0, 0, 4));
+        Assert.AreSame(text, await driver.ReadAsync(() => host.Context.HitTest(new(1, 0))));
+        Assert.AreEqual(change == "measure" ? 6 : 2, measured.Bounds.Width);
+        Assert.AreEqual(change != "content", revision == await driver.ReadAsync(() => host.Context.SelectionGeometryRevision));
+        Assert.AreEqual(change == "none", await driver.ReadAsync(() => host.StartSelection(text, new(1, 0), SelectionBehavior.Word)));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AFailedDoneDraftEnrollsOnlyCurrentNativeAnimationObservations(bool changeRate)
+    {
+        await using HostedRuntimeDriver driver = new(8, 2);
+        CliRenderer host = driver.Host;
+        AnimationProbe node = new(host.Context) { AnimationFps = 5, Layout = new() { Width = 8, Height = 1 } };
+        host.Root.Add(node);
+        int failures = 0;
+        void Fail(FrameDrawingSurface _, TimeSpan __)
+        {
+            if (changeRate) { node.AnimationFps = 10; node.AnimationFps = 5; }
+            throw new ApplicationException("failed first draft");
+        }
+        host.AddPostProcess(Fail);
+        host.PostProcessFailed += (_, _) => { failures++; host.RemovePostProcess(Fail); };
+        await driver.StartAsync();
+        Assert.AreEqual(1, failures);
+        Assert.AreEqual(0, driver.Attempts.Count);
+        Assert.AreEqual(changeRate ? (TimeSpan?)null : TimeSpan.FromMilliseconds(200), driver.Clock.UntilNextTimer);
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(199));
+        Assert.AreEqual(0, node.Ticks.Count);
+        Assert.AreEqual(0, driver.Attempts.Count);
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(1));
+        if (changeRate)
+        {
+            Assert.AreEqual(0, node.Ticks.Count, "The same rate with a different version needs a new UPDATE.");
+            await driver.DispatchAsync(host.RequestRender);
+            Assert.AreEqual(0, node.Ticks.Count);
+            await driver.AdvanceAsync(TimeSpan.FromMilliseconds(200));
+        }
+        Assert.AreEqual((TimeSpan.FromMilliseconds(200), 1L, TimeSpan.FromMilliseconds(changeRate ? 400 : 200)), node.Ticks.Single());
+        Assert.AreEqual(changeRate ? 2 : 1, driver.Frames.Count);
+    }
+
+    private sealed class AnimationProbe(RenderContext context) : Renderable(context)
+    {
+        internal List<(TimeSpan Elapsed, long Count, TimeSpan Now)> Ticks { get; } = [];
+        protected override void OnAnimationTick(TimeSpan elapsed, long ticks, TimeSpan time) => Ticks.Add((elapsed, ticks, time));
+    }
+
+    [TestMethod]
+    public async Task FailedCallbackRequestsDoNotSpinButFailureHandlerRequestsCanRetry()
+    {
+        await using HostedRuntimeDriver driver = new(8, 2);
+        CliRenderer host = driver.Host;
+        int calls = 0, failures = 0;
+        host.AddPostProcess((surface, _) =>
+        {
+            if (++calls <= 2)
+            {
+                host.RequestRender();
+                throw new ApplicationException("cancel and suppress this request");
+            }
+            surface.DrawText("ok", 0, 0, Color.White);
+        });
+        host.PostProcessFailed += (_, _) => { if (++failures == 2) host.RequestRender(); };
+        await driver.StartAsync();
+        await driver.AdvanceAsync(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(1, calls);
+        Assert.AreEqual(0, driver.Attempts.Count);
+        Assert.IsTrue((await driver.StateAsync()).IsIdle);
+        await driver.DispatchAsync(host.RequestRender);
+        Assert.AreEqual(2, failures);
+        Assert.AreEqual(0, driver.Attempts.Count);
+        await driver.AdvanceAsync();
+        Assert.AreEqual(3, calls);
+        Assert.AreEqual(1, driver.Frames.Count);
+        Assert.AreEqual("ok", (await driver.CaptureAsync()).GetText(0, 0, 2));
+    }
+
+    [TestMethod]
     public async Task OwnerScopedCallbacksSeeNativePlaybackAndRunInStableRegistrationOrder()
     {
         await using HostedRuntimeDriver driver = new(6, 1);
@@ -414,6 +664,8 @@ public sealed class PostProcessingTests
                 cells.SetForeground(0, 0, Color.White);
                 Assert.AreEqual(Indexed(255, 255, 255), cells.GetForeground(0, 0));
                 Assert.AreEqual(new Cell("P", Color.Rgb(20, 40, 60), Color.Black, TextAttributes.None, false), draft.CaptureEncoderComparison()[0, 0]);
+                var capture = Assert.Throws<NativeException>(() => draft.Surface.Capture());
+                Assert.AreEqual(OT_FRAME_BUSY, capture.Error.Status);
                 var blocked = Assert.Throws<NativeException>(() => draft.Commit());
                 Assert.AreEqual(OT_FRAME_BUSY, blocked.Error.Status);
                 draft.Dispose();

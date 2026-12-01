@@ -18,8 +18,11 @@ public sealed class CrtRollingBarEffect(double speed = 0.5, double height = 0.15
         double fade = Math.Clamp(Finite(FadeDistance), 0, 1) * barHeight;
         double intensity = Math.Clamp(Finite(Intensity), 0, 1);
         double cycle = cells.Height + barHeight * 2;
-        position = Advance(position, Math.Max(0, elapsed.TotalSeconds), Finite(Speed), cycle);
-        if (position < 0) position += cycle;
+        double seconds = Math.Max(0, elapsed.TotalSeconds), speed = Finite(Speed);
+        double next = position + seconds * speed;
+        // Like the pin, take the signed remainder after adding the movement to the old position.
+        // Reduce the movement first only when a finite speed overflows the intermediate result.
+        position = double.IsFinite(next) ? next % cycle : Advance(position, seconds, speed, cycle);
         double center = position - fade, half = barHeight / 2 + fade;
         for (int y = 0; y < cells.Height; y++)
         {

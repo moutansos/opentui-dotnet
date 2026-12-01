@@ -13,6 +13,7 @@ public sealed class FrameDraft : IDisposable
     private bool consumed;
     public FrameDrawingSurface Surface { get; }
     internal ResourceContext ResourceContext => session.ResourceContext;
+    internal (ulong LayoutEpoch, uint StorageEpoch) GeometryStamp => (request.layout_epoch, epoch);
     internal FrameDraft(NativeSession session, ot_scene_frame_request request, uint epoch)
     { this.session = session; this.request = request; this.epoch = epoch; Surface = new(this); }
 

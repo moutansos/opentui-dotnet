@@ -867,6 +867,9 @@ public sealed partial class CliRenderer : IAsyncDisposable
         // not extend that prefix with writes from later frame or presentation callbacks.
         if (!pendingResize.HasValue) splitResizeEntries = splitOutput.Count;
         pendingResize = size;
+        // Resize cannot apply until the old-width prefix has been submitted. A cancelled
+        // post-process can have put that work to sleep without consuming the FIFO.
+        if (splitResizeEntries != 0) scheduler?.RetryFailedPostProcess();
     }
 
     private void ApplyPendingResize() => ApplyPendingResizeCore(whileResuming: false);

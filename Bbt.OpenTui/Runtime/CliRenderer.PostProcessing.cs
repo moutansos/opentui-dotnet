@@ -1,3 +1,4 @@
+using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui;
@@ -18,12 +19,17 @@ public sealed partial class CliRenderer
         MutateRegistration(() => { postProcesses.Add(callback); return 0; });
     }
 
-    /// <summary>Removes all registrations equal to the supplied callback. Edits during delivery take
-    /// effect on the next frame.</summary>
+    /// <summary>Removes all registrations equal to the supplied callback. Changes to the callback list
+    /// take effect on the next frame. Removing a callback can retry scrollback held by a failed draft.</summary>
     public void RemovePostProcess(Action<FrameDrawingSurface, TimeSpan> callback)
     {
         ArgumentNullException.ThrowIfNull(callback);
-        MutateRegistration(() => postProcesses.RemoveAll(registered => registered == callback));
+        MutateRegistration(() =>
+        {
+            if (postProcesses.RemoveAll(registered => registered == callback) != 0 && splitOutput.Count != 0)
+                scheduler?.RetryFailedPostProcess();
+            return 0;
+        });
     }
 
     internal bool HasPostProcesses => postProcesses.Count != 0;
@@ -42,7 +48,3 @@ public sealed partial class CliRenderer
 
     internal void ReportPostProcessFailure(Exception error) => PostProcessFailed?.Invoke(this, error);
 }
-
-// Only this pre-commit application failure is recoverable. A draft cancellation or other
-// cleanup failure aggregates with it and still goes through the fatal host error boundary.
-internal sealed class PostProcessCallbackException(Exception cause) : Exception("A post-process callback failed.", cause);

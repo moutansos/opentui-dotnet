@@ -77,7 +77,7 @@ public static class PostProcessFilters
         });
     }
 
-    /// <summary>Maps background luminance to a printable ASCII ramp. Pooled glyphs and links keep their text.</summary>
+    /// <summary>Maps background luminance to a printable ASCII ramp. Tagged and linked cells keep their glyphs.</summary>
     public static void ApplyAsciiArt(FrameDrawingSurface surface, string ramp = AsciiRamp,
         Color? foreground = null, Color? background = null)
     {
@@ -92,7 +92,7 @@ public static class PostProcessFilters
             for (int x = 0; x < cells.Width; x++)
             {
                 int index = y * cells.Width + x;
-                if (!cells.IsPlainAscii(index)) continue;
+                if (!cells.IsUnlinkedScalar(index)) continue;
                 int tone = Math.Min(ramp.Length - 1, (int)(Luminance(cells.Background[index]) * ramp.Length));
                 cells.SetCell(x, y, new Rune(ramp[tone]), cells.Foreground[index], cells.Background[index], cells.Attributes(index));
             }
