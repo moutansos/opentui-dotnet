@@ -101,6 +101,20 @@ var splitFooter = new SplitFooterTests();
     ($"Console/{nameof(consoleOverlay.ConsoleReflowsAfterALateNativeWidthReply)}", consoleOverlay.ConsoleReflowsAfterALateNativeWidthReply),
     ($"Console/{nameof(consoleOverlay.AnOwnerClosedOutsideTheHostStillReleasesCapture)}", consoleOverlay.AnOwnerClosedOutsideTheHostStillReleasesCapture),
     ($"Console/{nameof(consoleOverlay.SplitFooterKeepsTheConsoleAndExplicitExternalOutputSeparate)}", consoleOverlay.SplitFooterKeepsTheConsoleAndExplicitExternalOutputSeparate),
+    ($"Console/{nameof(consoleOverlay.ReopeningAnUnchangedConsoleReturnsFromHomeToTheTail)}", consoleOverlay.ReopeningAnUnchangedConsoleReturnsFromHomeToTheTail),
+    ($"Console/{nameof(consoleOverlay.LoggerRetainsOnlyABoundedUnicodePrefixOfItsCategory)}", consoleOverlay.LoggerRetainsOnlyABoundedUnicodePrefixOfItsCategory),
+    .. new[] { 1, 2, 7 }.Select(height =>
+        ($"Console/{nameof(consoleOverlay.FailureFrameReservesRowsForTheLeadingExceptionBeforeRecentLogs)}/{height}",
+            (Func<Task>)(() => consoleOverlay.FailureFrameReservesRowsForTheLeadingExceptionBeforeRecentLogs(height)))),
+    .. new[] { false, true }.Select(flag =>
+        ($"Console/{nameof(consoleOverlay.CopyUsesThePresentedSelectionWhileAnIncompatibleDraftIsPending)}/{flag}",
+            (Func<Task>)(() => consoleOverlay.CopyUsesThePresentedSelectionWhileAnIncompatibleDraftIsPending(flag)))),
+    .. new[] { false, true }.Select(flag =>
+        ($"Console/{nameof(consoleOverlay.ConcurrentStopObservesAnAcceptedFinishTurnRejectedByContextDestruction)}/{flag}",
+            (Func<Task>)(() => consoleOverlay.ConcurrentStopObservesAnAcceptedFinishTurnRejectedByContextDestruction(flag)))),
+    .. new[] { false, true }.Select(flag =>
+        ($"Console/{nameof(consoleOverlay.OwnerlessShutdownFaultsAdmittedSuspendAndResumeWaiters)}/{flag}",
+            (Func<Task>)(() => consoleOverlay.OwnerlessShutdownFaultsAdmittedSuspendAndResumeWaiters(flag)))),
     ($"Console/{nameof(consoleOverlay.UnhandledFailurePresentsAQuietDiagnosticAndPreservesTheRunError)}/Disabled", () => consoleOverlay.UnhandledFailurePresentsAQuietDiagnosticAndPreservesTheRunError("Post", false)),
     .. new[] { "Post", "Presentation", "PostProcessSubscriber", "Measurement" }.Select(site =>
         ($"Console/{nameof(consoleOverlay.UnhandledFailurePresentsAQuietDiagnosticAndPreservesTheRunError)}/{site}",

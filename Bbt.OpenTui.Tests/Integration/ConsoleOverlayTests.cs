@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Renderables;
@@ -17,6 +18,262 @@ public sealed class ConsoleOverlayTests
         ConsoleOverlay = new() { SizePercent = 50, ErrorDisplayDuration = TimeSpan.Zero },
         Input = new() { CapabilityTimeout = TimeSpan.Zero },
     };
+
+    private static CliRendererOptions VisibleOverlay => Overlay with { ConsoleOverlay = Overlay.ConsoleOverlay with { StartVisible = true } };
+
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(7)]
+    public async Task FailureFrameReservesRowsForTheLeadingExceptionBeforeRecentLogs(int height)
+    {
+        await using HostedRuntimeDriver driver = new(48, height, options: VisibleOverlay);
+        await driver.StartAsync();
+        using ILoggerProvider provider = driver.Host.ConsoleOverlay!.CreateLoggerProvider();
+        ILogger logger = provider.CreateLogger("");
+        for (int index = 0; index < 10; index++) logger.LogInformation("recent log {Index}", index);
+        InvalidOperationException failure = new("FAILURE START " + new string('x', 80) + "\r\nFAILURE END");
+        driver.Host.Post(() => throw failure);
+        Assert.AreSame(failure, await Assert.ThrowsExactlyAsync<InvalidOperationException>(driver.JoinAsync));
+        var frame = driver.Host.Context.Session.CaptureFrame();
+        if (height > 1) Assert.Contains("Console: host failure", frame.GetText(0, 0, 48));
+        Assert.Contains("InvalidOperationException: FAILURE START", frame.GetText(0, height > 1 ? 1 : 0, 48));
+        string display = frame.ToPlainText();
+        if (height < 7)
+        {
+            Assert.DoesNotContain("FAILURE END", display);
+            Assert.DoesNotContain("recent log", display);
+        }
+        else
+        {
+            Assert.Contains("FAILURE END", display);
+            Assert.DoesNotContain("recent log 0", display);
+            Assert.IsTrue(display.IndexOf("FAILURE END", StringComparison.Ordinal) <
+                display.IndexOf("recent log 9", StringComparison.Ordinal));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CopyUsesThePresentedSelectionWhileAnIncompatibleDraftIsPending(bool replaceHistory)
+    {
+        bool writable = true;
+        List<byte> delivered = [];
+        await using HostedRuntimeDriver driver = new(42, 10, options: VisibleOverlay, output: SessionOutput.ToWriter(bytes =>
+        {
+            if (!writable) return 0;
+            delivered.AddRange(bytes.ToArray());
+            return bytes.Length;
+        }));
+        TerminalConsole console = driver.Host.ConsoleOverlay!;
+        List<string> copied = [];
+        console.CopyRequested += (_, text) => copied.Add(text);
+        using ILoggerProvider provider = console.CreateLoggerProvider();
+        ILogger logger = provider.CreateLogger("");
+        await driver.StartAsync();
+        logger.LogInformation("selection here");
+        await driver.RunUntilIdleAsync();
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 0, 6, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Drag, 3, 6, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 3, 6, MouseButton.Left));
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual("sele", await driver.ReadAsync(console.GetSelectedText));
+
+        await driver.DispatchAsync(() =>
+        {
+            writable = false;
+            console.Position = ConsolePosition.Top;
+            if (replaceHistory) logger.LogInformation("new log in the draft");
+        });
+        try
+        {
+            await driver.AdvanceAsync();
+            Assert.AreEqual(FrameStatus.Pending, driver.Attempts[^1].Status);
+            Assert.AreEqual(new CellRect(0, 5, 42, 5), await driver.ReadAsync(() => console.PresentedBounds));
+            Assert.AreEqual("sele", await driver.ReadAsync(console.GetSelectedText));
+            Assert.IsEmpty(copied);
+            await driver.InputAsync(new KeyEventArgs("c", KeyModifiers.Control | KeyModifiers.Shift));
+            CollectionAssert.AreEqual(new[] { "sele" }, copied);
+        }
+        finally { await driver.DispatchAsync(() => { writable = true; driver.Host.Context.Session.NotifyWritable(); }); }
+
+        await driver.RunUntilIdleAsync();
+        Assert.AreEqual(new CellRect(0, 0, 42, 5), await driver.ReadAsync(() => console.PresentedBounds));
+        Assert.AreEqual(replaceHistory ? "" : "sele", await driver.ReadAsync(console.GetSelectedText));
+        Assert.DoesNotContain("\x1b]52;", Encoding.UTF8.GetString(delivered.ToArray()));
+    }
+
+    [TestMethod]
+    public async Task ReopeningAnUnchangedConsoleReturnsFromHomeToTheTail()
+    {
+        await using HostedRuntimeDriver driver = new(42, 10, options: VisibleOverlay);
+        TerminalConsole console = driver.Host.ConsoleOverlay!;
+        using ILoggerProvider provider = console.CreateLoggerProvider();
+        ILogger logger = provider.CreateLogger("");
+        await driver.StartAsync();
+        for (int line = 0; line < 10; line++) logger.LogInformation("line {Number}", line);
+        await driver.RunUntilIdleAsync();
+        Assert.Contains("line 9", (await driver.CaptureAsync()).ToPlainText());
+        await driver.InputAsync(new KeyEventArgs("home"));
+        await driver.RunUntilIdleAsync();
+        Assert.Contains("line 0", (await driver.CaptureAsync()).ToPlainText());
+        await driver.DispatchAsync(console.Hide);
+        await driver.RunUntilIdleAsync();
+        Assert.IsNull(await driver.ReadAsync(() => console.PresentedBounds));
+        await driver.DispatchAsync(console.Show);
+        await driver.RunUntilIdleAsync();
+        string display = (await driver.CaptureAsync()).ToPlainText();
+        Assert.Contains("line 9", display);
+        Assert.DoesNotContain("line 0", display);
+    }
+
+    [TestMethod]
+    public async Task LoggerRetainsOnlyABoundedUnicodePrefixOfItsCategory()
+    {
+        await using HostedRuntimeDriver driver = new(320, 8, options: VisibleOverlay);
+        using ILoggerProvider provider = driver.Host.ConsoleOverlay!.CreateLoggerProvider();
+        (ILogger logger, WeakReference<string> inputCategory) = CreateOversizeCategoryLogger(provider);
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+        Assert.IsFalse(inputCategory.TryGetTarget(out _), "The active logger retained the caller's oversized category.");
+        await driver.StartAsync();
+        logger.LogInformation("category sentinel");
+        await driver.RunUntilIdleAsync();
+        string display = (await driver.CaptureAsync()).ToPlainText();
+        Assert.Contains("\\x1B" + new string('x', 254) + ": category sentinel", display);
+        Assert.DoesNotContain("\uFFFD", display);
+        Assert.DoesNotContain("unretained suffix", display);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (ILogger, WeakReference<string>) CreateOversizeCategoryLogger(ILoggerProvider provider)
+    {
+        string category = "\x1b" + new string('x', 254) + "🙂 unretained suffix " + new string('y', 500_000);
+        return (provider.CreateLogger(category), new(category));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ConcurrentStopObservesAnAcceptedFinishTurnRejectedByContextDestruction(bool cancellationFails)
+    {
+        using OriginalWriters streams = new();
+        using ManualResetEventSlim allowCancel = new(), allowDestroy = new();
+        TaskCompletionSource cancelEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource destroyEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        InvalidOperationException cancellationFailure = new("input cancellation failure");
+        await using HostedRuntimeDriver driver = new(terminal: true, options: Overlay);
+        CliRenderer host = driver.Host;
+        NativeSession session = host.Context.Session;
+        driver.InputCancellation = () =>
+        {
+            cancelEntered.TrySetResult();
+            Assert.IsTrue(allowCancel.Wait(Timeout));
+            if (cancellationFails) throw cancellationFailure;
+        };
+        await driver.StartAsync();
+        Task stop = Task.Run(host.Stop);
+        Task close;
+        try
+        {
+            await cancelEntered.Task.WaitAsync(Timeout);
+            int armed = 1;
+            driver.Clock.BeforeTimestamp = () =>
+            {
+                // Context close timestamps each (including retired) Session participant
+                // before destroying the Context. Park that turn after the terminal Session
+                // is gone but while the owner can still accept deferred control work.
+                if (!host.CheckAccess() || !session.IsDestroyed || Interlocked.Exchange(ref armed, 0) == 0) return;
+                destroyEntered.TrySetResult();
+                Assert.IsTrue(allowDestroy.Wait(Timeout));
+            };
+            close = driver.SettleTerminalTransitionAsync(host.Context.ResourceContext.CloseAsync(Timeout).AsTask());
+            await destroyEntered.Task.WaitAsync(Timeout);
+            Assert.IsFalse(host.Context.ResourceContext.Native.State.IsNativeDestroyed);
+            Assert.AreNotSame(streams.Out, Console.Out);
+            allowCancel.Set();
+            await stop.WaitAsync(Timeout); // Finish has been accepted but cannot run ahead of the close turn.
+            Assert.IsFalse(driver.InputDisposed);
+        }
+        finally
+        {
+            allowCancel.Set();
+            allowDestroy.Set();
+            driver.Clock.BeforeTimestamp = null;
+        }
+        await close.WaitAsync(Timeout);
+        if (cancellationFails)
+        {
+            AggregateException error = await Assert.ThrowsExactlyAsync<AggregateException>(driver.JoinAsync);
+            Assert.AreSame(cancellationFailure, error.Flatten().InnerExceptions.Single());
+        }
+        else await Assert.ThrowsExactlyAsync<ObjectDisposedException>(driver.JoinAsync);
+        Assert.IsTrue(driver.InputDisposed);
+        Assert.AreEqual(TerminalState.Restored, session.TerminalState);
+        streams.AssertRestored();
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OwnerlessShutdownFaultsAdmittedSuspendAndResumeWaiters(bool resume)
+    {
+        using OriginalWriters streams = new();
+        using ManualResetEventSlim allowCancel = new();
+        TaskCompletionSource cancelEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource outputBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource readerExit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool writable = true;
+        await using HostedRuntimeDriver driver = new(terminal: true, options: Overlay, output: SessionOutput.ToWriter(bytes =>
+        {
+            if (writable) return bytes.Length;
+            outputBlocked.TrySetResult();
+            return 0;
+        }));
+        driver.DisconnectCancellation = () => { cancelEntered.TrySetResult(); Assert.IsTrue(allowCancel.Wait(Timeout)); };
+        if (!resume) driver.InputExitGate = readerExit.Task;
+        await driver.StartAsync();
+        CliRenderer host = driver.Host;
+        NativeSession session = host.Context.Session;
+        Task pending;
+        Task stop;
+        try
+        {
+            if (resume)
+            {
+                await driver.SettleTerminalTransitionAsync(host.SuspendAsync());
+                await driver.DispatchAsync(() => writable = false);
+                pending = host.ResumeAsync();
+                await outputBlocked.Task.WaitAsync(Timeout);
+                Assert.AreEqual(TerminalState.Resuming, session.TerminalState);
+            }
+            else
+            {
+                pending = host.SuspendAsync();
+                await driver.DispatchAsync(() => { }); // FIFO fence for admission, not the held reader's exit.
+                Assert.IsTrue(session.TerminalState is TerminalState.Suspending or TerminalState.Suspended);
+            }
+            Assert.IsFalse(pending.IsCompleted);
+            stop = Task.Run(host.Stop);
+            await cancelEntered.Task.WaitAsync(Timeout);
+            if (resume)
+                await session.ResourceContext.Native.ControlAsync(_ => { writable = true; session.NotifyWritable(); return 0; });
+            await driver.SettleTerminalTransitionAsync(host.Context.ResourceContext.CloseAsync(Timeout).AsTask());
+            Assert.IsFalse(pending.IsCompleted, "A transition should settle from host teardown, not from external native close alone.");
+        }
+        finally
+        {
+            allowCancel.Set();
+            readerExit.TrySetResult();
+            if (!writable && !session.IsDestroyed)
+                await session.ResourceContext.Native.ControlAsync(_ => { writable = true; session.NotifyWritable(); return 0; });
+        }
+        await stop.WaitAsync(Timeout);
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(driver.JoinAsync);
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => pending.WaitAsync(Timeout));
+        Assert.IsTrue(driver.InputDisposed);
+        streams.AssertRestored();
+    }
 
     [TestMethod]
     public async Task TerminalCapturesBothWritersWhileHiddenAndRestoresTheOriginals()

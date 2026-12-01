@@ -3,12 +3,16 @@
 import fcntl
 import os
 import pty
+import re
 import select
 import struct
 import subprocess
 import sys
 import termios
 import time
+
+
+COPY_PREVIEW = re.compile(rb'Selected:(?: |\x1b\[[0-9;]*[Hm])*CONSOLE')
 
 
 def check(executable, command):
@@ -23,7 +27,7 @@ def check(executable, command):
                                    stdout=slave, stderr=subprocess.PIPE, env=env)
         sources = [master, process.stderr.fileno()]
         deadline = time.monotonic() + 15
-        sent = sent_replies = False
+        sent = sent_copy = sent_replies = False
         while process.poll() is None:
             assert time.monotonic() < deadline, (bytes(screen[-2000:]), bytes(diagnostics))
             for source in select.select(sources, [], [], 0.10)[0]:
@@ -38,6 +42,13 @@ def check(executable, command):
                                 (b'CONSOLE-STDOUT', b'CONSOLE-STDERR', b'CONSOLE-LOGGER')):
                 assert not diagnostics, 'Console.Error escaped capture'
                 assert not (termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO))
+                if command == b'q' and not COPY_PREVIEW.search(screen):
+                    if not sent_copy:
+                        # The 40%-high bottom panel's first log row is terminal row 17.
+                        # Drag across CONSOLE, then explicitly request the in-scene copy preview.
+                        os.write(master, b'\x1b[<0;1;17M\x1b[<32;7;17M\x1b[<0;7;17m\x1b[99;6u')
+                        sent_copy = True
+                    continue
                 if command is None:
                     process.terminate()  # The host owns SIGTERM while the terminal is active.
                 else:
@@ -55,6 +66,8 @@ def check(executable, command):
         assert b'\x1b]777;capture-only\x07' not in screen
         assert b'\\x1B]777;capture-only\\x07' in screen
         assert b'\x1b]52;' not in screen
+        if command == b'q':
+            assert sent_copy and COPY_PREVIEW.search(screen)
         assert screen.index(b'CONSOLE-RESTORED-OUT') > restore
         assert diagnostics == b'CONSOLE-RESTORED-ERROR\n', bytes(diagnostics)
         assert termios.tcgetattr(slave) == before
@@ -74,4 +87,4 @@ def check(executable, command):
 if __name__ == '__main__':
     for key in (b'q', b'f', None):
         check(os.path.abspath(sys.argv[1]), key)
-    print('Console overlay captured stdout, stderr and ILogger without raw writes, presented a fault, and restored the real PTY and both writers.')
+    print('Console overlay captured stdout, stderr and ILogger, previewed an explicit copy, displayed a fault, and restored the real PTY and both writers.')

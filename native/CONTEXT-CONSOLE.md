@@ -46,6 +46,8 @@ logging provider or the process streams.
   restoration or abandonment fence and input cleanup then restore the original
   writer objects before the run settles. Held references to retired capture
   writers discard writes: they cannot forward into a later host's terminal.
+  If external Context destruction rejects queued host teardown, the host waits
+  for owner exit and faults any admitted suspend or resume that did not settle.
 - Capture is for the managed `Console` properties. Do not keep and write to a
   pre-capture writer, replace the writers concurrently with the terminal host,
   or send bytes via `Console.OpenStandardOutput`, direct file descriptors or
@@ -58,8 +60,9 @@ logging provider or the process streams.
   C0/C1 controls (except tab) are displayed as `\xNN`. Invalid UTF-16 is replaced.
   Capture records at most **1,024 UTF-16 code units per row** and processes at
   most **16,384 per write or message/detail string**, followed by a truncation
-  mark when data is dropped. Logger categories use at most 256 code units. These
-  bounds cover retained text, not application allocations inside a formatter.
+  mark when data is dropped. The logger retains at most 256 code units of its
+  category from creation and does not split a surrogate pair at that boundary.
+  These bounds cover retained text, not application allocations inside a formatter.
   The native text view exposes the newest **3,000 wrapped rows** to scrolling.
 
 ## Display and input
@@ -90,14 +93,18 @@ are enabled its cells may cover the console.
 Position applies the percentage to rows for Top/Bottom and columns for
 Left/Right, with a one-cell minimum. The default is Bottom at 30%. `Toggle`
 cycles hidden → focused, blurred → focused, focused → hidden. There is no
-reserved global toggle key. Host key/paste subscribers still run before console
-defaults; `PreventDefault` skips console bindings. Widget key and paste targets
+reserved global toggle key. Reopening a hidden console returns to the log tail.
+Host key/paste subscribers still run before console defaults; `PreventDefault`
+skips console bindings. Widget key and paste targets
 are suppressed while the console has input focus; their scene focus is retained.
 The mouse wheel scrolls over the panel. Left drag selects native grapheme cells;
 the endpoint clamps to the viewport and there is no timed drag autoscroll. A
 drag freezes history updates until release; a subsequent history replacement
-clears the native selection. Clicking outside the panel returns keyboard input
-to the scene. A button is shown when subscribed and there is room in the title.
+clears the native selection when the replacement presents. Copy continues using
+the last presented overlay's selection while an incompatible draft is pending.
+Explicitly hiding the console clears the selection immediately. Clicking outside
+the panel returns keyboard input to the scene. A button is shown when subscribed
+and there is room in the title.
 
 Selection and the `CopyRequested` event perform no clipboard I/O. Applications
 can use the owned `GetSelectedText()` string or explicitly call
@@ -111,8 +118,11 @@ scene instead of accessing the clipboard.
 ## Unhandled failures
 
 `OpenOnError` defaults to true in overlay mode. On an unhandled run failure,
-the host attempts one final full-viewport diagnostic containing the recent log
-tail and the exception type and message. It uses the same Session and waits
+the host attempts one final full-viewport diagnostic. It reserves the first
+body rows for the exception type and the start of its message, wrapping at
+native display width, then fills any remaining rows with the recent log tail.
+It uses its only row for the exception in a one-row viewport. The diagnostic
+does not change the normal log history. It uses the same Session and waits
 up to one second for ordered output and presentation. It does not call the
 application's frame, measurement, post-process or presentation callbacks again.
 On a real terminal a delivered diagnostic remains visible for
@@ -143,6 +153,6 @@ dotnet script --disable-isolated-load-context build.csx -- --ci
 ```
 
 The FrameVerifier runs the shared headless cases and the actual sandbox PTY
-probe in JIT, trimmed JIT and NativeAOT. The PTY checks both normal and faulted
-restoration, raw-mode boundaries, no direct captured write or clipboard output,
-and real stdout/stderr writes after the run returns.
+probe in JIT, trimmed JIT and NativeAOT. The PTY checks normal, faulted and
+signal-driven restoration, raw-mode boundaries, the explicit native selection
+copy preview without clipboard I/O, and stdout/stderr writes after the run returns.

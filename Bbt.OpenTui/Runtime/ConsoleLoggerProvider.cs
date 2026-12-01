@@ -4,11 +4,18 @@ namespace Bbt.OpenTui.Runtime;
 
 internal sealed class ConsoleLoggerProvider(ConsoleHistory history, LogLevel minimumLevel) : ILoggerProvider
 {
+    private const int CategoryLimit = 256;
     private ConsoleHistory? sink = history;
 
     public ILogger CreateLogger(string categoryName)
     {
         ArgumentNullException.ThrowIfNull(categoryName);
+        if (categoryName.Length > CategoryLimit)
+        {
+            int length = CategoryLimit;
+            if (char.IsSurrogatePair(categoryName[length - 1], categoryName[length])) length--;
+            categoryName = categoryName[..length];
+        }
         return new Logger(this, categoryName);
     }
 

@@ -66,7 +66,7 @@ internal sealed class ConsoleHistory
             Source source = new(level);
             if (category.Length != 0)
             {
-                Append(source, category.AsSpan(0, Math.Min(category.Length, 256)), false);
+                Append(source, category, false);
                 Append(source, ": ", false);
             }
             Append(source, text, true);
@@ -111,6 +111,24 @@ internal sealed class ConsoleHistory
         else line.Text.Append(value);
     }
 
+    internal static string FormatFailure(string type, string message)
+    {
+        Line line = new(LogLevel.Critical);
+        foreach (char value in type)
+        {
+            AppendCell(line, value);
+            if (line.Truncated) return Format(line);
+        }
+        AppendCell(line, ':');
+        AppendCell(line, ' ');
+        foreach (char value in message)
+        {
+            AppendCell(line, value is '\r' or '\n' ? ' ' : value);
+            if (line.Truncated) break;
+        }
+        return Format(line);
+    }
+
     internal long Revision { get { lock (gate) return revision; } }
 
     internal (long Revision, (string Text, LogLevel Level)[] Lines) Snapshot()
@@ -120,13 +138,15 @@ internal sealed class ConsoleHistory
             var snapshot = new (string, LogLevel)[lines.Count];
             int index = 0;
             foreach (Line line in lines)
-            {
-                string text = line.Text.ToString() + (line.Truncated ? Truncation : line.PendingCr ? "\\x0D" : "");
-                // TextWriter accepts independent UTF-16 code units; native requires valid UTF-8.
-                if (text.Any(char.IsSurrogate)) text = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(text));
-                snapshot[index++] = (text, line.Level);
-            }
+                snapshot[index++] = (Format(line), line.Level);
             return (revision, snapshot);
         }
+    }
+
+    private static string Format(Line line)
+    {
+        string text = line.Text.ToString() + (line.Truncated ? Truncation : line.PendingCr ? "\\x0D" : "");
+        // TextWriter accepts independent UTF-16 code units; native requires valid UTF-8.
+        return text.Any(char.IsSurrogate) ? Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(text)) : text;
     }
 }

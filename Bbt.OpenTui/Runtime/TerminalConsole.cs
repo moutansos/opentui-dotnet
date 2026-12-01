@@ -26,6 +26,9 @@ public sealed class TerminalConsole
     private long documentRevision = -1;
     private CellPoint? dragAnchor;
     private Panel? mapping, candidate, presented;
+    // Selection is read from the native view on a presented mapping. Keep its owned
+    // text while the view is reused to prepare a draft that has not been delivered.
+    private (TextBufferView? View, long Revision, string? Text) presentedSelection;
 
     // This is the one overlay rectangle, not an application scene node or hit model.
     // Native determines the wrapping, viewport rows, and selection within it.
@@ -110,6 +113,7 @@ public sealed class TerminalConsole
         if (!visible) return;
         visible = focused = false;
         followTail = true;
+        top = maxTop;
         ClearSelection();
         host.RequestRender();
     }
@@ -127,7 +131,7 @@ public sealed class TerminalConsole
     public string GetSelectedText()
     {
         host.VerifyConsoleAccess();
-        return visible && mapping == presented && presented is { Body.Height: > 0 } ? view?.GetSelectedText() ?? "" : "";
+        return visible ? presentedSelection.Text ?? "" : "";
     }
 
     /// <summary>Explicitly writes a nonempty selection using the host's checked clipboard service.</summary>
@@ -169,6 +173,7 @@ public sealed class TerminalConsole
     {
         CancelDrag();
         view?.ClearLocalSelection();
+        presentedSelection = default;
     }
 
     internal void HandleKey(KeyEventArgs key)
@@ -209,10 +214,10 @@ public sealed class TerminalConsole
     private void RequestCopy()
     {
         if (CopyRequested is not { } handlers || GetSelectedText() is not { Length: > 0 } text) return;
-        long selection = view!.SelectionRevision;
+        var selection = presentedSelection;
         foreach (EventHandler<string> handler in handlers.GetInvocationList())
         {
-            if (!visible || !focused || host.ConsoleInputInterrupted || view.SelectionRevision != selection) break;
+            if (!visible || !focused || host.ConsoleInputInterrupted || presentedSelection != selection) break;
             handler(this, text);
         }
     }
@@ -248,6 +253,7 @@ public sealed class TerminalConsole
                 CellPoint start = ToBody(panel.Body, point);
                 dragAnchor = start;
                 view!.SetLocalSelection(start.X, start.Y, start.X, start.Y, SelectionBackground);
+                RecordPresentedSelection();
                 host.RequestRender();
             }
         }
@@ -259,6 +265,7 @@ public sealed class TerminalConsole
             {
                 CellPoint end = ToBody(panel.Body, point);
                 view!.UpdateLocalSelection(start.X, start.Y, end.X, end.Y, SelectionBackground);
+                RecordPresentedSelection();
             }
             host.RequestRender();
         }
@@ -281,22 +288,58 @@ public sealed class TerminalConsole
         }
         buffer ??= new(host.Context.ResourceContext, bounds.Width, bounds.Height, widthMethod: widthMethod);
         if (buffer.Width != bounds.Width || buffer.Height != bounds.Height) buffer.Resize(bounds.Width, bounds.Height);
-        candidate = Draw(buffer, bounds, failure: false);
+        candidate = Draw(buffer, bounds);
         surface.Compose(buffer, bounds.X, bounds.Y);
     }
 
-    internal void Presented() => presented = candidate;
+    internal void Presented()
+    {
+        presented = candidate;
+        RecordPresentedSelection();
+    }
+
+    private void RecordPresentedSelection()
+    {
+        if (!visible || presented is not { Body.Height: > 0 } || view is null)
+        {
+            presentedSelection = default;
+            return;
+        }
+        long revision = view.SelectionRevision;
+        if (!ReferenceEquals(presentedSelection.View, view) || presentedSelection.Revision != revision)
+            presentedSelection = (view, revision, view.GetSelectedText());
+    }
 
     internal void PaintFailure(OptimizedBuffer destination, Exception error)
     {
-        CancelDrag();
         string type = error.GetType().Name;
         string message;
-        try { message = error.Message; }
+        try { message = error.Message ?? ""; }
         catch (Exception) { message = "The exception did not provide a readable message."; }
-        History.Log(LogLevel.Critical, type, message, null);
-        followTail = true;
-        Draw(destination, new(0, 0, destination.Width, destination.Height), failure: true);
+        int width = destination.Width;
+        int firstRow = destination.Height > 1 ? 1 : 0;
+        int rows = destination.Height - firstRow;
+        if (firstRow != 0) DrawTitle(destination, "Console: host failure");
+        else destination.Clear(Background);
+
+        // The diagnostic has its own temporary document. Keep its leading native
+        // wrapped rows ahead of the log tail without inserting it into normal history.
+        using TextBuffer diagnostic = new(host.Context.ResourceContext, destination.WidthMethod);
+        using TextBufferView diagnosticView = diagnostic.CreateView();
+        diagnosticView.SetWrapMode(WrapMode.Character);
+        diagnosticView.SetWrapWidth((uint)width);
+        diagnostic.SetStyledText(new StyledText(new StyledChunk(ConsoleHistory.FormatFailure(type, message),
+            new TextStyle(Foreground: LogColor(LogLevel.Critical)))));
+        int failureRows = Math.Min(rows, diagnosticView.VirtualLineCount);
+        diagnosticView.SetViewport(0, 0, width, failureRows);
+        diagnosticView.Draw(destination, 0, firstRow);
+
+        int logRows = Math.Min(rows - failureRows, DisplayLineLimit);
+        if (logRows == 0) return;
+        diagnostic.SetStyledText(StyleHistory(History.Snapshot().Lines));
+        int logTop = Math.Max(0, diagnosticView.VirtualLineCount - logRows);
+        diagnosticView.SetViewport(0, logTop, width, logRows);
+        diagnosticView.Draw(destination, 0, firstRow + failureRows);
     }
 
     private CellRect GetBounds(int width, int height)
@@ -312,11 +355,11 @@ public sealed class TerminalConsole
         };
     }
 
-    private Panel Draw(OptimizedBuffer target, CellRect bounds, bool failure)
+    private Panel Draw(OptimizedBuffer target, CellRect bounds)
     {
         int rows = bounds.Height - 1;
         WidthMethod widthMethod = target.WidthMethod;
-        bool copyButton = !failure && rows > 0 && CopyRequested is not null && bounds.Width >= CopyLabel.Length + 18;
+        bool copyButton = rows > 0 && CopyRequested is not null && bounds.Width >= CopyLabel.Length + 18;
         bool sameBounds = mapping?.Bounds == bounds;
         if (!sameBounds) CancelDrag();
         if (rows > 0)
@@ -326,13 +369,18 @@ public sealed class TerminalConsole
             if (!sameBounds || mapping?.Revision != documentRevision || mapping?.Top != top)
                 PrepareViewport(bounds.Width, rows);
         }
-        target.Clear(Background);
-        target.FillRect(0, 0, bounds.Width, 1, TitleBackground);
-        target.DrawText(failure ? "Console: host failure" : focused ? "Console (Focused)" : "Console", 0, 0, Color.White, TitleBackground);
+        DrawTitle(target, focused ? "Console (Focused)" : "Console");
         if (copyButton)
             target.DrawText(CopyLabel, bounds.Width - CopyLabel.Length, 0, view?.HasSelection == true ? Color.White : Color.Rgb(140, 145, 149), TitleBackground);
         if (rows > 0) view!.Draw(target, 0, 1);
         return (mapping = new(bounds, top, documentRevision, widthMethod, copyButton)).Value;
+    }
+
+    private static void DrawTitle(OptimizedBuffer target, string title)
+    {
+        target.Clear(Background);
+        target.FillRect(0, 0, target.Width, 1, TitleBackground);
+        target.DrawText(title, 0, 0, Color.White, TitleBackground);
     }
 
     private void EnsureDocument(WidthMethod widthMethod)
@@ -354,10 +402,12 @@ public sealed class TerminalConsole
         if (dragAnchor.HasValue || documentRevision == History.Revision) return;
         var snapshot = History.Snapshot();
         view!.ClearLocalSelection();
-        document!.SetStyledText(new StyledText(snapshot.Lines.Select((line, index) => new StyledChunk(
-            index == snapshot.Lines.Length - 1 ? line.Text : line.Text + "\n", new TextStyle(Foreground: LogColor(line.Level))))));
+        document!.SetStyledText(StyleHistory(snapshot.Lines));
         documentRevision = snapshot.Revision;
     }
+
+    private static StyledText StyleHistory((string Text, LogLevel Level)[] lines) => new(lines.Select((line, index) =>
+        new StyledChunk(index == lines.Length - 1 ? line.Text : line.Text + "\n", new TextStyle(Foreground: LogColor(line.Level)))));
 
     private void PrepareViewport(int width, int rows)
     {
@@ -386,6 +436,7 @@ public sealed class TerminalConsole
         view = null;
         document = null;
         buffer = null;
+        presentedSelection = default;
         CopyRequested = null;
     }
 }

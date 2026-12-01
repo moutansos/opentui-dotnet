@@ -299,7 +299,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
     {
         bool routeMouse = input is MouseEventArgs && useMouse;
         long mouseEpoch = routeMouse ? pointers!.MouseEpoch : 0;
-        if (!scheduler!.CanDispatchInput(publishDuePresentation: routeMouse)) return;
+        if (!scheduler!.CanDispatchInput(publishDuePresentation: routeMouse || (ConsoleOverlay is not null && input is KeyEventArgs))) return;
         if (inputPaused && input is not TerminalReplyEventArgs) return;
         switch (input)
         {
@@ -675,29 +675,51 @@ public sealed partial class CliRenderer : IAsyncDisposable
             if (accepting) PostInternal(callback);
     }
 
-    private Task PostInternal(Action callback, bool cleanup = false)
+    private Task PostInternal(Action callback) => PostHostTurn(NativeOperation.Mutation, () =>
+    {
+        try { if (!stopping.IsCancellationRequested) callback(); }
+        catch (Exception error) { Finish(error); }
+    }, OnWorkRejected);
+
+    private void OnWorkRejected(ObjectDisposedException error)
+    {
+        lock (gate)
+        {
+            if (!accepting) return; // A stop that has already claimed admission owns its failure and finish turn.
+            accepting = false;
+            QueueFinish(error);
+        }
+    }
+
+    private void QueueFinish(Exception? primary) =>
+        _ = PostHostTurn(NativeOperation.Control, () => Finish(primary),
+            error => _ = Task.Run(() => FinishWithoutOwnerAsync(primary, error)));
+
+    private Task PostHostTurn(NativeOperation operation, Action callback, Action<ObjectDisposedException> rejected)
     {
         try
         {
             // Always FIFO, even if called by an owner timer/output notification or another callback.
-            return Owner.InvokeAsync(cleanup ? NativeOperation.Control : NativeOperation.Mutation, _ =>
+            Task turn = Owner.InvokeAsync(operation, _ =>
             {
-                try { if (cleanup || !stopping.IsCancellationRequested) callback(); }
-                catch (Exception error) { Finish(error); }
+                callback();
                 return 0;
-            }, control: cleanup, defer: true);
+            }, control: operation == NativeOperation.Control, defer: true);
+            return ObserveHostTurnAsync(turn, rejected);
         }
         catch (ObjectDisposedException error)
         {
-            accepting = false;
-            if (!cleanup) PostInternal(() => Finish(error), cleanup: true);
-            else
-            {
-                // No owner remains. Do not run managed scene cleanup off-thread.
-                _ = Task.Run(() => FinishWithoutOwnerAsync(error));
-            }
+            rejected(error);
             return Task.CompletedTask;
         }
+    }
+
+    private static async Task ObserveHostTurnAsync(Task turn, Action<ObjectDisposedException> rejected)
+    {
+        // Context close can start in an empty owner queue, admit a deferred control turn
+        // during destruction, and reject it at thread exit before its delegate ever ran.
+        try { await turn.ConfigureAwait(false); }
+        catch (ObjectDisposedException error) { rejected(error); }
     }
 
     /// <summary>Requests shutdown without disposing the context. Safe from any thread, including callbacks.</summary>
@@ -717,7 +739,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         Exception? failure = null;
         try { stopping.Cancel(); }
         catch (Exception error) { failure = error; }
-        lock (gate) PostInternal(() => Finish(failure), cleanup: true);
+        lock (gate) QueueFinish(failure);
     }
 
     /// <summary>Starts continuous frames within the active run and resumes paused scheduling. Requires UI access.</summary>
@@ -1116,11 +1138,20 @@ public sealed partial class CliRenderer : IAsyncDisposable
         scheduler.RenderInitial();
     }
 
+    private bool TryBeginFinish()
+    {
+        lock (gate)
+        {
+            if (finished) return false;
+            finished = true;
+            accepting = false;
+            return true;
+        }
+    }
+
     private void Finish(Exception? primary = null)
     {
-        if (finished) return;
-        finished = true;
-        lock (gate) accepting = false;
+        if (!TryBeginFinish()) return;
         if (terminalDimensions && (primary is TerminalDisconnectedException ||
             (IsOutputLoss(primary) && ReferenceEquals(primary, Context.Session.OutputFailure))))
         {
@@ -1128,21 +1159,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
             primary = null;
         }
         List<Exception> errors = primary is null ? [] : [primary];
-        RenderContext.TryCleanup(stopping.Cancel, errors);
-        cancellationRegistration.Unregister();
-        transition?.Completion.TrySetCanceled(stopping.Token);
-        transition = null;
-        DiscardTerminalControls();
-        RenderContext.TryCleanup(ResetTerminalServices, errors);
-        themeReady.TrySetResult(ThemeMode);
-        lock (gate) ClearRawInputHandlers();
-        RenderContext.TryCleanup(() => capabilityTimer?.Dispose(), errors);
-        RenderContext.TryCleanup(() => splitSeedTimer?.Dispose(), errors);
-        RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
-        RenderContext.TryCleanup(() => scheduler?.Dispose(), errors);
-        AnimationClock.Clear();
-        postProcesses.Clear();
-        pendingResize = null;
+        FinishManagedRun(errors);
         if (acquired)
         {
             RenderContext.TryCleanup(() => Context.Session.ObserveOutput(null), errors);
@@ -1161,6 +1178,26 @@ public sealed partial class CliRenderer : IAsyncDisposable
             RenderContext.TryCleanup(surface.Dispose, errors);
         if (ownsRenderer) RenderContext.TryCleanup(renderer.Dispose, errors); // This facade only borrows the Session.
         _ = FinishTransportAsync(errors);
+    }
+
+    private void FinishManagedRun(List<Exception> errors, ObjectDisposedException? ownerError = null)
+    {
+        RenderContext.TryCleanup(stopping.Cancel, errors);
+        cancellationRegistration.Unregister();
+        if (ownerError is null) transition?.Completion.TrySetCanceled(stopping.Token);
+        else transition?.Completion.TrySetException(ownerError);
+        transition = null;
+        DiscardTerminalControls();
+        RenderContext.TryCleanup(ResetTerminalServices, errors);
+        themeReady.TrySetResult(ThemeMode);
+        lock (gate) ClearRawInputHandlers();
+        RenderContext.TryCleanup(() => capabilityTimer?.Dispose(), errors);
+        RenderContext.TryCleanup(() => splitSeedTimer?.Dispose(), errors);
+        RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
+        RenderContext.TryCleanup(() => scheduler?.Dispose(), errors);
+        AnimationClock.Clear();
+        postProcesses.Clear();
+        pendingResize = null;
     }
 
     private async Task FinishTransportAsync(List<Exception> errors)
@@ -1226,12 +1263,13 @@ public sealed partial class CliRenderer : IAsyncDisposable
         RenderContext.ThrowCleanup(errors);
     }
 
-    private async Task FinishWithoutOwnerAsync(Exception primary)
+    private async Task FinishWithoutOwnerAsync(Exception? primary, ObjectDisposedException ownerError)
     {
-        List<Exception> errors = [primary];
-        RenderContext.TryCleanup(stopping.Cancel, errors);
-        cancellationRegistration.Unregister();
+        // Retire managed state only after the last owner turn. A started Finish still owns teardown.
         await Owner.ThreadExited.ConfigureAwait(false);
+        if (!TryBeginFinish()) return;
+        List<Exception> errors = [primary ?? ownerError];
+        FinishManagedRun(errors, ownerError);
         await FinishTransportAsync(errors).ConfigureAwait(false);
     }
 

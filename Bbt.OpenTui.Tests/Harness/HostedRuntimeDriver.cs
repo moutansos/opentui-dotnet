@@ -31,6 +31,8 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal bool InputRaw => source.Raw;
     // Optional input-source seam for tests of in-progress EOF/cancellation teardown. Set before RunAsync.
     internal Task? InputExitGate { set => source.ExitGate = value; }
+    internal Action? InputCancellation { set => source.OnInputCancellation = value; }
+    internal Action? DisconnectCancellation { set => source.OnDisconnectCancellation = value; }
 
     /// <param name="terminal">Runs native terminal setup against memory output, so startup queries and
     /// protocol negotiation follow the terminal path without touching a real terminal.</param>
@@ -408,6 +410,8 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         private Func<ReadOnlyMemory<byte>, Task>? input;
         private Action<TerminalSize>? resize;
         internal Task? ExitGate { get; set; }
+        internal Action? OnInputCancellation { get; set; }
+        internal Action? OnDisconnectCancellation { get; set; }
         internal bool Disposed { get; private set; }
         internal bool Raw { get; private set; }
 
@@ -418,8 +422,22 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         {
             this.input = input;
             this.resize = resize;
-            Task reading = eof.Task.WaitAsync(cancellationToken);
+            Task reading = OnInputCancellation is { } onCancel ? WaitForSignalAsync(eof.Task, onCancel, cancellationToken) : eof.Task.WaitAsync(cancellationToken);
             return ExitGate is { } gate ? WaitForExitAsync(reading, gate) : reading;
+        }
+
+        public Task? WatchDisconnectAsync(CancellationToken cancellationToken) =>
+            OnDisconnectCancellation is { } onCancel ? WaitForSignalAsync(null, onCancel, cancellationToken) : null;
+
+        private static async Task WaitForSignalAsync(Task? signal, Action onCancel, CancellationToken cancellationToken)
+        {
+            TaskCompletionSource cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = cancellationToken.UnsafeRegister(_ =>
+            {
+                try { onCancel(); }
+                finally { cancelled.TrySetCanceled(cancellationToken); }
+            }, null);
+            await (signal is null ? cancelled.Task : Task.WhenAny(signal, cancelled.Task).Unwrap()).ConfigureAwait(false);
         }
 
         private static async Task WaitForExitAsync(Task reading, Task gate)
