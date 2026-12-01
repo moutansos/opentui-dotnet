@@ -613,6 +613,7 @@ public partial class Renderable : BaseRenderable
 
     private double? animationFps;
     internal double? AnimationFpsCore => animationFps;
+    internal ulong AnimationRateVersion { get; private set; }
 
     /// <summary>Requests ticks on the active host's shared clock after native preparation selects this node.
     /// Set to null to stop. Does not change the ordinary lifecycle pass.</summary>
@@ -625,6 +626,7 @@ public partial class Renderable : BaseRenderable
             if (value is { } fps) AnimationTiming.IntervalMilliseconds(fps);
             Context.SetAnimationHook(this, value.HasValue);
             animationFps = value;
+            AnimationRateVersion++;
             Context.RequestRender();
         });
     }

@@ -191,7 +191,9 @@ await host.IdleAsync(); // During a run, waits for the requested frame and its d
   posted application work and terminal service replies.
 - On a renderable, set `AnimationFps` and override `OnAnimationTick(elapsed,
   count, time)`. A native `UPDATE` observation enrolls the node for subsequent
-  frames. Losing native preparation eligibility (including ScrollBox culling)
+  frames. Changing the rate retires the observed ticker and requires a fresh
+  `UPDATE`, even if a callback restores the previous rate before painting.
+  Losing native preparation eligibility (including ScrollBox culling)
   drops its ticker, and later preparation can enroll it again. Hide, detach and
   disposal suppress ticks even if the node was prepared last time. Setting the
   rate to `null` stops ticks independently of `OnLifecyclePass`. Eligibility
@@ -231,8 +233,10 @@ timeline.Add(() => text.TranslateX, value => text.TranslateX = value, 12, new()
   unbounded), wait between repeats with `LoopDelay`, and alternate by reversing
   the eased assignment on odd cycles. There is no trailing delay after the last
   cycle. A large delta evaluates current progress, without replaying every missed
-  update or loop callback. The parent evaluates to its cutoff and, if looping,
-  advances only the final overshoot. It does not evaluate items beyond its cutoff.
+  update or loop callback. A newly observed repeat can notify `OnLoop` before its
+  final `OnUpdate` and `OnComplete` on the same tick. The parent evaluates to its
+  cutoff and, if looping, advances only the final overshoot. It does not evaluate
+  items beyond its cutoff.
 - `Sync(child, offset)` gives the parent exclusive control of a same-host
   child. The first child update gets the overshoot; after that it follows its
   parent's deltas and cutoff. Cycles and duplicate ownership are rejected. No

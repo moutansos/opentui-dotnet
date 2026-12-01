@@ -10,7 +10,7 @@ internal sealed class AnimationClock(RenderContext context, TimeProvider clock, 
 
     private readonly List<Ticker> tickers = [];
     private readonly List<FrameRequest> requests = [];
-    private readonly Dictionary<Renderable, Ticker> nodes = [];
+    private readonly Dictionary<Renderable, Ticker> nodes = new(ReferenceEqualityComparer.Instance);
     private TimeSpan time;
     private long? lastResume;
     private TimeSpan? lastFrame;
@@ -40,8 +40,8 @@ internal sealed class AnimationClock(RenderContext context, TimeProvider clock, 
         foreach (Ticker ticker in tickers)
         {
             if (!ticker.IsEligible || ticker.EveryFrame) continue;
-            double late = ticker.Fps == fastest ? 0 : ticker.Window;
-            due = Math.Min(due, ticker.Next * ticker.Interval + late);
+            double late = ticker.Fps == fastest ? 0 : ticker.ScaledWindow;
+            due = Math.Min(due, (ticker.Next * 1000 + late) / ticker.Fps);
         }
         return due;
     }
@@ -51,7 +51,7 @@ internal sealed class AnimationClock(RenderContext context, TimeProvider clock, 
         double interval = AnimationTiming.IntervalMilliseconds(fps);
         if (tolerance is { } limit && (limit < TimeSpan.Zero || limit.TotalMilliseconds >= interval))
             throw new ArgumentOutOfRangeException(nameof(tolerance), "Tolerance must be nonnegative and less than the interval.");
-        Ticker ticker = AddTicker(fps, interval, tolerance, callback, everyFrame);
+        Ticker ticker = AddTicker(fps, tolerance, callback, everyFrame);
         NotifyAdded(ticker);
         return ticker;
     }
@@ -77,29 +77,36 @@ internal sealed class AnimationClock(RenderContext context, TimeProvider clock, 
         frame.Dispose();
     }
 
-    private Ticker AddTicker(double fps, double interval, TimeSpan? tolerance, TickCallback callback, bool everyFrame,
+    private Ticker AddTicker(double fps, TimeSpan? tolerance, TickCallback callback, bool everyFrame,
         Renderable? node = null)
     {
-        Ticker ticker = new(this, fps, interval, Math.Max(1, tolerance?.TotalMilliseconds ?? interval / 2),
-            Now(), callback, everyFrame, node);
+        // Use the pinned rate-scaled clock: a half interval is exactly 500, even when 1000 / fps rounds.
+        double scaledWindow = Math.Max(fps, tolerance is { } limit ? limit.TotalMilliseconds * fps : 500);
+        Ticker ticker = new(this, fps, scaledWindow, Now(), callback, everyFrame, node);
         tickers.Add(ticker);
         return ticker;
     }
 
-    // UPDATE requests supply the node list. No geometry, clip, or paint-order inference is needed.
-    internal void ObserveNodes(HashSet<Renderable> observed)
+    // UPDATE requests supply node identities and the rates observed during preparation. A rate changed
+    // by a later callback needs a fresh UPDATE, even if it now equals the previous rate again.
+    internal void ObserveNodes(Dictionary<Renderable, ulong>? observed)
     {
         foreach ((Renderable node, Ticker ticker) in nodes.ToArray())
         {
-            if (ticker.IsEligible && observed.Remove(node)) continue;
+            if (ticker.IsEligible && observed is not null && observed.TryGetValue(node, out ulong version) &&
+                version == node.AnimationRateVersion)
+            {
+                observed.Remove(node);
+                continue;
+            }
             nodes.Remove(node);
             Retire(ticker);
         }
-        foreach (Renderable node in observed)
+        if (observed is null) return;
+        foreach ((Renderable node, ulong version) in observed)
         {
-            if (!node.IsEffectivelyVisibleCore || node.AnimationFpsCore is not { } fps) continue;
-            double interval = AnimationTiming.IntervalMilliseconds(fps);
-            nodes.Add(node, AddTicker(fps, interval, null,
+            if (version != node.AnimationRateVersion || !node.IsEffectivelyVisibleCore || node.AnimationFpsCore is not { } fps) continue;
+            nodes.Add(node, AddTicker(fps, null,
                 (elapsed, ticks, now, _) => node.RunAnimationTick(elapsed, ticks, now), false, node));
         }
     }
@@ -170,21 +177,23 @@ internal sealed class AnimationClock(RenderContext context, TimeProvider clock, 
         internal override void Clear() { Callback = null; base.Clear(); }
     }
 
-    private sealed class Ticker(AnimationClock owner, double fps, double interval, double window, TimeSpan registered,
+    private sealed class Ticker(AnimationClock owner, double fps, double scaledWindow, TimeSpan registered,
         TickCallback callback, bool everyFrame, Renderable? node) : Registration(owner)
     {
         private TickCallback? callback = callback;
         private TimeSpan last = registered;
+        private readonly ulong version = node?.AnimationRateVersion ?? 0;
         internal double Fps { get; } = fps;
-        internal double Interval { get; } = interval;
-        internal double Window { get; } = window;
-        internal double Next { get; private set; } = Math.Floor((registered.TotalMilliseconds + window) / interval) + 1;
+        internal double ScaledWindow { get; } = scaledWindow;
+        internal double Next { get; private set; } = Reach(registered, fps, scaledWindow) + 1;
         internal bool EveryFrame { get; } = everyFrame;
-        internal bool IsEligible => !Released && (node is null || (node.AnimationFpsCore == Fps && node.IsEffectivelyVisibleCore));
+        internal bool IsEligible => !Released && (node is null || (node.AnimationRateVersion == version && node.IsEffectivelyVisibleCore));
+
+        private static double Reach(TimeSpan time, double rate, double window) => Math.Floor((time.TotalMilliseconds * rate + window) / 1000);
 
         internal void Run(TimeSpan now, Func<bool> interrupted)
         {
-            double reached = Math.Floor((now.TotalMilliseconds + Window) / Interval);
+            double reached = Reach(now, Fps, ScaledWindow);
             if (!EveryFrame && reached < Next) return;
             double count = reached - Next + 1;
             long ticks = EveryFrame ? 1 : count >= long.MaxValue ? long.MaxValue : (long)count;

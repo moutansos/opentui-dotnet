@@ -23,6 +23,8 @@ public sealed class TimelineDemo : IDemo
                 session.Screen.Add(status);
                 if (host.Runtime is not { } runtime) return;
 
+                TextRenderable playback = new(session.Context) { Content = "Playing", Foreground = Palette.Accent };
+                session.Screen.Add(playback);
                 var leg = TimeSpan.FromMilliseconds(900);
                 timeline = new Timeline(runtime, new() { Duration = 2 * leg, FrameRate = 20, Loop = true })
                     .Add(() => marker.TranslateX, value => marker.TranslateX = value, Math.Clamp(host.Width - 4, 0, 30),
@@ -33,13 +35,24 @@ public sealed class TimelineDemo : IDemo
                 session.KeyDown += (_, key) =>
                 {
                     if (key.Key is "q" or "escape") session.Exit();
-                    else if (key.Key == "r") timeline.Restart();
+                    else if (key.Key == "r") { timeline.Restart(); ShowPlaying(); }
                     else if (key.Key == "space")
                     {
-                        if (timeline.IsPlaying) timeline.Pause();
-                        else timeline.Play();
+                        if (timeline.IsPlaying)
+                        {
+                            timeline.Pause();
+                            playback.Content = FormattableString.Invariant($"Paused at {timeline.CurrentTime.TotalMilliseconds:0} ms");
+                            playback.Foreground = Palette.Muted;
+                        }
+                        else { timeline.Play(); ShowPlaying(); }
                     }
                 };
+
+                void ShowPlaying()
+                {
+                    playback.Content = "Playing";
+                    playback.Foreground = Palette.Accent;
+                }
             });
         }
         finally { timeline?.Dispose(); }

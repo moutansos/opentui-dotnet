@@ -265,14 +265,14 @@ internal sealed class FrameScheduler : IDisposable
             long repaint = repaintVersion;
             bool force = repaint != committedRepaint;
             TimeSpan animationTime = animation.Now(now);
-            HashSet<Renderable>? animated = null;
+            Dictionary<Renderable, ulong>? animated = null;
             Exception? retirementError = null;
             void ReportCleanup(Exception error) => retirementError = Combine(retirementError, error);
             FrameSubmission? submission = context.RenderAttempt(null, force, useMouse: true, Interrupted,
                 options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted,
                     () => animation.RunFrame(animationTime, Interrupted)),
                 ReportCleanup, split ? frame => host.SubmitSplitFrame(frame, force, ReportCleanup) : null,
-                node => (animated ??= []).Add(node));
+                node => (animated ??= new(ReferenceEqualityComparer.Instance))[node] = node.AnimationRateVersion);
             if (submission is null)
             {
                 // Pause can abandon a native request without any transport notification.
@@ -281,7 +281,7 @@ internal sealed class FrameScheduler : IDisposable
                 applyPendingResize();
                 return;
             }
-            if (animated is not null || animation.HasObservedNodes) animation.ObserveNodes(animated ?? []);
+            if (animated is not null || animation.HasObservedNodes) animation.ObserveNodes(animated);
             FrameRenderedEventArgs frame = new(++frameId, elapsed, submission.Status);
             switch (submission.Status)
             {

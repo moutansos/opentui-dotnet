@@ -23,7 +23,7 @@ public sealed class Timeline : IDisposable
         this.host = host;
         this.options = options ?? new();
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(Duration, TimeSpan.Zero, nameof(TimelineOptions.Duration));
-        if (!double.IsPositiveInfinity(FrameRate)) AnimationTiming.IntervalMilliseconds(FrameRate);
+        AnimationTiming.IntervalMilliseconds(Math.Min(FrameRate, host.TargetFps));
     }
 
     public TimeSpan Duration => options.Duration;
@@ -293,9 +293,11 @@ public sealed class Timeline : IDisposable
             long cycle = duration == 0 ? 0 : time / cycleDuration;
             long offset = duration == 0 ? 0 : time % cycleDuration;
             long? last = animation.Iterations - 1L;
-            bool final = duration == 0 || (last is { } end && (cycle > end || (cycle == end && offset >= duration)));
+            bool pastLast = last is { } end && cycle > end;
+            bool final = duration == 0 || pastLast || (cycle == last && offset >= duration);
 
-            if (!final && cycle > lastCycle)
+            // A tick can land in the final cycle's trailing time and still observe its loop transition.
+            if (!pastLast && cycle > lastCycle)
             {
                 lastCycle = cycle;
                 animation.OnLoop?.Invoke();
@@ -316,13 +318,23 @@ public sealed class Timeline : IDisposable
 
             double progress = EasingCurves.Evaluate(animation.Easing, duration == 0 ? 1 : (double)offset / duration);
             double assignment = animation.Alternate && cycle % 2 != 0 ? 1 - progress : progress;
-            set(double.Lerp(initial!.Value, to, assignment));
+            set(Interpolate(initial!.Value, to, assignment));
             if (interrupted()) return;
             animation.OnUpdate?.Invoke(new(currentTime, elapsed, progress));
             if (interrupted() || !final) return;
             completed = true;
             Retired = once;
             animation.OnComplete?.Invoke();
+        }
+
+        private static double Interpolate(double from, double to, double progress)
+        {
+            if (progress == 0) return from;
+            if (progress == 1) return to;
+            double change = to - from;
+            // Forming the slope can overflow across opposite extreme endpoints. Their weighted
+            // sum is safe within the range. A fused calculation preserves representable overshoot.
+            return double.IsFinite(change) ? Math.FusedMultiplyAdd(change, progress, from) : double.Lerp(from, to, progress);
         }
     }
 }

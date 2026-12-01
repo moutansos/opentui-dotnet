@@ -50,6 +50,54 @@ public sealed class AnimationTests
     }
 
     [TestMethod]
+    [DataRow(18d, 13_750, 248L, 84)]
+    [DataRow(23d, 2_500, 58L, 66)]
+    [DataRow(33d, 612_500, 20_213L, 46)]
+    public async Task LateTickCoversExactPinnedToleranceBoundary(double fps, int milliseconds, long ticks, int nextDelay)
+    {
+        await using HostedRuntimeDriver driver = new(targetFps: 60);
+        CliRenderer host = driver.Host;
+        List<(TimeSpan Elapsed, long Count, TimeSpan Time)> observed = [], enrolledAtBoundary = [];
+        using IDisposable ticker = host.OnAnimationTick(fps, (elapsed, count, time) => observed.Add((elapsed, count, time)));
+        await driver.StartAsync();
+        TimeSpan boundary = Ms(milliseconds);
+        IDisposable? next = null;
+        await driver.DispatchAsync(() =>
+        {
+            driver.Clock.Advance(boundary);
+            next = host.OnAnimationTick(fps, (elapsed, count, time) => enrolledAtBoundary.Add((elapsed, count, time)));
+        });
+        using IDisposable enrollment = next!;
+        Assert.AreEqual((boundary, ticks, boundary), observed.Single());
+        Assert.AreEqual(0, enrolledAtBoundary.Count, "Enrollment at the exact boundary starts beyond the current window.");
+        Assert.AreEqual(2, driver.Attempts.Count, "A long stall coalesces into one attempt.");
+        await Idle(host);
+
+        Assert.AreEqual(Ms(nextDelay), driver.Clock.UntilNextTimer);
+        await driver.AdvanceAsync(Ms(nextDelay));
+        var expected = (Ms(nextDelay), 1L, boundary + Ms(nextDelay));
+        Assert.AreEqual(expected, observed[^1]);
+        Assert.AreEqual(expected, enrolledAtBoundary.Single());
+        Assert.AreEqual(3, driver.Attempts.Count);
+    }
+
+    [TestMethod]
+    public async Task FractionalIntervalCanWakeOnAnExactMillisecondDeadline()
+    {
+        await using HostedRuntimeDriver driver = new(targetFps: 60);
+        await driver.StartAsync();
+        await driver.AdvanceAsync(Ms(950));
+        List<TimeSpan> observed = [];
+        using IDisposable ticker = driver.Host.OnAnimationTick(15, (_, _, time) => observed.Add(time));
+        Assert.AreEqual(Ms(50), driver.Clock.UntilNextTimer);
+        await driver.AdvanceAsync(Ms(49));
+        Assert.AreEqual(1, driver.Attempts.Count);
+        await driver.AdvanceAsync(Ms(1));
+        Assert.AreEqual(Ms(1000), observed.Single());
+        Assert.AreEqual(2, driver.Attempts.Count);
+    }
+
+    [TestMethod]
     public async Task AnEarlyWakeDoesNotPaintAndOrdinaryFramesCanRunDueTicks()
     {
         await using HostedRuntimeDriver driver = new(targetFps: 60);
@@ -191,13 +239,99 @@ public sealed class AnimationTests
         Assert.AreEqual(0, driver.Clock.PendingTimers);
     }
 
-    private sealed class TickingNode : Renderable
+    [TestMethod]
+    public async Task SameRateReplacementCannotUseThePreviouslyObservedTicker()
+    {
+        await using HostedRuntimeDriver driver = new();
+        CliRenderer host = driver.Host;
+        TickingNode node = new(host.Context) { AnimationFps = 5 };
+        host.Root.Add(node);
+        using IDisposable earlier = host.OnAnimationTick(5, (_, _, time) =>
+        {
+            if (time != Ms(200)) return;
+            node.AnimationFps = null;
+            node.AnimationFps = 5;
+        });
+        await driver.StartAsync();
+        await driver.AdvanceAsync(Ms(200));
+        Assert.AreEqual(0L, node.Ticks);
+        Assert.AreEqual(2, node.Updates, "Native UPDATE can now observe the replacement.");
+        await driver.AdvanceAsync(Ms(200));
+        Assert.AreEqual((Ms(200), 1L, Ms(400)), node.LastTick);
+        Assert.AreEqual(3, driver.Attempts.Count);
+    }
+
+    [TestMethod]
+    public async Task RateChangedInsideNativeUpdateRequiresANewObservation()
+    {
+        await using HostedRuntimeDriver driver = new();
+        CliRenderer host = driver.Host;
+        TickingNode node = new(host.Context) { AnimationFps = 5 };
+        node.LifecyclePass = () =>
+        {
+            if (node.Updates != 1) return;
+            node.AnimationFps = null;
+            node.AnimationFps = 5;
+        };
+        host.Root.Add(node);
+        await driver.StartAsync();
+        await driver.AdvanceAsync(); // The next UPDATE observes the new rate at 100 ms.
+        Assert.AreEqual(2, node.Updates);
+        Assert.AreEqual(Ms(300), driver.Clock.UntilNextTimer);
+        await driver.AdvanceAsync(Ms(100));
+        Assert.AreEqual(0L, node.Ticks);
+        Assert.AreEqual(2, driver.Attempts.Count);
+        await driver.AdvanceAsync(Ms(200));
+        Assert.AreEqual((Ms(300), 1L, Ms(400)), node.LastTick);
+    }
+
+    [TestMethod]
+    public async Task EqualRenderablesKeepDistinctNativeTickerIdentities()
+    {
+        await using HostedRuntimeDriver driver = new();
+        CliRenderer host = driver.Host;
+        EqualTickingNode left = new(host.Context) { AnimationFps = 5 };
+        EqualTickingNode right = new(host.Context) { AnimationFps = 5 };
+        host.Root.Add(left);
+        host.Root.Add(right);
+        Assert.IsTrue(left.Equals(right));
+        Assert.AreNotEqual(left.NativeNumber, right.NativeNumber);
+        await driver.StartAsync();
+        await driver.AdvanceAsync(Ms(200));
+        Assert.AreEqual((Ms(200), 1L, Ms(200)), left.LastTick);
+        Assert.AreEqual((Ms(200), 1L, Ms(200)), right.LastTick);
+        await driver.DispatchAsync(() => left.AnimationFps = null);
+        await driver.AdvanceAsync(Ms(200));
+        Assert.AreEqual(1L, left.Ticks);
+        Assert.AreEqual((Ms(200), 1L, Ms(400)), right.LastTick);
+        Assert.AreEqual(2L, right.Ticks);
+    }
+
+    private class TickingNode : Renderable
     {
         internal TickingNode(RenderContext context) : base(context) => RegisterLifecycle();
         internal long Ticks { get; private set; }
         internal int Updates { get; private set; }
-        protected override void OnAnimationTick(TimeSpan elapsed, long ticks, TimeSpan time) => Ticks += ticks;
-        protected override void OnLifecyclePass() => Updates++;
+        internal (TimeSpan, long, TimeSpan) LastTick { get; private set; }
+        internal Action? LifecyclePass { get; set; }
+
+        protected override void OnAnimationTick(TimeSpan elapsed, long ticks, TimeSpan time)
+        {
+            Ticks += ticks;
+            LastTick = (elapsed, ticks, time);
+        }
+
+        protected override void OnLifecyclePass()
+        {
+            Updates++;
+            LifecyclePass?.Invoke();
+        }
+    }
+
+    private sealed class EqualTickingNode(RenderContext context) : TickingNode(context)
+    {
+        public override bool Equals(object? obj) => obj is EqualTickingNode;
+        public override int GetHashCode() => 0;
     }
 
     [TestMethod]
@@ -396,12 +530,116 @@ public sealed class AnimationTests
     }
 
     [TestMethod]
-    public async Task SlowTimelineSharesDueFramesButDoesNotInheritAnotherTimelinesRate()
+    [DataRow(350, true)]
+    [DataRow(400, false)]
+    public async Task LateTimelineTickReportsOnlyAnObservedLoopBeforeCompletion(int milliseconds, bool observesLoop)
+    {
+        await using HostedRuntimeDriver driver = new();
+        List<string> order = [];
+        List<AnimationProgress> samples = [];
+        using Timeline timeline = new(driver.Host);
+        timeline.Add(() => 0, _ => { }, 1, new()
+        {
+            Duration = Ms(100), Iterations = 2, LoopDelay = Ms(100),
+            OnLoop = () => order.Add("loop"),
+            OnUpdate = state => { order.Add("update"); samples.Add(state); },
+            OnComplete = () => order.Add("complete"),
+        }).Play();
+        await driver.StartAsync();
+        order.Clear();
+        samples.Clear();
+        await driver.AdvanceAsync(Ms(milliseconds));
+        string[] expected = observesLoop ? ["loop", "update", "complete"] : ["update", "complete"];
+        CollectionAssert.AreEqual(expected, order);
+        Assert.AreEqual(new AnimationProgress(Ms(milliseconds), Ms(milliseconds), 1), samples.Single());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LoopCallbackCanInterruptALateCompletingTimelineTick(bool restart)
+    {
+        await using HostedRuntimeDriver driver = new();
+        int loops = 0, updates = 0, completions = 0;
+        using Timeline timeline = new(driver.Host);
+        timeline.Add(() => 0, _ => { }, 1, new()
+        {
+            Duration = Ms(100), Iterations = 2, LoopDelay = Ms(100),
+            OnUpdate = _ => updates++,
+            OnComplete = () => completions++,
+            OnLoop = () =>
+            {
+                if (++loops != 1) return;
+                if (restart) timeline.Restart();
+                else timeline.Pause();
+            },
+        }).Play();
+        await driver.StartAsync();
+        Assert.AreEqual(1, updates);
+        await driver.AdvanceAsync(Ms(350));
+        Assert.AreEqual(1, loops);
+        Assert.AreEqual(1, updates, "The interrupted turn must not publish a stale update.");
+        Assert.AreEqual(0, completions);
+        Assert.AreEqual(restart, timeline.IsPlaying);
+        Assert.AreEqual(restart ? TimeSpan.Zero : Ms(350), timeline.CurrentTime);
+
+        timeline.Play();
+        await driver.AdvanceAsync(restart ? Ms(350) : Ms(100));
+        Assert.AreEqual(restart ? 2 : 1, loops);
+        Assert.AreEqual(2, updates);
+        Assert.AreEqual(1, completions);
+    }
+
+    [TestMethod]
+    public async Task TimelineInterpolatesFiniteExtremeValuesWithExactEndpointsAndOvershoot()
+    {
+        await using HostedRuntimeDriver driver = new();
+        const double extreme = double.MaxValue;
+        double constant = 0, across = 0, reverse = 0, overshoot = 0;
+        using Timeline timeline = new(driver.Host, new() { Duration = Ms(400) });
+        AnimationOptions linear = new() { Duration = Ms(400) };
+        AnimationOptions back = linear with { Easing = Easing.OutBack };
+        timeline.Add(() => extreme, value => constant = value, extreme, back)
+            .Add(() => -extreme, value => across = value, extreme, linear)
+            .Add(() => extreme, value => reverse = value, -extreme, linear)
+            .Add(() => -extreme, value => overshoot = value, 0, back).Play();
+        await driver.StartAsync();
+        Assert.AreEqual(-extreme, across);
+        Assert.AreEqual(extreme, reverse);
+        await driver.AdvanceAsync();
+        Assert.AreEqual(-0.5, across / extreme, 1e-14);
+        Assert.AreEqual(0.5, reverse / extreme, 1e-14);
+        await driver.AdvanceAsync();
+        Assert.AreEqual(extreme, constant, "A constant finite value stays finite when easing overshoots.");
+        Assert.AreEqual(0d, across);
+        Assert.AreEqual(0d, reverse);
+        Assert.AreEqual(0.0876975, overshoot / extreme, 1e-14);
+        await driver.AdvanceAsync();
+        Assert.AreEqual(0.5, across / extreme, 1e-14);
+        Assert.AreEqual(-0.5, reverse / extreme, 1e-14);
+        await driver.AdvanceAsync();
+        Assert.AreEqual(extreme, across);
+        Assert.AreEqual(-extreme, reverse);
+        Assert.AreEqual(0d, overshoot);
+    }
+
+    [TestMethod]
+    public async Task TimelineRejectsInvalidAndUnrepresentablySlowRates()
+    {
+        await using HostedRuntimeDriver driver = new();
+        foreach (double rate in new[] { 0d, -1d, double.NegativeInfinity, double.NaN, double.Epsilon })
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new Timeline(driver.Host, new() { FrameRate = rate }));
+    }
+
+    [TestMethod]
+    [DataRow(double.PositiveInfinity)]
+    [DataRow(double.MaxValue)]
+    public async Task SlowTimelineSharesDueFramesButDoesNotInheritAnotherTimelinesRate(double fastRate)
     {
         await using HostedRuntimeDriver driver = new();
         CliRenderer host = driver.Host;
         List<TimeSpan> slowSamples = [];
-        using Timeline fast = new(host, new() { FrameRate = double.PositiveInfinity, Duration = Ms(300) });
+        using Timeline fast = new(host, new() { FrameRate = fastRate, Duration = Ms(300) });
         using Timeline slow = new(host, new() { FrameRate = 5, Duration = Ms(800) });
         slow.Add(() => 0, _ => { }, 1, new() { Duration = Ms(800), OnUpdate = state => slowSamples.Add(state.CurrentTime) }).Play();
         fast.Play();
