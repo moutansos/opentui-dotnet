@@ -29,8 +29,7 @@ internal sealed class NativeOwnerState
     private ITimer? timer;
     private nint pointer;
     private volatile NativeOwnerPhase phase = NativeOwnerPhase.Starting;
-    private bool closeRequested, clipboardObserved, clipboardShutdownStarted;
-    private int clipboardBackoff;
+    private bool closeRequested;
     private int boundaryDepth;
     private bool ordinaryAdmitted;
     private NativeCallbackPhase callbackPhase;
@@ -67,6 +66,7 @@ internal sealed class NativeOwnerState
         nextOwnerTurn = null;
     }
     internal TimeProvider Clock => clock;
+    internal NativeClipboardService Clipboard { get; }
     internal uint RenderCellsMax => options.RenderCellsMax;
     internal unsafe ot_context* Pointer
     {
@@ -77,6 +77,8 @@ internal sealed class NativeOwnerState
     internal NativeOwnerState(ResourceContextOptions options, TimeProvider clock)
     {
         this.options = options; this.clock = clock; clockOrigin = clock.GetTimestamp();
+        ArgumentNullException.ThrowIfNull(options.Clipboard);
+        Clipboard = new(this, options.Clipboard, options.Clipboard.Validate());
         // Method group target is the independent state, NEVER a public facade closure.
         thread = new(ThreadMain) { IsBackground = true, Name = "OpenTUI Context owner" };
     }
@@ -570,13 +572,12 @@ internal sealed class NativeOwnerState
             if (!record.Retired && record.Kind is NativeResourceKind.BufferLease or NativeResourceKind.ImageLease)
                 blockers.Add(new("Unreleased checked storage lease", record.Identity));
         foreach (NativeSessionShutdown session in sessions) session.Describe(blockers);
-        if (clipboardObserved) blockers.Add(new("Clipboard service shutdown may still be pending"));
+        if (Clipboard.IsCreated) blockers.Add(new("Clipboard service shutdown may still be pending"));
         if (blockers.Count == 0) blockers.Add(new("Unknown native blocker (native has no blocker enumeration API)"));
         return blockers;
     }
 
     internal void RegisterSession(NativeSessionShutdown session) { VerifyOperation(NativeOperation.Mutation); sessions.Add(session); }
-    internal void ObserveClipboardService() { VerifyOperation(NativeOperation.Mutation); clipboardObserved = true; }
     internal ulong NowNanoseconds
     {
         get { VerifyOwner(); return checked((ulong)clock.GetElapsedTime(clockOrigin).Ticks * 100UL); }
@@ -644,7 +645,7 @@ internal sealed class NativeOwnerState
         }
     }
 
-    internal void ReportSessionFailure(Exception failure)
+    internal void ReportCloseFailure(Exception failure)
     {
         VerifyOwner();
         lock (queueGate)
@@ -663,22 +664,15 @@ internal sealed class NativeOwnerState
         timer.Change(due, Timeout.InfiniteTimeSpan);
     }
 
-    internal static TimeSpan ClipboardRetryDelay(int turn) => TimeSpan.FromMilliseconds(1 << Math.Clamp(turn, 0, 7));
-
     private unsafe void AttemptClose()
     {
         List<Exception> failures = new();
         TimeSpan? nextTurn = null;
         bool again = false;
-        if (clipboardObserved && !clipboardShutdownStarted)
-        {
-            // Native Context destruction checks leases/Sessions BEFORE it begins clipboard shutdown.
-            // Start this independent cleanup even when another blocker prevents reaching that stage.
-            byte readiness = Native.ot_clipboard_service_begin_shutdown(Pointer);
-            clipboardShutdownStarted = true;
-            if (readiness == OT_CLIPBOARD_SHUTDOWN_READY || readiness == OT_CLIPBOARD_SHUTDOWN_INVALID_HANDLE)
-                clipboardObserved = false;
-        }
+        // Clipboard shutdown is independent of leases, Session restoration and host output.
+        // The Context destroy call is admitted only when the service has retired its workers.
+        try { Clipboard.AdvanceShutdown(); }
+        catch (Exception error) { failures.Add(error); }
         // Each participant is state-only. No transport, user writer, implicit cancellation or output ACK.
         foreach (NativeSessionShutdown session in sessions)
         {
@@ -698,7 +692,9 @@ internal sealed class NativeOwnerState
         // A cancelled Session can be natively destroyable while an accepted host write is
         // still returning. Its eventual completion must run before this pointer is freed.
         bool hostOutputPending = sessions.Any(session => session.HasOutstandingTransport);
-        int status = hostOutputPending ? OT_CONTEXT_BUSY : Native.ot_context_destroy(Pointer);
+        string? blocker = hostOutputPending ? "Context close awaits accepted host transport work"
+            : Clipboard.IsCreated ? "Context close awaits clipboard service shutdown" : null;
+        int status = blocker is not null ? OT_CONTEXT_BUSY : Native.ot_context_destroy(Pointer);
         if (status == OT_OK)
         {
             // Never query last_error or call any native function with this pointer again.
@@ -712,20 +708,8 @@ internal sealed class NativeOwnerState
         {
             // A managed host obligation is not a native call/last-error record. Do not attach
             // an unrelated previous native error to this deliberately earlier close barrier.
-            failures.Add(Error(status, hostOutputPending ? "Context close awaits accepted host transport work" : "ot_context_destroy", query: !hostOutputPending));
+            failures.Add(Error(status, blocker ?? "ot_context_destroy", query: blocker is null));
             lock (queueGate) phase = NativeOwnerPhase.Blocked;
-            if (status == OT_CONTEXT_BUSY && clipboardObserved)
-            {
-                // Clipboard's byte-sized domain is deliberately NOT translated as ot_status.
-                byte readiness = Native.ot_clipboard_service_poll_shutdown(Pointer);
-                if (readiness == OT_CLIPBOARD_SHUTDOWN_PENDING)
-                {
-                    TimeSpan retry = ClipboardRetryDelay(clipboardBackoff);
-                    clipboardBackoff = Math.Min(clipboardBackoff + 1, 7);
-                    if (nextTurn is null || retry < nextTurn) nextTurn = retry;
-                }
-                else if (readiness == OT_CLIPBOARD_SHUTDOWN_READY) { clipboardObserved = false; again = true; }
-            }
         }
         bool retryableBusy = status == OT_CONTEXT_BUSY && failures.All(error => error is NativeContextBusyException);
         Exception? failure = null;

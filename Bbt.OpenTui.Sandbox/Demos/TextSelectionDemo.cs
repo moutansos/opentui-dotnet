@@ -1,3 +1,5 @@
+using System.Text;
+using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
@@ -16,7 +18,7 @@ public sealed class TextSelectionDemo : IDemo
         session.Screen.Layout = session.Screen.Layout with { Padding = new(1), Gap = 1 };
         session.Screen.Add(new TextRenderable(session.Context)
         {
-            Content = "Drag to select · edges: autoscroll · editor: Shift+arrows · Esc: menu",
+            Content = "Drag to select · Alt+C: copy · Alt+V: paste into focused editor · Esc: menu",
             Selectable = false, Foreground = Palette.Muted
         });
         TextRenderable opening = new(session.Context)
@@ -48,7 +50,7 @@ public sealed class TextSelectionDemo : IDemo
         session.Screen.Add(editor);
         TextRenderable status = new(session.Context)
         {
-            Content = "Selected text appears here (no clipboard service required).", Selectable = false,
+            Content = "Select text to preview it. Clipboard access is explicit.", Selectable = false,
             Foreground = Palette.Muted, Layout = new() { Height = 2, FlexShrink = 0 }
         };
         session.Screen.Add(status);
@@ -57,11 +59,70 @@ public sealed class TextSelectionDemo : IDemo
             if (!session.HasExited) status.Content = "Selected: " + change.SelectedText.Replace("\n", " ↵ ");
         };
         session.Context.Selection.Changed += changed;
+        CancellationTokenSource? clipboardLifetime = host.Runtime is null ? null : new();
         session.Screen.AttachmentChanged += (_, change) =>
         {
-            if (!change.IsEffectivelyVisible) session.Context.Selection.Changed -= changed;
+            if (change.IsEffectivelyVisible) return;
+            session.Context.Selection.Changed -= changed;
+            clipboardLifetime?.Cancel();
+            clipboardLifetime?.Dispose();
+            clipboardLifetime = null;
         };
-        session.KeyDown += (_, key) => { if (key.Key == "escape") session.Exit(); };
+        session.KeyDown += (_, key) =>
+        {
+            if (key.Key == "escape") { session.Exit(); return; }
+            if (host.Runtime is not { } runtime || clipboardLifetime is null ||
+                key.Modifiers != KeyModifiers.Alt || key.Key is not ("c" or "v")) return;
+            key.PreventDefault();
+            if (key.Kind == KeyEventKind.Repeat) return;
+            CancellationToken token = clipboardLifetime.Token;
+            if (key.Key == "c")
+            {
+                if (runtime.GetSelection()?.SelectedText is { Length: > 0 } text) _ = CopyAsync(runtime, text, token);
+                else status.Content = "Select text before copying.";
+            }
+            else if (editor.Focused) _ = PasteAsync(runtime, token);
+            else status.Content = "Focus the editor before pasting.";
+        };
+
+        async Task CopyAsync(CliRenderer runtime, string text, CancellationToken token)
+        {
+            try
+            {
+                ClipboardMutationResult result = await runtime.Clipboard.WriteTextAsync(text,
+                    ClipboardDestination.BestAvailable, cancellationToken: token).ConfigureAwait(false);
+                Report(runtime, () => status.Content = $"Copy: host {result.Host.Status}, terminal {result.Terminal.Status}", token);
+            }
+            catch (Exception error) { Report(runtime, () => status.Content = $"Copy failed: {error.Message}", token); }
+        }
+
+        async Task PasteAsync(CliRenderer runtime, CancellationToken token)
+        {
+            try
+            {
+                ClipboardHostResult result = await runtime.Clipboard.ReadAsync(["text/plain"], cancellationToken: token).ConfigureAwait(false);
+                Report(runtime, () =>
+                {
+                    if (editor.Focused && result.Representation is { } text)
+                        editor.InsertText(Encoding.UTF8.GetString(text.Data.Span));
+                    status.Content = $"Host paste: {result.Status}";
+                }, token);
+            }
+            catch (Exception error) { Report(runtime, () => status.Content = $"Paste failed: {error.Message}", token); }
+        }
+
+        void Report(CliRenderer runtime, Action action, CancellationToken token)
+        {
+            if (token.IsCancellationRequested || session.HasExited || host.SessionEnded) return;
+            try
+            {
+                runtime.Post(() =>
+                {
+                    if (!token.IsCancellationRequested && !session.HasExited) action();
+                });
+            }
+            catch (InvalidOperationException) { } // The run stopped accepting work.
+        }
         if (!session.IsInteractive)
         {
             // Headless has no terminal input. Drive the same selection against a real presented hit.

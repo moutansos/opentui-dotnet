@@ -66,6 +66,7 @@ var protocol = new HostedProtocolTests();
 var input = new HostedInputTests();
 var terminal = new HostedTerminalLifecycleTests();
 var controls = new TerminalControlTests();
+var clipboard = new ClipboardTests();
 var parser = new TerminalInputParserTests();
 var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
@@ -79,6 +80,10 @@ var selection = new SelectionTests();
 var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"Clipboard/{nameof(clipboard.ValidationAndUninitializedOutputAreInert)}", clipboard.ValidationAndUninitializedOutputAreInert),
+    ($"Clipboard/{nameof(clipboard.FullOrdinaryQueueRejectsWithoutRetryOrUsingRestorationCapacity)}", clipboard.FullOrdinaryQueueRejectsWithoutRetryOrUsingRestorationCapacity),
+    .. Enum.GetValues<TerminalInputParserMode>().Select(mode =>
+        ($"Clipboard/{nameof(clipboard.PositiveCapabilityAndActivePhaseGateExactPackets)}/{mode}", (Func<Task>)(() => clipboard.PositiveCapabilityAndActivePhaseGateExactPackets(mode)))),
     ($"TerminalControls/{nameof(controls.MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged)}", controls.MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged),
     ($"TerminalControls/{nameof(controls.ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor)}", controls.ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor),
     ($"TerminalControls/{nameof(controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls)}/writer", () => controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls(false)),

@@ -10,6 +10,7 @@
     <Compile Include="../../Bbt.OpenTui/Interop/NativeRuntime.cs" Link="Production/NativeRuntime.cs" />
     <Compile Include="../../Bbt.OpenTui/Interop/NativeContext.cs" Link="Production/NativeContext.cs" />
     <Compile Include="../../Bbt.OpenTui/Interop/NativeOwnerState.cs" Link="Production/NativeOwnerState.cs" />
+    <Compile Include="../../Bbt.OpenTui/Interop/NativeClipboardService.cs;../../Bbt.OpenTui/ClipboardService.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Interop/NativeSessionShutdown.cs" Link="Production/NativeSessionShutdown.cs" />
     <Compile Include="../../Bbt.OpenTui/ResourceContext.cs" Link="Production/ResourceContext.cs" />
     <Compile Include="../../Bbt.OpenTui/NativeResource.cs" Link="Production/NativeResource.cs" />

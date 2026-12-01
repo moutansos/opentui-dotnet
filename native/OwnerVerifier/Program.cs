@@ -1057,34 +1057,29 @@ internal static class Program
 
     private static unsafe void ClipboardShutdown()
     {
-        ResourceContext owner = new();
-        owner.Native.Invoke(NativeOperation.Mutation, state =>
-        {
-            Check(Native.ot_clipboard_service_create(state.Pointer, 4, 4, null, 0) == 0, "real clipboard service create");
-            state.ObserveClipboardService(); return 0;
-        });
+        ResourceContextOptions options = new() { Clipboard = new() { TimeoutMilliseconds = 0 } };
+        ResourceContext owner = new(options);
+        Check(owner.Clipboard.ReadAsync(["text/plain"]).WaitAsync(Guard).GetAwaiter().GetResult().Status == ClipboardHostStatus.TimedOut,
+            "real clipboard service create and immediate timeout");
         Wait(owner.CloseAsync(Guard).AsTask());
         Console.WriteLine("Real clipboard service cleanup passed; no deterministic native-worker BUSY claim.");
-        ResourceContext blocked = new();
+        ResourceContext blocked = new(options);
         using Probe buffer = Probe.Buffer(blocked);
         Probe lease = buffer.Lease();
-        blocked.Native.Invoke(NativeOperation.Mutation, state =>
-        {
-            Check(Native.ot_clipboard_service_create(state.Pointer, 4, 4, null, 0) == 0, "clipboard plus lease scenario create");
-            state.ObserveClipboardService(); return 0;
-        });
+        Check(blocked.Clipboard.ReadAsync(["text/plain"]).WaitAsync(Guard).GetAwaiter().GetResult().Status == ClipboardHostStatus.TimedOut,
+            "clipboard plus lease scenario create");
         Throws<NativeContextBusyException>(blocked.Dispose);
         blocked.Native.Control(state =>
         {
             byte readiness = Native.ot_clipboard_service_poll_shutdown(state.Pointer);
-            Check(readiness == OT_CLIPBOARD_SHUTDOWN_PENDING || readiness == OT_CLIPBOARD_SHUTDOWN_READY, "real clipboard shutdown readiness remains accessible while a lease blocks Context destroy");
+            Check(readiness == OT_CLIPBOARD_SHUTDOWN_INVALID_HANDLE, "clipboard is destroyed even while a lease blocks Context destroy");
             return 0;
         });
         lease.Dispose();
         Wait(blocked.CloseAsync(Guard).AsTask());
         blocked.Dispose();
-        Check(NativeOwnerState.ClipboardRetryDelay(0) > TimeSpan.Zero && NativeOwnerState.ClipboardRetryDelay(1) > NativeOwnerState.ClipboardRetryDelay(0)
-            && NativeOwnerState.ClipboardRetryDelay(100) == TimeSpan.FromMilliseconds(128), "clipboard scheduled retry backoff policy (controller-only, NOT native BUSY proof)");
+        Check(NativeClipboardService.ShutdownRetryMilliseconds(0) == 1 && NativeClipboardService.ShutdownRetryMilliseconds(1) == 2
+            && NativeClipboardService.ShutdownRetryMilliseconds(100) == 128, "clipboard scheduled retry backoff policy (controller-only, NOT native BUSY proof)");
     }
 
     // Clock/transport are test seams, never native resource or geometry substitutes.

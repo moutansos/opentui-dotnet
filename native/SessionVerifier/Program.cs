@@ -25,6 +25,8 @@ internal static partial class Program
 
     public static async Task Main(string[] args)
     {
+        if (args is ["--clipboard", var clipboardMode, .. var clipboardArguments])
+        { await ClipboardChecks(clipboardMode, clipboardArguments.FirstOrDefault()); return; }
         if (args.Length != 0 && args[0] == "--pty") { await Pty(args.Contains("cancel"), args.Contains("error")); return; }
         if (args.Contains("--draft-resize"))
         {

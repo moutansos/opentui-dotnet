@@ -10,7 +10,7 @@ internal enum SplitCommand : uint { Reset = 0, Synchronize = 1, OutputOffset = 2
 
 // The owner and timer may retain this independent state, NEVER a public facade, registration,
 // ResourceContext, Stream or application writer. Only accepted in-flight I/O retains its transport.
-internal sealed class NativeSessionState : INativeSessionDriver
+internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTerminalPath
 {
     private readonly NativeOwnerState owner;
     private readonly ot_handle handle;
@@ -321,6 +321,26 @@ internal sealed class NativeSessionState : INativeSessionDriver
 
     private bool SupportsTerminalControl(uint capability) =>
         Terminal() == TerminalState.Active && (ReadCapabilities().flags & capability) != 0;
+
+    bool IClipboardTerminalPath.ClipboardIsRemote => (ReadCapabilities().flags & OT_CAP_REMOTE) != 0;
+
+    unsafe ClipboardTerminalResult IClipboardTerminalPath.WriteClipboard(ClipboardSelection selection, byte[] bytes)
+    {
+        owner.VerifyOperation(NativeOperation.Mutation);
+        if (destroyed || closing || State() != SessionState.Open || Terminal() != TerminalState.Active)
+            return new(ClipboardTerminalStatus.Inactive);
+        // ABI 2 itself can emit optimistically; this service requires a positive Ms capability.
+        const uint supported = 1; // ot_session_capabilities.osc52_support, distinct from heuristic flags.
+        if (ReadCapabilities().osc52_support != supported) return new(ClipboardTerminalStatus.Unsupported);
+        ot_handle value = handle;
+        uint written = 0;
+        fixed (byte* payload = bytes)
+            owner.Check(Native.ot_session_clipboard(owner.Pointer, &value, (uint)selection,
+                payload, (uint)bytes.Length, &written), "ot_session_clipboard", value);
+        if (written == 0) return new(ClipboardTerminalStatus.Rejected);
+        ScheduleOutputWork();
+        return new(ClipboardTerminalStatus.Accepted);
+    }
 
     internal unsafe bool TriggerNotification(string message, string? title)
     {
@@ -927,7 +947,7 @@ internal sealed class NativeSessionState : INativeSessionDriver
         closeCompletion?.TrySetException(error);
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         lifecyclePumpDeadline = null;
-        owner.ReportSessionFailure(error);
+        owner.ReportCloseFailure(error);
         OutputChanged();
     }
     private unsafe void Destroy()

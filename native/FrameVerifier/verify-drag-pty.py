@@ -18,14 +18,20 @@ diagnostics = bytearray()
 selection = sys.argv[2:] == ['--selection']
 demo = 'TextSelectionDemo' if selection else 'DragDemo'
 badge = b'[custom badge]'
+badge_osc52 = b'\x1b]52;c;W2N1c3RvbSBiYWRnZV0=\x1b\\'
 try:
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
     before = termios.tcgetattr(slave)
+    env = {**os.environ, 'TERM': 'xterm-256color'}
+    if selection:
+        # The real PTY stands in for a remote terminal. Copy must never touch the process clipboard.
+        for name in ('TMUX', 'STY', 'ZELLIJ', 'ZELLIJ_SESSION_NAME', 'ZELLIJ_PANE_ID', 'TERM_PROGRAM'):
+            env.pop(name, None)
+        env['SSH_CONNECTION'] = '127.0.0.1 1 127.0.0.1 2'
     process = subprocess.Popen([os.path.abspath(sys.argv[1]), '--selection-pty' if selection else '--drag-pty'], stdin=slave,
-                               stdout=slave, stderr=subprocess.PIPE,
-                               env={**os.environ, 'TERM': 'xterm-256color'})
+                               stdout=slave, stderr=subprocess.PIPE, env=env)
     deadline = time.monotonic() + 15
-    sent_exit, sent_drag = False, False
+    sent_exit, sent_drag, sent_caps, sent_copy = False, False, False, False
     sources = [master, process.stderr.fileno()]
     while process.poll() is None:
         assert time.monotonic() < deadline, (f'{demo} did not finish', bytes(output[-2000:]))
@@ -34,11 +40,18 @@ try:
             if not chunk:
                 sources.remove(source)
             (output if source == master else diagnostics).extend(chunk)
+        if selection and not sent_caps and b'\x1b[c' in output:
+            os.write(master, b'\x1bP1+r4d73=78\x1b\\\x1b[?1;2c')
+            sent_caps = True
         if selection and not sent_drag and badge in output and (match := re.search(rb'SELECTION-DEMO-READY (\d+) (\d+)\r?\n', diagnostics)):
             col, row = map(int, match.groups())
             os.write(master, f'\x1b[<0;{col};{row}M\x1b[<32;{col + 3};{row}M\x1b[<0;{col + 3};{row}m'.encode())
             sent_drag = True
-        ready = sent_drag and b': [custom badge]' in output if selection else '╭'.encode() in output and b' drag ' in output
+        if selection and sent_drag and not sent_copy and b': [custom badge]' in output:
+            assert b'\x1b]52;' not in output, 'Selection touched the clipboard before the explicit copy key.'
+            os.write(master, b'\x1bc')
+            sent_copy = True
+        ready = sent_copy and badge_osc52 in output if selection else '╭'.encode() in output and b' drag ' in output
         if not sent_exit and ready:
             assert not (termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO)), 'stdin was not in raw mode'
             os.write(master, b'\x1b' if selection else b'q')
@@ -52,7 +65,7 @@ try:
     assert b'\x1b[?1049h' in output and b'\x1b[?1049l' in output, 'alternate screen not set/restored'
     marker = b'SELECTION-DEMO-RESTORED' if selection else b'DRAG-DEMO-RESTORED'
     assert marker in output and termios.tcgetattr(slave) == before, 'terminal not restored'
-    result = 'copied its custom badge via SGR mouse' if selection else 'painted its panel'
+    result = 'selected its badge via SGR mouse and copied it only on Alt+C' if selection else 'painted its panel'
     print(f'{demo} {result}, exited via tree key routing and restored the real PTY')
 finally:
     if process is not None and process.poll() is None:
