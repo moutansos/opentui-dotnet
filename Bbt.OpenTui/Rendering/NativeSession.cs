@@ -9,7 +9,7 @@ namespace Bbt.OpenTui.Rendering;
 /// <summary>Checked Session/scene/renderer/output ownership. Memory construction is inert: no
 /// stdin, terminal setup, mode changes, geometry ioctls or output. Transport is fixed for life.</summary>
 /// <remarks>Terminal cursor and pointer setters validate their arguments and do nothing before terminal setup.</remarks>
-public sealed class NativeSession : IDisposable, IAsyncDisposable
+public sealed class NativeSession : IDisposable, IAsyncDisposable, IClipboardTerminal
 {
     internal const uint DefaultLayoutRounds = 8, DefaultHostRequests = 65_536;
     private readonly NativeRegistration registration;
@@ -37,6 +37,8 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     });
 
     public ResourceContext ResourceContext { get; }
+    /// <summary>Explicit clipboard access using this Session for OSC 52 and its ResourceContext for host operations.</summary>
+    public ClipboardService Clipboard { get; }
     internal bool IsDestroyed => state.IsDestroyed || ResourceContext.Native.State.IsNativeDestroyed;
     internal bool AcceptsSceneOperations => state.AcceptsSceneOperations; // owner only
     internal bool TransportCancellationPending => state.TransportCancellationPending; // owner only
@@ -58,6 +60,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
         ResourceContext = created.Owner; ownsContext = created.Owns; registration = created.Registration;
         state = created.State; output = created.Output;
         splitCopyLimit = created.SplitCopyLimit;
+        Clipboard = new(ResourceContext, this);
     }
     private static Creation CreateOwned(int width, int height, SessionOutput? output, SessionOptions? options,
         SessionRendererOptions? renderer, TimeProvider? clock)
@@ -132,6 +135,14 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable
     }
     public RendererState RendererState => Control(core => core.RendererState());
     public TerminalCapabilities Capabilities => Invoke(core => core.Capabilities());
+    IClipboardTerminalPath IClipboardTerminal.GetClipboardTerminal() => Invoke(core =>
+    {
+        if (PreparingScene || IsDetached)
+            throw new InvalidOperationException("Session clipboard access requires an attached Session outside frame preparation.");
+        lock (admissionGate) ObjectDisposedException.ThrowIf(ReferenceEquals(admission, CallerClosing), this);
+        ObjectDisposedException.ThrowIf(core.State() != SessionState.Open, this);
+        return core;
+    });
     public WidthMethod WidthMethod => Invoke(core => core.WidthMethod);
     public void ResizeRenderer(int width, int height)
     { OptimizedBuffer.Dimensions(width, height); Invoke(core => { core.Resize(width, height); return 0; }); }

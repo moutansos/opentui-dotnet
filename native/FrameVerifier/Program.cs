@@ -66,6 +66,7 @@ var protocol = new HostedProtocolTests();
 var input = new HostedInputTests();
 var terminal = new HostedTerminalLifecycleTests();
 var controls = new TerminalControlTests();
+var clipboard = new ClipboardTests();
 var parser = new TerminalInputParserTests();
 var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
@@ -79,6 +80,11 @@ var selection = new SelectionTests();
 var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"Clipboard/{nameof(clipboard.ZeroHostTimeoutSkipsServiceAndOperationSlots)}", clipboard.ZeroHostTimeoutSkipsServiceAndOperationSlots),
+    ($"Clipboard/{nameof(clipboard.ValidationAndUninitializedOutputAreInert)}", clipboard.ValidationAndUninitializedOutputAreInert),
+    ($"Clipboard/{nameof(clipboard.FullOrdinaryQueueRejectsWithoutRetryOrUsingRestorationCapacity)}", clipboard.FullOrdinaryQueueRejectsWithoutRetryOrUsingRestorationCapacity),
+    .. Enum.GetValues<TerminalInputParserMode>().Select(mode =>
+        ($"Clipboard/{nameof(clipboard.PositiveCapabilityAndActivePhaseGateExactPackets)}/{mode}", (Func<Task>)(() => clipboard.PositiveCapabilityAndActivePhaseGateExactPackets(mode)))),
     ($"TerminalControls/{nameof(controls.MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged)}", controls.MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged),
     ($"TerminalControls/{nameof(controls.ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor)}", controls.ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor),
     ($"TerminalControls/{nameof(controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls)}/writer", () => controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls(false)),
@@ -172,14 +178,16 @@ var splitFooter = new SplitFooterTests();
     .. new[] { false, true }.Select(bound => Test($"Selection/{nameof(selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately)}/{bound}", () => selection.LocalTextSelectionWritesRelinquishTheSharedGestureImmediately(bound))),
     ($"Selection/{nameof(selection.EditorOccupancyChangesKeepTheActiveNativeGesture)}", selection.EditorOccupancyChangesKeepTheActiveNativeGesture),
     ($"Selection/{nameof(selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll)}", selection.ActiveNativeSelectionUpdatesItsLocalFocusAfterViewportScroll),
-    Test("Selection/Sandbox/custom-badge", () =>
+    .. new[] { (Width: 80, Height: 24), (Width: 100, Height: 32) }.Select(size => Test($"Selection/Sandbox/{size.Width}x{size.Height}", () =>
     {
-        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        using DemoHost host = DemoHost.CreateHeadless(size.Width, size.Height, 1);
         new TextSelectionDemo().Run(host);
         CellFrame frame = host.Capture();
+        string hints = frame.GetText(0, 1, size.Width);
+        StringAssert.Contains(hints, "Drag to select · Alt+C: copy · Alt+V: paste into focused editor · Esc: menu");
         StringAssert.Contains(frame.ToPlainText(), "Selected: [custom badge]");
         Assert.IsTrue(frame.Cells.Any(cell => cell.Text == "[" && cell.Background == Palette.Selection));
-    }),
+    })),
     .. OptionDemoChecks.Cases(),
     ($"ScrollBox/{nameof(scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether)}", scroll.GeometryUsesRealGuttersAndProgrammaticScrollingMovesContentAndThumbTogether),
     ($"ScrollBox/{nameof(scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary)}", scroll.FractionalWheelAndAccelerationRemainLocalUntilTheNestedBoundary),

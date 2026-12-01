@@ -16,6 +16,7 @@ def run(args, **kwargs):
 
 def exercise(output, scratch, name):
     run([output / "SessionVerifier", "--report"], timeout=180)
+    run(["python3", "native/SessionVerifier/verify-clipboard.py", output / "SessionVerifier"], timeout=180)
     run(["python3", "native/verify-headless.py", output / "SessionVerifier"], timeout=180)
     run(["python3", "native/SessionVerifier/verify-input-isolation.py", output / "SessionVerifier"], timeout=180)
     run(["python3", "native/SessionVerifier/verify-pty.py", output / "SessionVerifier", scratch / (name + "-pty")], timeout=180)

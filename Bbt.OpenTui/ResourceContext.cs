@@ -8,6 +8,7 @@ public sealed record ResourceContextOptions
     public uint ObjectCapacity { get; init; } = 4096;
     /// <summary>Maximum cells in each buffer/renderer, NOT a total Context memory budget.</summary>
     public uint RenderCellsMax { get; init; } = 1_000_000;
+    public ClipboardOptions Clipboard { get; init; } = new();
 }
 
 /// <summary>
@@ -18,11 +19,17 @@ public sealed record ResourceContextOptions
 public sealed class ResourceContext : IDisposable, IAsyncDisposable
 {
     internal NativeContext Native { get; }
-    public ResourceContext(ResourceContextOptions? options = null) => Native = new(options ?? new());
+    public ResourceContext(ResourceContextOptions? options = null) : this(options ?? new(), TimeProvider.System) { }
     /// <summary>Use one monotonic host clock for this owner, including Session and close pumps.</summary>
-    public ResourceContext(TimeProvider timeProvider, ResourceContextOptions? options = null) =>
-        Native = new(options ?? new(), timeProvider ?? throw new ArgumentNullException(nameof(timeProvider)));
-    internal ResourceContext(ResourceContextOptions options, TimeProvider clock) => Native = new(options, clock);
+    public ResourceContext(TimeProvider timeProvider, ResourceContextOptions? options = null)
+        : this(options ?? new(), timeProvider ?? throw new ArgumentNullException(nameof(timeProvider))) { }
+    internal ResourceContext(ResourceContextOptions options, TimeProvider clock)
+    {
+        Native = new(options, clock);
+        Clipboard = new(this);
+    }
+    /// <summary>The Context-owned host clipboard. Accessing this property does not start the native service.</summary>
+    public ClipboardService Clipboard { get; }
     public bool CheckAccess() => Native.State.CheckAccess;
 
     /// <summary>Execute one whole operation on the owner. Do not hold application locks across this call.

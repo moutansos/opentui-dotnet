@@ -122,3 +122,5 @@ axis can scroll, on release/capture loss, endpoint ineligibility or host stop.
 `SelectionTests` runs in the production source-linked `FrameVerifier`, using the
 shared headless driver against the locked library. The sandbox `text-selection`
 demo paints a recorded custom badge and includes its text in the copy preview.
+It uses the [checked clipboard service](CONTEXT-CLIPBOARD.md) for explicit Alt+C
+copy and Alt+V paste into the focused textarea.

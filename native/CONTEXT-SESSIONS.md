@@ -221,6 +221,12 @@ stream sink. These checks run in full `--ci`.
 JIT, trimmed JIT and NativeAOT. `native/SessionVerifier/verify.py` covers the
 low-level wrappers and output regressions in those three modes.
 
+### Clipboard (#107)
+
+The [checked clipboard service](CONTEXT-CLIPBOARD.md) adds host reads, writes and
+clear plus ordered OSC 52 write and clear on this Session. The ResourceContext
+owns the native host service and retires it before Context destruction.
+
 ## Pump, deadline, shutdown and collection
 
 All public and shutdown pumps share **the owner's TimeProvider origin** and monotonic

@@ -4,6 +4,9 @@ namespace Bbt.OpenTui;
 
 public sealed partial class CliRenderer
 {
+    /// <summary>Explicit host clipboard operations and checked OSC 52 output on this host's Session.</summary>
+    public ClipboardService Clipboard => Context.Session.Clipboard;
+
     /// <summary>Native cursor intent in one-based viewport cells. Requires UI access during the run.</summary>
     public TerminalCursorState GetCursorState() { VerifyAccess(); return renderer.GetCursorState(); }
 
