@@ -73,21 +73,35 @@ public sealed class FrameDraft : IDisposable
 
 /// <summary>Scoped checked drawing into one DONE draft. It cannot own/destroy/resize Session buffers.
 /// All operations reject after consumption, cancellation, resize, or owner destruction.</summary>
-public sealed class FrameDrawingSurface
+public sealed partial class FrameDrawingSurface
 {
     private readonly FrameDraft draft;
-    internal FrameDrawingSurface(FrameDraft draft) => this.draft = draft;
-    public unsafe void Clear(Color background) => draft.Use((owner, target, frame) =>
+    private readonly NativeOwnerState? callbackOwner;
+    private bool revoked;
+
+    internal FrameDrawingSurface(FrameDraft draft, NativeOwnerState? callbackOwner = null)
+    { this.draft = draft; this.callbackOwner = callbackOwner; }
+
+    internal void Revoke() => revoked = true;
+
+    private T Use<T>(Func<NativeOwnerState, ot_handle, ot_scene_frame_request, T> action)
+    {
+        callbackOwner?.VerifyOwner();
+        ObjectDisposedException.ThrowIf(revoked, this);
+        return draft.Use(action);
+    }
+
+    public unsafe void Clear(Color background) => Use((owner, target, frame) =>
     { OptimizedBuffer.ClearCore(owner, target, &frame, background); return 0; });
     public unsafe void DrawText(string text, int x, int y, Color foreground, Color? background = null, TextAttributes attributes = TextAttributes.None)
     {
         byte[] bytes = OptimizedBuffer.Encode(text, nameof(text));
-        draft.Use((owner, target, frame) => { OptimizedBuffer.TextCore(owner, target, &frame, bytes, x, y, foreground, background, attributes); return 0; });
+        Use((owner, target, frame) => { OptimizedBuffer.TextCore(owner, target, &frame, bytes, x, y, foreground, background, attributes); return 0; });
     }
     public unsafe void FillRect(int x, int y, int width, int height, Color background)
     {
         Rectangle(x, y, width, height);
-        draft.Use((owner, target, frame) => { OptimizedBuffer.FillCore(owner, target, &frame, x, y, width, height, background); return 0; });
+        Use((owner, target, frame) => { OptimizedBuffer.FillCore(owner, target, &frame, x, y, width, height, background); return 0; });
     }
     public void Compose(OptimizedBuffer source, int x, int y) => Compose(source, x, y, 0, 0);
 
@@ -99,7 +113,7 @@ public sealed class FrameDrawingSurface
         if (!ReferenceEquals(source.ResourceContext, draft.ResourceContext))
             throw draft.ResourceContext.Native.State.Error(OT_WRONG_CONTEXT, "frame composition Context", query: false);
         var draw = OptimizedBuffer.ComposeRecord(x, y, sourceX, sourceY, sourceWidth, sourceHeight);
-        draft.Use((owner, target, frame) => source.Use(NativeOperation.Read, (sourceOwner, sourceHandle) =>
+        Use((owner, target, frame) => source.Use(NativeOperation.Read, (sourceOwner, sourceHandle) =>
         {
             if (!ReferenceEquals(owner, sourceOwner)) throw owner.Error(OT_WRONG_CONTEXT, "frame composition Context", sourceHandle, query: false);
             ot_scene_frame_request ticket = frame;
@@ -124,18 +138,18 @@ public sealed class FrameDrawingSurface
     private void Scoped(Action push, Action pop, Action<FrameDrawingSurface> draw)
     {
         ArgumentNullException.ThrowIfNull(draw);
-        draft.Use((_, _, _) => { OptimizedBuffer.RunScope(push, pop, () => draw(this)); return 0; });
+        Use((_, _, _) => { OptimizedBuffer.RunScope(push, pop, () => draw(this)); return 0; });
     }
     public void DrawBox(int x, int y, int width, int height, Color border, Color background, bool fill = true, string? title = null) =>
         DrawBox(x, y, width, height, new BoxDrawingOptions { Border = BorderSides.All, BorderColor = border, BackgroundColor = background, ShouldFill = fill, Title = title });
     public unsafe void DrawBox(int x, int y, int width, int height, BoxDrawingOptions options)
     {
         var titles = OptimizedBuffer.PrepareBox(x, y, width, height, options);
-        draft.Use((owner, target, frame) =>
+        Use((owner, target, frame) =>
         { OptimizedBuffer.BoxCore(owner, target, &frame, x, y, width, height, options, titles.Top, titles.Bottom); return 0; });
     }
     private unsafe float Stack(uint operation, int x = 0, int y = 0, int width = 0, int height = 0, float opacity = 1) =>
-        draft.Use((owner, target, frame) => OptimizedBuffer.StackCore(owner, target, &frame, operation, x, y, width, height, opacity));
+        Use((owner, target, frame) => OptimizedBuffer.StackCore(owner, target, &frame, operation, x, y, width, height, opacity));
     private static void Rectangle(int x, int y, int width, int height)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(width); ArgumentOutOfRangeException.ThrowIfNegative(height);

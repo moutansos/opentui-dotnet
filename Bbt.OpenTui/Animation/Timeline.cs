@@ -104,7 +104,7 @@ public sealed class Timeline : IDisposable
         StartClock();
     });
 
-    private Timeline Change(Action change) => host.MutateAnimation(() =>
+    private Timeline Change(Action change) => host.MutateRegistration(() =>
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         change();

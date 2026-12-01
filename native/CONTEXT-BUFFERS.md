@@ -207,7 +207,8 @@ destination.Compose(source, 1, 1, sourceY: 1, sourceWidth: 2, sourceHeight: 1);
   coordinates are nonnegative. The original three-argument frame overload
   still composes the whole source. Other added paint methods are on the owned
   and recording surfaces; for direct drafts draw to a same-Context offscreen
-  buffer first and compose it using the draft ticket.
+  buffer first and compose it using the draft ticket. See [post-processing](CONTEXT-POST-PROCESSING.md)
+  for frame-qualified draft color reads, writes and intent-preserving matrices.
 
 Span inputs are copied before owner dispatch for offscreen drawing, and into
 the owned, checked recording stream for playback. Draw methods share managed

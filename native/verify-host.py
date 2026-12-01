@@ -11,7 +11,7 @@ import termios
 import time
 
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
-modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow", "timeline")
+modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow", "timeline", "post-processing")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
 modes += ("unicode-early-stop", "diagnostics-early-stop") * 5
 parser = argparse.ArgumentParser(description=__doc__)
@@ -60,20 +60,21 @@ for mode in selected:
             "menu-select": [],
             "editor": ["--demo", "editable-wrapped-text", "--interactive"],
             "timeline": ["--demo", "timeline", "--interactive"],
+            "post-processing": ["--demo", "post-processing", "--interactive"],
             "split-mode": ["--split-mode"],
             "streaming-footer": ["--streaming-footer"],
             "unicode-early-stop": ["--demo", "unicode-cells-and-inspection", "--interactive"],
             "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
         }[mode]
         env = {**os.environ, "TERM": "xterm-256color"}
-        if split or palette_case or mode == "timeline":
+        if split or palette_case or mode in ("timeline", "post-processing"):
             # The fixture is the terminal endpoint, not the developer's surrounding tmux/SSH session.
             terminal_hints = {"TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM",
                               "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
                               "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "MOSH_CONNECTION"}
             env = {key: value for key, value in env.items() if key not in terminal_hints and not key.startswith("OPENTUI_")}
-        if palette_case:
-            env["COLORTERM"] = "truecolor"  # Keep the diagnostic's explicit four-color sweep.
+        if palette_case or mode == "post-processing":
+            env["COLORTERM"] = "truecolor"
         process = subprocess.Popen(
             command + arguments,
             stdin=slave, stdout=slave, stderr=subprocess.PIPE,
@@ -92,13 +93,15 @@ for mode in selected:
         timeline_baseline = (0, 0, 0)
         timeline_pause_marks = 0
         timeline_paused_ms = 0
+        post_stage = 0
+        post_offset = 0
         early_stop = mode.endswith("early-stop")
         replied = False
         palette_stage = 0
         theme_query = b"\x1b]10;?\x07\x1b]11;?\x07"
         deadline = time.monotonic() + 15
         while process.poll() is None:
-            assert time.monotonic() < deadline, (mode, "Host failed to shut down", select_stage, timeline_stage, bytes(output[-3000:]))
+            assert time.monotonic() < deadline, (mode, "Host failed to shut down", select_stage, timeline_stage, post_stage, bytes(output[-3000:]))
             current = termios.tcgetattr(slave)
             saw_raw |= not bool(current[3] & (termios.ICANON | termios.ECHO))
             if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
@@ -247,6 +250,19 @@ for mode in selected:
                 elif timeline_stage == "restarted return" and returning > timeline_baseline[2]:
                     os.write(master, b"q")
                     timeline_stage = "quit"
+            if mode == "post-processing" and post_stage < 4:
+                # Rainbow applies a different SGR to adjacent glyphs. Strip controls
+                # to verify the label, then check that colors actually reached output.
+                recent = output[post_offset:]
+                text = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", recent)
+                labels = (b"Rainbow + scanlines", b"Cloud shadows", b"Sepia", b"Native colors")
+                if labels[post_stage] in text:
+                    if post_stage == 0:
+                        colors = set(re.findall(rb"38;2;([\d;]+)m", recent))
+                        assert len(colors) > 4, ("Rainbow colors missing from native output", recent)
+                    post_stage += 1
+                    post_offset = len(output)
+                    os.write(master, b"q" if post_stage == 4 else b" ")
             if not sent_stop and ((mode == "menu-editor-stop" and b"edit buffer" in output) or
                                   (mode == "menu-animation-stop" and b"bounces" in output)):
                 os.write(master, b"\x03")
@@ -309,6 +325,8 @@ for mode in selected:
                 assert select_stage == 4, f"Select demo flow stopped at stage {select_stage}"
             if mode == "timeline":
                 assert timeline_stage == "quit", f"Timeline keyboard flow stopped during {timeline_stage}"
+            if mode == "post-processing":
+                assert post_stage == 4, f"Post-processing keyboard flow stopped at stage {post_stage}"
             if mode in ("menu-editor-stop", "menu-animation-stop") or early_stop:
                 assert sent_stop, "Demo never received Ctrl+C"
         print(f"Host PTY {mode} restoration passed")

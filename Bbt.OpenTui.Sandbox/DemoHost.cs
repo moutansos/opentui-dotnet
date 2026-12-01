@@ -168,7 +168,7 @@ public sealed class DemoHost : IDisposable
     /// The build callback and the tree's handlers run on the UI thread: never call <see cref="Render(Action{OptimizedBuffer})"/>,
     /// <see cref="WaitForKey"/> or <see cref="RunTree"/> from them, since those block on that same thread.
     /// </summary>
-    public void RunTree(Action<TreeSession> build)
+    public void RunTree(Action<TreeSession> build, Action<FrameDrawingSurface, TimeSpan>? postProcess = null)
     {
         ArgumentNullException.ThrowIfNull(build);
         if (runtime is null)
@@ -177,11 +177,17 @@ public sealed class DemoHost : IDisposable
             TreeSession headless = new(context, interactive: false);
             context.Root.Add(headless.Screen);
             build(headless);
-            Render(context);
+            if (postProcess is null) Render(context);
+            else
+            {
+                lastHeadlessFrame = PresentProcessedHeadlessFrame(context, postProcess).GetAwaiter().GetResult();
+                frameIndex++;
+            }
             return;
         }
 
         TreeSession? session = null;
+        bool registered = false;
         try
         {
             if (!Dispatch(() =>
@@ -193,6 +199,11 @@ public sealed class DemoHost : IDisposable
                 tree = session;
                 runtime.Root.Add(session.Screen);
                 build(session);
+                if (postProcess is not null)
+                {
+                    runtime.AddPostProcess(postProcess);
+                    registered = true;
+                }
                 runtime.Resume();
             })) return;
             Task.WhenAny(session!.Completion, run!).GetAwaiter().GetResult();
@@ -205,10 +216,22 @@ public sealed class DemoHost : IDisposable
                 {
                     tree = null;
                     runtime.Pause();
+                    if (registered) runtime.RemovePostProcess(postProcess!);
                     ending.Screen.Dispose();
                 });
         }
         if (SessionEnded) run!.GetAwaiter().GetResult();
+    }
+
+    private static async Task<CellFrame> PresentProcessedHeadlessFrame(RenderContext context, Action<FrameDrawingSurface, TimeSpan> postProcess)
+    {
+        using Renderer backend = new(context.Session);
+        await using CliRenderer memory = new(backend, context);
+        memory.AddPostProcess(postProcess);
+        memory.PostProcessFailed += (_, error) => throw new InvalidOperationException("The demo effect failed.", error);
+        memory.FrameRendered += (_, _) => memory.Stop();
+        await memory.RunAsync().ConfigureAwait(false);
+        return backend.CaptureFrame();
     }
 
     // All interactive operations share one shutdown boundary. A rejected/canceled enqueue

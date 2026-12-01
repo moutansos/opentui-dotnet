@@ -85,7 +85,7 @@ internal static unsafe class BufferCapture
     // Keep the catch in its own method, not lexically inside a finally. The pinned SDK's
     // ILLink removed that nested handler in trimmed JIT (verified by inspecting emitted EH
     // tables), losing the primary error. This shape is exercised in all three verifier modes.
-    private static void Release(NativeOwnerState state, ot_handle lease, Exception? primary)
+    internal static void Release(NativeOwnerState state, ot_handle lease, Exception? primary)
     {
         try { state.Check(Native.ot_buffer_lease_release(state.Pointer, &lease), "ot_buffer_lease_release", lease); }
         catch (Exception cleanup)

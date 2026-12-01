@@ -53,6 +53,7 @@ if (args is ["--selection-pty"])
 
 var frames = new FrameSchedulingTests();
 var animation = new AnimationTests();
+var post = new PostProcessingTests();
 var headless = new HeadlessDriverTests();
 var box = new NativeBoxTests();
 var golden = new GoldenTests();
@@ -83,6 +84,36 @@ var selection = new SelectionTests();
 var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ("PostProcessing/Scanlines", () => post.ColorFiltersPreservePackedIntentAndAlpha("scanlines", 100, 50, 150, 40, 20, 10)),
+    ("PostProcessing/Invert", () => post.ColorFiltersPreservePackedIntentAndAlpha("invert", 155, 205, 105, 48, 88, 108)),
+    ("PostProcessing/Noise", () => post.ColorFiltersPreservePackedIntentAndAlpha("noise", 75, 37, 112, 60, 30, 15)),
+    ("PostProcessing/Brightness", () => post.ColorFiltersPreservePackedIntentAndAlpha("brightness", 164, 114, 214, 112, 72, 52)),
+    ("PostProcessing/Gain", () => post.ColorFiltersPreservePackedIntentAndAlpha("gain", 50, 25, 75, 40, 20, 10)),
+    ("PostProcessing/Saturation", () => post.ColorFiltersPreservePackedIntentAndAlpha("saturation", 88, 63, 113, 65, 45, 35)),
+    ($"PostProcessing/{nameof(post.MatricesUseNativeMaskAndRgbaBlendSemantics)}", post.MatricesUseNativeMaskAndRgbaBlendSemantics),
+    ($"PostProcessing/{nameof(post.ChromaticAberrationSamplesTheOriginalRowAndKeepsWideTextIntact)}", post.ChromaticAberrationSamplesTheOriginalRowAndKeepsWideTextIntact),
+    ($"PostProcessing/{nameof(post.AsciiArtUsesLuminanceAndCheckedClippingWithoutBreakingUnicode)}", post.AsciiArtUsesLuminanceAndCheckedClippingWithoutBreakingUnicode),
+    ($"PostProcessing/{nameof(post.VignetteUsesCornerAttenuationAndOneWeightForWideGlyphs)}", post.VignetteUsesCornerAttenuationAndOneWeightForWideGlyphs),
+    ($"PostProcessing/{nameof(post.CloudsApplySeededPerlinAttenuationToBackgroundOnly)}", post.CloudsApplySeededPerlinAttenuationToBackgroundOnly),
+    ($"PostProcessing/{nameof(post.FlamesBlendThePinnedHeatGradientIntoBackgroundOnly)}", post.FlamesBlendThePinnedHeatGradientIntoBackgroundOnly),
+    ($"PostProcessing/{nameof(post.CrtRollingBarUsesManualTimeAndFreshlyPaintedCells)}", post.CrtRollingBarUsesManualTimeAndFreshlyPaintedCells),
+    ($"PostProcessing/{nameof(post.RainbowTextKeepsWideContinuationsAndAdvancesHue)}", post.RainbowTextKeepsWideContinuationsAndAdvancesHue),
+    ($"PostProcessing/{nameof(post.BloomUsesOriginalBrightSourcesAndClippedRadius)}", post.BloomUsesOriginalBrightSourcesAndClippedRadius),
+    ($"PostProcessing/{nameof(post.DistortionMovesPlainCellsWithTheirPackedColorsButSkipsWideRows)}", post.DistortionMovesPlainCellsWithTheirPackedColorsButSkipsWideRows),
+    ($"PostProcessing/{nameof(post.DistortionWrapsLargeShiftsRespectsClipAndPreservesColorIntentOnRecolor)}", post.DistortionWrapsLargeShiftsRespectsClipAndPreservesColorIntentOnRecolor),
+    ($"PostProcessing/{nameof(post.CharacterEffectsPreserveRealHyperlinks)}", post.CharacterEffectsPreserveRealHyperlinks),
+    ($"PostProcessing/{nameof(post.AThrowInsideTheQualifiedLeaseCancelsTheFrameAndTheSameHostCanRetry)}", post.AThrowInsideTheQualifiedLeaseCancelsTheFrameAndTheSameHostCanRetry),
+    ($"PostProcessing/{nameof(post.OwnerScopedCallbacksSeeNativePlaybackAndRunInStableRegistrationOrder)}", post.OwnerScopedCallbacksSeeNativePlaybackAndRunInStableRegistrationOrder),
+    ($"PostProcessing/{nameof(post.LowLevelLeaseCannotCommitUntilReleasedAndRejectsRevokedStorage)}", post.LowLevelLeaseCannotCommitUntilReleasedAndRejectsRevokedStorage),
+    Test("PostProcessing/SandboxDemo", () =>
+    {
+        using DemoHost demoHost = DemoHost.CreateHeadless(80, 24, 1);
+        new PostProcessingDemo().Run(demoHost);
+        CellFrame frame = demoHost.Capture();
+        Assert.IsTrue(frame.ToPlainText().Contains("Rainbow + scanlines", StringComparison.Ordinal));
+        Assert.AreEqual("P", frame[1, 1].Text);
+        Assert.AreNotEqual(Color.White, frame[1, 1].Foreground);
+    }),
     ($"Animation/{nameof(animation.ThreeRatesShareTheFastestFramesAndRemainIdleBetweenTicks)}", animation.ThreeRatesShareTheFastestFramesAndRemainIdleBetweenTicks),
     ($"Animation/{nameof(animation.LateTickCoversExactPinnedToleranceBoundary)}/18", () => animation.LateTickCoversExactPinnedToleranceBoundary(18, 13_750, 248, 84)),
     ($"Animation/{nameof(animation.LateTickCoversExactPinnedToleranceBoundary)}/23", () => animation.LateTickCoversExactPinnedToleranceBoundary(23, 2_500, 58, 66)),

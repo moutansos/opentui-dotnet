@@ -169,6 +169,7 @@ public sealed partial class RenderContext : IDisposable
         if (!owner.InMeasurementCallback && !owner.InRecording) SettlePaint();
         return pendingPaint is not null || revision != paintedRevision || requestedRevision != paintedRequest;
     });
+    internal (long Revision, long Request) PaintDemandVersion => (revision, requestedRevision);
     internal bool IsDisposed => disposed || Session.IsDestroyed;
     internal bool IsOwnerTeardown => ResourceContext.CheckAccess() && tearingDown;
 
@@ -646,7 +647,8 @@ public sealed partial class RenderContext : IDisposable
 
     internal FrameSubmission? RenderAttempt(Color? background, bool force, bool useMouse, Func<bool> interrupted,
         uint layoutRounds, uint hostRequests, Action? beforeLayout = null, Action<Exception>? reportPostCommitFailure = null,
-        Func<FrameDraft, FrameSubmission?>? submit = null, Action<Renderable>? observeAnimationNode = null)
+        Func<FrameDraft, FrameSubmission?>? submit = null, Action<Renderable>? observeAnimationNode = null,
+        Action<FrameDraft>? afterPaint = null)
     {
         CheckMutable();
         if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
@@ -697,6 +699,7 @@ public sealed partial class RenderContext : IDisposable
                 if (frame is not null)
                     OptimizedBuffer.RunScope(static () => { }, frame.Dispose, () =>
                     {
+                        if (!interrupted()) afterPaint?.Invoke(frame);
                         if (!interrupted()) result = submit is null ? frame.CommitScene(force) : submit(frame);
                     });
                 if (result?.Status is FrameStatus.Rendered or FrameStatus.Pending)

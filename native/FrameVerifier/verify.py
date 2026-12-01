@@ -35,7 +35,7 @@ def main():
                 '--case', 'palette', '--case', 'palette-native', '--case', 'palette-shadow')
             run('python3', 'native/verify-host.py', output / 'FrameVerifier', '--executable-arg=--sandbox',
                 '--case', 'menu', '--case', 'menu-stop', '--case', 'menu-editor-stop', '--case', 'menu-animation-stop',
-                 '--case', 'menu-select', '--case', 'editor', '--case', 'timeline')
+                 '--case', 'menu-select', '--case', 'editor', '--case', 'timeline', '--case', 'post-processing')
             run('python3', 'native/FrameVerifier/verify-terminal-pty.py', output / 'FrameVerifier')
             run('python3', 'native/FrameVerifier/verify-parser-startup-pty.py', output / 'FrameVerifier')
             run('python3', 'native/verify-terminal-controls.py', output / 'FrameVerifier', '--executable-arg=--sandbox')

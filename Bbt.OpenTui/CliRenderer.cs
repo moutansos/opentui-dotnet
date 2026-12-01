@@ -1109,6 +1109,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
         RenderContext.TryCleanup(() => scheduler?.Dispose(), errors);
         AnimationClock.Clear();
+        postProcesses.Clear();
         pendingResize = null;
         if (acquired)
         {
@@ -1249,8 +1250,8 @@ public sealed partial class CliRenderer : IAsyncDisposable
         {
             try { await completion.Task.ConfigureAwait(false); } catch { /* Observed by RunAsync's caller. */ }
         }
-        else if (!Context.IsDisposed) Context.Mutate(() => { AnimationClock.Clear(); Context.ReleaseLive(this); });
-        else AnimationClock.Clear();
+        else if (!Context.IsDisposed) Context.Mutate(() => { AnimationClock.Clear(); postProcesses.Clear(); Context.ReleaseLive(this); });
+        else { AnimationClock.Clear(); postProcesses.Clear(); }
         if (ownsContext)
         {
             try

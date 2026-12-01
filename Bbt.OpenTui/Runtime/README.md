@@ -62,7 +62,9 @@ native global frame lock.
   hold locks across synchronous dispatch. `Children` is a membership snapshot.
 - `Post(Action)` queues FIFO work. Unhandled posted callback, event handler,
   paint, startup, and input failures stop the host and fault `RunAsync` **after**
-  cleanup. Cleanup failures are also reported by that task.
+  cleanup. Cleanup failures are also reported by that task. [Post-process
+  callbacks](../../native/CONTEXT-POST-PROCESSING.md) instead cancel the failed
+  draft and report `PostProcessFailed`, allowing later frames.
 - `InvokeAsync(Action)` reports callback exceptions to its returned task and keeps
   the host running. On the UI thread it executes inline. Completion acknowledges
   the callback, not presentation. `CaptureFrame` returns the last presented frame;
