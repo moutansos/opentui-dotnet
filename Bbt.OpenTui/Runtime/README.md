@@ -1030,6 +1030,14 @@ for ordinary retention without verification. A paint skip (zero damaged rows)
 is not a skipped commit. See [the #95 contract](../../native/CONTEXT-HEADLESS.md)
 for how to exercise and identify retained comparisons and run the focused tests.
 
+## Console overlay
+
+Choose `CliRendererOptions.ConsoleMode = ConsoleMode.Overlay` to capture
+process `Console.Out` and `Console.Error` during terminal ownership. The overlay
+renders after post-processing and also accepts `ILogger` messages. See the
+[console guide](../../native/CONTEXT-CONSOLE.md) for input, bounds, copying,
+capture lifetime and open-on-error behavior.
+
 ## Upstream relationship
 
 Upstream's 0.8.4 imperative renderer/root/property model maps to C# naming,

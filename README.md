@@ -49,6 +49,8 @@ await host.RunAsync();
   color matrices, filters and animated effects.
 - [Rendering diagnostics](Bbt.OpenTui/Runtime/README.md#rendering-diagnostics):
   frame-work counters, scheduler state, memory snapshots and the native overlay.
+- [Console overlay](native/CONTEXT-CONSOLE.md): capture `Console.Out`, `Console.Error`
+  and `ILogger` in the terminal, with scrolling, selection and failure diagnostics.
 - [Palette and theme](Bbt.OpenTui/Runtime/README.md#palette-theme-pixel-resolution-and-raw-input):
   terminal colors, theme changes, pixel resolution and raw input subscriptions.
 - [Clipboard guide](native/CONTEXT-CLIPBOARD.md): explicit host clipboard access,

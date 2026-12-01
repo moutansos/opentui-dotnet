@@ -99,6 +99,9 @@ public sealed partial class CliRenderer : IAsyncDisposable
         if (!Enum.IsDefined(options.SynchronizedOutput)) throw new ArgumentOutOfRangeException(nameof(options.SynchronizedOutput));
         if (options.ScreenMode is { } screen && !Enum.IsDefined(screen)) throw new ArgumentOutOfRangeException(nameof(options.ScreenMode));
         if (options.ExternalOutputMode is { } external && !Enum.IsDefined(external)) throw new ArgumentOutOfRangeException(nameof(options.ExternalOutputMode));
+        if (!Enum.IsDefined(options.ConsoleMode)) throw new ArgumentOutOfRangeException(nameof(options.ConsoleMode));
+        ArgumentNullException.ThrowIfNull(options.ConsoleOverlay);
+        options.ConsoleOverlay.Validate();
         ArgumentOutOfRangeException.ThrowIfLessThan(options.FooterHeight, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.FooterHeight, ushort.MaxValue);
         if (options.ExternalOutputMode == ExternalOutputMode.CaptureStdout && options.ScreenMode != ScreenMode.SplitFooter)
@@ -144,6 +147,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         useMouse = this.options.Input.UseMouse;
         this.ownsContext = ownsContext;
         Context = context;
+        if (this.options.ConsoleMode == ConsoleMode.Overlay) ConsoleOverlay = new(this, this.options.ConsoleOverlay);
         AnimationClock = new(context, this.options.TimeProvider, () => scheduler?.UpdateSchedule());
         RendererState initial = context.Session.RendererState;
         viewport = MakeViewport(initialSize?.Width ?? initial.Width, initialSize?.Height ?? initial.Height, this.options.FooterHeight);
@@ -295,7 +299,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
     {
         bool routeMouse = input is MouseEventArgs && useMouse;
         long mouseEpoch = routeMouse ? pointers!.MouseEpoch : 0;
-        if (!scheduler!.CanDispatchInput(publishDuePresentation: routeMouse)) return;
+        if (!scheduler!.CanDispatchInput(publishDuePresentation: routeMouse || (ConsoleOverlay is not null && input is KeyEventArgs))) return;
         if (inputPaused && input is not TerminalReplyEventArgs) return;
         switch (input)
         {
@@ -524,7 +528,11 @@ public sealed partial class CliRenderer : IAsyncDisposable
             if (!changed) { ApplyMouse(); return; }
             List<Exception> failures = [];
             RenderContext.TryCleanup(() => decoder?.ResetMouse(), failures);
-            if (!value) RenderContext.TryCleanup(() => pointers?.ResetMouse(), failures);
+            if (!value)
+            {
+                RenderContext.TryCleanup(() => { if (ConsoleOverlay?.CancelDrag() == true) RequestRender(); }, failures);
+                RenderContext.TryCleanup(() => pointers?.ResetMouse(), failures);
+            }
             RenderContext.TryCleanup(ApplyMouse, failures);
             RenderContext.ThrowCleanup(failures);
         }
@@ -551,7 +559,8 @@ public sealed partial class CliRenderer : IAsyncDisposable
     {
         // Keyboard and paste freeze their target and its listener list at entry. A focus change
         // during delivery never receives this event, and PreventDefault does not skip listeners.
-        Renderable? target = input is KeyEventArgs or PasteEventArgs ? EligibleFocus() : null;
+        bool consoleFocused = ConsoleOverlay?.HasFocus == true;
+        Renderable? target = !consoleFocused && input is (KeyEventArgs or PasteEventArgs) ? EligibleFocus() : null;
         Delegate[]? widgetHandlers = target?.CaptureInputHandlers(input);
         input.Target = target;
         try
@@ -564,7 +573,10 @@ public sealed partial class CliRenderer : IAsyncDisposable
                     if (input.PropagationStopped || stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
                 }
             }
-            if (target is not null && ReferenceEquals(Context.Focused, target) && target.IsFocusEligible)
+            if (consoleFocused && ConsoleOverlay!.HasFocus && !input.DefaultPrevented &&
+                input is KeyEventArgs { Kind: not KeyEventKind.Release } key)
+                ConsoleOverlay.HandleKey(key);
+            if (target is not null && ConsoleOverlay?.HasFocus != true && ReferenceEquals(Context.Focused, target) && target.IsFocusEligible)
                 target.DeliverInput(input, widgetHandlers, () => stopping.IsCancellationRequested || TryStopOnTerminalCancellation());
         }
         finally
@@ -663,30 +675,51 @@ public sealed partial class CliRenderer : IAsyncDisposable
             if (accepting) PostInternal(callback);
     }
 
-    private Task PostInternal(Action callback, bool cleanup = false)
+    private Task PostInternal(Action callback) => PostHostTurn(NativeOperation.Mutation, () =>
+    {
+        try { if (!stopping.IsCancellationRequested) callback(); }
+        catch (Exception error) { Finish(error); }
+    }, OnWorkRejected);
+
+    private void OnWorkRejected(ObjectDisposedException error)
+    {
+        lock (gate)
+        {
+            if (!accepting) return; // A stop that has already claimed admission owns its failure and finish turn.
+            accepting = false;
+            QueueFinish(error);
+        }
+    }
+
+    private void QueueFinish(Exception? primary) =>
+        _ = PostHostTurn(NativeOperation.Control, () => Finish(primary),
+            error => _ = Task.Run(() => FinishWithoutOwnerAsync(primary, error)));
+
+    private Task PostHostTurn(NativeOperation operation, Action callback, Action<ObjectDisposedException> rejected)
     {
         try
         {
             // Always FIFO, even if called by an owner timer/output notification or another callback.
-            return Owner.InvokeAsync(cleanup ? NativeOperation.Control : NativeOperation.Mutation, _ =>
+            Task turn = Owner.InvokeAsync(operation, _ =>
             {
-                try { if (cleanup || !stopping.IsCancellationRequested) callback(); }
-                catch (Exception error) { Finish(error); }
+                callback();
                 return 0;
-            }, control: cleanup, defer: true);
+            }, control: operation == NativeOperation.Control, defer: true);
+            return ObserveHostTurnAsync(turn, rejected);
         }
         catch (ObjectDisposedException error)
         {
-            accepting = false;
-            if (!cleanup) PostInternal(() => Finish(error), cleanup: true);
-            else
-            {
-                // No owner remains. Do not run managed scene cleanup off-thread.
-                ReleaseHostAdmission();
-                completion!.TrySetException(error);
-            }
+            rejected(error);
             return Task.CompletedTask;
         }
+    }
+
+    private static async Task ObserveHostTurnAsync(Task turn, Action<ObjectDisposedException> rejected)
+    {
+        // Context close can start in an empty owner queue, admit a deferred control turn
+        // during destruction, and reject it at thread exit before its delegate ever ran.
+        try { await turn.ConfigureAwait(false); }
+        catch (ObjectDisposedException error) { rejected(error); }
     }
 
     /// <summary>Requests shutdown without disposing the context. Safe from any thread, including callbacks.</summary>
@@ -706,7 +739,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         Exception? failure = null;
         try { stopping.Cancel(); }
         catch (Exception error) { failure = error; }
-        lock (gate) PostInternal(() => Finish(failure), cleanup: true);
+        lock (gate) QueueFinish(failure);
     }
 
     /// <summary>Starts continuous frames within the active run and resumes paused scheduling. Requires UI access.</summary>
@@ -761,6 +794,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         TaskCompletionSource settled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         if (resume)
         {
+            AcquireConsoleCapture(); // A rejected process lease must not touch terminal modes.
             try { input?.EnterRawMode(); Context.Session.ResumeTerminal(); }
             catch (TerminalDisconnectedException)
             {
@@ -770,7 +804,11 @@ public sealed partial class CliRenderer : IAsyncDisposable
             }
             catch (Exception primary)
             {
-                try { input?.LeaveRawMode(); }
+                try
+                {
+                    if (Context.Session.TerminalState != TerminalState.Suspended) Finish(primary);
+                    else { input?.LeaveRawMode(); ReleaseConsoleCapture(); }
+                }
                 catch (Exception cleanup) { Finish(new AggregateException(primary, cleanup)); }
                 throw;
             }
@@ -801,6 +839,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
                 terminalFocused = null;
                 restoreModesOnFocus = false;
                 DiscardTerminalControls();
+                ConsoleOverlay?.CancelDrag();
                 pointers?.Suspend();
                 if (inputTask is { } reader) _ = PulseAfterReaderAsync(reader);
                 if (splitSuspendPending) QueueOutputPulse();
@@ -921,11 +960,12 @@ public sealed partial class CliRenderer : IAsyncDisposable
         decoder = new(Context.Session, options.Input, options.TimeProvider,
             action => Deliver(() => { if (scheduler!.CanDispatchInput()) action(); }), input => DispatchInput(input),
             () => stopping.IsCancellationRequested, inputShadow);
-        pointers = new(Context, () => stopping.IsCancellationRequested, SchedulePointerHold);
+        pointers = new(Context, () => stopping.IsCancellationRequested, SchedulePointerHold, ConsoleOverlay);
         Context.HoverReleased += pointers.HoverEnded;
         scheduler = new(Context, this, options, Deliver, frame => FrameAttempted?.Invoke(this, frame), frame =>
         {
             UpdateSplitPosition();
+            ConsoleOverlay?.Presented();
             Context.Selection.Presented();
             pointers.Recheck(presentedSplitOffset); // Revalidates admission before the hit query and between callbacks.
             FrameRendered?.Invoke(this, frame);
@@ -935,6 +975,8 @@ public sealed partial class CliRenderer : IAsyncDisposable
         RefreshProtocols();
         input = createInput?.Invoke();
         input?.Reserve();
+        ConsoleOverlay?.Start();
+        if (setupAlternateScreen is not null && !stopping.IsCancellationRequested) AcquireConsoleCapture();
         if (terminalDimensions && options.ExitOnSignals)
         {
             interruptSignal = PosixSignalRegistration.Create(PosixSignal.SIGINT, HandleSignal);
@@ -957,8 +999,8 @@ public sealed partial class CliRenderer : IAsyncDisposable
                 SynchronizedOutputPolicy.Never => TerminalOptions.SyncNever,
                 _ => TerminalOptions.None,
             };
-            Context.Session.SetupHostTerminal(admissionIdentity, flags, (uint)options.Input.KittyKeyboard);
             terminalSetupRequested = true;
+            Context.Session.SetupHostTerminal(admissionIdentity, flags, (uint)options.Input.KittyKeyboard);
             mouseEnabled = useMouse;
             awaitingSplitSeed = ScreenMode == ScreenMode.SplitFooter && ExternalOutputMode == ExternalOutputMode.CaptureStdout &&
                 options.Input.CapabilityTimeout > TimeSpan.Zero;
@@ -1037,6 +1079,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
                 if (inputTask is { IsCompleted: false }) return;
                 if (inputTask is { IsFaulted: true }) { Finish(); return; }
                 input?.LeaveRawMode();
+                ReleaseConsoleCapture();
                 readerCancellation?.Dispose();
                 readerCancellation = null;
                 inputTask = null;
@@ -1095,11 +1138,20 @@ public sealed partial class CliRenderer : IAsyncDisposable
         scheduler.RenderInitial();
     }
 
+    private bool TryBeginFinish()
+    {
+        lock (gate)
+        {
+            if (finished) return false;
+            finished = true;
+            accepting = false;
+            return true;
+        }
+    }
+
     private void Finish(Exception? primary = null)
     {
-        if (finished) return;
-        finished = true;
-        lock (gate) accepting = false;
+        if (!TryBeginFinish()) return;
         if (terminalDimensions && (primary is TerminalDisconnectedException ||
             (IsOutputLoss(primary) && ReferenceEquals(primary, Context.Session.OutputFailure))))
         {
@@ -1107,21 +1159,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
             primary = null;
         }
         List<Exception> errors = primary is null ? [] : [primary];
-        RenderContext.TryCleanup(stopping.Cancel, errors);
-        cancellationRegistration.Unregister();
-        transition?.Completion.TrySetCanceled(stopping.Token);
-        transition = null;
-        DiscardTerminalControls();
-        RenderContext.TryCleanup(ResetTerminalServices, errors);
-        themeReady.TrySetResult(ThemeMode);
-        lock (gate) ClearRawInputHandlers();
-        RenderContext.TryCleanup(() => capabilityTimer?.Dispose(), errors);
-        RenderContext.TryCleanup(() => splitSeedTimer?.Dispose(), errors);
-        RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
-        RenderContext.TryCleanup(() => scheduler?.Dispose(), errors);
-        AnimationClock.Clear();
-        postProcesses.Clear();
-        pendingResize = null;
+        FinishManagedRun(errors);
         if (acquired)
         {
             RenderContext.TryCleanup(() => Context.Session.ObserveOutput(null), errors);
@@ -1142,40 +1180,62 @@ public sealed partial class CliRenderer : IAsyncDisposable
         _ = FinishTransportAsync(errors);
     }
 
+    private void FinishManagedRun(List<Exception> errors, ObjectDisposedException? ownerError = null)
+    {
+        RenderContext.TryCleanup(stopping.Cancel, errors);
+        cancellationRegistration.Unregister();
+        if (ownerError is null) transition?.Completion.TrySetCanceled(stopping.Token);
+        else transition?.Completion.TrySetException(ownerError);
+        transition = null;
+        DiscardTerminalControls();
+        RenderContext.TryCleanup(ResetTerminalServices, errors);
+        themeReady.TrySetResult(ThemeMode);
+        lock (gate) ClearRawInputHandlers();
+        RenderContext.TryCleanup(() => capabilityTimer?.Dispose(), errors);
+        RenderContext.TryCleanup(() => splitSeedTimer?.Dispose(), errors);
+        RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
+        RenderContext.TryCleanup(() => scheduler?.Dispose(), errors);
+        AnimationClock.Clear();
+        postProcesses.Clear();
+        pendingResize = null;
+    }
+
     private async Task FinishTransportAsync(List<Exception> errors)
     {
         try { if (inputTask is not null) await inputTask.ConfigureAwait(false); }
         catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
         try { if (disconnectWatch is not null) await disconnectWatch.ConfigureAwait(false); }
         catch (Exception error) { if (!errors.Contains(error)) errors.Add(error); }
-        TimeSpan grace = TimeSpan.FromSeconds(5);
-        long started = options.TimeProvider.GetTimestamp();
-        TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, (grace - options.TimeProvider.GetElapsedTime(started)).Ticks));
-        bool split = ScreenMode == ScreenMode.SplitFooter;
-        if (split) await FinishSplitOutputAsync(errors, Remaining).ConfigureAwait(false);
-        if (terminalSetupRequested)
+        await FinishConsoleAsync(errors).ConfigureAwait(false);
+        try
         {
-            if (terminalDimensions && IsOutputLoss(Context.Session.OutputFailure))
-                transportLost = true;
-            try
+            if (ScreenMode == ScreenMode.SplitFooter || terminalSetupRequested)
             {
-                bool expired = split && Remaining() == TimeSpan.Zero;
-                if (expired && !transportLost && !errors.Any(static error => error is TimeoutException))
-                    errors.Add(new TimeoutException("The split-footer terminal shutdown exceeded its graceful deadline."));
-                if (transportLost || expired) await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false);
-                await Task.Run(() => Context.DisposeFromHost(admissionIdentity, split && !expired && !transportLost ? Remaining() : grace)).ConfigureAwait(false);
-            }
-            catch (Exception error)
-            {
-                // Loss can be detected for the first time while draining restoration.
-                if (!terminalDimensions || !IsOutputLoss(error)) errors.Add(error);
-                if (!Context.Session.IsDestroyed)
+                TimeSpan grace = TimeSpan.FromSeconds(5);
+                long started = options.TimeProvider.GetTimestamp();
+                TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, (grace - options.TimeProvider.GetElapsedTime(started)).Ticks));
+                bool split = ScreenMode == ScreenMode.SplitFooter;
+                if (split) await FinishSplitOutputAsync(errors, Remaining).ConfigureAwait(false);
+                if (terminalSetupRequested)
                 {
-                    // An expired graceful wait does not own the right to release the terminal.
-                    // Cancel on the owner; wait for any accepted Stream I/O before giving up stdin.
-                    try { await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false); }
-                    catch (Exception cleanup) { errors.Add(cleanup); }
+                    if (terminalDimensions && IsOutputLoss(Context.Session.OutputFailure)) transportLost = true;
+                    bool expired = split && Remaining() == TimeSpan.Zero;
+                    if (expired && !transportLost && !errors.Any(static error => error is TimeoutException))
+                        errors.Add(new TimeoutException("The split-footer terminal shutdown exceeded its graceful deadline."));
+                    if (transportLost || expired) await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false);
+                    await Task.Run(() => Context.DisposeFromHost(admissionIdentity, split && !expired && !transportLost ? Remaining() : grace)).ConfigureAwait(false);
                 }
+            }
+        }
+        catch (Exception error)
+        {
+            // Loss can first surface while draining restoration. A failed graceful wait
+            // (including a clock failure) does not own the right to release the terminal.
+            if (!terminalDimensions || !IsOutputLoss(error)) errors.Add(error);
+            if (terminalSetupRequested && !Context.Session.IsDestroyed)
+            {
+                try { await Context.Session.AbandonTransportAndWaitAsync(admissionIdentity).ConfigureAwait(false); }
+                catch (Exception cleanup) { errors.Add(cleanup); }
             }
         }
         RenderContext.TryCleanup(ReleaseInputWhenSafe, errors);
@@ -1195,10 +1255,22 @@ public sealed partial class CliRenderer : IAsyncDisposable
         RenderContext.TryCleanup(() => Interlocked.Exchange(ref interruptSignal, null)?.Dispose(), errors);
         RenderContext.TryCleanup(() => Interlocked.Exchange(ref terminateSignal, null)?.Dispose(), errors);
         RenderContext.TryCleanup(() => Interlocked.Exchange(ref readerCancellation, null)?.Dispose(), errors);
+        RenderContext.TryCleanup(ReleaseConsoleCapture, errors);
+        ConsoleOverlay?.History.Stop();
         // The process-wide stdin reservation is the final release, after signal handlers and output settle.
         RenderContext.TryCleanup(() => lease?.Dispose(), errors);
         ReleaseHostAdmission();
         RenderContext.ThrowCleanup(errors);
+    }
+
+    private async Task FinishWithoutOwnerAsync(Exception? primary, ObjectDisposedException ownerError)
+    {
+        // Retire managed state only after the last owner turn. A started Finish still owns teardown.
+        await Owner.ThreadExited.ConfigureAwait(false);
+        if (!TryBeginFinish()) return;
+        List<Exception> errors = [primary ?? ownerError];
+        FinishManagedRun(errors, ownerError);
+        await FinishTransportAsync(errors).ConfigureAwait(false);
     }
 
     private void ReleaseHostAdmission()

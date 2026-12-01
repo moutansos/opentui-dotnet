@@ -17,7 +17,12 @@ internal sealed class ManualTimeProvider : TimeProvider
     }
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-    public override long GetTimestamp() { lock (gate) return timestamp; }
+    internal Action? BeforeTimestamp { get; set; }
+    public override long GetTimestamp()
+    {
+        BeforeTimestamp?.Invoke();
+        lock (gate) return timestamp;
+    }
     internal int PendingTimers { get { lock (gate) return timers.Count(timer => timer.Due is not null); } }
     internal string DescribePendingTimers()
     {

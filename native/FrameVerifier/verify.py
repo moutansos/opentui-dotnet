@@ -45,6 +45,7 @@ def main():
             run('python3', 'native/FrameVerifier/verify-terminal-pty.py', output / 'FrameVerifier')
             run('python3', 'native/FrameVerifier/verify-parser-startup-pty.py', output / 'FrameVerifier')
             run('python3', 'native/verify-terminal-controls.py', output / 'FrameVerifier', '--executable-arg=--sandbox')
+            run('python3', 'native/verify-console-overlay.py', output / 'FrameVerifier')
         success = True
         print('Native frame driver contract JIT/trim/AOT passed (NOT full library compatibility).')
     finally:

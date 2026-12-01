@@ -52,6 +52,7 @@ root.SetAction(result =>
         if (t || c) Stage("Hosted tree", () => Run("dotnet", "run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", "--", "--host-check"));
         if (t || c) Stage("Host terminal lifecycle", () => Run("python3", "native/verify-host.py", "Bbt.OpenTui.Sandbox/bin/Release/net10.0/Bbt.OpenTui.Sandbox"));
         if (t || c) Stage("Terminal controls PTY", () => Run("python3", "native/verify-terminal-controls.py", "Bbt.OpenTui.Sandbox/bin/Release/net10.0/Bbt.OpenTui.Sandbox"));
+        if (t || c) Stage("Console overlay PTY", () => Run("python3", "native/verify-console-overlay.py", "Bbt.OpenTui.Sandbox/bin/Release/net10.0/Bbt.OpenTui.Sandbox"));
         if (c)
         {
             Stage("Acquisition checks", () => Run("dotnet", "script", "--disable-isolated-load-context", "native/AcquisitionTests.csx"));

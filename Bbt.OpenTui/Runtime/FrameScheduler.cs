@@ -359,10 +359,14 @@ internal sealed class FrameScheduler : IDisposable
 
             void ApplyPostProcesses(FrameDraft draft)
             {
-                if (!host.HasPostProcesses) { lastPostProcess = null; return; }
-                TimeSpan delta = lastPostProcess is { } previousPaint ? animationTime - previousPaint : TimeSpan.Zero;
-                lastPostProcess = animationTime;
-                host.InvokePostProcesses(draft, delta, Interrupted);
+                if (host.HasPostProcesses)
+                {
+                    TimeSpan delta = lastPostProcess is { } previousPaint ? animationTime - previousPaint : TimeSpan.Zero;
+                    lastPostProcess = animationTime;
+                    host.InvokePostProcesses(draft, delta, Interrupted);
+                }
+                else lastPostProcess = null;
+                if (!Interrupted()) host.ConsoleOverlay?.Paint(draft.Surface, host.Width, host.Height);
             }
         }
         catch (PostProcessCallbackException error)

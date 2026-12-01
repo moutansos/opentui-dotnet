@@ -429,11 +429,7 @@ public sealed partial class CliRenderer
     {
         ot_split_snapshot[] batch = SplitBatch(SplitFramePrefix);
         FrameSubmission result = frame.CommitScene(force, batch, viewport.PinnedOffset);
-        if (result.Status is FrameStatus.Rendered or FrameStatus.Pending)
-        {
-            splitTransitionQueued = splitPositionChangedWithoutPaint = false;
-            clearSplitFooterOnExit = terminalSetupRequested;
-        }
+        ObserveSplitFrameAdmission(result.Status);
         // Native has copied all accepted snapshots; skipped snapshots still belong to the FIFO.
         if (result.Status != FrameStatus.Skipped)
         {
@@ -442,6 +438,13 @@ public sealed partial class CliRenderer
         }
         if (splitOutput.Count != 0) Context.RequestRender();
         return result;
+    }
+
+    private void ObserveSplitFrameAdmission(FrameStatus status)
+    {
+        if (status is not (FrameStatus.Rendered or FrameStatus.Pending)) return;
+        splitTransitionQueued = splitPositionChangedWithoutPaint = false;
+        clearSplitFooterOnExit = terminalSetupRequested;
     }
 
     private async Task FinishSplitOutputAsync(List<Exception> errors, Func<TimeSpan> remaining)

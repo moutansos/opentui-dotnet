@@ -6,7 +6,7 @@ namespace Bbt.OpenTui.Runtime;
 /// <summary>Routes one host's mouse reports against presented native hits. This is input policy,
 /// not a hit list or a second scene.</summary>
 internal sealed class PointerRouter(RenderContext context, Func<bool> interrupted,
-    Func<TimeSpan, Action, ITimer> scheduleHold)
+    Func<TimeSpan, Action, ITimer> scheduleHold, TerminalConsole? console)
 {
     private Renderable? hovered;
     private bool hasPointer;
@@ -31,6 +31,16 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         bool outsideFooter = footer is { } size && ((uint)position.X >= (uint)size.Width || (uint)position.Y >= (uint)size.Height);
         hasPointer = true;
         modifiers = mouse.Modifiers;
+        // A scene gesture keeps its existing capture. Otherwise the post-process overlay
+        // can consume the report above the native hit list for the delivered frame.
+        if (footer is not { Height: 0 } && Captured is null && console?.HandleMouse(mouse, position) == true)
+        {
+            if (hovered is { } previous) Transition(previous, null, position, mouse, null, epoch);
+            mouse.PreventDefault();
+            NotifyHost(publisher, hostHandlers, mouse, epoch);
+            return;
+        }
+        if (Interrupted(epoch)) return;
         var (hit, part) = outsideFooter ? (null, null) : context.GetPointerHit(position);
 
         if (mouse.Kind == MouseEventKind.Scroll)
@@ -138,7 +148,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         viewportOffset = offset;
         if (Interrupted(epoch) || !hasPointer || context.CapturedCore is not null) return;
         CellPoint position = ViewportPosition;
-        Renderable? hit = Hit(position);
+        Renderable? hit = console?.Covers(position) == true ? null : Hit(position);
         if (ReferenceEquals(hovered, hit)) return;
         MouseEventArgs synthetic = new(MouseEventKind.Move, pointer.X, pointer.Y, modifiers: modifiers);
         Transition(hovered, hit, position, synthetic, null, epoch);

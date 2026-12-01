@@ -179,7 +179,7 @@ public partial class Renderable
         float height, uint heightMode, float* result)
     {
         NativeOwnerState? owner = NativeOwnerState.Current;
-        if (owner is null) return; // Native initializes both dimensions to NaN (sanitized fallback + cache retry).
+        if (owner is null || owner.SuppressMeasurementCallbacks) return; // Native initializes both dimensions to NaN (fallback + cache retry).
         try
         {
             using var scope = owner.EnterCallback(NativeCallbackPhase.Measure);
