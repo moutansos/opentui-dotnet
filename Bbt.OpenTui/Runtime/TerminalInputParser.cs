@@ -32,7 +32,9 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
          sequence.Count >= 3 && TerminalReply.BeginsReply(sequence[1], sequence[2]));
     private bool PendingServiceReply => sequence.Count >= 2 &&
         (state == State.Csi && AwaitingPixelReply && TerminalReply.IsPixelReplyPrefix(CollectionsMarshal.AsSpan(sequence)[2..]) ||
-         state == State.ControlString && AwaitingColorReply && sequence[1] == ']' && TerminalReply.IsColorReplyPrefix(CollectionsMarshal.AsSpan(sequence)[2..]));
+         state == State.ControlString && AwaitingColorReply && sequence[1] == ']' && PendingColorOrOscTerminator(CollectionsMarshal.AsSpan(sequence)[2..]));
+    private static bool PendingColorOrOscTerminator(ReadOnlySpan<byte> body) => TerminalReply.IsColorReplyPrefix(body) ||
+        body.Length >= 2 && body[^1] == 27 && TerminalReply.IsNumericOscCommand(body[..^1]);
     private bool DeferrableReply => AwaitingStartupReply && PendingReply || PendingServiceReply;
     internal bool NeedsEscapeTimeout => state is State.Escape or State.Csi or State.Ss3 or State.ControlString or State.Mouse;
     internal bool NeedsEscapeTimer => NeedsEscapeTimeout && !deferredReply;

@@ -25,12 +25,15 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     private List<byte>? paste;
     private readonly MouseDecoder mouse = new(options.SgrPixelCellSize);
     private uint baseExpectations, expectations, discarded;
-    private bool haveDiscardBaseline, awaitColor, awaitPixels, expiredEscape;
+    private bool haveDiscardBaseline, awaitColor, awaitPixels, expiredEscape, numericOscEscaped;
     private byte[]? numericOscFragment;
+    private ulong nativeDeadline;
 
     internal bool KittyKeyboard { get; set; }
     internal bool AwaitingStartupReply => (baseExpectations & OT_INPUT_EXPECT_SENTINEL) != 0;
-    internal ulong Deadline { get; private set; }
+    internal ulong Deadline => HoldingNumericOscTerminator ? 0 : nativeDeadline;
+
+    private bool HoldingNumericOscTerminator => numericOscFragment is not null && (awaitColor || AwaitingStartupReply);
 
     internal void Expect(bool startup, bool cursor, bool kitty, bool color = false, bool pixels = false)
     {
@@ -91,12 +94,12 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         {
             // The host already bounds a segment and stops before the next Escape so a reply
             // can change expectations before parsing the following protocol unit.
-            bool loneEscapeDue = Deadline != 0 && now >= Deadline && CollectionsMarshal.AsSpan(pending).SequenceEqual("\x1b"u8);
+            bool loneEscapeDue = nativeDeadline != 0 && now >= nativeDeadline && CollectionsMarshal.AsSpan(pending).SequenceEqual("\x1b"u8);
             UpdateExpectations(!bytes.IsEmpty && (expiredEscape || loneEscapeDue) ? bytes[0] : (byte)0);
             bool sentinel = (expectations & OT_INPUT_EXPECT_SENTINEL) != 0;
             ot_input_drain drain = FeedChecked(bytes, now);
             Append(pending, bytes[..checked((int)drain.consumed)]);
-            Deadline = drain.deadline_ns;
+            nativeDeadline = drain.deadline_ns;
             bool overflow = drain.discarded != discarded;
             discarded = drain.discarded;
             ReadOnlySpan<byte> written = payload.AsSpan(0, checked((int)drain.payload_len));
@@ -157,7 +160,9 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     private void Translate(ot_input_event record, ReadOnlySpan<byte> raw, ReadOnlySpan<byte> text, bool overflow, bool sentinel)
     {
         byte[]? priorOsc = numericOscFragment;
+        bool priorOscEscaped = numericOscEscaped;
         numericOscFragment = null;
+        numericOscEscaped = false;
         if (record.kind == OT_INPUT_PASTE)
         {
             if ((record.flags & OT_INPUT_PASTE_START) != 0)
@@ -184,18 +189,26 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         if (raw.StartsWith("\x1b\x1b"u8)) CheckLimit(raw.Length - 1);
         else CheckLimit(raw.Length);
 
-        if (priorOsc is not null && record.kind == OT_INPUT_KEY &&
-            (raw.SequenceEqual("\x07"u8) || raw.SequenceEqual("\x1b\\"u8)))
+        ReadOnlySpan<byte> suffix = CollectionsMarshal.AsSpan(pending)[retired..];
+        if (priorOsc is not null && record.kind == OT_INPUT_KEY)
         {
-            CheckLimit(priorOsc.Length + raw.Length);
-            byte[] complete = new byte[priorOsc.Length + raw.Length];
-            priorOsc.CopyTo(complete, 0);
-            raw.CopyTo(complete.AsSpan(priorOsc.Length));
-            emit(new TerminalReplyEventArgs(TerminalReplyKind.Other, complete));
-            return;
+            bool complete = priorOscEscaped ? raw.SequenceEqual("\\"u8) : raw.SequenceEqual("\x07"u8) || raw.SequenceEqual("\x1b\\"u8);
+            if (complete)
+            {
+                EmitNumericOsc(priorOsc, priorOscEscaped ? "\x1b\\"u8 : raw, TerminalReplyKind.Other);
+                return;
+            }
+            if (!priorOscEscaped && (awaitColor || AwaitingStartupReply) && raw.SequenceEqual("\x1b"u8) && suffix.StartsWith("\\"u8))
+            {
+                // The pin emitted its Escape and backslash separately after its own
+                // key timeout. Join them only if the actual adjacent byte is '\'.
+                numericOscFragment = priorOsc;
+                numericOscEscaped = true;
+                return;
+            }
         }
         if (sentinel && record.kind == OT_INPUT_REPLY && (record.flags & OT_INPUT_REPLY_FRAGMENT) != 0 &&
-            IsSplitNumericOsc(raw, CollectionsMarshal.AsSpan(pending)[retired..]))
+            raw.StartsWith("\x1b]"u8) && TerminalReply.IsNumericOscCommand(raw[2..]) && !suffix.IsEmpty && suffix[0] is 7 or 27)
         {
             // ABI 2 may split a semicolonless OSC into an OSC fragment and a key
             // record for its actual wire terminator when the reply hint is active.
@@ -221,12 +234,13 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         if (input is not null) emit(input);
     }
 
-    private static bool IsSplitNumericOsc(ReadOnlySpan<byte> raw, ReadOnlySpan<byte> suffix)
+    private void EmitNumericOsc(byte[] prefix, ReadOnlySpan<byte> tail, TerminalReplyKind kind)
     {
-        if (raw.Length < 3 || !raw.StartsWith("\x1b]"u8) || suffix.IsEmpty || suffix[0] is not (7 or 27)) return false;
-        foreach (byte b in raw[2..])
-            if (!TerminalReply.Digit(b)) return false;
-        return true;
+        CheckLimit(prefix.Length + tail.Length);
+        byte[] sequence = new byte[prefix.Length + tail.Length];
+        prefix.CopyTo(sequence, 0);
+        tail.CopyTo(sequence.AsSpan(prefix.Length));
+        emit(new TerminalReplyEventArgs(kind, sequence));
     }
 
     private KeyEventArgs Key(ot_input_event record, ReadOnlySpan<byte> raw, ReadOnlySpan<byte> text)
@@ -326,15 +340,27 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         else if (pending.Count != 0)
         {
             ReadOnlySpan<byte> wire = CollectionsMarshal.AsSpan(pending);
+            if (HoldingNumericOscTerminator && wire.SequenceEqual("\x1b"u8))
+            {
+                EmitNumericOsc(numericOscFragment!, wire, TerminalReplyKind.Fragment);
+                return;
+            }
             // A lone Escape can already have been delivered before native recognized an awaited
             // reply. The retained bytes then begin at its introducer, not at that retired Escape.
-            if (AwaitingStartupReply && wire.Length >= 2 && TerminalReply.BeginsReply(wire[0], wire[1]))
+            if (AwaitingStartupReply && wire.Length >= 2 && TerminalReply.BeginsReply(wire[0], wire[1]) ||
+                awaitColor && wire[0] == ']' && (wire.Length == 1 || TerminalReply.Digit(wire[1])) ||
+                awaitPixels && wire[0] == '[' && TerminalReply.IsPixelReplyPrefix(wire[1..]))
             {
                 emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, wire.ToArray()));
                 return;
             }
             // Replay only the unresolved suffix at EOF, never bytes already represented by records.
-            TerminalInputParser suffix = new(options, emit, interrupted) { AwaitingStartupReply = AwaitingStartupReply };
+            TerminalInputParser suffix = new(options, emit, interrupted)
+            {
+                AwaitingStartupReply = AwaitingStartupReply,
+                AwaitingColorReply = awaitColor,
+                AwaitingPixelReply = awaitPixels,
+            };
             suffix.Feed(wire);
             suffix.Complete();
         }
@@ -344,8 +370,8 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
 
     internal unsafe void Reset(bool nativeAvailable)
     {
-        pending.Clear(); retired = 0; paste = null; numericOscFragment = null; Deadline = 0; mouse.Reset();
-        baseExpectations = 0; awaitColor = awaitPixels = expiredEscape = false;
+        pending.Clear(); retired = 0; paste = null; numericOscFragment = null; nativeDeadline = 0; mouse.Reset();
+        baseExpectations = 0; awaitColor = awaitPixels = expiredEscape = numericOscEscaped = false;
         if (!nativeAvailable) return;
         session.WithHandle((owner, handle) =>
         {

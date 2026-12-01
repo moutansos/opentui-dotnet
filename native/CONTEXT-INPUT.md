@@ -93,7 +93,9 @@ query or a possible pixel CSI, including a bare introducer; the checked parser
 still frames each unit.
 If ABI 2 splits a numeric OSC without a semicolon into a fragment and a key
 record for the actual adjacent BEL or ST, the adapter joins those checked
-records so applications get the complete OSC once. The pending bytes and the
+records so applications get the complete OSC once. During a color or startup
+query the candidate ST can cross the ordinary Escape deadline; only the actual
+adjacent backslash can complete it. The pending bytes and the
 combined size use the existing sequence limits. The pin's deferred OSC parser
 allows at most seven bytes before the delimiter; the supported query command
 numbers fit that prefix. Managed also defers potential
@@ -101,6 +103,10 @@ reply prefixes within the active query windows. A lone Escape still expires
 at the normal key deadline; the following introducer can recover the awaited
 reply. Startup OSC 10/11 reserve their own response window even when DA1
 expectations are disabled.
+
+EOF discards incomplete outstanding color and pixel reply prefixes, including
+units recovered after a delivered Escape. The fallback still delivers a lone
+Escape and unresolved ordinary key or UTF-8 bytes under the normal EOF rules.
 
 After framing, the host recognizes the pinned Core capability query signatures
 before asking the native scanner to process them. Unrelated OSC 99 metadata,

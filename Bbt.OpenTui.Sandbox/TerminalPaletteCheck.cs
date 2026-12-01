@@ -24,14 +24,14 @@ internal static class TerminalPaletteCheck
         using IDisposable osc = host.SubscribeOsc(bytes =>
         {
             if (bytes.Span.SequenceEqual("\x1b]777;opentui-fixture\x1b\\"u8)) observedOsc = true;
-            if (bytes.Span.SequenceEqual("\x1b]104\a"u8)) observedNumeric = true;
+            if (bytes.Span.SequenceEqual("\x1b]104\x1b\\"u8)) observedNumeric = true;
             if (bytes.Span.SequenceEqual("\x1b]99;i=app:p=title;2031;2$y\a"u8)) observedLookalike = !host.Capabilities.ColorSchemeUpdates;
             Show();
         });
         using IDisposable raw = host.PrependInputHandler(bytes =>
         {
             if (verify && !bytes.Span.SequenceEqual("\x1b]777;opentui-fixture\x1b\\"u8) &&
-                !bytes.Span.SequenceEqual("\x1b]104\a"u8) && !bytes.Span.SequenceEqual("\x1b]99;i=app:p=title;2031;2$y\a"u8)) leaked = true;
+                !bytes.Span.SequenceEqual("\x1b]104\x1b\\"u8) && !bytes.Span.SequenceEqual("\x1b]99;i=app:p=title;2031;2$y\a"u8)) leaked = true;
             return false;
         });
         host.KeyDown += (_, key) => { if (key.Key is "escape" or "q") host.Stop(); };

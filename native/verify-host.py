@@ -134,11 +134,10 @@ for mode in selected:
                 palette_stage = 2
                 for index in range(4):
                     assert output.count(f"\x1b]4;{index};?\x07".encode()) == 1, output
-                for prefix, tail in ((b"\x1b[", b"4;480;800t"), (b"\x1b]", b"104\x07"), (b"\x1b]", b"4;0;#123456\x07")):
-                    os.write(master, prefix)
+                for fragment in (b"\x1b[", b"4;480;800t\x1b]", b"104\x1b", b"\\\x1b]"):
+                    os.write(master, fragment)
                     time.sleep(0.045)
-                    os.write(master, tail)
-                answers = b"\x1b]4;1;#440000\x07\x1b]4;2;rgb:0/8/0\x1b\\\x1b]4;3;#550099\x07"
+                answers = b"4;0;#123456\x07\x1b]4;1;#440000\x07\x1b]4;2;rgb:0/8/0\x1b\\\x1b]4;3;#550099\x07"
                 answers += b"\x1b]10;#dddddd\x07\x1b]11;#000000\x1b\\"
                 for code in (12, 13, 14, 15, 16, 17, 19):
                     answers += f"\x1b]{code};#112233\x07".encode()

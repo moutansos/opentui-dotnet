@@ -80,6 +80,14 @@ internal static class TerminalReply
     internal static bool IsPixelReplyPrefix(ReadOnlySpan<byte> body) =>
         body.IsEmpty || body.SequenceEqual("4"u8) || body.StartsWith("4;"u8) && DigitsAndSeparators(body);
 
+    internal static bool IsNumericOscCommand(ReadOnlySpan<byte> command)
+    {
+        if (command.IsEmpty) return false;
+        foreach (byte b in command)
+            if (!Digit(b)) return false;
+        return true;
+    }
+
     private static bool DigitsAndSeparators(ReadOnlySpan<byte> body)
     {
         foreach (byte b in body)

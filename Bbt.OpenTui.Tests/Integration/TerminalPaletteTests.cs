@@ -261,6 +261,137 @@ public sealed class TerminalPaletteTests
     }
 
     [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task TerminalEofRetiresOnlyIncompleteOutstandingReplies(TerminalInputParserMode mode)
+    {
+        foreach (bool recovered in new[] { false, true })
+        {
+            await CheckEofAsync("]11;rgb:ff/", recovered);
+            await CheckEofAsync("[4;48", recovered);
+            await CheckEofAsync("]4;0;rgb:12/", recovered, paletteQuery: true);
+            await CheckEofAsync("]4;0;#1234\x1b", recovered, paletteQuery: true);
+        }
+        await CheckEofAsync("]", recovered: true);
+        await CheckEofAsync("[", recovered: true);
+        await CheckEofAsync("]104\x1b", recovered: false);
+        await CheckEofAsync("", recovered: false); // A genuine lone Escape still reaches the app at EOF.
+
+        async Task CheckEofAsync(string tail, bool recovered, bool paletteQuery = false)
+        {
+            await using HostedRuntimeDriver driver = new(terminal: true,
+                input: new() { ParserMode = mode, CapabilityTimeout = TimeSpan.Zero });
+            CliRenderer host = driver.Host;
+            List<string> raw = [], osc = [], keys = [];
+            using var handler = host.AddInputHandler(bytes => { raw.Add(Encoding.UTF8.GetString(bytes.Span)); return false; });
+            using var subscription = host.SubscribeOsc(bytes => osc.Add(Encoding.UTF8.GetString(bytes.Span)));
+            host.KeyDown += (_, key) => keys.Add(key.Key);
+            await driver.StartAsync();
+            string setup = Take(host.Context.Session);
+            StringAssert.Contains(setup, ThemeQuery);
+            StringAssert.Contains(setup, PixelQuery);
+
+            Task<TerminalPalette>? pending = null;
+            if (paletteQuery)
+            {
+                using CancellationTokenSource cancellation = new();
+                Task<TerminalPalette> cancelled = null!;
+                await driver.DispatchAsync(() =>
+                {
+                    pending = host.GetPaletteAsync(1);
+                    cancelled = host.GetPaletteAsync(1, cancellation.Token);
+                });
+                StringAssert.Contains(Take(host.Context.Session), "\x1b]4;0;?\a");
+                cancellation.Cancel();
+                await Assert.ThrowsAsync<OperationCanceledException>(async () => await cancelled.WaitAsync(Bound));
+                Assert.AreEqual(PaletteDetectionStatus.Detecting, host.PaletteDetectionStatus);
+                await driver.InputAsync("\x1b]11;#ffffff\a\x1b[4;480;800t");
+                Assert.AreEqual(ThemeMode.Light, host.ThemeMode);
+                Assert.AreEqual(new PixelResolution(800, 480), host.Resolution);
+            }
+
+            const string ApplicationOsc = "\x1b]104\a";
+            await driver.InputAsync("x" + ApplicationOsc + "\x1b");
+            if (recovered) await driver.AdvanceAsync(TimeSpan.FromMilliseconds(45));
+            if (tail.Length != 0) await driver.InputAsync(tail);
+            await driver.EndInputAsync();
+
+            bool escape = recovered || tail.Length == 0;
+            CollectionAssert.AreEqual(escape ? new[] { "x", ApplicationOsc, "\x1b" } : ["x", ApplicationOsc], raw,
+                $"{mode}, recovered={recovered}, tail={tail}");
+            CollectionAssert.AreEqual(new[] { ApplicationOsc }, osc);
+            CollectionAssert.AreEqual(escape ? new[] { "x", "escape" } : ["x"], keys);
+            Assert.IsNull(host.Resolution);
+            Assert.AreEqual(paletteQuery ? ThemeMode.Light : (ThemeMode?)null, host.ThemeMode);
+            Assert.AreEqual(PaletteDetectionStatus.Idle, host.PaletteDetectionStatus);
+            if (pending is not null)
+                await Assert.ThrowsAsync<OperationCanceledException>(async () => await pending.WaitAsync(Bound));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task SplitOscTerminatorCompletesOnlyOnAnAdjacentBackslash(TerminalInputParserMode mode)
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true,
+            input: new() { ParserMode = mode, CapabilityTimeout = TimeSpan.Zero });
+        CliRenderer host = driver.Host;
+        List<string> raw = [], osc = [], keys = [];
+        using var handler = host.AddInputHandler(bytes => { raw.Add(Encoding.ASCII.GetString(bytes.Span)); return false; });
+        using var subscription = host.SubscribeOsc(bytes => osc.Add(Encoding.ASCII.GetString(bytes.Span)));
+        host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+        await driver.InputAsync("\x1b]11;#000000\a\x1b[4;480;800t");
+        Task<TerminalPalette> pending = null!;
+        await driver.DispatchAsync(() => pending = host.GetPaletteAsync(1));
+        StringAssert.Contains(Take(host.Context.Session), "\x1b]4;0;?\a");
+
+        TimeSpan split = TimeSpan.FromMilliseconds(45);
+        await driver.InputAsync("\x1b]104\x1b\\");
+        await driver.InputAsync("\x1b]104\x1b");
+        await driver.AdvanceAsync(split);
+        await driver.InputAsync("\\");
+        await driver.InputAsync("\x1b]");
+        await driver.AdvanceAsync(split);
+        await driver.InputAsync("104\x1b");
+        await driver.AdvanceAsync(split);
+        await driver.InputAsync("\\x");
+        const string Complete = "\x1b]104\x1b\\";
+        CollectionAssert.AreEqual(new[] { Complete, Complete, Complete, "x" }, raw);
+        CollectionAssert.AreEqual(new[] { Complete, Complete, Complete }, osc);
+        CollectionAssert.AreEqual(new[] { "x" }, keys);
+        Assert.IsEmpty(host.DrainInputParserDifferences().Differences);
+
+        // A different byte after the candidate terminator must still be delivered by the key lane.
+        await driver.InputAsync("\x1b]");
+        await driver.InputAsync("104\x1b");
+        await driver.AdvanceAsync(split);
+        await driver.InputAsync("q");
+        Assert.AreEqual("q", keys[^1]);
+        Assert.AreEqual(3, osc.Count);
+        await driver.InputAsync("\x1b]4;0;#123456\x1b\\");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(300));
+        Assert.AreEqual(Color.FromHex("#123456"), (await pending.WaitAsync(Bound)).Palette.Single());
+
+        await driver.InputAsync("\x1b[?997;1n");
+        StringAssert.Contains(Take(host.Context.Session), ThemeQuery);
+        await driver.InputAsync("\x1b]");
+        await driver.InputAsync("104\x1b");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(250));
+        await driver.InputAsync("\\");
+        Assert.AreEqual("\\", keys[^1], "A backslash after the response window is normal key input.");
+        Assert.AreEqual(3, osc.Count);
+
+        await driver.InputAsync("\x1b\\\x1b[");
+        await driver.EndInputAsync();
+        CollectionAssert.AreEqual(new[] { "\\", "escape", "[" }, keys.TakeLast(3).ToArray());
+        CollectionAssert.AreEqual(new[] { "\x1b\\", "\x1b", "[" }, raw.TakeLast(3).ToArray());
+    }
+
+    [TestMethod]
     public async Task CoalescedThemeNotificationStillSupersedesAnAlreadyAdmittedPalette()
     {
         const string Indexed = "\x1b]4;0;?\a";
