@@ -25,8 +25,11 @@ public static class PostProcessFilters
         });
     }
 
-    public static void ApplyInvert(FrameDrawingSurface surface, float strength = 1) =>
+    public static void ApplyInvert(FrameDrawingSurface surface, float strength = 1)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
         surface.ApplyColorMatrix(ColorMatrices.Invert, strength);
+    }
 
     /// <summary>Adds independent gain noise per cell. A seed repeats the same pattern on each call.</summary>
     public static void ApplyNoise(FrameDrawingSurface surface, float strength = 0.1f, int? seed = null)
@@ -107,6 +110,7 @@ public static class PostProcessFilters
     /// <summary>Adds brightness times alpha to each RGB sample.</summary>
     public static void ApplyBrightness(FrameDrawingSurface surface, float brightness = 0, ReadOnlySpan<float> mask = default)
     {
+        ArgumentNullException.ThrowIfNull(surface);
         Finite(brightness);
         if (brightness == 0) return;
         ReadOnlySpan<float> matrix = [1, 0, 0, brightness, 0, 1, 0, brightness, 0, 0, 1, brightness, 0, 0, 0, 1];
@@ -115,6 +119,7 @@ public static class PostProcessFilters
 
     public static void ApplyGain(FrameDrawingSurface surface, float gain = 1, ReadOnlySpan<float> mask = default)
     {
+        ArgumentNullException.ThrowIfNull(surface);
         Finite(gain);
         if (gain != 1) ApplyOptionalMask(surface, ColorMatrices.Gain(Math.Max(0, gain)), mask);
     }
@@ -122,6 +127,7 @@ public static class PostProcessFilters
     /// <summary>Adjusts saturation. As in OpenTUI 0.8.4, zero and one are no-ops; use the grayscale matrix explicitly.</summary>
     public static void ApplySaturation(FrameDrawingSurface surface, float strength = 1, ReadOnlySpan<float> mask = default)
     {
+        ArgumentNullException.ThrowIfNull(surface);
         Finite(strength);
         if (strength is 0 or 1) return;
         float s = Math.Max(0, strength);
