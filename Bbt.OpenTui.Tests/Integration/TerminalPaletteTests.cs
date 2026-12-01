@@ -392,6 +392,63 @@ public sealed class TerminalPaletteTests
     }
 
     [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed, false)]
+    [DataRow(TerminalInputParserMode.Managed, true)]
+    [DataRow(TerminalInputParserMode.Native, false)]
+    [DataRow(TerminalInputParserMode.Native, true)]
+    [DataRow(TerminalInputParserMode.Shadow, false)]
+    [DataRow(TerminalInputParserMode.Shadow, true)]
+    public async Task SplitOscTerminatorSurvivesUnrelatedQueryExpiry(TerminalInputParserMode mode, bool startupExpires)
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true, input: new()
+        {
+            ParserMode = mode,
+            CapabilityTimeout = startupExpires ? TimeSpan.FromMilliseconds(200) : TimeSpan.Zero,
+        });
+        CliRenderer host = driver.Host;
+        List<string> raw = [], osc = [], keys = [];
+        using var handler = host.AddInputHandler(bytes => { raw.Add(Encoding.ASCII.GetString(bytes.Span)); return false; });
+        using var subscription = host.SubscribeOsc(bytes => osc.Add(Encoding.ASCII.GetString(bytes.Span)));
+        host.KeyDown += (_, key) => keys.Add(key.Key);
+        await driver.StartAsync();
+        StringAssert.Contains(Take(host.Context.Session), PixelQuery);
+        // Finish the startup color query in both cases; leave only the selected
+        // overlapping query unanswered (DA1 at 200 ms or pixels at 250 ms).
+        await driver.InputAsync("\x1b]11;#000000\a");
+        if (startupExpires) await driver.InputAsync("\x1b[4;480;800t");
+        Task<TerminalPalette> palette = null!;
+        await driver.DispatchAsync(() => palette = host.GetPaletteAsync(1));
+        StringAssert.Contains(Take(host.Context.Session), "\x1b]4;0;?\a");
+
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(125));
+        await driver.InputAsync("\x1b]");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(45));
+        await driver.InputAsync("104\x1b");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(95));
+        Assert.AreEqual(PaletteDetectionStatus.Detecting, host.PaletteDetectionStatus);
+        Assert.IsEmpty(raw, "The unrelated timeout must not release the pending Escape.");
+        await driver.InputAsync("\\x");
+        const string Complete = "\x1b]104\x1b\\";
+        CollectionAssert.AreEqual(new[] { Complete, "x" }, raw);
+        CollectionAssert.AreEqual(new[] { Complete }, osc);
+        CollectionAssert.AreEqual(new[] { "x" }, keys);
+        Assert.IsEmpty(host.DrainInputParserDifferences().Differences);
+
+        // Another candidate crosses the actual palette deadline at 300 ms, so
+        // a late backslash cannot complete it or swallow the following key.
+        await driver.InputAsync("\x1b]");
+        await driver.InputAsync("104\x1b");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(45));
+        Assert.IsNull((await palette.WaitAsync(Bound)).Palette.Single());
+        Assert.AreEqual(PaletteDetectionStatus.Cached, host.PaletteDetectionStatus);
+        if (mode == TerminalInputParserMode.Native) Assert.AreEqual("escape", keys[^1]);
+        await driver.InputAsync("\\y");
+        CollectionAssert.AreEqual(new[] { Complete }, osc);
+        CollectionAssert.AreEqual(new[] { "\\", "y" }, keys.TakeLast(2).ToArray());
+        CollectionAssert.AreEqual(new[] { "\\", "y" }, raw.TakeLast(2).ToArray());
+    }
+
+    [TestMethod]
     public async Task CoalescedThemeNotificationStillSupersedesAnAlreadyAdmittedPalette()
     {
         const string Indexed = "\x1b]4;0;?\a";

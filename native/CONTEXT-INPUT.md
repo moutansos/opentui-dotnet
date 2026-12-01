@@ -95,7 +95,8 @@ If ABI 2 splits a numeric OSC without a semicolon into a fragment and a key
 record for the actual adjacent BEL or ST, the adapter joins those checked
 records so applications get the complete OSC once. During a color or startup
 query the candidate ST can cross the ordinary Escape deadline; only the actual
-adjacent backslash can complete it. The pending bytes and the
+adjacent backslash can complete it. A pixel or DA1 timeout does not release a
+candidate while the color response window is still open. The pending bytes and the
 combined size use the existing sequence limits. The pin's deferred OSC parser
 allows at most seven bytes before the delimiter; the supported query command
 numbers fit that prefix. Managed also defers potential

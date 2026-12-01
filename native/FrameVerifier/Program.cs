@@ -106,6 +106,8 @@ var splitFooter = new SplitFooterTests();
         ($"TerminalPalette/{nameof(palette.IssuedQueriesKeepBarePrefixesWithStartupSentinelDisabled)}/{mode}", () => palette.IssuedQueriesKeepBarePrefixesWithStartupSentinelDisabled(mode)),
         ($"TerminalPalette/{nameof(palette.TerminalEofRetiresOnlyIncompleteOutstandingReplies)}/{mode}", () => palette.TerminalEofRetiresOnlyIncompleteOutstandingReplies(mode)),
         ($"TerminalPalette/{nameof(palette.SplitOscTerminatorCompletesOnlyOnAnAdjacentBackslash)}/{mode}", () => palette.SplitOscTerminatorCompletesOnlyOnAnAdjacentBackslash(mode)),
+        ($"TerminalPalette/{nameof(palette.SplitOscTerminatorSurvivesUnrelatedQueryExpiry)}/{mode}/pixel", () => palette.SplitOscTerminatorSurvivesUnrelatedQueryExpiry(mode, false)),
+        ($"TerminalPalette/{nameof(palette.SplitOscTerminatorSurvivesUnrelatedQueryExpiry)}/{mode}/DA1", () => palette.SplitOscTerminatorSurvivesUnrelatedQueryExpiry(mode, true)),
     }),
     ($"TerminalPalette/{nameof(palette.PalettePublishesNativeAnsiFallbackAndInvalidatesForThemeChanges)}", palette.PalettePublishesNativeAnsiFallbackAndInvalidatesForThemeChanges),
     ($"TerminalPalette/{nameof(palette.PaletteWaitSurvivesPressureAndCancelsAcrossSuspendOrStop)}", palette.PaletteWaitSurvivesPressureAndCancelsAcrossSuspendOrStop),

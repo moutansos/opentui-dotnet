@@ -33,7 +33,8 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     internal bool AwaitingStartupReply => (baseExpectations & OT_INPUT_EXPECT_SENTINEL) != 0;
     internal ulong Deadline => HoldingNumericOscTerminator ? 0 : nativeDeadline;
 
-    private bool HoldingNumericOscTerminator => numericOscFragment is not null && (awaitColor || AwaitingStartupReply);
+    private bool HoldingNumericOscTerminator => numericOscFragment is not null && pending.Count == 1 && pending[0] == 27 &&
+        (awaitColor || AwaitingStartupReply);
 
     internal void Expect(bool startup, bool cursor, bool kitty, bool color = false, bool pixels = false)
     {
@@ -79,6 +80,10 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     internal void Feed(ReadOnlySpan<byte> bytes, ulong now)
     {
         if (interrupted()) return;
+        // Expiry of another query can force an empty feed even though we hid this
+        // Escape deadline. Keep the single candidate until real input arrives or
+        // its own reply expectation ends. All other empty drains still run.
+        if (bytes.IsEmpty && HoldingNumericOscTerminator) return;
         if (!haveDiscardBaseline)
         {
             // The count is for the native Session's lifetime, not this hosted run. A previous
@@ -340,7 +345,7 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
         else if (pending.Count != 0)
         {
             ReadOnlySpan<byte> wire = CollectionsMarshal.AsSpan(pending);
-            if (HoldingNumericOscTerminator && wire.SequenceEqual("\x1b"u8))
+            if (HoldingNumericOscTerminator)
             {
                 EmitNumericOsc(numericOscFragment!, wire, TerminalReplyKind.Fragment);
                 return;
