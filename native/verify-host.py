@@ -10,7 +10,7 @@ import termios
 import time
 
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
-modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow")
+modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow", "timeline")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
 modes += ("unicode-early-stop", "diagnostics-early-stop") * 5
 parser = argparse.ArgumentParser(description=__doc__)
@@ -58,6 +58,7 @@ for mode in selected:
             "menu-animation-stop": [],
             "menu-select": [],
             "editor": ["--demo", "editable-wrapped-text", "--interactive"],
+            "timeline": ["--demo", "timeline", "--interactive"],
             "split-mode": ["--split-mode"],
             "streaming-footer": ["--streaming-footer"],
             "unicode-early-stop": ["--demo", "unicode-cells-and-inspection", "--interactive"],
@@ -198,6 +199,12 @@ for mode in selected:
             if mode == "menu-select" and select_stage == 3 and output.count(b"Sandbox") > menu_marks:
                 select_stage = 4
                 os.write(master, b"q")
+            if mode == "timeline" and not sent_input and b"Outbound" in output and b"Returning" in output:
+                sent_input = True
+                os.write(master, b"r")
+            if mode == "timeline" and sent_input and not sent_stop and output.count(b"Outbound") >= 2:
+                sent_stop = True
+                os.write(master, b"\x03")
             if not sent_stop and ((mode == "menu-editor-stop" and b"edit buffer" in output) or
                                   (mode == "menu-animation-stop" and b"bounces" in output)):
                 os.write(master, b"\x03")
@@ -258,7 +265,7 @@ for mode in selected:
                 assert palette_stage == 4 and b"#123456" in output and b"800x480" in output, (mode, palette_stage, output)
             if mode == "menu-select":
                 assert select_stage == 4, f"Select demo flow stopped at stage {select_stage}"
-            if mode in ("menu-editor-stop", "menu-animation-stop") or early_stop:
+            if mode in ("menu-editor-stop", "menu-animation-stop", "timeline") or early_stop:
                 assert sent_stop, "Demo never received Ctrl+C"
         print(f"Host PTY {mode} restoration passed")
     finally:

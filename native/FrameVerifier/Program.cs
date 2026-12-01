@@ -52,6 +52,7 @@ if (args is ["--selection-pty"])
 }
 
 var frames = new FrameSchedulingTests();
+var animation = new AnimationTests();
 var headless = new HeadlessDriverTests();
 var box = new NativeBoxTests();
 var golden = new GoldenTests();
@@ -82,6 +83,17 @@ var selection = new SelectionTests();
 var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"Animation/{nameof(animation.ThreeRatesShareTheFastestFramesAndRemainIdleBetweenTicks)}", animation.ThreeRatesShareTheFastestFramesAndRemainIdleBetweenTicks),
+    ($"Animation/{nameof(animation.AnEarlyWakeDoesNotPaintAndOrdinaryFramesCanRunDueTicks)}", animation.AnEarlyWakeDoesNotPaintAndOrdinaryFramesCanRunDueTicks),
+    ($"Animation/{nameof(animation.FrameRequestsAreCancelableOneShotAndNewRegistrationsWaitForTheNextFrame)}", animation.FrameRequestsAreCancelableOneShotAndNewRegistrationsWaitForTheNextFrame),
+    ($"Animation/{nameof(animation.TicksRespectBackpressureFrameCapAndHostPause)}", animation.TicksRespectBackpressureFrameCapAndHostPause),
+    ($"Animation/{nameof(animation.NodesFollowNativeScrollCullingAndDoNotReplaceLifecycleUpdates)}", animation.NodesFollowNativeScrollCullingAndDoNotReplaceLifecycleUpdates),
+    ($"Animation/{nameof(animation.LeasesEndWithTheRunAndAnAnimationExceptionFaultsTheHost)}", animation.LeasesEndWithTheRunAndAnAnimationExceptionFaultsTheHost),
+    ($"Animation/{nameof(animation.StopInterruptsTheBatchAndJoinsIdleWithoutRetainingBorrowedHostLeases)}", animation.StopInterruptsTheBatchAndJoinsIdleWithoutRetainingBorrowedHostLeases),
+    ($"Timeline/{nameof(animation.TimelineEasingMatchesThePinAndMutatesNativeCellsBeforePaint)}", animation.TimelineEasingMatchesThePinAndMutatesNativeCellsBeforePaint),
+    ($"Timeline/{nameof(animation.TimelineSequenceNestedOvershootPauseResumeAndRestart)}", animation.TimelineSequenceNestedOvershootPauseResumeAndRestart),
+    ($"Timeline/{nameof(animation.TimelineLoopDelayAlternateOnceAndReentry)}", animation.TimelineLoopDelayAlternateOnceAndReentry),
+    ($"Timeline/{nameof(animation.SlowTimelineSharesDueFramesButDoesNotInheritAnotherTimelinesRate)}", animation.SlowTimelineSharesDueFramesButDoesNotInheritAnotherTimelinesRate),
     ($"Clipboard/{nameof(clipboard.ZeroHostTimeoutSkipsServiceAndOperationSlots)}", clipboard.ZeroHostTimeoutSkipsServiceAndOperationSlots),
     ($"Clipboard/{nameof(clipboard.ValidationAndUninitializedOutputAreInert)}", clipboard.ValidationAndUninitializedOutputAreInert),
     ($"Clipboard/{nameof(clipboard.FullOrdinaryQueueRejectsWithoutRetryOrUsingRestorationCapacity)}", clipboard.FullOrdinaryQueueRejectsWithoutRetryOrUsingRestorationCapacity),

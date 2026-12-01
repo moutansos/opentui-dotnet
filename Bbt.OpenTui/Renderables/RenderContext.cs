@@ -13,7 +13,7 @@ public sealed partial class RenderContext : IDisposable
     private readonly HashSet<Renderable> geometrySubscribers = new(ReferenceEqualityComparer.Instance);
     private readonly LinkedList<Renderable> eagerBounds = new();
     private readonly LinkedList<Renderable> scrollLayout = new();
-    private int paintHookNodes, scrollHookNodes, bufferedNodes;
+    private int paintHookNodes, scrollHookNodes, updateHookNodes, bufferedNodes;
     internal bool HasCompletedGeometry { get; private set; }
     internal int LastFrameBoundsReads { get; private set; }
     internal int LastFrameBoundsVisits { get; private set; }
@@ -51,9 +51,11 @@ public sealed partial class RenderContext : IDisposable
         return registration;
     }
 
-    internal void InvokeFrameCallbacks(object host, TimeSpan elapsed, Func<bool> interrupted)
+    internal void InvokeFrameCallbacks(object host, TimeSpan elapsed, Func<bool> interrupted, Action beforeCallbacks)
     {
-        foreach (LiveRegistration registration in live.ToArray())
+        LiveRegistration[] callbacks = live.ToArray();
+        beforeCallbacks();
+        foreach (LiveRegistration registration in callbacks)
         {
             if (interrupted()) break;
             if (registration.IsActiveFor(host)) registration.Callback?.Invoke(elapsed);
@@ -238,9 +240,13 @@ public sealed partial class RenderContext : IDisposable
     internal void UnregisterLifecycle(Renderable renderable)
     {
         if (!lifecycle.Contains(renderable)) return;
-        if (!tearingDown && renderable is not BufferedRenderable) renderable.SetHook(OT_SCENE_HOOK_UPDATE, false);
+        if (!tearingDown && renderable is not BufferedRenderable && renderable.AnimationFpsCore is null)
+            renderable.SetHook(OT_SCENE_HOOK_UPDATE, false);
         lifecycle.Remove(renderable);
     }
+
+    internal void SetAnimationHook(Renderable node, bool enabled) =>
+        node.SetHook(OT_SCENE_HOOK_UPDATE, enabled || node is BufferedRenderable || lifecycle.Contains(node));
 
     internal void SetGeometrySubscription(Renderable renderable, bool enabled)
     {
@@ -587,6 +593,7 @@ public sealed partial class RenderContext : IDisposable
     {
         paintHookNodes += Delta(Renderable.PaintHooks);
         scrollHookNodes += Delta(OT_SCENE_HOOK_SCROLL);
+        updateHookNodes += Delta(OT_SCENE_HOOK_UPDATE);
 
         int Delta(uint flags) => ((newFlags & flags) != 0 ? 1 : 0) - ((oldFlags & flags) != 0 ? 1 : 0);
     }
@@ -639,7 +646,7 @@ public sealed partial class RenderContext : IDisposable
 
     internal FrameSubmission? RenderAttempt(Color? background, bool force, bool useMouse, Func<bool> interrupted,
         uint layoutRounds, uint hostRequests, Action? beforeLayout = null, Action<Exception>? reportPostCommitFailure = null,
-        Func<FrameDraft, FrameSubmission?>? submit = null)
+        Func<FrameDraft, FrameSubmission?>? submit = null, Action<Renderable>? observeAnimationNode = null)
     {
         CheckMutable();
         if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
@@ -662,7 +669,7 @@ public sealed partial class RenderContext : IDisposable
             long requestAtStart = requestedRevision;
             long revisionAtDone = revision;
             long selectionGeometryAtDone = selectionGeometry;
-            bool preparationHooks = lifecycle.Count != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0 || scrollHookNodes != 0;
+            bool preparationHooks = updateHookNodes != 0 || geometrySubscribers.Count != 0 || bufferedNodes != 0 || scrollHookNodes != 0;
             FrameSubmission? result = null;
             bool completedLayout = false;
             try
@@ -730,6 +737,7 @@ public sealed partial class RenderContext : IDisposable
             switch (ticket.kind)
             {
                 case OT_SCENE_FRAME_UPDATE:
+                    if (node.AnimationFpsCore is not null) observeAnimationNode?.Invoke(node);
                     if (node is BufferedRenderable buffered)
                         buffered.PrepareSurface((geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
                             ? new ScenePaintBox(geometry.paint).Cells : node.ObservePaintBox().Cells, sizeChangedOnly: false);

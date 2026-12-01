@@ -149,6 +149,109 @@ callbacks or raise host events. Commit or dispose a retained low-level `FrameDra
 before `RunAsync`; the host reservation rejects new low-level commits, and startup
 fails if a draft is still retained. There is no arbitrary-destination `Context.Paint`.
 
+### Shared animation clock
+
+```csharp
+using IDisposable ticks = host.OnAnimationTick(12.5, (elapsed, count, time) =>
+{
+    text.Content = $"Elapsed: {time.TotalSeconds:F1}s";
+});
+using IDisposable next = host.RequestAnimationFrame(elapsed => text.Visible = true);
+await host.IdleAsync(); // During a run, waits for the requested frame and its delivery.
+```
+
+- Tick registrations share `(1000 / fps)`-millisecond due times on the host's
+  injected `TimeProvider`. One scheduler timer wakes for the first due time of
+  the fastest rate, or when a slower rate's tolerance expires. Any frame can
+  deliver due ticks. Tolerance defaults to half the interval; an explicit
+  `TimeSpan` must be nonnegative and shorter than the interval. The coalescing
+  window has a 1 ms minimum. Rates must have a positive representable interval.
+  Elapsed time is since that subscriber's previous tick (or registration),
+  `count` covers due intervals after a stall or rate cap, and `time` is monotonic
+  active time from host startup. Host pause and terminal suspend freeze the clock.
+- Ticks run first, then one-shot frame requests, then existing live frame
+  callbacks. All are synchronous on the Context owner before native preparation.
+  Mutations and ordinary render requests from these callbacks are included in the
+  current attempt. Registrations made by animation callbacks begin on a later
+  attempt; cancellation suppresses callbacks that have not begun, including
+  those in the current batch. `CancelAnimationFrame(lease)` is equivalent to
+  disposing that host's request. A request holds frame demand only until it fires
+  or is canceled. Its elapsed value is since the previous attempt, including
+  demand-driven idle, and zero on initial attempt or after host resume. Existing
+  live callback elapsed semantics are unchanged. A `Pause` or `Stop` interrupts
+  the batch; a thrown callback faults `RunAsync`, using the existing .NET error
+  boundary instead of Core's log-and-continue behavior for ticker errors.
+- `IdleAsync(token)` observes frame work on the owner. It waits for queued or
+  paced frames and pending presentation/retry, including startup's first frame.
+  Future ticker alarms are not frame demand; idle can complete between ticks
+  without advancing the clock. Pausing drops frame demand until resume. Caller
+  cancellation cancels only the wait. Before `RunAsync` there is no scheduled
+  work; after stop an outstanding wait joins run teardown and observes any run
+  failure. Idle is a frame-work observation, independent of unrelated timers,
+  posted application work and terminal service replies.
+- On a renderable, set `AnimationFps` and override `OnAnimationTick(elapsed,
+  count, time)`. A native `UPDATE` observation enrolls the node for subsequent
+  frames. Losing native preparation eligibility (including ScrollBox culling)
+  drops its ticker, and later preparation can enroll it again. Hide, detach and
+  disposal suppress ticks even if the node was prepared last time. Setting the
+  rate to `null` stops ticks independently of `OnLifecyclePass`. Eligibility
+  follows the native hook selection, not a managed clip or occlusion test.
+  Standalone rendering still prepares native frames without a host clock.
+- All three APIs share `TargetFps` and existing native output backpressure.
+  Stalled output does not run callbacks or add a retry loop; the next frame
+  coalesces missed intervals. Leases end with the host (including disposal before
+  startup). Nodes retain their configured rate on a reusable, borrowed scene.
+
+### Timeline
+
+`Bbt.OpenTui.Animation.Timeline` uses the same host clock. Build it paused, then
+play it explicitly. A typed getter/setter pair works with numeric renderable
+properties or application state without reflection or a managed scene model:
+
+```csharp
+using Bbt.OpenTui.Animation;
+
+var leg = TimeSpan.FromMilliseconds(400);
+using Timeline timeline = new(host, new() { Duration = 2 * leg, FrameRate = 20 });
+timeline.Add(() => text.TranslateX, value => text.TranslateX = value, 12, new()
+{
+    Duration = leg, Easing = Easing.InOutSine, Iterations = 2, Alternate = true,
+}).Call(() => text.Content = "Returning", leg).Play();
+```
+
+- `Add` and `Call` accept a nonnegative offset. Items evaluate in registration
+  order; register an earlier tween before a later one when they share a property.
+  A tween reads its start value on first activation and keeps it across loops and
+  restarts. `Once` adds at the current time and retires after completion. The 16
+  curves match the pin, including overshoot for Back and Elastic. Assignments and
+  callbacks are synchronous. Include unit conversion, rounding, or clamping in
+  the setter when a property requires it.
+- Timeline duration is a separate cutoff (default 1 second). An item can take
+  zero time, repeat a positive number of iterations (default one, `null` for
+  unbounded), wait between repeats with `LoopDelay`, and alternate by reversing
+  the eased assignment on odd cycles. There is no trailing delay after the last
+  cycle. A large delta evaluates current progress, without replaying every missed
+  update or loop callback. The parent evaluates to its cutoff and, if looping,
+  advances only the final overshoot. It does not evaluate items beyond its cutoff.
+- `Sync(child, offset)` gives the parent exclusive control of a same-host
+  child. The first child update gets the overshoot; after that it follows its
+  parent's deltas and cutoff. Cycles and duplicate ownership are rejected. No
+  child starts or advances while its parent is paused. `Pause` preserves time
+  and notifies only when playback was active; `Play` resumes or restarts a
+  completed timeline. `Restart` resets item and child scheduling and begins
+  playback; values update on the next tick. Disposing the parent retires its
+  nested timelines too.
+- Unlike Core's global engine and factory, each C# timeline names a host and
+  has a disposable lifetime; there is no manual elapsed-time update API or
+  string-based target/label lookup. Top-level timelines keep their individual
+  requested rates on the shared clock. At or above `TargetFps` (including
+  `double.PositiveInfinity`), a playing timeline requests paced frames; below
+  it, a future timeline tick does not keep the host busy. Children use their
+  parent's clock. Callback changes to playback or disposal suppress further work
+  from the interrupted playback turn.
+
+Run `--demo timeline --interactive` in the [sandbox](../../Bbt.OpenTui.Sandbox/README.md).
+
 ## Terminal lifecycle and test seams
 
 Terminal construction allocates the native scene but does no terminal I/O until

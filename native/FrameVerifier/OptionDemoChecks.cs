@@ -8,7 +8,7 @@ internal static class OptionDemoChecks
     // can run under trimming/AOT with an explicit catalog in the focused verifier.
     internal static void RunSandbox(string[] args)
     {
-        IDemo[] demos = [new BouncingBallDemo(), new EditorDemo(), new SelectDemo(), new TabSelectDemo(), new TerminalControlsDemo()];
+        IDemo[] demos = [new BouncingBallDemo(), new EditorDemo(), new SelectDemo(), new TabSelectDemo(), new TerminalControlsDemo(), new TimelineDemo()];
         demos = demos.OrderBy(demo => demo.Title, StringComparer.OrdinalIgnoreCase).ToArray();
         if (args is ["--list"])
         {
@@ -96,6 +96,7 @@ internal static class OptionDemoChecks
             TabCase(tabs.PortedDemoKeysAndApplicationOwnedContentKeepSelectionSeparateFromActivation),
             Sync("Select/Sandbox/select-menu", () => Demo(new SelectDemo(), "ACTIVATED: Tools (tools)", "Key Controls")),
             Sync("TabSelect/Sandbox/tab-select", () => Demo(new TabSelectDemo(), "Route: /settings", "Last activated: Settings (settings)")),
+            Sync("Timeline/Sandbox/timeline", () => Demo(new TimelineDemo(), "Timeline: Space pause/resume", "Outbound")),
         ];
     }
 
