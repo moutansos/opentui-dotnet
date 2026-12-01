@@ -5,6 +5,7 @@ using Bbt.OpenTui.Sandbox;
 if (args.Contains("--host-check")) return await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler"));
 if (args.Contains("--input-check")) return await KeyboardScreenCheck.RunAsync();
 if (args.Contains("--protocol-check")) return await ProtocolScreenCheck.RunAsync(args.Contains("--verify"));
+if (args.Contains("--palette-check")) return await TerminalPaletteCheck.RunAsync(args);
 if (args is ["--memory-terminal-controls-check"]) { await UninitializedTerminalControlsCheck.RunMemoryAsync(); return 0; }
 if (args is ["--stdout-terminal-controls-check", "baseline" or "controls"])
 { await UninitializedTerminalControlsCheck.RunStdoutAsync(args[1] == "controls"); return 0; }
@@ -139,6 +140,7 @@ static void Help() => Console.WriteLine("""
       --demo <id> --interactive   run one demo in the terminal
       --check                     render every demo headlessly (CI smoke test)
       --protocol-check            live terminal protocol diagnostic: capabilities, kitty keyboard, focus, mouse
+      --palette-check             live palette, theme, pixel resolution and OSC diagnostic
       --split-mode                styled scrollback and a main-screen footer (Space adds a line)
       --streaming-footer          stream stdout above an animated footer
       --frames <n>                headless frames to run (default 1)

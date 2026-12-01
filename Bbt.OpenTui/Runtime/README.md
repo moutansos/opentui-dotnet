@@ -170,8 +170,9 @@ hangup watcher polls without reading, so the shell can receive input during
 suspension. It cannot detect a separate stdout failure in the absence of output.
 `ResumeAsync` reacquires raw mode before native resume output and waits for a
 checked idle pump after pending mode corrections, including changes made by the
-resume-time `Resized` callback. Then it enables input and repaints the same tree
-without probing again. This is independent of frame-only `Pause`/`Resume`.
+resume-time `Resized` callback. Then it enables input, repaints the same tree and
+refreshes the pixel resolution and theme. It does not repeat startup capability
+negotiation. This is independent of frame-only `Pause`/`Resume`.
 Callers can enqueue transitions from managed callbacks, but must not block the
 owner waiting for them. Same-direction calls share completion; once already in
 the target state they do nothing. The opposite transition during an in-flight
@@ -316,6 +317,88 @@ await host.InvokeAsync(() =>
   nothing to restore.
 
 Try `--demo terminal-controls --interactive` in the [sandbox](../../Bbt.OpenTui.Sandbox/README.md).
+
+## Palette, theme, pixel resolution and raw input
+
+```csharp
+await using CliRenderer host = CliRenderer.CreateTerminal();
+host.ThemeModeChanged += (_, mode) => UpdateTheme(mode); // Context owner
+using IDisposable osc = host.SubscribeOsc(bytes => ObserveOsc(bytes));
+Task run = host.RunAsync();
+TerminalPalette colors = await host.GetPaletteAsync(size: 16);
+ThemeMode? mode = await host.WaitForThemeModeAsync();
+PixelResolution? pixels = host.Resolution;
+// Run the application, then Stop() and await run.
+```
+
+- `GetPaletteAsync` accepts 1–256 indexed colors (16 by default), and reports
+  supported special colors such as `DefaultForeground`, `DefaultBackground` and
+  `CursorColor`. The snapshot is read-only; a missing reply is `null`. The
+  terminal host uses checked OSC 4 and 10–17/19 queries without a separate test
+  query. On tmux it asks for OSC 10–12 and uses OSC 4 passthrough for a detected
+  version before 3.6. Unknown tmux versions use direct OSC. ANSI-256-only terminals
+  also start a 16-color sweep automatically. The native fallback uses the detected
+  colors with the standard ANSI table, white and black filling missing entries;
+  the public snapshot preserves missing values.
+- `PaletteDetectionStatus` reports `Idle`, `Detecting`, or `Cached`. A larger
+  in-flight request extends the shared sweep, and a larger cached snapshot can
+  serve smaller requests without new output. Timing starts once the checked
+  output pump is idle. The sweep completes when all reports arrive, or after
+  300 ms without new answers, with a five-second ceiling on the response window.
+  A matching response can arrive before output acknowledgement. A caller's token
+  cancels its own wait; suspending or ending the run cancels the shared sweep.
+  The cache is cleared on suspend, a scheme notification, or a changed default
+  color; a sweep already sent when a scheme notification arrives is not cached
+  and callers join its replacement. This also happens when another theme refresh
+  is pending and its wire query is coalesced. Palette detection requires a hosted terminal
+  run (it can be requested while startup is in progress).
+- `ThemeMode` starts `null`. A valid OSC 11 reply updates it using the pinned
+  weighted RGB threshold (>128 is `Light`); OSC 10 is foreground and cannot
+  select a mode. `ThemeModeChanged` fires on the owner for the first known mode
+  and subsequent changes. `CSI ?997;1n`/`?997;2n` request fresh OSC 10/11 colors
+  through the Session; they do not directly set a mode. A pending refresh is
+  coalesced until a background reply or its 250 ms response window elapses.
+  Startup OSC 10/11 have their own response window even if the DA1 capability
+  timeout is disabled.
+  Valid OSC 10/11 replies are consumed even after startup. `WaitForThemeModeAsync`
+  returns the known mode immediately, or waits (one second by default; zero
+  checks the current value and `Timeout.InfiniteTimeSpan` waits without a deadline).
+  Timeout or shutdown before a known reply yields `null`; caller cancellation
+  cancels the wait. The last known mode remains readable after shutdown.
+- `Resolution` is the full terminal window in pixels, initially `null`. The host
+  sends `CSI 14 t` at startup, after a change in terminal cell dimensions and on
+  resume. Size changes clear the now-obsolete observation; footer-only changes
+  do not. A pending report for the old size is consumed without publication,
+  then the latest resize gets one query. A 250 ms response window releases the
+  requery guard; a late reply can still report the current size. The protocol has
+  no request identity, so a report delayed beyond a replacement query cannot be
+  distinguished from its reply. The host accepts positive `int` dimensions and
+  passes the full cell and pixel sizes to the native renderer. `Resolution` is
+  cleared on suspend or stop and does not alter mouse coordinate units.
+- `AddInputHandler` appends and `PrependInputHandler` inserts first among public
+  handlers; both return disposable registrations. `SubscribeOsc` observes
+  unconsumed, complete OSC (including their framing) before the handler chain.
+  Callbacks receive owned wire bytes (`ReadOnlyMemory<byte>`, no UTF-8 conversion)
+  on the Context owner, independent of read chunk boundaries within the parser's
+  normal limits. Returning `true` stops later handlers and suppresses a key's
+  typed delivery. Unconsumed replies, raw keys and valid mouse reports with mouse
+  routing disabled can reach the chain; normal bracketed paste, focus and routed
+  mouse keep their typed paths. Normalized input injection does not invoke raw
+  handlers. Registration during delivery starts with the next sequence.
+- Native capability replies, solicited pixel and palette replies, and supported
+  theme reports take precedence over **all** app handlers (including prepends and
+  OSC subscriptions), even after DA1 and the capability timeout. An OSC 99 app
+  message, an OSC 7501 status report or an XTGETTCAP reply for a different capability
+  is available to applications. Ordinary
+  output pressure and rejected recognized capability packets do not expose those
+  packets to applications. Parser-classified incomplete reply fragments are not
+  sent to OSC subscribers or raw handlers. An unrelated OSC, unsolicited indexed
+  color or malformed color is available to application handlers if framed by
+  the selected parser. Consuming a sequence in a raw handler does not bypass
+  the host's built-in `ExitOnCtrlC` shortcut.
+
+See [checked Session details](../../native/CONTEXT-SESSIONS.md#palette-theme-and-pixels-108)
+and run `--palette-check` in the [sandbox](../../Bbt.OpenTui.Sandbox/README.md).
 
 ## Split footer and external output
 
@@ -563,7 +646,7 @@ detection hints, not changes to the process environment or an SSH transport.
 | Traditional terminals | Legacy keys keep working. xterm modifyOtherKeys (`CSI 27;m;c ~`, `CSI c;m u`) are decoded as presses with `Protocol == ModifyOtherKeys`. Event-type subparameters without negotiation produce `unknown`. |
 | Mouse | SGR (1006) and X10 reports become zero-based cells, including extended buttons `Button8`–`Button11`. Motion is a drag while an unreleased button is tracked; only left drag initiates capture. `SgrPixelCellSize` declares a preconfigured pixel source (1016): `Pixels` stores zero-based pixels and `X`/`Y` stay zero-based cells for the [pointer route](#pointer-routing). X10 remains cell-based. Coordinates are not clamped. Disabling `UseMouse` clears tracked presses, capture and hover, and invalidates the rest of any pointer report already in flight even if reporting is immediately re-enabled. |
 | Terminal focus | `CSI I`/`CSI O` become deduplicated `TerminalFocusChanged` events (`TerminalFocused` holds the last state). Focus regained after a blur re-sends all active modes through native `restoreTerminalModes`, because some terminals drop them while unfocused. |
-| Resize / pause | No renegotiation or mode change. Pending cursor-report expectations and button state are retained. |
+| Resize / pause | No capability renegotiation or mode change. Pending cursor-report expectations and button state are retained. A terminal cell size change triggers a new pixel probe. |
 | Suspend / stop | Parser partial sequences and button state are discarded; the capability timer is disposed. The checked suspend/close pump pops kitty flags and disables modifyOtherKeys, mouse, focus and bracketed paste before leaving the alternate screen. A borrowed renderer outlives the run, so the host disables the mouse reporting it enabled. |
 
 Automatic capability and focus-restoration controls preserve arrival order when
@@ -578,13 +661,12 @@ still follow the native Session’s delivery/cancellation rules.
 The checked mouse control enables 1006, not 1016. Pixel decoding is opt-in for a
 source already supplying 1016 with the declared positive cell dimensions; it does
 not activate 1016, infer it from `Capabilities.SgrPixels`, guess from coordinates,
-or derive pixel size from a resize. Unsupported or consumed without application
-delivery: wheel releases, SGR zero coordinates, urxvt (1015), OSC 10/11 theme
-replies and color-scheme notifications,
-pixel-size (`CSI 4;h;w t`), DA2/DA3 and other `CSI >`/`CSI =` replies, kitty image
-transport replies (images are deferred) and other OSC strings. Managed consumes
-PM strings; the pinned native parser does not frame PM and can interpret its bytes
-as ordinary/Alt keys instead.
+or derive the mouse cell dimensions from pixel resolution. Unsupported mouse
+reports include wheel releases, SGR zero coordinates and urxvt (1015). DA2/DA3
+and other `CSI >`/`CSI =` replies can reach raw input handlers; Kitty graphics
+capability replies take the private native path. The pinned Native parser does
+not frame PM strings and can interpret their bytes as ordinary/Alt keys; Managed
+frames them as control strings.
 
 `HostedRuntimeDriver(terminal: true)` runs native terminal setup against memory output,
 so tests feed real reply bytes through the production pipeline. `--protocol-check` is

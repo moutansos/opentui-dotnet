@@ -263,7 +263,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
     internal void InjectInput(InputEventArgs input)
     {
         VerifyAccess();
-        DispatchInput(input.Copy());
+        DispatchInput(input.Copy(), wire: false);
     }
 
     internal void CompleteInput() { VerifyAccess(); if (scheduler!.CanDispatchInput() && !inputPaused) decoder!.Complete(); }
@@ -283,7 +283,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         }
     }
 
-    private void DispatchInput(InputEventArgs input)
+    private void DispatchInput(InputEventArgs input, bool wire = true)
     {
         bool routeMouse = input is MouseEventArgs && useMouse;
         long mouseEpoch = routeMouse ? pointers!.MouseEpoch : 0;
@@ -293,14 +293,20 @@ public sealed partial class CliRenderer : IAsyncDisposable
         {
             case KeyEventArgs { Key: "c", Modifiers: KeyModifiers.Control, Kind: KeyEventKind.Press } when options.ExitOnCtrlC:
                 Stop(); break;
-            case KeyEventArgs key: NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key); break;
+            case KeyEventArgs key:
+                if (!wire || !HandleRawInput(key.RawBytes)) NotifyInput(key.Kind == KeyEventKind.Release ? KeyUp : KeyDown, key);
+                break;
             case PasteEventArgs paste: NotifyInput(Paste, paste); break;
             case MouseEventArgs mouse:
                 if (routeMouse && useMouse) pointers?.Dispatch(this, mouse, Mouse, mouseEpoch, presentedSplitOffset,
                     ScreenMode == ScreenMode.SplitFooter ? new(Width, splitRepaintPending ? 0 : Height) : null);
+                else if (wire && !routeMouse) HandleRawInput(mouse.RawBytes);
                 break;
             case TerminalFocusEventArgs focus: ChangeTerminalFocus(focus); break;
-            case TerminalReplyEventArgs reply: ProcessReply(reply); break;
+            case TerminalReplyEventArgs reply:
+                if (!ProcessReply(reply) && wire && !inputPaused)
+                    HandleRawInput(reply.Bytes, reply.Bytes.AsSpan().StartsWith("\x1b]"u8));
+                break;
         }
         if (!TryStopOnTerminalCancellation() && !stopping.IsCancellationRequested &&
             (Context.Session.OutputFailure is not null || !Context.Session.AcceptsSceneOperations))
@@ -336,11 +342,13 @@ public sealed partial class CliRenderer : IAsyncDisposable
         NotifyInput(TerminalFocusChanged, focus);
     }
 
-    private void ProcessReply(TerminalReplyEventArgs reply)
+    private bool ProcessReply(TerminalReplyEventArgs reply)
     {
+        if (reply.Kind == TerminalReplyKind.Fragment) return true;
+        if (reply.Kind == TerminalReplyKind.Other) return HandleTerminalServiceReply(reply.Bytes);
         if (reply.Kind == TerminalReplyKind.CursorPosition)
         {
-            if (cursorReportsRemaining == 0) return;
+            if (cursorReportsRemaining == 0) return false;
             if (awaitingSplitSeed && splitSeed is null)
             {
                 splitSeed = CursorReportRow(reply.Bytes);
@@ -355,10 +363,12 @@ public sealed partial class CliRenderer : IAsyncDisposable
             // immediately, even if the ordered native control queue has to retry this packet.
             EndStartupReplies();
         }
-        if (reply.Kind == TerminalReplyKind.Other || reply.Bytes.Length > CapabilityPacketLimit ||
-            terminalControls.Count - (restoreQueued ? 1 : 0) >= ReplyQueueLimit) return;
-        terminalControls.Enqueue(reply.Bytes); // The parser (or normalized injection) already owns a byte[] copy.
-        FlushTerminalControls();
+        if (reply.Bytes.Length <= CapabilityPacketLimit && terminalControls.Count - (restoreQueued ? 1 : 0) < ReplyQueueLimit)
+        {
+            terminalControls.Enqueue(reply.Bytes); // The parser (or normalized injection) already owns a byte[] copy.
+            FlushTerminalControls();
+        }
+        return true;
     }
 
     private void FlushTerminalControls()
@@ -408,6 +418,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         capabilities = latest;
         negotiatedKitty = capabilities.KittyKeyboard ? (KittyKeyboardFlags)capabilities.KittyKeyboardFlags : KittyKeyboardFlags.None;
         UpdateInputExpectations();
+        if (terminalSetupRequested) QueueOutputPulse();
         if (!notify || previous is null) return;
         scheduler?.RequestFullRepaint(); // Detected output features (sync, explicit width…) change the encoding.
         if (capabilitiesPulseQueued) return;
@@ -437,14 +448,14 @@ public sealed partial class CliRenderer : IAsyncDisposable
 
     private void ExpectStartupReplies()
     {
-        if (setupAlternateScreen is null || options.Input.CapabilityTimeout <= TimeSpan.Zero) return;
-        awaitingStartupDa1 = true;
-        cursorReportsRemaining = startupCursorReports;
+        startupThemeOutstanding = true; // Native setup sends OSC 10/11 even without the DA1 sentinel.
+        awaitingStartupDa1 = options.Input.CapabilityTimeout > TimeSpan.Zero;
+        cursorReportsRemaining = awaitingStartupDa1 ? startupCursorReports : 0;
         UpdateInputExpectations();
     }
 
     private void UpdateInputExpectations() => decoder!.Expect(awaitingStartupDa1, cursorReportsRemaining,
-        negotiatedKitty != KittyKeyboardFlags.None);
+        negotiatedKitty != KittyKeyboardFlags.None, startupThemeOutstanding || themeOutstanding || paletteProbe is { IndexedSent: > 0 }, pixelOutstanding && !pixelExpired);
 
     private void EndStartupReplies()
     {
@@ -454,6 +465,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         awaitingStartupDa1 = false;
         cursorReportsRemaining = 0;
         UpdateInputExpectations();
+        QueueOutputPulse();
     }
 
     private void ArmCapabilityTimeout()
@@ -776,6 +788,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
                 capabilityTimer = null;
                 awaitingStartupDa1 = false;
                 cursorReportsRemaining = 0;
+                ResetTerminalServices();
                 decoder!.Reset(); // Reset partial sequences and timers; the same decoder is reused on resume.
                 terminalFocused = null;
                 restoreModesOnFocus = false;
@@ -868,7 +881,9 @@ public sealed partial class CliRenderer : IAsyncDisposable
         applyingResize = true;
         try
         {
+            TerminalSize previous = new(TerminalWidth, TerminalHeight);
             if (!ApplyViewport(size)) { pendingResize = size; splitResizeEntries = resizeEntries; return false; }
+            if (size != previous && !whileResuming) RequestPixelResolution();
             Context.MarkSelectionGeometryChanged();
             Context.RequestRender();
             Resized?.Invoke(this, new(Width, Height));
@@ -893,7 +908,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         Context.WidgetFocusChanged += focusChanged;
         Context.Selection.Changed += selectionChanged;
         decoder = new(Context.Session, options.Input, options.TimeProvider,
-            action => Deliver(() => { if (scheduler!.CanDispatchInput()) action(); }), DispatchInput,
+            action => Deliver(() => { if (scheduler!.CanDispatchInput()) action(); }), input => DispatchInput(input),
             () => stopping.IsCancellationRequested, inputShadow);
         pointers = new(Context, () => stopping.IsCancellationRequested, SchedulePointerHold);
         Context.HoverReleased += pointers.HoverEnded;
@@ -1042,6 +1057,8 @@ public sealed partial class CliRenderer : IAsyncDisposable
                 decoder!.Reset(); // Bytes admitted during resume must not leave typing fragments behind its fence.
                 UpdateInputExpectations();
                 inputPaused = false;
+                RequestPixelResolution();
+                themeRequested = true;
                 scheduler.RequestFullRepaint();
                 scheduler.SetTerminalPaused(false);
             }
@@ -1049,7 +1066,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
             transition = null;
             pending.Completion.TrySetResult();
         }
-        if (initialStarted) return;
+        if (initialStarted) { PumpTerminalServices(); return; }
         if (Context.Session.TerminalState != TerminalState.Uninitialized && !Context.Session.TerminalReady.IsCompletedSuccessfully) return;
         if (!FinishSplitStartup()) return;
         RendererState size = Context.Session.RendererState;
@@ -1060,6 +1077,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
         ApplyMouse();
         ArmCapabilityTimeout();
+        RequestPixelResolution();
         if (pendingResize.HasValue && !size.FramePending) ApplyPendingResize();
         else Resized?.Invoke(this, new(Width, Height));
         scheduler.RenderInitial();
@@ -1082,6 +1100,9 @@ public sealed partial class CliRenderer : IAsyncDisposable
         transition?.Completion.TrySetCanceled(stopping.Token);
         transition = null;
         DiscardTerminalControls();
+        RenderContext.TryCleanup(ResetTerminalServices, errors);
+        themeReady.TrySetResult(ThemeMode);
+        lock (gate) ClearRawInputHandlers();
         RenderContext.TryCleanup(() => capabilityTimer?.Dispose(), errors);
         RenderContext.TryCleanup(() => splitSeedTimer?.Dispose(), errors);
         RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
@@ -1210,6 +1231,11 @@ public sealed partial class CliRenderer : IAsyncDisposable
         lock (gate)
         {
             disposed = true;
+            if (completion is null)
+            {
+                themeReady.TrySetResult(null);
+                ClearRawInputHandlers();
+            }
             return new(disposal ??= Task.Run(DisposeCoreAsync));
         }
     }

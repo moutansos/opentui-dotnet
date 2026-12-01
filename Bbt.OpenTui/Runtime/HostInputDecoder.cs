@@ -17,9 +17,10 @@ internal sealed class HostInputDecoder : IDisposable
     private readonly TerminalInputParser? managed;
     private NativeInputDecoder? native;
     private NativeInputDecoder? failedShadowParser; // Still owes reset if the borrowed Session remains live.
-    private readonly InputTimer managedTimer = new(), nativeTimer = new();
+    private readonly OwnerTimer managedTimer = new(), nativeTimer = new();
     private long managedTimerArmedAt;
     private bool busy, observingSegment;
+    private bool expectColor, expectPixels;
     private Exception? pendingShadowFailure;
 
     internal HostInputDecoder(NativeSession session, TerminalInputOptions options, TimeProvider clock,
@@ -38,16 +39,26 @@ internal sealed class HostInputDecoder : IDisposable
             native = new(session, options, shadow is null ? emit : shadow.Native, interrupted);
     }
 
-    internal void Expect(bool startup, int cursorReports, bool kitty)
+    internal void Expect(bool startup, int cursorReports, bool kitty, bool color = false, bool pixels = false)
     {
+        bool expiringService = expectColor && !color || expectPixels && !pixels;
+        expectColor = color;
+        expectPixels = pixels;
         if (managed is not null)
         {
             managed.AwaitingStartupReply = startup;
+            managed.AwaitingColorReply = color;
+            managed.AwaitingPixelReply = pixels;
             managed.ExpectedCursorReports = cursorReports;
             managed.KittyKeyboard = kitty;
         }
-        try { if (pendingShadowFailure is null) native?.Expect(startup, cursorReports != 0, kitty); }
+        try { if (pendingShadowFailure is null) native?.Expect(startup, cursorReports != 0, kitty, color, pixels); }
         catch (Exception error) when (ShadowFailure(error)) { }
+        if (expiringService) post(() =>
+        {
+            managed?.EndStartupDeferral();
+            ResolveTimeout(isNative: true);
+        });
     }
 
     internal void Feed(ReadOnlySpan<byte> bytes)
@@ -112,7 +123,7 @@ internal sealed class HostInputDecoder : IDisposable
     // OnEscapeTimeout only marks deferral under this guard; it cannot call input handlers.
     internal void SettleDueManagedStartupPrefix()
     {
-        if (managed is { WaitingForStartupReplyTimeout: true } && ManagedEscapeRemaining() <= TimeSpan.Zero)
+        if (managed is { WaitingForReplyTimeout: true } && ManagedEscapeRemaining() <= TimeSpan.Zero)
             managed.OnEscapeTimeout();
     }
 
@@ -242,7 +253,12 @@ internal sealed class HostInputDecoder : IDisposable
     {
         managedTimer.Cancel(); nativeTimer.Cancel();
         managed?.Reset();
-        if (managed is not null) { managed.AwaitingStartupReply = false; managed.ExpectedCursorReports = 0; }
+        expectColor = expectPixels = false;
+        if (managed is not null)
+        {
+            managed.AwaitingStartupReply = managed.AwaitingColorReply = managed.AwaitingPixelReply = false;
+            managed.ExpectedCursorReports = 0;
+        }
         if ((native ?? failedShadowParser) is { } parser)
         {
             bool available = session.AcceptsSceneOperations && session.OutputFailure is null && session.State == SessionState.Open;
@@ -253,18 +269,26 @@ internal sealed class HostInputDecoder : IDisposable
     }
 
     public void Dispose() => Reset();
+}
 
-    private sealed class InputTimer
+internal sealed class OwnerTimer
+{
+    private ITimer? timer;
+    private long version;
+    internal bool IsArmed => timer is not null;
+
+    internal void Cancel()
     {
-        private ITimer? timer;
-        private long version;
+        version++;
+        ITimer? old = timer;
+        timer = null;
+        old?.Dispose();
+    }
 
-        internal void Cancel() { version++; timer?.Dispose(); timer = null; }
-
-        internal void Arm(TimeProvider clock, TimeSpan delay, Action<Action> post, Action expire)
-        {
-            long current = version;
-            timer = clock.CreateTimer(_ => post(() => { if (current == version) expire(); }), null, delay, Timeout.InfiniteTimeSpan);
-        }
+    internal void Arm(TimeProvider clock, TimeSpan delay, Action<Action> post, Action expire)
+    {
+        Cancel();
+        long current = version;
+        timer = clock.CreateTimer(_ => post(() => { if (current == version) expire(); }), null, delay, Timeout.InfiniteTimeSpan);
     }
 }

@@ -24,6 +24,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo terminal-controls --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --palette-check    # palette, live theme, pixels and OSC
 dotnet run --project Bbt.OpenTui.Sandbox -- --split-mode        # styled scrollback, Space appends stdout
 dotnet run --project Bbt.OpenTui.Sandbox -- --streaming-footer  # 16 stdout lines over an animated footer
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
@@ -45,6 +46,11 @@ restoration, both with and without negotiating focus reporting. See the
 mouse pointer and terminal title, and sends an explicit background reset. It
 shows whether a notification or program status was queued. The PTY gate drives
 the same demo with and without capability replies and checks native restoration.
+
+`--palette-check` displays four reported indexed colors, the current theme and
+terminal window pixels. Escape, `q`, or Ctrl+C exits. In `--verify` mode,
+`native/verify-host.py` answers the actual terminal probes on a PTY and checks a
+late theme change, custom OSC delivery, and private late capability replies.
 
 ## Add a demo
 

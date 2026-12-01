@@ -81,11 +81,39 @@ error is reported and disables observation; the Managed lane continues unchanged
 | Key shape and metadata | **Adapted**. `Code` is the recognized terminal sequence code (as in Core `ParsedKey.code`), and `KeyCode` is the numeric key for Kitty (the reported number on `CSI u` even if the checked record canonicalizes a functional alias; a canonical number for event-type letter/tilde forms). `BaseLayoutCode` is optional, not shifted or inserted text. A surrogate or out-of-range optional scalar is `null` without rejecting the primary key. Both modes retain existing C# binding policy; Core's base-layout fallback in shortcut matching is not adopted here. |
 | Ordinary and enhanced typing | **Fixed at adaptation**: distinguish CR from LF, including Alt+Linefeed, from the wire bytes; use the same .NET Shift/Caps/alternate synthesis for printable Kitty scalars (including Deseret, outside the pin's uppercase table). Synthesized Ctrl/Super/Hyper text remains suppressed, associated text is preserved unchanged, and releases have no insertable text. Kitty-only events still require negotiation; xterm `modifyOtherKeys` remains supported. The adapter prevents native `CSI 0c` from becoming a key and retains the C# legacy modifier bound on late CPR-like F3. |
 | Terminal.app Option navigation | **Deliberate differential behavior**: the pin's `escapeByte` interprets `ESC B` / `ESC F` as legacy Option+Left/Right. Keep that navigation in opt-in Native mode because those bytes are an actual terminal encoding. They are indistinguishable from Alt+Shift+B/F on the wire, so preserve the existing Managed text interpretation (also Shadow's delivering lane). The focused Shadow trace reports exactly these two differences on the reviewed keyboard corpus. |
-| Unknown/malformed sequences | **Deliberate experimental difference**: a native unknown CSI/SS3 or timed out partial CSI can be a reply/fragment rather than the managed `unknown` key or Escape/literal suffix. Native drops malformed `CSI 0u` into a reply and interprets an unrecognized Kitty event type as Press; Managed produces unknown. `CSI 1;n R` while native terminal Kitty is active is classified as CPR; Kitty sends F3 as `CSI 13~`. Native also labels unambiguous row/column reports outside expectations; the host does not send unrequested CPR to native capability control. Unsupported replies are not application events. |
+| Unknown/malformed sequences | **Deliberate experimental difference**: a native unknown CSI/SS3 or timed out partial CSI can be a reply/fragment rather than the managed `unknown` key or Escape/literal suffix. Native drops malformed `CSI 0u` into a reply and interprets an unrecognized Kitty event type as Press; Managed produces unknown. `CSI 1;n R` while native terminal Kitty is active is classified as CPR; Kitty sends F3 as `CSI 13~`. Native also labels unambiguous row/column reports outside expectations; the host does not send unrequested CPR to native capability control. #108 exposes complete unconsumed sequences to the raw input chain. |
 | Input time/UTF-8 | **Pinned limitation / deliberate difference**: 20 ms native deadline versus configurable Managed Escape inactivity, and native can map malformed high-bit bytes to legacy eight-bit Alt before EOF. Incomplete UTF-8 remains pending without a timer and gets the C# EOF replacement rule. Mouse/Kitty/response recovery can depend on native's current feed buffer after a timeout (`input-parser.zig:batch_left`); equal-time valid chunk splits are tested, arbitrary delayed/nonstandard streams are not claimed equal. |
 | ABI bounds/EOF | **Scoped adaptation**: no EOF signal, no pending-byte read, fixed 256-byte CSI/SS3 pending capacity, 4096-byte control-string storage, eight associated-text scalars (32 UTF-8 bytes). See `input-parser.zig` constants/`Fields` and native `flags.key_text_truncated`. Overflow counts and indicated truncation fault rather than silently losing application text. C# owned paste and EOF are preserved with the bounded unresolved-wire suffix, not with an extra delivering parser or modified native binary. |
 | Mouse | **Adapted**: native `sgrMouse` subtracts one and saturates to u16; its record cannot say whether coordinates are cells or pixels. Core `rawMouseEvent` also passes zero-based numbers without converting units. Both .NET modes use the wire bytes for common C# range/drag/X10-release normalization and explicitly declared pixel units. Pixel `X/Y = floor((wire - 1) / cellSize)`, `Pixels = wire - 1`; X10 stays cell-based. Button extension bit 128 gives `8 + (code & 3)`. The pin tracks only the first three held buttons and can infer an X10 release button; C# preserves unidentified X10 release and tracks extended presses too. Malformed SGR/zero/wheel-release reports do not route; Native can classify malformed reports as internal replies. |
 | 1016 activation | **Not available in this checked ABI**. `terminal.zig:setMouseMode` explicitly documents that pixel mode cannot be enabled by the higher levels and emits 1006 only. The `OT_CAP_SGR_PIXELS` bit and `OT_CONTROL_QUERY_PIXEL_RESOLUTION` are feature/geometry observations, not a checked SET mode or a report-unit discriminator. DEC 1016 input is therefore supported only with explicit caller-provided cell dimensions from a source already sending it. No unmanaged terminal writes or implied emulator support. |
+
+An outstanding pixel query adds `REPLIES`. Outside the DA1 window the host
+scopes the native `SENTINEL` hint to an unresolved numeric OSC during a color
+query or a possible pixel CSI, including a bare introducer; the checked parser
+still frames each unit.
+If ABI 2 splits a numeric OSC without a semicolon into a fragment and a key
+record for the actual adjacent BEL or ST, the adapter joins those checked
+records so applications get the complete OSC once. During a color or startup
+query the candidate ST can cross the ordinary Escape deadline; only the actual
+adjacent backslash can complete it. A pixel or DA1 timeout does not release a
+candidate while the color response window is still open. The pending bytes and the
+combined size use the existing sequence limits. The pin's deferred OSC parser
+allows at most seven bytes before the delimiter; the supported query command
+numbers fit that prefix. Managed also defers potential
+reply prefixes within the active query windows. A lone Escape still expires
+at the normal key deadline; the following introducer can recover the awaited
+reply. Startup OSC 10/11 reserve their own response window even when DA1
+expectations are disabled.
+
+EOF discards incomplete outstanding color and pixel reply prefixes, including
+units recovered after a delivered Escape. The fallback still delivers a lone
+Escape and unresolved ordinary key or UTF-8 bytes under the normal EOF rules.
+
+After framing, the host recognizes the pinned Core capability query signatures
+before asking the native scanner to process them. Unrelated OSC 99 metadata,
+OSC 7501 status reports, and XTGETTCAP replies outside Ms/RGB/Tc do not reach the
+native scanner. Host replies take priority in all three parser modes; Shadow
+still invokes application handlers only from the Managed lane.
 
 ## Verification
 

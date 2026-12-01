@@ -43,6 +43,8 @@ await host.RunAsync();
   protocol negotiation, focus, pointer capture and deterministic
   headless testing. The managed parser is the default; checked native and
   shadow modes are explicit options.
+- [Palette and theme](Bbt.OpenTui/Runtime/README.md#palette-theme-pixel-resolution-and-raw-input):
+  terminal colors, theme changes, pixel resolution and raw input subscriptions.
 - [Clipboard guide](native/CONTEXT-CLIPBOARD.md): explicit host clipboard access,
   OSC 52 writes and clears, and selection and textarea examples.
 - [Renderable guide and upstream parity](Bbt.OpenTui/Renderables/README.md#upstream-parity):

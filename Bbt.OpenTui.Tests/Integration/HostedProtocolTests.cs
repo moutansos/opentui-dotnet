@@ -319,13 +319,14 @@ public sealed class HostedProtocolTests
         await using (HostedRuntimeDriver owned = new(terminal: true))
         {
             await owned.StartAsync();
-            Assert.AreEqual(1, owned.Clock.PendingTimers); // Capability window.
+            Assert.AreEqual(3, owned.Clock.PendingTimers); // Capability window and theme/pixel probes.
             await owned.StopAsync();
             await owned.WaitForTimerDisposalsAsync();
             Assert.AreEqual(0, owned.Clock.PendingTimers);
         }
 
         await using CliRenderer host = new(renderer, scene, new() { TimeProvider = clock, Input = new() { KittyKeyboard = KittyKeyboardFlags.EventTypes } });
+        _ = scene.Session.TakeMemoryOutput();
         List<string> keys = [];
         host.KeyDown += (_, key) => keys.Add($"{key.Key}:{key.Modifiers}");
         Task run = host.RunAsync();
@@ -335,6 +336,7 @@ public sealed class HostedProtocolTests
         host.Stop();
         await run;
         Assert.AreEqual(0, clock.PendingTimers);
+        Assert.IsFalse(System.Text.Encoding.UTF8.GetString(scene.Session.TakeMemoryOutput()).Contains("\x1b[14t"));
     }
 
     [TestMethod]
