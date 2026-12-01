@@ -51,9 +51,25 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
     public CellFrame CaptureFrame() => Session.CaptureFrame();
     public TerminalCapabilities Capabilities => Session.Capabilities;
     public void Resize(int width, int height) => Session.ResizeRenderer(width, height);
-    /// <summary>Sets the renderer cursor in one-based terminal coordinates.</summary>
+    /// <summary>Sets cursor intent in one-based viewport coordinates, including for memory frames.</summary>
     public void SetCursor(int x, int y, bool visible) => Session.SetCursor(x, y, visible);
-    public CursorState Cursor => Session.GetCursor();
+    public void SetCursorPosition(int x, int y, bool visible = true) => Session.SetCursorPosition(x, y, visible);
+    public void SetCursorStyle(CursorShape shape, bool blinking = false) => Session.SetCursorStyle(shape, blinking);
+    public void SetCursorColor(Color color) => Session.SetCursorColor(color);
+    public CursorState Cursor
+    {
+        get
+        {
+            TerminalCursorState state = GetCursorState();
+            return new(state.X, state.Y, state.Visible);
+        }
+    }
+    public TerminalCursorState GetCursorState() => Session.GetCursorState();
+    public void SetMousePointer(MousePointerShape shape) => Session.SetMousePointer(shape);
+    public void SetTerminalTitle(string title) => Session.SetTerminalTitle(title);
+    public void ResetTerminalBackground() => Session.ResetTerminalBackground();
+    public bool TriggerNotification(string message, string? title = null) => Session.TriggerNotification(message, title);
+    public bool SetProgramStatus(ProgramStatus status) => Session.SetProgramStatus(status);
     public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => Session.ProcessCapabilityResponse(response);
     public void EnableMouse(bool movement = true) => Session.EnableMouse(movement);
     public void DisableMouse() => Session.DisableMouse();

@@ -194,6 +194,33 @@ Capabilities are copied initialized checked records decoded by byte lengths;
 flags, width/multiplexer/image/OSC52 values and accepted Kitty intent are preserved.
 Kitty intent is not proof that the terminal enabled the requested mode.
 
+### Terminal controls (#106)
+
+The [public guide](../Bbt.OpenTui/Runtime/README.md#terminal-controls) describes
+admission, memory behavior, and suspend/close. The pinned `session.zig:control`
+stores cursor/pointer intent; `renderer.zig` owns when it is encoded, and
+`scene.zig:maintainCursor` can replace the caret intent for a focused editor.
+`ot_scene_get_cursor_state` returns normalized RGBA only. Title and background
+reset use checked `ot_session_control`; program status uses that same operation
+with the generated `ot_session_program_status` record and follows the native
+OSC 7501 encoding. A positive `OT_CAP_PROGRAM_STATUS` is required by the managed
+wrapper even though the pin's encoder does not require it. Notifications use the
+actual admission flag returned by `ot_session_notification`. Both result paths
+use the live native capability snapshot on the Context owner.
+
+`TerminalControlTests` and the pending copied-output check use the production
+headless driver; `native/verify-terminal-controls.py` drives the actual sandbox
+demo on a PTY for supported and unsupported cases. Its separate memory check
+compares native frame transcripts with and without the new controls, proves the
+legacy cursor still reaches a memory frame, and checks zero external output and
+untouched terminal modes and stdin on a real PTY. The PTY gate also compares
+actual stdout frames before terminal setup. The borrowed host regression
+checks the same uninitialized phase on both a synchronous writer and a copied
+stream sink. These checks run in full `--ci`.
+`native/FrameVerifier/verify.py` source-links the same tests and sandbox demo in
+JIT, trimmed JIT and NativeAOT. `native/SessionVerifier/verify.py` covers the
+low-level wrappers and output regressions in those three modes.
+
 ## Pump, deadline, shutdown and collection
 
 All public and shutdown pumps share **the owner's TimeProvider origin** and monotonic

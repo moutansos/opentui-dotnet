@@ -9,6 +9,9 @@ if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.R
 if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParserStartupCheck.RunAsync(Enum.Parse<TerminalInputParserMode>(parserMode)); return; }
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
+if (args is ["--memory-terminal-controls-check"]) { await UninitializedTerminalControlsCheck.RunMemoryAsync(); return; }
+if (args is ["--stdout-terminal-controls-check", "baseline" or "controls"])
+{ await UninitializedTerminalControlsCheck.RunStdoutAsync(args[1] == "controls"); return; }
 if (args.Contains("--input-check")) { Environment.ExitCode = await KeyboardScreenCheck.RunAsync(); return; }
 if (args is ["--split-mode"] or ["--streaming-footer"])
 { Environment.ExitCode = await SplitFooterExample.RunAsync(streaming: args[0] == "--streaming-footer"); return; }
@@ -62,6 +65,7 @@ var renderer = new RendererTests();
 var protocol = new HostedProtocolTests();
 var input = new HostedInputTests();
 var terminal = new HostedTerminalLifecycleTests();
+var controls = new TerminalControlTests();
 var parser = new TerminalInputParserTests();
 var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
@@ -75,6 +79,17 @@ var selection = new SelectionTests();
 var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"TerminalControls/{nameof(controls.MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged)}", controls.MemoryControlsProduceNoOutputAndLeaveNativeCursorIntentUnchanged),
+    ($"TerminalControls/{nameof(controls.ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor)}", controls.ExplicitMemoryFramesRemainByteEquivalentAndKeepLegacyCursor),
+    ($"TerminalControls/{nameof(controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls)}/writer", () => controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls(false)),
+    ($"TerminalControls/{nameof(controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls)}/copied", () => controls.BorrowedUninitializedSinkFramesAreUnaffectedByTerminalControls(true)),
+    ($"TerminalControls/{nameof(controls.FocusedEditorKeepsNativeCaretAndPointerOwnership)}", controls.FocusedEditorKeepsNativeCaretAndPointerOwnership),
+    ($"TerminalControls/{nameof(controls.BooleanAdmissionAndOrderFollowActualOutputCapacity)}", controls.BooleanAdmissionAndOrderFollowActualOutputCapacity),
+    ($"TerminalControls/{nameof(controls.ValidationPrecedesTerminalAdmissionAndChecksUtf8Bounds)}", controls.ValidationPrecedesTerminalAdmissionAndChecksUtf8Bounds),
+    ($"TerminalControls/{nameof(controls.CursorPositionUsesFooterCellsAndSuspendRestoresTerminalControls)}", controls.CursorPositionUsesFooterCellsAndSuspendRestoresTerminalControls),
+    ($"TerminalControls/{nameof(frames.TerminalControlsStayBehindAnUnacknowledgedCopiedPrefix)}", frames.TerminalControlsStayBehindAnUnacknowledgedCopiedPrefix),
+    .. Enum.GetValues<TerminalInputParserMode>().Select(mode =>
+        ($"TerminalControls/{nameof(controls.OnlyPositiveNativeCapabilitiesEnableReports)}/{mode}", (Func<Task>)(() => controls.OnlyPositiveNativeCapabilitiesEnableReports(mode)))),
     ($"SplitFooter/{nameof(splitFooter.CapturedAndStructuredSnapshotsShareOrderingWithoutChangingTheFooter)}", splitFooter.CapturedAndStructuredSnapshotsShareOrderingWithoutChangingTheFooter),
     ($"SplitFooter/{nameof(splitFooter.ResizeAndMouseUsePresentedFooterCoordinates)}", splitFooter.ResizeAndMouseUsePresentedFooterCoordinates),
     ($"SplitFooter/{nameof(splitFooter.ResetAndShutdownDrainAcceptedOutputInOrder)}", splitFooter.ResetAndShutdownDrainAcceptedOutputInOrder),

@@ -638,6 +638,43 @@ public sealed class FrameSchedulingTests
     }
 
     [TestMethod]
+    public async Task TerminalControlsStayBehindAnUnacknowledgedCopiedPrefix()
+    {
+        using GatedStream stream = new() { HoldFlush = false };
+        await using HostedRuntimeDriver driver = new(terminal: true, output: SessionOutput.ToStream(stream));
+        CliRenderer host = driver.Host;
+        NativeSession session = host.Context.Session;
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        await driver.StartAsync();
+        await session.TerminalReady.WaitAsync(timeout);
+        await driver.DispatchAsync(host.Pause);
+        await driver.InputAsync("\x1b]7501;?\a\x1b[?1;2c");
+        await session.WaitForOutputIdleAsync().WaitAsync(timeout);
+        int start = checked((int)stream.Length);
+        try
+        {
+            stream.HoldFlush = true;
+            await driver.DispatchAsync(() => session.Write("copied-prefix"u8));
+            await stream.FlushEntered.Task.WaitAsync(timeout);
+            await driver.DispatchAsync(() =>
+            {
+                host.SetTerminalTitle("title");
+                host.ResetTerminalBackground();
+                Assert.IsTrue(host.SetProgramStatus(new(ProgramState.Done)));
+                session.Write("suffix"u8);
+            });
+            CollectionAssert.AreEqual("copied-prefix"u8.ToArray(), stream.ToArray()[start..]);
+        }
+        finally
+        {
+            stream.HoldFlush = false;
+            stream.AllowFlush.TrySetResult();
+        }
+        await session.WaitForOutputIdleAsync().WaitAsync(timeout);
+        CollectionAssert.AreEqual("copied-prefix\x1b]0;title\a\x1b]111\a\x1b]7501;state=done\x1b\\suffix"u8.ToArray(), stream.ToArray()[start..]);
+    }
+
+    [TestMethod]
     public async Task StopDiscardsQueuedInvocationsWithoutRecursivelyPumpingTheOwner()
     {
         await using HostedRuntimeDriver driver = new();
