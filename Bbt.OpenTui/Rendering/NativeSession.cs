@@ -207,6 +207,24 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable, IClipboardTer
     }
     public void ProcessCapabilityResponse(ReadOnlySpan<byte> response) => ProcessOwnedCapabilityResponse(response.ToArray());
     internal void ProcessOwnedCapabilityResponse(byte[] response) => SendControl(OT_CONTROL_CAPABILITY_RESPONSE, 0, response);
+
+    internal void SendTerminalQuery(uint kind, byte[] bytes) => SendControl(kind, 0, bytes);
+
+    internal unsafe void SetTerminalPalette(Color[] palette, Color foreground, Color background, uint epoch) => WithHandle((owner, handle) =>
+    {
+        Color fg = foreground, bg = background;
+        fixed (Color* colors = palette)
+            owner.Check(Native.ot_session_set_palette_state(owner.Pointer, &handle, (ushort*)colors, (uint)palette.Length,
+                (ushort*)&fg, (ushort*)&bg, epoch), "ot_session_set_palette_state", handle);
+        return 0;
+    });
+
+    internal unsafe void SetTerminalImageResolution(int columns, int rows, int width, int height) => WithHandle((owner, handle) =>
+    {
+        owner.Check(Native.ot_session_set_image_resolution(owner.Pointer, &handle, (uint)columns, (uint)rows,
+            (uint)width, (uint)height), "ot_session_set_image_resolution", handle);
+        return 0;
+    });
     /// <summary>Queues a title change; the checked Session requires an active terminal.</summary>
     public void SetTitle(string title)
     {

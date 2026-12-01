@@ -675,6 +675,83 @@ public sealed class FrameSchedulingTests
     }
 
     [TestMethod]
+    public async Task PaletteQueryWaitsBehindCopiedOutputAndTimesOutOnlyAfterDelivery()
+    {
+        using GatedStream stream = new() { HoldFlush = false };
+        await using HostedRuntimeDriver driver = new(terminal: true, output: SessionOutput.ToStream(stream));
+        CliRenderer host = driver.Host;
+        NativeSession session = host.Context.Session;
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        await driver.StartAsync();
+        await session.TerminalReady.WaitAsync(timeout);
+        await driver.DispatchAsync(host.Pause);
+        await driver.InputAsync("\x1b[?1;2c\x1b[4;480;800t");
+        await session.WaitForOutputIdleAsync().WaitAsync(timeout);
+        int start = checked((int)stream.Length);
+        Task<TerminalPalette> pending = null!;
+        try
+        {
+            stream.HoldFlush = true;
+            await driver.DispatchAsync(() => session.Write("copied-prefix"u8));
+            await stream.FlushEntered.Task.WaitAsync(timeout);
+            await driver.DispatchAsync(() => pending = host.GetPaletteAsync(1));
+            await driver.AdvanceAsync(TimeSpan.FromSeconds(6));
+            Assert.IsFalse(pending.IsCompleted);
+            CollectionAssert.AreEqual("copied-prefix"u8.ToArray(), stream.ToArray()[start..]);
+        }
+        finally
+        {
+            stream.HoldFlush = false;
+            stream.AllowFlush.TrySetResult();
+        }
+        await session.WaitForOutputIdleAsync().WaitAsync(timeout);
+        _ = await driver.StateAsync();
+        StringAssert.StartsWith(System.Text.Encoding.ASCII.GetString(stream.ToArray()[start..]), "copied-prefix\x1b]4;0;?\a");
+        await driver.AdvanceAsync(TimeSpan.FromMilliseconds(300));
+        Assert.IsNull((await pending.WaitAsync(timeout)).Palette.Single());
+    }
+
+    [TestMethod]
+    public async Task QueuedTerminalFrameObservesOutputLossBeforeTryingToPaint()
+    {
+        bool fail = false;
+        HostedRuntimeDriver driver = new(terminal: true, output: SessionOutput.ToWriter(bytes => fail ? -1 : bytes.Length));
+        NativeException? expected = null;
+        try
+        {
+            CliRenderer host = driver.Host;
+            NativeSession session = host.Context.Session;
+            TextRenderable text = new(host.Context) { Content = "before" };
+            host.Root.Add(text);
+            await driver.StartAsync();
+            await driver.InputAsync("\x1b[?1;2c");
+            await host.InvokeAsync(() =>
+            {
+                text.Content = "after";
+                driver.Clock.Advance(HostedRuntimeDriver.FrameInterval); // Queue the frame first.
+                session.Write("not delivered"u8);
+                fail = true;
+                expected = Assert.ThrowsExactly<NativeException>(() => session.Pump()); // Progress callback queues after the frame.
+            });
+            NativeException actual = await Assert.ThrowsExactlyAsync<NativeException>(driver.JoinAsync);
+            Assert.AreSame(expected, actual);
+            Assert.AreEqual(NativeConstants.OT_OUTPUT_FAILED, actual.Error.Status);
+            Assert.AreEqual(1, driver.Frames.Count);
+        }
+        finally
+        {
+            try { await driver.DisposeAsync(); }
+            catch (AggregateException errors) when (expected is not null)
+            {
+                // The headless writer is not a process-terminal transport; its failed
+                // restoration pump is reported separately from the run's primary error.
+                Assert.AreSame(expected, errors.InnerExceptions[0]);
+                Assert.IsTrue(errors.InnerExceptions.Skip(1).All(error => error is NativeException { Error.Status: NativeConstants.OT_OUTPUT_FAILED }));
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task StopDiscardsQueuedInvocationsWithoutRecursivelyPumpingTheOwner()
     {
         await using HostedRuntimeDriver driver = new();
@@ -1130,6 +1207,9 @@ public sealed class FrameSchedulingTests
         {
             await driver.StartAsync();
             await presented.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // Initial presentation does not acknowledge later terminal queries. Fence those
+            // bytes before gating a flush so FlushEntered identifies the restoration write.
+            await session.WaitForOutputIdleAsync().WaitAsync(TimeSpan.FromSeconds(10));
             await driver.DispatchAsync(() => stream.HoldFlush = true);
             stop = driver.StopAsync();
             await stream.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));

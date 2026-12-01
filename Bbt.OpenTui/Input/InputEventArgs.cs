@@ -177,9 +177,9 @@ public sealed class TerminalFocusEventArgs : InputEventArgs
     internal override InputEventArgs Copy() => new TerminalFocusEventArgs(IsFocused, RawBytes);
 }
 
-internal enum TerminalReplyKind { Capability, CursorPosition, Other }
+internal enum TerminalReplyKind { Capability, CursorPosition, Other, Fragment }
 
-/// <summary>An expected terminal report. Never delivered to application listeners.</summary>
+/// <summary>A parser-classified reply or fragment; the host decides whether to consume it.</summary>
 internal sealed class TerminalReplyEventArgs(TerminalReplyKind kind, byte[] bytes) : InputEventArgs
 {
     internal TerminalReplyKind Kind { get; } = kind;

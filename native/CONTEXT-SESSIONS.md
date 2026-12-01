@@ -227,6 +227,38 @@ The [checked clipboard service](CONTEXT-CLIPBOARD.md) adds host reads, writes an
 clear plus ordered OSC 52 write and clear on this Session. The ResourceContext
 owns the native host service and retires it before Context destruction.
 
+### Palette, theme and pixels (#108)
+
+See the [public host contract](../Bbt.OpenTui/Runtime/README.md#palette-theme-pixel-resolution-and-raw-input).
+The host calls the generated `ot_session_control` operations for palette, theme
+and pixel queries. The pinned `session.zig:validatePaletteQuery` accepts only
+complete query-only OSC 4/10–17/19 packets, with the optional tmux DCS wrapper
+restricted to OSC 4. The host bounds each packet by the checked empty-queue
+`WriteLimit` and the ABI's 4 KiB limit; protocol timeout never stands in for an
+output acknowledgement. There is no per-control delivery ticket at this level;
+absent a matching reply, response windows start from a checked idle observation.
+If a packet cannot fit even at idle, the host leaves those observations missing.
+Existing capability controls keep arrival order and precede the query retry path.
+
+`ot_session_set_palette_state` copies up to 256 literal RGBA entries with channels
+0–255. A completed sweep supplies the full normalized table and a changed epoch
+for native ANSI approximation, with a repaint through the usual host path. Palette
+and theme parse BEL or ST-terminated OSC, `#rrggbb` or one to four hexadecimal
+digits per `rgb:r/g/b` component, and one indexed color per reply. The host never
+uses a terminal reply as native output payload. The checked pixel query uses
+argument 0 so no additional DA1 competes with startup. The positive full-terminal
+cell/pixel dimensions (or four zeroes to clear) go through
+`ot_session_set_image_resolution`. Split-footer viewport size is not passed as
+full-terminal geometry. Neither this call nor the report enables DEC 1016.
+
+The reply state, timers, caches, native calls and events are driven on the existing
+Context owner. `TerminalPaletteTests` and `FrameSchedulingTests` observe real
+native ANSI fallback selection, resize ordering, capability precedence after
+startup, partial/missing replies, cancellation and copied-output backpressure.
+The `palette` case in `native/verify-host.py` answers actual native probes on a
+real PTY and exercises the public sandbox, with restoration. `FrameVerifier`
+runs these cases with the same production sources under JIT, trim and NativeAOT.
+
 ## Pump, deadline, shutdown and collection
 
 All public and shutdown pumps share **the owner's TimeProvider origin** and monotonic

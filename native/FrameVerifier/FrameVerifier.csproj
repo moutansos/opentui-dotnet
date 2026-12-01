@@ -23,11 +23,13 @@
     <None Include="../../Bbt.OpenTui.Tests/Snapshots/unicode.json" Link="Snapshots/unicode.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TerminalControlTests.cs" Link="Cases/TerminalControlTests.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/TerminalPaletteTests.cs" Link="Cases/TerminalPaletteTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/ClipboardTests.cs" Link="Cases/ClipboardTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedInputParserModeTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SplitFooterTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/SplitFooterExample.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/HostedTreeCheck.cs;../../Bbt.OpenTui.Sandbox/ProtocolScreenCheck.cs;../../Bbt.OpenTui.Sandbox/KeyboardScreenCheck.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/TerminalPaletteCheck.cs" Link="Sandbox/TerminalPaletteCheck.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/PointerRoutingTests.cs;../../Bbt.OpenTui.Tests/Integration/FocusDispatchTests.cs;../../Bbt.OpenTui.Tests/Integration/RendererTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Rendering/RecordedPaintTests.cs;../../Bbt.OpenTui.Tests/Rendering/BufferDrawingTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs;../../Bbt.OpenTui.Sandbox/DemoHost.cs;../../Bbt.OpenTui.Sandbox/Demo.cs;../../Bbt.OpenTui.Sandbox/Palette.cs;../../Bbt.OpenTui.Sandbox/TreeSession.cs;../../Bbt.OpenTui.Sandbox/Ui.cs;../../Bbt.OpenTui.Sandbox/Demos/DragDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/RenderablesDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />

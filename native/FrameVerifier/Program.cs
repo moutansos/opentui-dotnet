@@ -9,6 +9,7 @@ if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.R
 if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParserStartupCheck.RunAsync(Enum.Parse<TerminalInputParserMode>(parserMode)); return; }
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
+if (args.Contains("--palette-check")) { Environment.ExitCode = await TerminalPaletteCheck.RunAsync(args.Contains("--verify")); return; }
 if (args is ["--memory-terminal-controls-check"]) { await UninitializedTerminalControlsCheck.RunMemoryAsync(); return; }
 if (args is ["--stdout-terminal-controls-check", "baseline" or "controls"])
 { await UninitializedTerminalControlsCheck.RunStdoutAsync(args[1] == "controls"); return; }
@@ -66,6 +67,7 @@ var protocol = new HostedProtocolTests();
 var input = new HostedInputTests();
 var terminal = new HostedTerminalLifecycleTests();
 var controls = new TerminalControlTests();
+var palette = new TerminalPaletteTests();
 var clipboard = new ClipboardTests();
 var parser = new TerminalInputParserTests();
 var protocolParser = new TerminalProtocolParserTests();
@@ -96,6 +98,20 @@ var splitFooter = new SplitFooterTests();
     ($"TerminalControls/{nameof(frames.TerminalControlsStayBehindAnUnacknowledgedCopiedPrefix)}", frames.TerminalControlsStayBehindAnUnacknowledgedCopiedPrefix),
     .. Enum.GetValues<TerminalInputParserMode>().Select(mode =>
         ($"TerminalControls/{nameof(controls.OnlyPositiveNativeCapabilitiesEnableReports)}/{mode}", (Func<Task>)(() => controls.OnlyPositiveNativeCapabilitiesEnableReports(mode)))),
+    .. Enum.GetValues<TerminalInputParserMode>().SelectMany(mode => new (string, Func<Task>)[]
+    {
+        ($"TerminalPalette/{nameof(palette.LateCapabilitiesPrecedeBothRawHandlersAndOscSubscriptions)}/{mode}", () => palette.LateCapabilitiesPrecedeBothRawHandlersAndOscSubscriptions(mode)),
+        ($"TerminalPalette/{nameof(palette.PaletteCoalescesSizesAndCachesOwnedResultsWithMissingColors)}/{mode}", () => palette.PaletteCoalescesSizesAndCachesOwnedResultsWithMissingColors(mode)),
+        ($"TerminalPalette/{nameof(palette.ThemeWaitAndResizeUseFreshReportsAndOwnerEvents)}/{mode}", () => palette.ThemeWaitAndResizeUseFreshReportsAndOwnerEvents(mode)),
+    }),
+    ($"TerminalPalette/{nameof(palette.PalettePublishesNativeAnsiFallbackAndInvalidatesForThemeChanges)}", palette.PalettePublishesNativeAnsiFallbackAndInvalidatesForThemeChanges),
+    ($"TerminalPalette/{nameof(palette.PaletteWaitSurvivesPressureAndCancelsAcrossSuspendOrStop)}", palette.PaletteWaitSurvivesPressureAndCancelsAcrossSuspendOrStop),
+    ($"TerminalPalette/{nameof(palette.UninitializedAndInvalidRequestsDoNotSendQueries)}", palette.UninitializedAndInvalidRequestsDoNotSendQueries),
+    ($"TerminalPalette/{nameof(palette.TransportCancellationInThemeEventCancelsCompletingPalette)}", palette.TransportCancellationInThemeEventCancelsCompletingPalette),
+    ($"TerminalPalette/{nameof(palette.MaximumSweepUsesCheckedTmuxRouting)}/legacy", () => palette.MaximumSweepUsesCheckedTmuxRouting("3.5a", true)),
+    ($"TerminalPalette/{nameof(palette.MaximumSweepUsesCheckedTmuxRouting)}/direct", () => palette.MaximumSweepUsesCheckedTmuxRouting("3.6", false)),
+    ($"TerminalPalette/{nameof(frames.PaletteQueryWaitsBehindCopiedOutputAndTimesOutOnlyAfterDelivery)}", frames.PaletteQueryWaitsBehindCopiedOutputAndTimesOutOnlyAfterDelivery),
+    ($"TerminalPalette/{nameof(frames.QueuedTerminalFrameObservesOutputLossBeforeTryingToPaint)}", frames.QueuedTerminalFrameObservesOutputLossBeforeTryingToPaint),
     ($"SplitFooter/{nameof(splitFooter.CapturedAndStructuredSnapshotsShareOrderingWithoutChangingTheFooter)}", splitFooter.CapturedAndStructuredSnapshotsShareOrderingWithoutChangingTheFooter),
     ($"SplitFooter/{nameof(splitFooter.ResizeAndMouseUsePresentedFooterCoordinates)}", splitFooter.ResizeAndMouseUsePresentedFooterCoordinates),
     ($"SplitFooter/{nameof(splitFooter.ResetAndShutdownDrainAcceptedOutputInOrder)}", splitFooter.ResetAndShutdownDrainAcceptedOutputInOrder),

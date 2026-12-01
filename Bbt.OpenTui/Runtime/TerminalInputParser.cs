@@ -23,14 +23,20 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     /// <summary>Outstanding startup cursor-position queries. While positive, CSI row;col R is a reply, not Shift+F3.</summary>
     internal int ExpectedCursorReports { get; set; }
     internal bool AwaitingStartupReply { get; set; }
+    internal bool AwaitingColorReply { get; set; }
+    internal bool AwaitingPixelReply { get; set; }
 
     /// <summary>Pending bytes can begin a startup reply (including a bare introducer).</summary>
     private bool PendingReply => state is State.ControlString or State.Csi &&
         (sequence.Count == 2 && sequence[1] != '^' ||
          sequence.Count >= 3 && TerminalReply.BeginsReply(sequence[1], sequence[2]));
+    private bool PendingServiceReply => sequence.Count >= 3 &&
+        (state == State.Csi && AwaitingPixelReply && sequence[2] == '4' && (sequence.Count == 3 || sequence[3] == ';') ||
+         state == State.ControlString && AwaitingColorReply && sequence[1] == ']' && TerminalReply.IsColorReplyPrefix(CollectionsMarshal.AsSpan(sequence)[2..]));
+    private bool DeferrableReply => AwaitingStartupReply && PendingReply || PendingServiceReply;
     internal bool NeedsEscapeTimeout => state is State.Escape or State.Csi or State.Ss3 or State.ControlString or State.Mouse;
     internal bool NeedsEscapeTimer => NeedsEscapeTimeout && !deferredReply;
-    internal bool WaitingForStartupReplyTimeout => NeedsEscapeTimer && AwaitingStartupReply && PendingReply;
+    internal bool WaitingForReplyTimeout => NeedsEscapeTimer && DeferrableReply;
     internal int BufferedBytes => sequence.Count + scalar.Count + paste.Count + delimiter.Count;
     private bool Interrupted => interrupted?.Invoke() == true;
 
@@ -117,7 +123,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         // A new Escape resynchronizes a malformed CSI/SS3 without swallowing subsequent text.
         if (value == 27 && state is State.Csi or State.Ss3)
         {
-            if (AwaitingStartupReply && PendingReply) DiscardReply();
+            if (DeferrableReply || deferredReply) DiscardReply();
             else ExpireEscape();
             FeedByte(value);
             return;
@@ -133,7 +139,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         AddSequence(value);
         if (state == State.ControlString)
         {
-            if (value == 7 || (value == (byte)'\\' && sequence[^2] == 27))
+            if ((value == 7 && sequence[1] == ']') || (value == (byte)'\\' && sequence[^2] == 27))
             {
                 emit(new TerminalReplyEventArgs(TerminalReply.Classify(CollectionsMarshal.AsSpan(sequence)), sequence.ToArray()));
                 ResetSequence();
@@ -185,7 +191,8 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
             // DECRPM mode reports, kitty keyboard flags and primary device attributes are capability replies.
             return new TerminalReplyEventArgs(TerminalReply.Classify(raw), raw.ToArray());
         }
-        if (prefix is (byte)'>' or (byte)'=') return new TerminalReplyEventArgs(TerminalReplyKind.Other, raw.ToArray());
+        if (prefix is (byte)'>' or (byte)'=' || TerminalReply.IsPixelReport(raw))
+            return new TerminalReplyEventArgs(TerminalReplyKind.Other, raw.ToArray());
         if (raw.Length == 3 && final is (byte)'I' or (byte)'O') return new TerminalFocusEventArgs(final == (byte)'I', raw.ToArray());
         if (final == (byte)'R' && ExpectedCursorReports > 0 && IsCursorReport(raw))
         {
@@ -281,13 +288,13 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     internal void OnEscapeTimeout()
     {
         if (Interrupted || !NeedsEscapeTimer) return;
-        if (WaitingForStartupReplyTimeout) deferredReply = true;
+        if (WaitingForReplyTimeout) deferredReply = true;
         else ExpireEscape();
     }
 
     internal void EndStartupDeferral()
     {
-        if (deferredReply && !Interrupted) DiscardReply();
+        if (deferredReply && !DeferrableReply && !Interrupted) DiscardReply();
     }
 
     private void EmitEscape()
@@ -298,7 +305,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
 
     private void DiscardReply()
     {
-        emit(new TerminalReplyEventArgs(TerminalReplyKind.Other, CollectionsMarshal.AsSpan(sequence)[(recoveredReply ? 1 : 0)..].ToArray()));
+        emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, CollectionsMarshal.AsSpan(sequence)[(recoveredReply ? 1 : 0)..].ToArray()));
         ResetSequence();
     }
 
@@ -312,7 +319,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
             foreach (byte value in delimiter) AddPaste(value);
             emit(new PasteEventArgs(paste.ToArray(), isComplete: false));
         }
-        else if (AwaitingStartupReply && PendingReply) DiscardReply();
+        else if (DeferrableReply || deferredReply) DiscardReply();
         else { ExpireEscape(); FlushScalar(); }
         Reset();
     }

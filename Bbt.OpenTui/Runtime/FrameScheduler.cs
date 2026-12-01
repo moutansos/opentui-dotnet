@@ -184,6 +184,13 @@ internal sealed class FrameScheduler : IDisposable
 
     private void RenderFrame()
     {
+        // A control write can fail after this frame was scheduled, but before the host's
+        // progress callback. Preserve the actual transport error and any delivered endpoint.
+        if (context.Session.OutputFailure is not null || !context.Session.AcceptsSceneOperations)
+        {
+            OutputProgress();
+            return;
+        }
         rendering = true;
         int active = interruption;
         bool Interrupted() => interruption != active || Paused || stopping() || host.TryStopOnTerminalCancellation();

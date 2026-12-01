@@ -31,10 +31,11 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     internal bool AwaitingStartupReply => (expectations & OT_INPUT_EXPECT_SENTINEL) != 0;
     internal ulong Deadline { get; private set; }
 
-    internal void Expect(bool startup, bool cursor, bool kitty)
+    internal void Expect(bool startup, bool cursor, bool kitty, bool color = false, bool pixels = false)
     {
         KittyKeyboard = kitty;
-        uint flags = (startup ? OT_INPUT_EXPECT_SENTINEL : 0) | (cursor ? OT_INPUT_EXPECT_CURSOR_POSITION : 0) |
+        uint flags = (startup || color ? OT_INPUT_EXPECT_SENTINEL : 0) | (cursor ? OT_INPUT_EXPECT_CURSOR_POSITION : 0) |
+            (pixels ? OT_INPUT_EXPECT_REPLIES : 0) |
             (kitty ? OT_INPUT_EXPECT_KITTY_KEYBOARD : 0);
         if (flags == expectations) return;
         SetExpectations(flags);
@@ -164,7 +165,7 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
             OT_INPUT_MOUSE when raw.StartsWith("\x1b[<"u8) => mouse.Sgr(raw),
             OT_INPUT_MOUSE when raw.Length == 6 && raw.StartsWith("\x1b[M"u8) => mouse.X10(raw),
             OT_INPUT_FOCUS => new TerminalFocusEventArgs(record.action == OT_INPUT_FOCUS_IN, raw.ToArray()),
-            OT_INPUT_REPLY => new TerminalReplyEventArgs((record.flags & OT_INPUT_REPLY_FRAGMENT) != 0 ? TerminalReplyKind.Other :
+            OT_INPUT_REPLY => new TerminalReplyEventArgs((record.flags & OT_INPUT_REPLY_FRAGMENT) != 0 ? TerminalReplyKind.Fragment :
                 (record.flags & OT_INPUT_REPLY_CURSOR_POSITION) != 0 ? TerminalReplyKind.CursorPosition : TerminalReply.Classify(raw), raw.ToArray()),
             _ => throw new IOException($"Unexpected native input record kind {record.kind}."),
         };
@@ -272,7 +273,7 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
             // reply. The retained bytes then begin at its introducer, not at that retired Escape.
             if (AwaitingStartupReply && wire.Length >= 2 && TerminalReply.BeginsReply(wire[0], wire[1]))
             {
-                emit(new TerminalReplyEventArgs(TerminalReplyKind.Other, wire.ToArray()));
+                emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, wire.ToArray()));
                 return;
             }
             // Replay only the unresolved suffix at EOF, never bytes already represented by records.
