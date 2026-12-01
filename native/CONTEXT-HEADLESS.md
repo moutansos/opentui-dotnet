@@ -15,8 +15,10 @@ second layout, paint, hit model, or Session pump was added.
   `InputAsync` and `ResizeAsync` use the production input seam. `Attempts` records
   commits, `Frames` records actual presentations. Use `RunUntilIdleAsync` for
   finite work with the manual clock, or `AdvanceAsync` for a deliberate step in
-  a live animation. A quiescence sample describes what had been admitted by that
-  owner turn, not future I/O or externally posted work.
+  an animation. A future shared animation alarm is ignored by `RunUntilIdleAsync`,
+  as by the host's `IdleAsync`; a due ticker or a paced one-shot frame is real work.
+  A quiescence sample describes what had been admitted by that owner turn, not
+  future I/O or externally posted work.
 - `CaptureAsync` reads an already-owned `CellFrame` at one FIFO observation. If a
   frame's bytes have reached their endpoint, later blocked bytes do not hide it.
   A pending draft, a skipped/failed encode and encoder `CURRENT` cannot publish
@@ -107,6 +109,9 @@ sandbox picker for the PTY cases. Filter `Select/` to run the option cases.
 The [#103 drawing fixtures](CONTEXT-BUFFERS.md#drawing-and-color-values-103) run
 `BufferDrawingTests` through the shared `BufferHarness` (filter `BufferDrawing/`)
 and additional `RecordedPaintTests` through a real native scene and Session.
+The [#109 animation fixtures](../Bbt.OpenTui/Runtime/README.md#shared-animation-clock)
+source-link `AnimationTests` (filter `Animation/` or `Timeline/`) and run the
+Timeline sandbox example headlessly and through a real PTY.
 
 ## Observed on Linux x64/glibc, .NET SDK 10.0.114
 

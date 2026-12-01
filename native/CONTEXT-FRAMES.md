@@ -35,6 +35,11 @@ inline on owner while accepting; its task acknowledges the callback, not output.
   requests continuous frames; live leases and `Start` do. A host's live leases
   and callbacks belong only to its own run, even when another host is constructed
   over the same borrowed scene. Scene/node leases retain their scene lifetimes.
+- [Shared animation (#109)](../Bbt.OpenTui/Runtime/README.md#shared-animation-clock)
+  uses the same scheduler and owner. Tickers and one-shot callbacks run before
+  native preparation and share the existing pacing and presentation barriers.
+  A native `UPDATE` observation also enrolls opted-in nodes for later ticks;
+  it does not replace `OnLifecyclePass` or add a managed geometry walk.
 - `RESIZE` uses the native request's separate PAINT observation (or a checked
   native layout read). `LAYOUT_CHANGED` is a root hook and follows a native Yoga
   solve; registered geometry listeners receive changed native paint rectangles.

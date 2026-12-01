@@ -138,6 +138,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         useMouse = this.options.Input.UseMouse;
         this.ownsContext = ownsContext;
         Context = context;
+        AnimationClock = new(context, this.options.TimeProvider, () => scheduler?.UpdateSchedule());
         RendererState initial = context.Session.RendererState;
         viewport = MakeViewport(initialSize?.Width ?? initial.Width, initialSize?.Height ?? initial.Height, this.options.FooterHeight);
         if (initial.Height != viewport.FooterRows) context.Session.ResizeRenderer(viewport.Columns, viewport.FooterRows);
@@ -1107,6 +1108,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         RenderContext.TryCleanup(() => splitSeedTimer?.Dispose(), errors);
         RenderContext.TryCleanup(() => decoder?.Dispose(), errors);
         RenderContext.TryCleanup(() => scheduler?.Dispose(), errors);
+        AnimationClock.Clear();
         pendingResize = null;
         if (acquired)
         {
@@ -1247,7 +1249,8 @@ public sealed partial class CliRenderer : IAsyncDisposable
         {
             try { await completion.Task.ConfigureAwait(false); } catch { /* Observed by RunAsync's caller. */ }
         }
-        else if (!Context.IsDisposed) Context.Mutate(() => Context.ReleaseLive(this));
+        else if (!Context.IsDisposed) Context.Mutate(() => { AnimationClock.Clear(); Context.ReleaseLive(this); });
+        else AnimationClock.Clear();
         if (ownsContext)
         {
             try

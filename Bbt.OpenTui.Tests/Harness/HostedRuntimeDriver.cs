@@ -37,12 +37,12 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// <param name="borrowedScene">Optional reusable memory scene; the new host supplies its own clock and input.</param>
     internal HostedRuntimeDriver(int width = 20, int height = 3, bool terminal = false, TerminalInputOptions? input = null,
         SessionOutput? output = null, SessionOptions? sessionOptions = null, CliRendererOptions? options = null, bool alternateScreen = true,
-        SceneTestMode sceneMode = SceneTestMode.Verify, RenderContext? borrowedScene = null)
+        SceneTestMode sceneMode = SceneTestMode.Verify, RenderContext? borrowedScene = null, int targetFps = 10)
     {
         if (!Enum.IsDefined(sceneMode)) throw new ArgumentOutOfRangeException(nameof(sceneMode));
         if (borrowedScene is not null && (terminal || output is not null || sessionOptions is not null))
             throw new ArgumentException("Supply a borrowed memory scene or select Session creation options.", nameof(borrowedScene));
-        options = (options ?? new()) with { TimeProvider = Clock, TargetFps = 10, Input = input ?? options?.Input ?? new() };
+        options = (options ?? new()) with { TimeProvider = Clock, TargetFps = targetFps, Input = input ?? options?.Input ?? new() };
         Host = borrowedScene is not null ? new(borrowedScene, null, false, options, () => source)
             : terminal
             ? CliRenderer.CreateTerminal(output ?? SessionOutput.MemoryOutput(), () => source, alternateScreen, options,
@@ -320,7 +320,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
                 TimeSpan? next = pump is { } deadline && (due is null || deadline < due) ? deadline : due;
                 bool endingRun = ending && !activeRun.IsCompleted;
                 DriverState snapshot = new(scheduler, queued, maintenance, timers, next, pending, inFlight, failure is not null, pump, status,
-                    ending, endingRun, deferred, transition);
+                    ending, endingRun, deferred, transition, Host.HasFutureAnimationWake);
                 TimeSpan? delay = advance && !cancellation.IsCancellationRequested && queued == 0 && !maintenance
                     ? ending ? pump : next : null;
                 if (delay is { } amount) Clock.Advance(amount);
@@ -331,7 +331,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         {
             (int timers, TimeSpan? due) = Clock.SampleTimers();
             DriverState retired = new(default, 0, false, timers, due, false, false, false, null,
-                SessionPumpStatus.Closed, true, !activeRun.IsCompleted, false, false);
+                SessionPumpStatus.Closed, true, !activeRun.IsCompleted, false, false, false);
             observed = new(retired, Attempts.Count, null, changed, changed);
         }
         await RethrowCompletedRunFailureAsync(activeRun);
@@ -438,8 +438,8 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
 /// <summary>Pending work sampled on the Context owner; capture of presented cells is independent of idle.</summary>
 internal readonly record struct DriverState(SchedulerState Scheduler, int QueuedWork, bool OwnerMaintenance,
     int PendingTimers, TimeSpan? NextTimer, bool PendingOutput, bool InFlightOutput, bool OutputFailed, TimeSpan? PumpDeadline,
-    SessionPumpStatus LastPump, bool Ending, bool EndingRun, bool DeferredHostWork, bool FinishingTransition)
+    SessionPumpStatus LastPump, bool Ending, bool EndingRun, bool DeferredHostWork, bool FinishingTransition, bool FutureAnimationWake)
 {
     internal bool IsIdle => Scheduler.IsIdle && QueuedWork == 0 && !OwnerMaintenance &&
-        PendingTimers == 0 && !PendingOutput && !OutputFailed && PumpDeadline is null && !EndingRun && !DeferredHostWork;
+        PendingTimers <= (FutureAnimationWake ? 1 : 0) && !PendingOutput && !OutputFailed && PumpDeadline is null && !EndingRun && !DeferredHostWork;
 }

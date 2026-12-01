@@ -3,6 +3,7 @@ import fcntl
 import argparse
 import os
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -10,7 +11,7 @@ import termios
 import time
 
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
-modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow")
+modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow", "timeline")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
 modes += ("unicode-early-stop", "diagnostics-early-stop") * 5
 parser = argparse.ArgumentParser(description=__doc__)
@@ -58,13 +59,14 @@ for mode in selected:
             "menu-animation-stop": [],
             "menu-select": [],
             "editor": ["--demo", "editable-wrapped-text", "--interactive"],
+            "timeline": ["--demo", "timeline", "--interactive"],
             "split-mode": ["--split-mode"],
             "streaming-footer": ["--streaming-footer"],
             "unicode-early-stop": ["--demo", "unicode-cells-and-inspection", "--interactive"],
             "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
         }[mode]
         env = {**os.environ, "TERM": "xterm-256color"}
-        if split or palette_case:
+        if split or palette_case or mode == "timeline":
             # The fixture is the terminal endpoint, not the developer's surrounding tmux/SSH session.
             terminal_hints = {"TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM",
                               "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
@@ -84,13 +86,19 @@ for mode in selected:
         sent_stop = False
         select_stage = 0
         menu_marks = 0
+        timeline_stage = "first return"
+        timeline_second_pause = False
+        timeline_check_at = 0
+        timeline_baseline = (0, 0, 0)
+        timeline_pause_marks = 0
+        timeline_paused_ms = 0
         early_stop = mode.endswith("early-stop")
         replied = False
         palette_stage = 0
         theme_query = b"\x1b]10;?\x07\x1b]11;?\x07"
         deadline = time.monotonic() + 15
         while process.poll() is None:
-            assert time.monotonic() < deadline, (mode, "Host failed to shut down", select_stage, bytes(output[-3000:]))
+            assert time.monotonic() < deadline, (mode, "Host failed to shut down", select_stage, timeline_stage, bytes(output[-3000:]))
             current = termios.tcgetattr(slave)
             saw_raw |= not bool(current[3] & (termios.ICANON | termios.ECHO))
             if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
@@ -198,6 +206,47 @@ for mode in selected:
             if mode == "menu-select" and select_stage == 3 and output.count(b"Sandbox") > menu_marks:
                 select_stage = 4
                 os.write(master, b"q")
+            if mode == "timeline":
+                if not replied and b"\x1b[c" in output:
+                    replied = True
+                    os.write(master, b"\x1b[1;1R\x1b[1;1R\x1b[1;1R\x1b[?1;2c")
+                now = time.monotonic()
+                counts = (output.count("◆".encode()), output.count(b"Outbound"), output.count(b"Returning"))
+                marker_count, outbound, returning = counts
+                if timeline_stage in ("first return", "resumed return") and returning > timeline_baseline[2]:
+                    assert marker_count > 2 and outbound > 0, "Timeline did not animate the marker"
+                    timeline_second_pause = timeline_stage == "resumed return"
+                    os.write(master, b" ")
+                    timeline_stage = "waiting for pause"
+                elif timeline_stage == "waiting for pause":
+                    paused = re.findall(rb"Paused at ([0-9]+) ms", output)
+                    if len(paused) > timeline_pause_marks:
+                        timeline_pause_marks = len(paused)
+                        timeline_paused_ms = int(paused[-1])
+                        assert 900 <= timeline_paused_ms < 1200, ("Did not pause near the start of Returning", timeline_paused_ms)
+                        timeline_stage = "paused"
+                        timeline_baseline = counts
+                        timeline_check_at = now + 1.0  # Longer than one (900 ms) leg of the demo.
+                elif timeline_stage == "paused":
+                    assert counts == timeline_baseline, ("Timeline changed while paused", counts, timeline_baseline)
+                    if now >= timeline_check_at:
+                        if timeline_second_pause:
+                            os.write(master, b"r")
+                            timeline_stage = "restarted outbound"
+                            # An ordinary resume cannot reach the 1800 ms wrap within this window.
+                            timeline_check_at = now + min(0.60, (1800 - timeline_paused_ms) / 1000 - 0.05)
+                        else:
+                            os.write(master, b" ")
+                            timeline_stage = "resumed outbound"
+                elif timeline_stage == "resumed outbound" and outbound > timeline_baseline[1]:
+                    timeline_stage = "resumed return"
+                elif timeline_stage == "restarted outbound":
+                    assert now < timeline_check_at, ("R did not start a fresh outbound leg while paused", output[-800:])
+                    if outbound > timeline_baseline[1]:
+                        timeline_stage = "restarted return"
+                elif timeline_stage == "restarted return" and returning > timeline_baseline[2]:
+                    os.write(master, b"q")
+                    timeline_stage = "quit"
             if not sent_stop and ((mode == "menu-editor-stop" and b"edit buffer" in output) or
                                   (mode == "menu-animation-stop" and b"bounces" in output)):
                 os.write(master, b"\x03")
@@ -258,6 +307,8 @@ for mode in selected:
                 assert palette_stage == 4 and b"#123456" in output and b"800x480" in output, (mode, palette_stage, output)
             if mode == "menu-select":
                 assert select_stage == 4, f"Select demo flow stopped at stage {select_stage}"
+            if mode == "timeline":
+                assert timeline_stage == "quit", f"Timeline keyboard flow stopped during {timeline_stage}"
             if mode in ("menu-editor-stop", "menu-animation-stop") or early_stop:
                 assert sent_stop, "Demo never received Ctrl+C"
         print(f"Host PTY {mode} restoration passed")

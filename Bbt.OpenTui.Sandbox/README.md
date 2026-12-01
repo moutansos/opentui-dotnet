@@ -126,7 +126,7 @@ public sealed class MyDemo : IDemo
 | `RequireSize(w, h)` | draws a notice and returns false when the terminal is too small |
 | `Width` / `Height` / `IsInteractive` / `Capabilities` | current frame size, mode and reported terminal capabilities |
 
-For an animated demo, loop on `NextFrame`. It returns false when a key arrives (or when a
+For an animated buffer demo, loop on `NextFrame`. It returns false when a key arrives (or when a
 headless budget runs out), and `LastKey` says which key, so a demo can add its own controls
 without blocking, as `BouncingBallDemo` does:
 
@@ -141,6 +141,10 @@ while (true)
     else return;                                // any other key goes back
 }
 ```
+
+For an animated persistent tree, use the host's [Timeline and shared clock](../Bbt.OpenTui/Runtime/README.md#timeline).
+Run `--demo timeline --interactive`: Space pauses/resumes the marker, R restarts it,
+and Q or Escape returns. The headless check presents the same screen's initial state.
 
 Rules that keep a demo working in both modes:
 

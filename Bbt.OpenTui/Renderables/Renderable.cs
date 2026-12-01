@@ -1,3 +1,4 @@
+using Bbt.OpenTui.Animation;
 using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
@@ -609,6 +610,31 @@ public partial class Renderable : BaseRenderable
 
     /// <summary>Requests continuous frames while attached and effectively visible. The lease resumes on reattachment/showing.</summary>
     public IDisposable RequestLive() => Mutate(() => Context.RegisterLive(this, null));
+
+    private double? animationFps;
+    internal double? AnimationFpsCore => animationFps;
+    internal ulong AnimationRateVersion { get; private set; }
+
+    /// <summary>Requests ticks on the active host's shared clock after native preparation selects this node.
+    /// Set to null to stop. Does not change the ordinary lifecycle pass.</summary>
+    public double? AnimationFps
+    {
+        get => Read(() => animationFps);
+        set => Mutate(() =>
+        {
+            if (animationFps == value) return;
+            if (value is { } fps) AnimationTiming.IntervalMilliseconds(fps);
+            Context.SetAnimationHook(this, value.HasValue);
+            animationFps = value;
+            AnimationRateVersion++;
+            Context.RequestRender();
+        });
+    }
+
+    /// <summary>Runs on the Context owner before native preparation when the node's ticker is due.</summary>
+    protected virtual void OnAnimationTick(TimeSpan elapsed, long ticks, TimeSpan time) { }
+
+    internal void RunAnimationTick(TimeSpan elapsed, long ticks, TimeSpan time) => OnAnimationTick(elapsed, ticks, time);
 
     /// <summary>Registers a hosted callback and live-frame demand. The hook-free one-frame API does not run hosted callbacks.</summary>
     public IDisposable AddFrameCallback(Action<TimeSpan> callback) => Mutate(() =>

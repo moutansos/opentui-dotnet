@@ -9,16 +9,19 @@ internal sealed class FrameScheduler : IDisposable
     private readonly RenderContext context;
     private readonly CliRenderer host;
     private readonly TimeProvider clock;
+    private readonly AnimationClock animation;
     private readonly TimeSpan interval;
     private readonly Action<Action> deliver;
     private readonly Action<FrameRenderedEventArgs> attempted, presented;
     private readonly Func<bool> stopping;
     private readonly Action applyPendingResize;
     private ITimer? timer;
+    private double? wakeAt;
+    private TaskCompletionSource? idle;
     private long? lastAttempt, lastCallback;
     private long frameId;
     private int generation, interruption;
-    private bool scheduled, rendering, publishing, paused, terminalPaused, started, disposed;
+    private bool scheduled, rendering, publishing, paused, terminalPaused, started, disposed, idleCheckQueued;
     private long repaintVersion, committedRepaint;
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
@@ -31,6 +34,7 @@ internal sealed class FrameScheduler : IDisposable
     {
         this.context = context;
         this.host = host;
+        animation = host.AnimationClock;
         clock = options.TimeProvider;
         interval = TimeSpan.FromSeconds(1d / options.TargetFps);
         this.deliver = deliver;
@@ -44,14 +48,22 @@ internal sealed class FrameScheduler : IDisposable
 
     private bool Live => started || context.HasLiveUpdatesFor(host);
     private bool Paused => paused || terminalPaused;
+    private bool FrameDemand => initial || retrySkipped || context.IsDirty || Live || animation.HasFrameDemand;
+    private bool AnimationDue => animation.NextTickMilliseconds() <= animation.Now(clock.GetTimestamp()).TotalMilliseconds;
     internal bool HasUnpublishedFrame => awaiting is not null;
-    internal SchedulerState State => new(frameId, context.IsDirty, Live, Paused, scheduled,
+    internal bool HasFutureAnimationWake => timer is not null && !scheduled && !AnimationDue;
+    internal SchedulerState State => new(frameId, context.IsDirty, Live, Paused, scheduled || (wakeAt is not null && AnimationDue),
         awaiting is not null || skippedAt is not null || (ready && context.Session.RendererState.FramePending),
-        ready && !Paused && (initial || retrySkipped || context.IsDirty || Live));
+        ready && !Paused && (FrameDemand || AnimationDue));
+
+    internal Task WaitForIdle() => IsIdle ? Task.CompletedTask : (idle ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+    private bool IsIdle => ready && !rendering && !publishing && State.IsIdle;
 
     internal void RenderInitial()
     {
         ready = true;
+        if (!Paused) animation.Resume();
         if (!Paused && !stopping() && !host.TryStopOnTerminalCancellation() && !context.Session.RendererState.FramePending)
             RenderFrame();
         else UpdateSchedule();
@@ -124,6 +136,7 @@ internal sealed class FrameScheduler : IDisposable
     {
         interruption++;
         paused = true;
+        animation.Pause();
         // Pause/resume can happen inside an active frame, when UpdateSchedule is guarded.
         lastCallback = null;
         UpdateSchedule();
@@ -132,6 +145,7 @@ internal sealed class FrameScheduler : IDisposable
     internal void Resume()
     {
         paused = false;
+        if (ready && !Paused) animation.Resume();
         UpdateSchedule();
     }
 
@@ -139,6 +153,8 @@ internal sealed class FrameScheduler : IDisposable
     {
         interruption++;
         terminalPaused = value;
+        if (Paused) animation.Pause();
+        else if (ready) animation.Resume();
         lastCallback = null;
         UpdateSchedule();
     }
@@ -148,37 +164,74 @@ internal sealed class FrameScheduler : IDisposable
         if (disposed || rendering || !ready || stopping() || host.TryStopOnTerminalCancellation()) return;
         bool live = Live;
         if (!live || Paused) lastCallback = null;
-        if (Paused || awaiting is not null || skippedAt is not null || context.Session.RendererState.FramePending ||
-            (!initial && !retrySkipped && !context.IsDirty && !live))
+        if (Paused || awaiting is not null || skippedAt is not null || context.Session.RendererState.FramePending)
         {
             CancelScheduled();
+            ResolveIdle();
             return;
         }
-        if (scheduled) return;
 
-        TimeSpan delay = lastAttempt is { } previous
-            ? interval - clock.GetElapsedTime(previous, clock.GetTimestamp()) : TimeSpan.Zero;
+        long timestamp = clock.GetTimestamp();
+        double now = animation.Now(timestamp).TotalMilliseconds;
+        double animationDue = animation.NextTickMilliseconds();
+        bool demand = FrameDemand;
+        if (!demand && double.IsPositiveInfinity(animationDue))
+        {
+            CancelScheduled();
+            ResolveIdle();
+            return;
+        }
+        double pacing = lastAttempt is { } previous ? (interval - clock.GetElapsedTime(previous, timestamp)).TotalMilliseconds : 0;
+        double delay = Math.Max(0, Math.Max(pacing, demand ? 0 : animationDue - now));
+        double deadline = now + delay;
+        // A future animation timer is an alarm, not yet scheduled frame work. An ordinary
+        // invalidation can pull its deadline forward, and canceling demand may move it back.
+        scheduled = demand || animationDue <= now;
+        if (wakeAt is { } existing && (Math.Abs(existing - deadline) < 0.001 || (delay == 0 && existing <= now && timer is null)))
+        {
+            ResolveIdle();
+            return;
+        }
+        timer?.Dispose();
+        timer = null;
         int ticket = ++generation;
-        scheduled = true;
-        if (delay <= TimeSpan.Zero) deliver(() => Tick(ticket));
-        // System timers have millisecond granularity; round up rather than spin on an early sub-ms wakeup.
-        else timer = clock.CreateTimer(_ => deliver(() => Tick(ticket)), null,
-            TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), Timeout.InfiniteTimeSpan);
+        wakeAt = deadline;
+        try
+        {
+            if (delay == 0) deliver(() => Tick(ticket));
+            // Round up to system timer granularity, and revisit very distant deadlines before the timer's range limit.
+            else timer = clock.CreateTimer(_ => deliver(() => Tick(ticket)), null,
+                TimeSpan.FromMilliseconds(Math.Min(Math.Ceiling(delay), uint.MaxValue - 1d)), Timeout.InfiniteTimeSpan);
+        }
+        catch { CancelScheduled(); throw; }
+        ResolveIdle();
+    }
+
+    private void ResolveIdle()
+    {
+        if (idle is null || idleCheckQueued || !IsIdle) return;
+        idleCheckQueued = true;
+        // A compound owner operation can release the last lease and request another frame before returning.
+        deliver(() =>
+        {
+            idleCheckQueued = false;
+            if (disposed || !IsIdle) return;
+            idle?.TrySetResult();
+            idle = null;
+        });
     }
 
     private void Tick(int ticket)
     {
         if (disposed || ticket != generation || stopping() || host.TryStopOnTerminalCancellation()) return;
-        scheduled = false;
-        timer?.Dispose();
-        timer = null;
+        CancelScheduled();
         if (lastAttempt is { } previous && clock.GetElapsedTime(previous, clock.GetTimestamp()) < interval)
         {
             UpdateSchedule();
             return;
         }
         if (!Paused && !stopping() && awaiting is null && skippedAt is null && !context.Session.RendererState.FramePending &&
-            (initial || retrySkipped || context.IsDirty || Live)) RenderFrame();
+            (FrameDemand || AnimationDue)) RenderFrame();
         else UpdateSchedule();
     }
 
@@ -211,11 +264,15 @@ internal sealed class FrameScheduler : IDisposable
             lastAttempt = lastCallback = now;
             long repaint = repaintVersion;
             bool force = repaint != committedRepaint;
+            TimeSpan animationTime = animation.Now(now);
+            Dictionary<Renderable, ulong>? animated = null;
             Exception? retirementError = null;
             void ReportCleanup(Exception error) => retirementError = Combine(retirementError, error);
             FrameSubmission? submission = context.RenderAttempt(null, force, useMouse: true, Interrupted,
-                options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted),
-                ReportCleanup, split ? frame => host.SubmitSplitFrame(frame, force, ReportCleanup) : null);
+                options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted,
+                    () => animation.RunFrame(animationTime, Interrupted)),
+                ReportCleanup, split ? frame => host.SubmitSplitFrame(frame, force, ReportCleanup) : null,
+                node => (animated ??= new(ReferenceEqualityComparer.Instance))[node] = node.AnimationRateVersion);
             if (submission is null)
             {
                 // Pause can abandon a native request without any transport notification.
@@ -224,6 +281,7 @@ internal sealed class FrameScheduler : IDisposable
                 applyPendingResize();
                 return;
             }
+            if (animated is not null || animation.HasObservedNodes) animation.ObserveNodes(animated);
             FrameRenderedEventArgs frame = new(++frameId, elapsed, submission.Status);
             switch (submission.Status)
             {
@@ -257,6 +315,7 @@ internal sealed class FrameScheduler : IDisposable
     {
         ++generation;
         scheduled = false;
+        wakeAt = null;
         timer?.Dispose();
         timer = null;
     }
@@ -268,6 +327,8 @@ internal sealed class FrameScheduler : IDisposable
         Exception? failure = awaiting?.CallbackFailure;
         awaiting = null;
         CancelScheduled();
+        idle?.TrySetResult(); // IdleAsync joins run teardown if this wait was interrupted by stop.
+        idle = null;
         if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
