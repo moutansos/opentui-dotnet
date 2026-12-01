@@ -4,8 +4,8 @@ Integration-only, **not a usable NuGet/high-level library migration**. The targe
 remains OpenTUI **0.8.4**, commit `d4a2af24ba50636da5f222367f91746a1bf89644`,
 checked ABI 2, linux-x64/glibc. Generated 270-function ABI, standalone Yoga 52,
 loader, lock, source/header/library hashes and acquisition trust roots are unchanged.
-Read alongside [ownership](CONTEXT-OWNERSHIP.md), [buffers](CONTEXT-BUFFERS.md)
-and accepted [004](../plans/004-native-scene-architecture.md).
+Read alongside [ownership](CONTEXT-OWNERSHIP.md), [buffers](CONTEXT-BUFFERS.md),
+[diagnostics](CONTEXT-DIAGNOSTICS.md) and accepted [004](../plans/004-native-scene-architecture.md).
 
 ## One canonical group, explicit borrowing
 

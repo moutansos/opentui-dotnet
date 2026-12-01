@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Production native frame and owner scheduling contract; not the full cutover gate."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -8,9 +9,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(*args):
+def run(*args, env=None, cwd=ROOT):
     print('+ ' + ' '.join(map(str, args)), flush=True)
-    subprocess.run(args, cwd=ROOT, check=True, timeout=420)
+    subprocess.run(args, cwd=cwd, check=True, timeout=420, env=env)
 
 
 def main():
@@ -26,6 +27,11 @@ def main():
             output = scratch / mode
             run('dotnet', command, 'native/FrameVerifier', '-c', 'Release', '--artifacts-path', scratch / (mode + '-build'), '--output', output, *options)
             run(output / 'FrameVerifier', '--report')
+            for value, expected in [('YeS', 'true'), ('0', 'false')]:
+                run(output / 'FrameVerifier', '--diagnostics-env', expected, env={**os.environ, 'OTUI_SHOW_STATS': value})
+            dump = scratch / (mode + '-hit-grid')
+            dump.mkdir()
+            run(output / 'FrameVerifier', '--diagnostics-dump', cwd=dump)
             run('python3', 'native/verify-headless.py', output / 'FrameVerifier')
             run('python3', 'native/FrameVerifier/verify-drag-pty.py', output / 'FrameVerifier')
             run('python3', 'native/FrameVerifier/verify-drag-pty.py', output / 'FrameVerifier', '--selection')
@@ -35,7 +41,7 @@ def main():
                 '--case', 'palette', '--case', 'palette-native', '--case', 'palette-shadow')
             run('python3', 'native/verify-host.py', output / 'FrameVerifier', '--executable-arg=--sandbox',
                 '--case', 'menu', '--case', 'menu-stop', '--case', 'menu-editor-stop', '--case', 'menu-animation-stop',
-                 '--case', 'menu-select', '--case', 'editor', '--case', 'timeline', '--case', 'post-processing')
+                '--case', 'menu-select', '--case', 'editor', '--case', 'timeline', '--case', 'post-processing', '--case', 'rendering-diagnostics')
             run('python3', 'native/FrameVerifier/verify-terminal-pty.py', output / 'FrameVerifier')
             run('python3', 'native/FrameVerifier/verify-parser-startup-pty.py', output / 'FrameVerifier')
             run('python3', 'native/verify-terminal-controls.py', output / 'FrameVerifier', '--executable-arg=--sandbox')

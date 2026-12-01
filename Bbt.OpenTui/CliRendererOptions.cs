@@ -22,6 +22,18 @@ public sealed record CliRendererOptions
     /// <summary>Maximum scheduled frame attempts per second (1–1000), including skipped commits.</summary>
     public int TargetFps { get; init; } = 30;
 
+    /// <summary>Number of presented host-frame timings to retain (0–4096). Zero disables the history.</summary>
+    public int MaxStatSamples { get; init; }
+
+    /// <summary>Sample managed memory at most once per interval, when a frame presents. Zero disables sampling.</summary>
+    public TimeSpan MemorySnapshotInterval { get; init; }
+
+    /// <summary>Initial native statistics overlay visibility. Null allows OTUI_SHOW_STATS to supply the setting.</summary>
+    public bool? DebugOverlayEnabled { get; init; }
+
+    /// <summary>Initial native statistics overlay corner. Null preserves the Session's corner (bottom right by default).</summary>
+    public DebugOverlayCorner? DebugOverlayCorner { get; init; }
+
     /// <summary>Monotonic timestamps and timers used for hosted pacing, input and held scrollbar arrows.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 

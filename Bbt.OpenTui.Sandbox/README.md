@@ -204,9 +204,15 @@ The build callback and handlers run on the host UI thread, so they must not call
   caller ownership and serialize property changes with completed paint calls.
 - `WaitForKey`/`PollKey` return `KeyEventArgs`. The editor uses `WaitForInput`, inserting
   supplementary Unicode text and a bracketed paste in one native editor operation.
-- Terminal replies are routed to native capability detection and never become keys. The
-  diagnostics demo shows a snapshot; `--protocol-check` is a live view of negotiated
-  capabilities, kitty keyboard flags, terminal focus and key/mouse events (Escape exits).
+- Terminal replies are routed to native capability detection and never become keys.
+  `--protocol-check` shows negotiated capabilities, kitty keyboard flags, terminal
+  focus and key/mouse events (Escape exits).
+- `--demo native-diagnostics --interactive` shows the native overlay, live host and
+  native frame counters, and a first-draw marker. Press O to toggle the overlay,
+  C to move it, F to force a full output repaint, R to reset the host statistics
+  and marker, or Q to exit. Press H to explicitly write the presented hit grid in
+  the working directory. The overlay needs at least 42×13 cells; at 80×24 it fits
+  alongside the live readouts. See [rendering diagnostics](../Bbt.OpenTui/Runtime/README.md#rendering-diagnostics).
 
 ## Verification
 
@@ -215,6 +221,7 @@ and `--ci`, so a broken demo fails the build rather than the terminal. The inter
 menu and editor are also driven in a PTY, checking raw input and terminal restoration,
 including Ctrl+C during menu-launched editor/animation demos and same-batch navigation/shutdown.
 `menu-select` navigates the menu to the select demo, drives its keys, and returns to a rebuilt menu.
+`rendering-diagnostics` checks the real overlay, corner, live counters and hit dump in a PTY.
 Repeated early-Ctrl+C checks cover standalone Unicode capture and native diagnostics
 queries, including shutdown racing a dispatcher enqueue. Query operations unwind a
 normally ended demo instead of returning invented frame/capability data; actual

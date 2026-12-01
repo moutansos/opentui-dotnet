@@ -7,6 +7,8 @@ using Bbt.OpenTui.Sandbox.Demos;
 
 if (args is ["--terminal-lifecycle", var mode]) { await TerminalLifecycleCheck.RunAsync(mode); return; }
 if (args is ["--terminal-parser-startup", var parserMode]) { await TerminalParserStartupCheck.RunAsync(Enum.Parse<TerminalInputParserMode>(parserMode)); return; }
+if (args is ["--diagnostics-env", var overlay]) { await RenderingDiagnosticsTests.CheckEnvironmentAsync(bool.Parse(overlay)); return; }
+if (args is ["--diagnostics-dump"]) { await RenderingDiagnosticsTests.CheckPresentedHitDumpAsync(); return; }
 if (args.Contains("--host-check")) { Environment.ExitCode = await HostedTreeCheck.RunAsync(args.Contains("--interactive"), args.Contains("--fail-handler")); return; }
 if (args.Contains("--protocol-check")) { Environment.ExitCode = await ProtocolScreenCheck.RunAsync(args.Contains("--verify")); return; }
 if (args.Contains("--palette-check")) { Environment.ExitCode = await TerminalPaletteCheck.RunAsync(args); return; }
@@ -55,6 +57,7 @@ var frames = new FrameSchedulingTests();
 var animation = new AnimationTests();
 var post = new PostProcessingTests();
 var headless = new HeadlessDriverTests();
+var diagnostics = new RenderingDiagnosticsTests();
 var box = new NativeBoxTests();
 var golden = new GoldenTests();
 var styled = new StyledTextRenderableTests();
@@ -116,6 +119,11 @@ var splitFooter = new SplitFooterTests();
     ($"PostProcessing/{nameof(post.FailedCallbackRequestsDoNotSpinButFailureHandlerRequestsCanRetry)}", post.FailedCallbackRequestsDoNotSpinButFailureHandlerRequestsCanRetry),
     ($"PostProcessing/{nameof(post.OwnerScopedCallbacksSeeNativePlaybackAndRunInStableRegistrationOrder)}", post.OwnerScopedCallbacksSeeNativePlaybackAndRunInStableRegistrationOrder),
     ($"PostProcessing/{nameof(post.LowLevelLeaseCannotCommitUntilReleasedAndRejectsRevokedStorage)}", post.LowLevelLeaseCannotCommitUntilReleasedAndRejectsRevokedStorage),
+    ($"Diagnostics/{nameof(diagnostics.RetainedIdleSmallAndForcedFramesReportActualWork)}", diagnostics.RetainedIdleSmallAndForcedFramesReportActualWork),
+    ($"Diagnostics/{nameof(diagnostics.PendingStatisticsResetAndMemoryFollowPresentation)}", diagnostics.PendingStatisticsResetAndMemoryFollowPresentation),
+    ($"Diagnostics/{nameof(diagnostics.NativeOverlayChangesEncodingWithoutChangingDraftCaptureOrHits)}", diagnostics.NativeOverlayChangesEncodingWithoutChangingDraftCaptureOrHits),
+    ($"Diagnostics/{nameof(diagnostics.FirstDrawUsesContextClockAndNativeGraphemeFitting)}", diagnostics.FirstDrawUsesContextClockAndNativeGraphemeFitting),
+    Test($"Diagnostics/{nameof(diagnostics.NativeDiagnosticsReadExactPinAndRejectNativeCallbackReentry)}", diagnostics.NativeDiagnosticsReadExactPinAndRejectNativeCallbackReentry),
     Test("PostProcessing/SandboxDemo", () =>
     {
         using DemoHost demoHost = DemoHost.CreateHeadless(80, 24, 1);

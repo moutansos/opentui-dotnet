@@ -15,6 +15,7 @@ internal sealed class FrameScheduler : IDisposable
     private readonly Action<FrameRenderedEventArgs> attempted, presented;
     private readonly Func<bool> stopping;
     private readonly Action applyPendingResize;
+    private readonly FrameStatistics statistics;
     private ITimer? timer;
     private double? wakeAt;
     private TaskCompletionSource? idle;
@@ -28,7 +29,7 @@ internal sealed class FrameScheduler : IDisposable
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
     private bool splitControlBlocked;
-    private (FrameRenderedEventArgs Attempt, FrameSubmission Submission, Exception? CallbackFailure)? awaiting;
+    private (FrameRenderedEventArgs Attempt, FrameSubmission Submission, Exception? CallbackFailure, long Started, long StatsEpoch)? awaiting;
     private readonly CliRendererOptions options;
 
     internal FrameScheduler(RenderContext context, CliRenderer host, CliRendererOptions options, Action<Action> deliver,
@@ -38,6 +39,7 @@ internal sealed class FrameScheduler : IDisposable
         this.host = host;
         animation = host.AnimationClock;
         clock = options.TimeProvider;
+        statistics = new(clock, options.MaxStatSamples, options.MemorySnapshotInterval);
         interval = TimeSpan.FromSeconds(1d / options.TargetFps);
         this.deliver = deliver;
         this.options = options;
@@ -51,13 +53,29 @@ internal sealed class FrameScheduler : IDisposable
     private bool Live => started || context.HasLiveUpdatesFor(host);
     private bool Paused => paused || terminalPaused;
     private bool FrameDemand => initial || retrySkipped || Live || animation.HasFrameDemand ||
-        (context.IsDirty && failedPostProcess != context.PaintDemandVersion);
+        ((repaintVersion != committedRepaint || context.IsDirty) && failedPostProcess != context.PaintDemandVersion);
     private bool AnimationDue => animation.NextTickMilliseconds() <= animation.Now(clock.GetTimestamp()).TotalMilliseconds;
     internal bool HasUnpublishedFrame => awaiting is not null;
     internal bool HasFutureAnimationWake => timer is not null && !scheduled && !AnimationDue;
     internal SchedulerState State => new(frameId, context.IsDirty, Live, Paused, scheduled || (wakeAt is not null && AnimationDue),
         awaiting is not null || skippedAt is not null || (ready && context.Session.RendererState.FramePending),
-        ready && !Paused && (FrameDemand || AnimationDue));
+        ready && !Paused && (FrameDemand || AnimationDue), rendering, publishing, HasFutureAnimationWake);
+
+    internal RendererStats GetStats() => statistics.Snapshot(context.Session.GetStats());
+
+    internal void ResetStats() => statistics.Reset();
+
+    internal void UpdateNativeOverlay(bool includeMemory = true)
+    {
+        context.Session.UpdateOverlayStats(statistics.LastFrameTime, statistics.FramesPerSecond, statistics.LastCallbackTime);
+        if (!includeMemory) return;
+        ManagedMemorySnapshot? memory = statistics.Memory;
+        context.Session.UpdateOverlayMemory((uint)Math.Min(memory?.HeapUsedBytes ?? 0, uint.MaxValue),
+            (uint)Math.Min(memory?.HeapCommittedBytes ?? 0, uint.MaxValue));
+    }
+
+    private bool CanUpdateOverlay() => context.Session.AcceptsSceneOperations && context.Session.OutputFailure is null &&
+        context.Session.DebugOverlay.Enabled && context.Session.State == SessionState.Open;
 
     internal Task WaitForIdle() => IsIdle ? Task.CompletedTask : (idle ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
 
@@ -101,7 +119,18 @@ internal sealed class FrameScheduler : IDisposable
             if (pending.Submission.Presentation.IsCompletedSuccessfully && pending.Submission.Presentation.Result is not null)
             {
                 publishing = true;
-                try { presented(new(pending.Attempt.FrameId, pending.Attempt.Elapsed, FrameStatus.Rendered)); }
+                try
+                {
+                    ManagedMemorySnapshot? memory = null;
+                    if (pending.StatsEpoch == statistics.Epoch)
+                        memory = statistics.Presented(pending.Started);
+                    presented(new(pending.Attempt.FrameId, pending.Attempt.Elapsed, FrameStatus.Rendered));
+                    if (!stopping() && pending.StatsEpoch == statistics.Epoch)
+                    {
+                        if (CanUpdateOverlay()) UpdateNativeOverlay(includeMemory: memory is not null);
+                        if (memory is not null) host.PublishMemorySnapshot(memory);
+                    }
+                }
                 catch (Exception error) { callbackError = error; }
                 finally { publishing = false; }
             }
@@ -274,6 +303,8 @@ internal sealed class FrameScheduler : IDisposable
                 return;
             }
             long now = clock.GetTimestamp();
+            long statsEpoch = statistics.Epoch;
+            statistics.Attempted(now);
             TimeSpan elapsed = lastCallback is { } previous ? clock.GetElapsedTime(previous, now) : TimeSpan.Zero;
             lastAttempt = lastCallback = now;
             long repaint = repaintVersion;
@@ -282,8 +313,7 @@ internal sealed class FrameScheduler : IDisposable
             Exception? retirementError = null;
             void ReportCleanup(Exception error) => retirementError = Combine(retirementError, error);
             FrameSubmission? submission = context.RenderAttempt(null, force, useMouse: true, Interrupted,
-                options.MaxLayoutRounds, options.MaxHostRequests, () => context.InvokeFrameCallbacks(host, elapsed, Interrupted,
-                    () => animation.RunFrame(animationTime, Interrupted)),
+                options.MaxLayoutRounds, options.MaxHostRequests, RunCallbacks,
                 ReportCleanup, split ? frame => host.SubmitSplitFrame(frame, force, ReportCleanup) : null,
                 node => (animated ??= new(ReferenceEqualityComparer.Instance))[node] = node.AnimationRateVersion,
                 ApplyPostProcesses);
@@ -303,7 +333,7 @@ internal sealed class FrameScheduler : IDisposable
                     initial = retrySkipped = false;
                     failedPostProcess = null;
                     committedRepaint = repaint;
-                    awaiting = (frame, submission, retirementError);
+                    awaiting = (frame, submission, retirementError, now, statsEpoch);
                     retirementError = null; // Report at the endpoint, or at teardown if it never settles.
                     break;
                 case FrameStatus.Skipped:
@@ -318,6 +348,13 @@ internal sealed class FrameScheduler : IDisposable
                 throw Combine(retirementError, new InvalidOperationException("Native frame commit failed; no output was accepted."));
             if (retirementError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(retirementError).Throw();
             OutputProgress();
+
+            void RunCallbacks()
+            {
+                long started = clock.GetTimestamp();
+                context.InvokeFrameCallbacks(host, elapsed, Interrupted, () => animation.RunFrame(animationTime, Interrupted));
+                if (statsEpoch == statistics.Epoch) statistics.LastCallbackTime = clock.GetElapsedTime(started);
+            }
 
             void ApplyPostProcesses(FrameDraft draft)
             {
@@ -373,9 +410,10 @@ internal sealed class FrameScheduler : IDisposable
 
 /// <summary>UI-thread scheduler snapshot for diagnostics and the deterministic headless driver.
 /// <paramref name="HasScheduledFrame"/> covers both a pending pacing timer and an already queued tick.</summary>
-internal readonly record struct SchedulerState(long FrameId, bool IsDirty, bool IsLive, bool IsPaused,
-    bool HasScheduledFrame, bool WaitingForOutput, bool HasFrameDemand)
+public readonly record struct SchedulerState(long FrameId, bool IsDirty, bool IsLive, bool IsPaused,
+    bool HasScheduledFrame, bool WaitingForOutput, bool HasFrameDemand, bool IsRendering, bool IsPublishing,
+    bool HasFutureAnimationWake, bool HasDeferredHostWork = false)
 {
-    /// <summary>No frame attempt is scheduled or requested. Paused hosts are idle even when dirty or live.</summary>
-    internal bool IsIdle => !WaitingForOutput && !HasScheduledFrame && !HasFrameDemand;
+    /// <summary>No due frame work or deferred host work. Future animation wakes and unrelated output may remain.</summary>
+    public bool IsIdle => !IsRendering && !IsPublishing && !WaitingForOutput && !HasScheduledFrame && !HasFrameDemand && !HasDeferredHostWork;
 }

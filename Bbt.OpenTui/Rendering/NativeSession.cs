@@ -17,6 +17,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable, IClipboardTer
     private readonly SessionOutput output; // The state/owner keep only a weak transport reference.
     private readonly bool ownsContext;
     private readonly ulong splitCopyLimit;
+    private DebugOverlayState debugOverlay = new(false, DebugOverlayCorner.BottomRight);
     // Facade-only scene and observer. The owner ledger, output pump and release mailbox never retain them.
     private sealed record SceneRegistration(object Scene, Action LayoutCompleted, Action Retire, Action Discard);
     private SceneRegistration? managedScene;
@@ -405,6 +406,58 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable, IClipboardTer
     });
     internal void MeasureScene() => Invoke(core => { core.MeasureScene(); managedScene?.LayoutCompleted(); return 0; });
     public CellFrame CaptureFrame() => Invoke(core => core.Capture());
+
+    /// <summary>The current overlay intent. The overlay is added by native encoding, after draft capture.</summary>
+    public DebugOverlayState DebugOverlay => Invoke(_ => debugOverlay);
+
+    /// <summary>Sets native overlay intent for subsequent frames. Does not submit a frame or write output.</summary>
+    public unsafe void SetDebugOverlay(bool enabled, DebugOverlayCorner corner = DebugOverlayCorner.BottomRight) => WithHandle((owner, handle) =>
+    {
+        if (!Enum.IsDefined(corner)) throw new ArgumentOutOfRangeException(nameof(corner));
+        owner.Check(Native.ot_session_set_debug_overlay(owner.Pointer, &handle, enabled ? 1u : 0, (uint)corner),
+            "ot_session_set_debug_overlay", handle);
+        debugOverlay = new(enabled, corner);
+        return 0;
+    });
+
+    internal unsafe void UpdateOverlayStats(TimeSpan frameTime, uint fps, TimeSpan callbackTime) => WithHandle((owner, handle) =>
+    {
+        owner.Check(Native.ot_session_update_stats(owner.Pointer, &handle, frameTime.TotalMilliseconds, fps,
+            callbackTime.TotalMilliseconds), "ot_session_update_stats", handle);
+        return 0;
+    });
+
+    internal unsafe void UpdateOverlayMemory(uint heapUsed, uint heapCommitted) => WithHandle((owner, handle) =>
+    {
+        owner.Check(Native.ot_session_update_memory_stats(owner.Pointer, &handle, heapUsed, heapCommitted, 0),
+            "ot_session_update_memory_stats", handle);
+        return 0;
+    });
+
+    /// <summary>Ask native to write its presented hit tokens (last digit per cell, or '.') to
+    /// hitgrid_&lt;unix-seconds&gt;.txt in the working directory. Native file I/O is best effort.</summary>
+    public unsafe void DumpHitGrid() => WithHandle((owner, handle) =>
+    {
+        owner.Check(Native.ot_session_dump_hit_grid(owner.Pointer, &handle), "ot_session_dump_hit_grid", handle);
+        return 0;
+    });
+
+    /// <summary>Reads the native presentation counters without painting or waiting for output.</summary>
+    public NativeRenderStats GetStats()
+    {
+        var stats = GetSceneStats();
+        return new(stats.frame_count, stats.cells_updated, stats.average_cells_updated,
+            TimeSpan.FromMicroseconds(stats.last_frame_time), TimeSpan.FromMicroseconds(stats.average_frame_time),
+            stats.render_time_valid != 0 ? TimeSpan.FromMicroseconds(stats.render_time) : null,
+            stats.stdout_write_time_valid != 0 ? TimeSpan.FromMicroseconds(stats.stdout_write_time) : null,
+            new(stats.work_frame_id, stats.candidate_visits, stats.paint_visits, stats.view_preparations,
+                stats.geometry_reads, stats.yoga_solves, stats.feedback_operations, stats.visibility_steps,
+                stats.viewport_child_refreshes, stats.overlap_tests, stats.members_painted, stats.member_cells,
+                stats.cells_cleared, stats.hit_cells_written, stats.hit_cells_cleared, stats.hit_cells_compared,
+                stats.rows_compared, stats.rows_diffed, (FullFrameReasons)stats.full_path_reasons,
+                stats.host_requests, stats.layout_rounds, stats.damage_rows));
+    }
+
     internal unsafe void SetSceneDebugFlags(uint flags) => WithHandle((owner, handle) =>
     {
         owner.Check(Native.ot_scene_set_debug_flags(owner.Pointer, &handle, flags), "ot_scene_set_debug_flags", handle);

@@ -49,6 +49,10 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
         return result!;
     }
     public CellFrame CaptureFrame() => Session.CaptureFrame();
+    public NativeRenderStats GetStats() => Session.GetStats();
+    public DebugOverlayState DebugOverlay => Session.DebugOverlay;
+    public void SetDebugOverlay(bool enabled, DebugOverlayCorner corner = DebugOverlayCorner.BottomRight) => Session.SetDebugOverlay(enabled, corner);
+    public void DumpHitGrid() => Session.DumpHitGrid();
     public TerminalCapabilities Capabilities => Session.Capabilities;
     public void Resize(int width, int height) => Session.ResizeRenderer(width, height);
     /// <summary>Sets cursor intent in one-based viewport coordinates, including for memory frames.</summary>

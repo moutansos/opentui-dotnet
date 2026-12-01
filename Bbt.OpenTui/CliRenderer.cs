@@ -106,6 +106,11 @@ public sealed partial class CliRenderer : IAsyncDisposable
         options.Input.Validate();
         ArgumentOutOfRangeException.ThrowIfLessThan(options.TargetFps, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.TargetFps, 1000);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaxStatSamples);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.MaxStatSamples, 4096);
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.MemorySnapshotInterval, TimeSpan.Zero);
+        if (options.DebugOverlayCorner is { } corner && !Enum.IsDefined(corner))
+            throw new ArgumentOutOfRangeException(nameof(options.DebugOverlayCorner));
         ArgumentOutOfRangeException.ThrowIfZero(options.MaxLayoutRounds);
         ArgumentOutOfRangeException.ThrowIfZero(options.MaxHostRequests);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.MaxLayoutRounds, NativeSession.DefaultLayoutRounds);
@@ -118,6 +123,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         int startupCursorReports = 3, bool hostMultiplexer = false, TerminalSize? initialSize = null)
     {
         this.options = Validate(options);
+        initialOverlayEnabled = this.options.DebugOverlayEnabled ?? ReadOverlayEnvironment();
         ScreenMode = this.options.ScreenMode ?? (setupAlternateScreen == false ? ScreenMode.MainScreen : ScreenMode.AlternateScreen);
         ExternalOutputMode = this.options.ExternalOutputMode ?? (ScreenMode == ScreenMode.SplitFooter ? ExternalOutputMode.CaptureStdout : ExternalOutputMode.Passthrough);
         if (ScreenMode == ScreenMode.SplitFooter && !ownsContext)
@@ -923,6 +929,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
             pointers.Recheck(presentedSplitOffset); // Revalidates admission before the hit query and between callbacks.
             FrameRendered?.Invoke(this, frame);
         }, () => stopping.IsCancellationRequested, ApplyPendingResize);
+        InitializeRenderDiagnostics();
         Context.Session.ObserveOutput(outputObserver);
         RefreshProtocols();
         input = createInput?.Invoke();

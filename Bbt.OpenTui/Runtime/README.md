@@ -843,6 +843,114 @@ and clipping still determine the other selection endpoint. The host's selection
 methods and `Selection` event share the Context's coordinator. See
 [scene selection](../../native/CONTEXT-SELECTION.md) for gesture and copy policy.
 
+## Rendering diagnostics
+
+```csharp
+using Bbt.OpenTui;
+using Bbt.OpenTui.Renderables;
+
+await using var host = CliRenderer.CreateTerminal(options: new()
+{
+    DebugOverlayEnabled = true,
+    MaxStatSamples = 120,
+    MemorySnapshotInterval = TimeSpan.FromSeconds(3),
+});
+host.Root.Add(new TimeToFirstDrawRenderable(host.Context));
+host.KeyDown += (_, key) =>
+{
+    if (key.Key == "o") host.ToggleDebugOverlay();
+    if (key.Key == "q") host.Stop();
+};
+host.FrameRendered += (_, _) =>
+{
+    RendererStats stats = host.GetStats();  // On the owner; safe to retain after the run.
+    uint latestCells = stats.Native.CellsUpdated;
+};
+await host.RunAsync();
+```
+
+- On the owner during a run, use `GetStats()`, `GetNativeStats()` and
+  `GetSchedulerState()` directly or through `InvokeAsync`. They do not submit
+  frames or wait for output. `Renderer.GetStats()` and `NativeSession.GetStats()`
+  read the native part without a host. The native count, cell updates and native
+  timings describe completed Session presentations (including split scrollback);
+  `FrameWork` advances only when a scene frame presents. An unchanged submitted
+  frame can present with zero damaged rows. A truly idle scheduler presents nothing.
+  `RequestFullRepaint()` forces encoding of the viewport without forcing native
+  layout or repaint of unchanged scene content.
+- Host `FrameAttempts` counts entries to preparation, including interrupted or
+  uncommitted attempts; `FrameRendered.FrameId` (also in scheduler state) tracks
+  commits and is a separate sequence from native `FrameWork.FrameId`.
+  `PresentedFrames` counts observations at the host's delivery endpoint. Host
+  frame time includes output wait and ends when the owner observes delivery;
+  the callback time covers synchronous pre-layout callbacks and animation.
+  FPS is the rounded rate over the latest observed window of at least one second;
+  it is recalculated on presentation, so it can retain the last reading while idle.
+  History is off by default (`MaxStatSamples = 0`), or retains the latest bounded
+  sequence in arrival order (maximum 4,096). `ResetStats()` clears host counters,
+  timing and memory; outstanding attempts started before reset do not fill the
+  new samples. It leaves native figures, frame IDs and frame scheduling alone.
+- `GetSchedulerState()` shows paced/scheduled work, preparation, publication,
+  presentation or retry pressure, and deferred host work such as startup or
+  resize. `IsIdle` describes the public frame scheduler snapshot. It need not
+  mean unrelated output drained; future animation wakes are visible but do not
+  prevent frame idle. A paused scheduler can be idle with dirty/live work.
+- An optional `MemorySnapshot` event follows `FrameRendered` on the owner.
+  The first eligible presentation samples, then at most once per configured
+  interval. Sampling never arms a timer, forces GC or requests a frame.
+  The estimates are process-wide .NET GC used and committed bytes; they exclude
+  native allocations and do not cover total process memory. The native overlay's
+  32-bit memory fields saturate at `uint.MaxValue`; its JavaScript array-buffer
+  field has no managed equivalent. Subscriber failures fault the run after
+  cleanup, like other host events.
+- `ConfigureDebugOverlay(enabled: ..., corner: ...)` and `ToggleDebugOverlay()`
+  change checked Session intent and request a paced frame when it changes.
+  The native overlay needs at least 42×13 viewport cells. It shows the last
+  available sample as of encoding and can cause full-row diffing; leave it off
+  when comparing retained work. `NativeSession.SetDebugOverlay` and the low-level
+  `Renderer` facade only set intent. The encoder adds the overlay after the copy
+  of the DONE draft. You can see it in output bytes (including memory output);
+  it is absent from `CaptureFrame()` and the hit list.
+- `DumpHitGrid()` explicitly asks native to write `hitgrid_<unix-seconds>.txt`
+  in the working directory. It uses viewport-local **presented** native tokens,
+  printing the last digit or `.` for a miss. It does not resolve managed objects,
+  advance a pending frame or touch terminal output. The filename has one-second
+  resolution and native I/O can overwrite a previous dump or fail silently;
+  use a trusted working directory. Nothing dumps automatically.
+- `TimeToFirstDrawRenderable.Elapsed` is time since creation of the owning
+  Context, based on its `TimeProvider`. It is null until the first recorded
+  draw of its intersecting text row, even if that frame is later cancelled or
+  fails. `Reset()` clears it and requests a draw without changing its clock
+  origin. Unlike upstream's process time origin and centered text, the managed
+  marker fits from the left of its native box at whole graphemes; the default
+  box is centered, one row tall, full width and nonshrinking. Configure
+  `Foreground`, `Label` (single line, at most 256 UTF-16 units) and `Precision`
+  (0–9 decimal places, default 2).
+
+### Managed `OTUI_*` environment settings
+
+The managed host honors **only `OTUI_SHOW_STATS`**, read once per host at
+construction. `true`, `1`, `on` and `yes` (case insensitive) enable it; any other
+explicit value disables it. `CliRendererOptions.DebugOverlayEnabled` takes
+precedence. If both are absent the Session's current intent is preserved (off
+on a new Session); the setting takes effect when the host is admitted to run.
+It works in memory and terminal hosts and is independent of `Environment`, the
+map of terminal detection hints. The host does not set or forward this variable.
+
+Use explicit `ScreenMode`, `ExternalOutputMode`, `Input.ParserMode`, and
+`DrainInputParserDifferences()` instead of upstream's `OTUI_USE_ALTERNATE_SCREEN`,
+`OTUI_OVERRIDE_STDOUT`, `OTUI_NATIVE_INPUT_PARSER` or `OTUI_NATIVE_INPUT_SHADOW`.
+`OTUI_DEBUG`, `OTUI_STDIN_LOG`, `OTUI_DUMP_CAPTURES`, `OTUI_DEBUG_FFI`,
+`OTUI_TRACE_FFI`, `OTUI_USE_CONSOLE`, and `OTUI_NO_NATIVE_RENDER` do not activate
+capture, logging, hooks, or transport changes. The host also does not apply
+`OTUI_STDOUT_THREAD`, `OTUI_PALETTE_IDLE_TIMEOUT_MS`, `OTUI_ASSET_ROOT`, or the
+Tree-sitter variables. The native pin can read `OTUI_GHOSTTY_LOG_LEVEL`
+internally, but the managed host installs no process log callback. Existing
+`OPENTUI_*` terminal detection hints are a separate native policy.
+
+See the [pin and allocator details](../../native/CONTEXT-DIAGNOSTICS.md) and run
+`--demo native-diagnostics --interactive` in the [sandbox](../../Bbt.OpenTui.Sandbox/README.md).
+
 ## Deterministic headless driver
 
 `Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver` drives the production `CliRenderer`
