@@ -14,6 +14,7 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Input/TerminalInputParserTests.cs;../../Bbt.OpenTui.Tests/Input/TerminalProtocolParserTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/FrameSchedulingTests.cs;../../Bbt.OpenTui.Tests/Rendering/LifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HeadlessDriverTests.cs" Link="Cases/HeadlessDriverTests.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/RenderingDiagnosticsTests.cs" Link="Cases/RenderingDiagnosticsTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SelectionTests.cs" Link="Cases/SelectionTests.cs" />
     <Compile Include="../../Bbt.OpenTui/Renderables/SliderRenderable.cs;../../Bbt.OpenTui/Renderables/ScrollBarRenderable.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SliderRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/ScrollBarRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
@@ -45,6 +46,7 @@
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TerminalControlsDemo.cs" Link="Sandbox/TerminalControlsDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TimelineDemo.cs" Link="Sandbox/TimelineDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/PostProcessingDemo.cs" Link="Sandbox/PostProcessingDemo.cs" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/DiagnosticsDemo.cs" Link="Sandbox/DiagnosticsDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
   </ItemGroup>
 </Project>

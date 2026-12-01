@@ -8,8 +8,8 @@ the architecture and later scope; the [managed parity table](../Bbt.OpenTui/Rend
 lists the implemented subset. See the focused contracts for [ownership](CONTEXT-OWNERSHIP.md),
 [buffers](CONTEXT-BUFFERS.md), [documents](CONTEXT-TEXT.md), [Sessions](CONTEXT-SESSIONS.md),
 [frames](CONTEXT-FRAMES.md), [input](CONTEXT-INPUT.md), [interaction](CONTEXT-INTERACTION.md),
-[scene nodes](CONTEXT-SCENE-NODES.md), [text](CONTEXT-TEXT-NODES.md), [editors](CONTEXT-EDITORS.md)
-and [headless testing](CONTEXT-HEADLESS.md).
+[scene nodes](CONTEXT-SCENE-NODES.md), [text](CONTEXT-TEXT-NODES.md), [editors](CONTEXT-EDITORS.md),
+[headless testing](CONTEXT-HEADLESS.md) and [rendering diagnostics](CONTEXT-DIAGNOSTICS.md).
 
 ## Exact artifacts and provenance
 

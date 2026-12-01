@@ -66,6 +66,8 @@ internal sealed class NativeOwnerState
         nextOwnerTurn = null;
     }
     internal TimeProvider Clock => clock;
+    internal ResourceContextOptions Options => options;
+    internal TimeSpan ElapsedSinceCreation { get { VerifyOwner(); return clock.GetElapsedTime(clockOrigin); } }
     internal NativeClipboardService Clipboard { get; }
     internal uint RenderCellsMax => options.RenderCellsMax;
     internal unsafe ot_context* Pointer
@@ -580,7 +582,7 @@ internal sealed class NativeOwnerState
     internal void RegisterSession(NativeSessionShutdown session) { VerifyOperation(NativeOperation.Mutation); sessions.Add(session); }
     internal ulong NowNanoseconds
     {
-        get { VerifyOwner(); return checked((ulong)clock.GetElapsedTime(clockOrigin).Ticks * 100UL); }
+        get => checked((ulong)ElapsedSinceCreation.Ticks * 100UL);
     }
 
     private (Task Attempt, Task Completion) BeginClose()

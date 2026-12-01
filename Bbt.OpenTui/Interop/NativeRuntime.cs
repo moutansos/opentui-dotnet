@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Bbt.OpenTui.Interop;
 
-internal sealed record NativeLoad(nint Module, string Version, string AssetPath, string Sha256);
+internal sealed record NativeLoad(nint Module, string Version, string AssetPath, string Sha256, uint AbiVersion);
 
 internal static unsafe class NativeRuntime
 {
@@ -74,7 +74,7 @@ internal static unsafe class NativeRuntime
                     if (!NativeLibrary.TryGetExport(module, export.GetString()!, out _))
                         throw new EntryPointNotFoundException($"Pinned native asset lacks {export.GetString()}.");
 
-                NativeLoad result = new(module, version, selected, sha256);
+                NativeLoad result = new(module, version, selected, sha256, abi);
                 // Prepare all state before registering the resolver, then publish exactly once.
                 NativeLibrary.SetDllImportResolver(typeof(NativeRuntime).Assembly, Resolve);
                 loaded = result; // Intentionally process-lifetime: global pools and resource finalizers depend on it.

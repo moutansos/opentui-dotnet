@@ -8,10 +8,11 @@ import select
 import struct
 import subprocess
 import termios
+import tempfile
 import time
 
 modes = ("cancel", "fail", "input", "input-delayed", "input-invalid", "protocol", "menu", "menu-stop", "menu-editor-stop", "menu-animation-stop", "menu-select", "editor")
-modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow", "timeline", "post-processing")
+modes += ("split-mode", "streaming-footer", "palette", "palette-native", "palette-shadow", "timeline", "post-processing", "rendering-diagnostics")
 # Repeat early shutdown because it races constructor dispatch, capture and capability queries.
 modes += ("unicode-early-stop", "diagnostics-early-stop") * 5
 parser = argparse.ArgumentParser(description=__doc__)
@@ -32,12 +33,19 @@ def shortcut(demo_id):
     return str(row + 1).encode()
 
 
+def overlay_title_at(output, row):
+    # Match a row's cursor move, then no intervening absolute move before the title.
+    return re.search(rb"\x1b\[%d;\d+H(?:(?!\x1b\[\d+;\d+H)[^\r\n])*?Debug Information" % row, output)
+
+
 for mode in selected:
     split = mode in ("split-mode", "streaming-footer")
     palette_case = mode in ("palette", "palette-native", "palette-shadow")
+    diagnostics = mode == "rendering-diagnostics"
     negotiate_focus = mode == "split-mode"
     master, slave = pty.openpty()
     process = None
+    scratch = tempfile.TemporaryDirectory(prefix="opentui-diagnostics-pty-", dir="/tmp/opencode") if diagnostics else None
     try:
         rows, columns = (10, 42) if split else (24, 80)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
@@ -61,13 +69,14 @@ for mode in selected:
             "editor": ["--demo", "editable-wrapped-text", "--interactive"],
             "timeline": ["--demo", "timeline", "--interactive"],
             "post-processing": ["--demo", "post-processing", "--interactive"],
+            "rendering-diagnostics": ["--demo", "native-diagnostics", "--interactive"],
             "split-mode": ["--split-mode"],
             "streaming-footer": ["--streaming-footer"],
             "unicode-early-stop": ["--demo", "unicode-cells-and-inspection", "--interactive"],
             "diagnostics-early-stop": ["--demo", "native-diagnostics", "--interactive"],
         }[mode]
         env = {**os.environ, "TERM": "xterm-256color"}
-        if split or palette_case or mode in ("timeline", "post-processing"):
+        if split or palette_case or mode in ("timeline", "post-processing", "rendering-diagnostics"):
             # The fixture is the terminal endpoint, not the developer's surrounding tmux/SSH session.
             terminal_hints = {"TMUX", "TMUX_PANE", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM",
                               "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
@@ -75,10 +84,12 @@ for mode in selected:
             env = {key: value for key, value in env.items() if key not in terminal_hints and not key.startswith("OPENTUI_")}
         if palette_case or mode == "post-processing":
             env["COLORTERM"] = "truecolor"
+        if diagnostics:
+            env.pop("OTUI_SHOW_STATS", None)  # The demo, not process startup, enables the overlay in this case.
         process = subprocess.Popen(
             command + arguments,
             stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-            env=env,
+            env=env, cwd=scratch.name if scratch else None,
         )
         output = bytearray()
         saw_raw = False
@@ -95,13 +106,16 @@ for mode in selected:
         timeline_paused_ms = 0
         post_stage = 0
         post_offset = 0
+        diagnostics_stage = 0
+        diagnostics_offset = 0
         early_stop = mode.endswith("early-stop")
         replied = False
         palette_stage = 0
         theme_query = b"\x1b]10;?\x07\x1b]11;?\x07"
         deadline = time.monotonic() + 15
         while process.poll() is None:
-            assert time.monotonic() < deadline, (mode, "Host failed to shut down", select_stage, timeline_stage, post_stage, bytes(output[-3000:]))
+            assert time.monotonic() < deadline, (mode, "Host failed to shut down", select_stage, timeline_stage,
+                                                post_stage, diagnostics_stage, bytes(output[-3000:]))
             current = termios.tcgetattr(slave)
             saw_raw |= not bool(current[3] & (termios.ICANON | termios.ECHO))
             if select.select([master], [], [], 0.001 if early_stop else 0.02)[0]:
@@ -263,6 +277,38 @@ for mode in selected:
                     post_stage += 1
                     post_offset = len(output)
                     os.write(master, b"q" if post_stage == 4 else b" ")
+            if diagnostics:
+                if not replied and b"\x1b[c" in output:
+                    replied = True
+                    os.write(master, b"\x1b[1;1R\x1b[1;1R\x1b[1;1R\x1b[?1;2c")
+                recent = output[diagnostics_offset:]
+                # At 80x24 the bottom-right title is on row 14; top-right is row 3.
+                if diagnostics_stage == 0 and overlay_title_at(recent, 14):
+                    diagnostics_stage, diagnostics_offset = 1, len(output)
+                    os.write(master, b"c")
+                elif diagnostics_stage == 1 and overlay_title_at(recent, 3):
+                    diagnostics_stage, diagnostics_offset = 2, len(output)
+                    os.write(master, b"o")
+                elif diagnostics_stage == 2 and b"hidden" in recent:
+                    diagnostics_stage, diagnostics_offset = 3, len(output)
+                    os.write(master, b"f")
+                elif diagnostics_stage == 3 and re.search(rb"Native frames: [1-9][\d,]*", recent) and b"Full repaint requested" in recent:
+                    assert b"Debug Information" not in recent, "Disabled overlay appeared in the forced repaint"
+                    diagnostics_stage, diagnostics_offset = 4, len(output)
+                    os.write(master, b"h")
+                elif diagnostics_stage == 4:
+                    files = os.listdir(scratch.name)
+                    if not files:
+                        continue
+                    assert len(files) == 1 and re.fullmatch(r"hitgrid_\d+\.txt", files[0]), files
+                    with open(os.path.join(scratch.name, files[0]), "rb") as dump:
+                        grid = dump.read().splitlines()
+                    if not grid:  # Creation precedes the native buffered flush.
+                        continue
+                    assert len(grid) == rows and all(len(line) == columns and re.fullmatch(rb"[.0-9]+", line) for line in grid), grid
+                    assert len(set(b"".join(grid)) - {ord(".")}) > 1, "Presented panel and text tokens were missing"
+                    diagnostics_stage = 5
+                    os.write(master, b"q")
             if not sent_stop and ((mode == "menu-editor-stop" and b"edit buffer" in output) or
                                   (mode == "menu-animation-stop" and b"bounces" in output)):
                 os.write(master, b"\x03")
@@ -327,6 +373,8 @@ for mode in selected:
                 assert timeline_stage == "quit", f"Timeline keyboard flow stopped during {timeline_stage}"
             if mode == "post-processing":
                 assert post_stage == 4, f"Post-processing keyboard flow stopped at stage {post_stage}"
+            if diagnostics:
+                assert diagnostics_stage == 5, f"Rendering diagnostics keyboard flow stopped at stage {diagnostics_stage}"
             if mode in ("menu-editor-stop", "menu-animation-stop") or early_stop:
                 assert sent_stop, "Demo never received Ctrl+C"
         print(f"Host PTY {mode} restoration passed")
@@ -336,3 +384,5 @@ for mode in selected:
             process.wait()
         os.close(slave)
         os.close(master)
+        if scratch:
+            scratch.cleanup()

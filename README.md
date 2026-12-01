@@ -47,6 +47,8 @@ await host.RunAsync();
   shared rate-based ticks, one-shot frame requests, idle waits and numeric interpolation.
 - [Post-processing](native/CONTEXT-POST-PROCESSING.md): finished-frame callbacks,
   color matrices, filters and animated effects.
+- [Rendering diagnostics](Bbt.OpenTui/Runtime/README.md#rendering-diagnostics):
+  frame-work counters, scheduler state, memory snapshots and the native overlay.
 - [Palette and theme](Bbt.OpenTui/Runtime/README.md#palette-theme-pixel-resolution-and-raw-input):
   terminal colors, theme changes, pixel resolution and raw input subscriptions.
 - [Clipboard guide](native/CONTEXT-CLIPBOARD.md): explicit host clipboard access,

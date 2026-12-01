@@ -43,6 +43,8 @@ inline on owner while accepting; its task acknowledges the callback, not output.
 - [Post-process callbacks (#110)](CONTEXT-POST-PROCESSING.md) read or transform
   the native `DONE` draft before submission. A callback failure cancels the draft
   and reports `PostProcessFailed` after lease cleanup; a later attempt can proceed.
+- [Rendering diagnostics (#111)](CONTEXT-DIAGNOSTICS.md) expose host attempt and
+  native presentation work, scheduler state, and the Session's checked overlay.
 - `RESIZE` uses the native request's separate PAINT observation (or a checked
   native layout read). `LAYOUT_CHANGED` is a root hook and follows a native Yoga
   solve; registered geometry listeners receive changed native paint rectangles.

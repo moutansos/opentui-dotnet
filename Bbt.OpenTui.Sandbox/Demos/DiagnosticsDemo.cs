@@ -1,3 +1,5 @@
+using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
@@ -5,48 +7,89 @@ namespace Bbt.OpenTui.Sandbox.Demos;
 public sealed class DiagnosticsDemo : IDemo
 {
     public string Title => "Native diagnostics";
-    public string Description => "Shows the pinned native version, verified asset and the capabilities the renderer reports.";
+    public string Description => "Live frame work and timing with the native statistics overlay. O toggles it; Q goes back.";
 
     public void Run(DemoHost host)
     {
-        if (!host.RequireSize(44, 16))
+        IDisposable? ticker = null;
+        try
         {
-            Ui.WaitForExit(host);
-            return;
-        }
-
-        TerminalCapabilities capabilities = host.Capabilities;
-        (string Label, string Value)[] rows =
-        [
-            ("native version", NativeDiagnostics.Version),
-            ("sha-256", NativeDiagnostics.Sha256[..16] + "…"),
-            ("asset", NativeDiagnostics.AssetPath),
-            ("rid", System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier),
-            ("mode", host.IsInteractive ? "terminal output" : "memory output"),
-            ("terminal", string.IsNullOrEmpty(capabilities.Name) ? "(not detected)" : $"{capabilities.Name} {capabilities.Version}"),
-            ("truecolor", capabilities.Rgb ? "yes" : "no"),
-            ("ansi256", capabilities.Ansi256 ? "yes" : "no"),
-            ("hyperlinks", capabilities.Hyperlinks ? "yes" : "no"),
-            ("width method", capabilities.UnicodeWidthMethod == 0 ? "wcwidth" : "unicode"),
-            ("kitty keyboard", capabilities.KittyKeyboard ? "yes" : "no"),
-            ("focus / paste", $"{(capabilities.FocusTracking ? "yes" : "no")} / {(capabilities.BracketedPaste ? "yes" : "no")}"),
-        ];
-
-        host.Render(buffer =>
-        {
-            Ui.Chrome(buffer, host, Title, "any key returns to the menu");
-            const int valueColumn = 19;
-            int width = Math.Min(host.Width - 2, 72);
-            buffer.DrawBox(1, 2, width, Math.Min(rows.Length + 2, host.Height - 4), Palette.Border, Palette.Panel, title: " pin ");
-            for (int i = 0; i < rows.Length && 3 + i < host.Height - 2; i++)
+            host.RunTree(session =>
             {
-                buffer.DrawText(Ui.Fit(rows[i].Label, valueColumn - 4), 3, 3 + i, Palette.Muted, Palette.Panel);
-                buffer.DrawText(Ui.Fit(rows[i].Value, width - valueColumn), valueColumn, 3 + i, Palette.Text, Palette.Panel);
-            }
-            if (host.Height > rows.Length + 5)
-                buffer.DrawText(Ui.Fit("Snapshot when opened; replies keep arriving. Run --protocol-check for live negotiation.", host.Width - 2),
-                    1, rows.Length + 5, Palette.Muted);
-        });
-        Ui.WaitForExit(host);
+                session.Screen.Layout = session.Screen.Layout with { Padding = new(1) };
+                AddLine($"{Title} · OpenTUI {NativeDiagnostics.Version}", Palette.Accent);
+                NativeContextLimits limits = NativeDiagnostics.GetContextLimits(session.Context.ResourceContext);
+                AddLine($"ABI {NativeDiagnostics.AbiVersion} · Cell limit {limits.MaxRenderCells:N0}");
+                NativeAllocatorStats allocator = NativeDiagnostics.GetAllocatorStats(session.Context.ResourceContext);
+                AddLine($"Standalone allocations: {allocator.ActiveAllocations:N0}");
+                var marker = new TimeToFirstDrawRenderable(session.Context) { Layout = new() { Height = 1 } };
+                session.Screen.Add(marker);
+                AddLine("O overlay · C corner · H dump hits");
+                AddLine("F full repaint · R reset · Q back");
+                TextRenderable status = AddLine("Overlay visible", Palette.Success);
+                TextRenderable frames = AddLine("Native frames: 0");
+                TextRenderable work = AddLine("Frame work: cells 0 / rows 0");
+                TextRenderable timing = AddLine("Host timing: 0 ms");
+                if (host.Runtime is not { } runtime) return;
+
+                DebugOverlayState previous = runtime.DebugOverlay;
+                runtime.ConfigureDebugOverlay(true, DebugOverlayCorner.BottomRight);
+                ticker = runtime.OnAnimationTick(4, (_, _, _) => { if (!session.HasExited) RefreshStats(); });
+                session.KeyDown += (_, key) =>
+                {
+                    switch (key.Key)
+                    {
+                        case "o":
+                            runtime.ToggleDebugOverlay();
+                            status.Content = runtime.DebugOverlay.Enabled ? "Overlay visible" : "Overlay hidden";
+                            break;
+                        case "c":
+                            bool top = runtime.DebugOverlay.Corner == DebugOverlayCorner.TopRight;
+                            runtime.ConfigureDebugOverlay(corner: top ? DebugOverlayCorner.BottomRight : DebugOverlayCorner.TopRight);
+                            status.Content = top ? "Corner: bottom right" : "Corner: top right";
+                            break;
+                        case "h":
+                            runtime.DumpHitGrid();
+                            status.Content = "Hit grid dump requested";
+                            break;
+                        case "f":
+                            RefreshStats();
+                            runtime.RequestFullRepaint();
+                            status.Content = "Full repaint requested";
+                            break;
+                        case "r":
+                            runtime.ResetStats();
+                            marker.Reset();
+                            status.Content = "Host statistics reset";
+                            break;
+                        case "q" or "escape":
+                            runtime.ConfigureDebugOverlay(previous.Enabled, previous.Corner);
+                            session.Exit();
+                            break;
+                    }
+                };
+
+                void RefreshStats()
+                {
+                    RendererStats stats = runtime.GetStats();
+                    frames.Content = FormattableString.Invariant($"Native frames: {stats.Native.FrameCount:N0} · Host FPS: {stats.FramesPerSecond}");
+                    work.Content = FormattableString.Invariant($"Frame work: cells {stats.Native.CellsUpdated:N0} / rows {stats.Native.FrameWork.RowsDiffed:N0}");
+                    timing.Content = FormattableString.Invariant($"Host timing: {stats.LastFrameTime.TotalMilliseconds:0.00} ms");
+                }
+
+                TextRenderable AddLine(string text, Color? color = null)
+                {
+                    TextRenderable line = new(session.Context)
+                    {
+                        Content = text,
+                        Foreground = color ?? Palette.Text,
+                        Layout = new() { Width = LayoutValue.Percent(100), Height = 1, FlexShrink = 0 },
+                    };
+                    session.Screen.Add(line);
+                    return line;
+                }
+            });
+        }
+        finally { ticker?.Dispose(); }
     }
 }
