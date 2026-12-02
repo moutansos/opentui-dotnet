@@ -1,0 +1,17 @@
+{
+  "source": "a9; ab; A_2; _x; $y; aXz;",
+  "predicates": [
+    ["lua-match? \"^[a-z][%d]$\"", "a9"],
+    ["lua-match? \"^[A-Z_][A-Z%d_]+$\"", "A_2"],
+    ["lua-match? \"^a.z$\"", "aXz"],
+    ["not-lua-match? \"^a\"", "A_2 _x $y"],
+    ["not-any-lua-match? \"^a\"", "A_2 _x $y"],
+    ["any-lua-match? \"b$\"", "ab"],
+    ["lua-match? \"^-\"", "a9 ab A_2 _x $y aXz"],
+    ["lua-match? \"^-%>[^>].*\"", "a9 ab A_2 _x $y aXz"],
+    ["lua-match? \"^%u\"", "a9 ab A_2 _x $y aXz"],
+    ["lua-match? \"^(a)?$\"", "a9 ab A_2 _x $y aXz"],
+    ["lua-match? \"^[a\"", "a9 ab A_2 _x $y aXz"],
+    ["lua-match? \"[z-a]\"", "a9 ab A_2 _x $y aXz"]
+  ]
+}

@@ -2,6 +2,17 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
 
+if (args is ["--snapshot-tree-sitter", string assembly, string snapshot])
+{
+    try { ContentsVerifier.SnapshotTreeSitterAssembly(assembly, snapshot); }
+    catch (Exception error) when (error is IOException or InvalidDataException or BadImageFormatException or InvalidOperationException)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--contents-tests";
 if (args.Length != 1 && !contentsOnly) throw new ArgumentException("Usage: PackageVerifier <root> | --contents-only <exact.nupkg> <root> | --contents-tests <exact.nupkg> <root>");
 string root = Path.GetFullPath(contentsOnly ? args[2] : args.Single());
@@ -23,6 +34,7 @@ if (!contentsOnly || args[0] == "--contents-tests")
 if (contentsOnly) return;
 string feed = Path.Combine(root, ".build_output/packages");
 ContentsVerifier.VerifyTesting(Path.Combine(feed, $"Bbt.OpenTui.Testing.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
+ContentsVerifier.VerifyTreeSitter(Path.Combine(feed, $"Bbt.OpenTui.TreeSitter.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 string workspace = Path.Combine("/tmp/opencode", "opentui-package-consumer-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(workspace);
 Console.WriteLine("Package consumer workspace: " + workspace);
@@ -289,18 +301,51 @@ foreach (string mode in new[] { "self-contained", "single-file", "aot" })
 
 Console.WriteLine("Package verification passed: " + workspace);
 
-async Task Smoke(string file, IEnumerable<string> arguments)
+string treeSitterWorkspace = workspace + "-tree-sitter";
+Directory.CreateDirectory(treeSitterWorkspace);
+TreeSitterConsumer.Prepare(treeSitterWorkspace, packageVersion, File.ReadAllText(Path.Combine(workspace, "NuGet.Config")));
+Console.WriteLine("Tree-sitter package consumer workspace: " + treeSitterWorkspace);
+await Run("dotnet", ["build", "-c", "Release"], directory: treeSitterWorkspace);
+await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], treeSitterWorkspace);
+foreach (string mode in new[] { "trimmed", "single-file", "aot" })
 {
-    string output = await Run(file, arguments, quiet: true);
+    Console.WriteLine($"[Tree-sitter package {mode}]");
+    List<string> publish = ["publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", mode];
+    publish.Add(mode == "aot" ? "-p:PublishAot=true" : "-p:PublishTrimmed=true");
+    if (mode == "single-file") publish.AddRange(["-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true"]);
+    await Run("dotnet", publish, directory: treeSitterWorkspace);
+    await Smoke(Path.Combine(treeSitterWorkspace, mode, "Consumer"), mode == "single-file" ? [] : ["--check-user-parser"], treeSitterWorkspace);
+}
+
+string treeSitterLibrary = Path.Combine(treeSitterWorkspace, "trimmed", "libbbt-opentui-tree-sitter.so");
+File.Move(treeSitterLibrary, treeSitterLibrary + ".original");
+string treeSitterExe = Path.Combine(treeSitterWorkspace, "trimmed", "Consumer");
+string missingTreeSitter = await Run(treeSitterExe, ["--expect-load-failure"], quiet: true, directory: treeSitterWorkspace);
+RequireTreeSitterFailure(missingTreeSitter, "missing");
+await File.WriteAllBytesAsync(treeSitterLibrary, [0, 1, 2]);
+string corruptTreeSitter = await Run(treeSitterExe, ["--expect-load-failure"], quiet: true, directory: treeSitterWorkspace);
+RequireTreeSitterFailure(corruptTreeSitter, "checksum mismatch");
+File.Move(treeSitterLibrary + ".original", treeSitterLibrary, overwrite: true);
+Console.WriteLine("Tree-sitter package verification passed: " + treeSitterWorkspace);
+
+static void RequireTreeSitterFailure(string output, string expected)
+{
+    if (!output.StartsWith("EXPECTED: ", StringComparison.Ordinal) || !output.Contains(expected, StringComparison.Ordinal))
+        throw new Exception("Tree-sitter asset integrity failure was not diagnosed: " + output);
+}
+
+async Task Smoke(string file, IEnumerable<string> arguments, string? directory = null)
+{
+    string output = await Run(file, arguments, quiet: true, directory: directory);
     if (output.Replace("\r\n", "\n") != "OK\n")
         throw new Exception("Consumer leaked native output or failed: " + output);
 }
 
-async Task<string> Run(string file, IEnumerable<string> arguments, bool quiet = false)
+async Task<string> Run(string file, IEnumerable<string> arguments, bool quiet = false, string? directory = null)
 {
     ProcessStartInfo info = new(file)
     {
-        WorkingDirectory = workspace,
+        WorkingDirectory = directory ?? workspace,
         RedirectStandardOutput = true,
         RedirectStandardError = true,
         RedirectStandardInput = true
@@ -309,12 +354,12 @@ async Task<string> Run(string file, IEnumerable<string> arguments, bool quiet = 
     foreach (string argument in arguments)
         info.ArgumentList.Add(argument);
 
-    info.Environment["NUGET_PACKAGES"] = cache;
+    info.Environment["NUGET_PACKAGES"] = directory is null ? cache : Path.Combine(directory, "nuget-cache");
     info.Environment["TERM"] = "dumb";
     info.Environment["COLUMNS"] = "1";
     info.Environment["LINES"] = "1";
     info.Environment["OTUI_SHOW_STATS"] = "1"; // Test defaults ignore the process overlay setting.
-    info.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = Path.Combine(workspace, "extracted");
+    info.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = Path.Combine(directory ?? workspace, "extracted");
 
     using Process process = Process.Start(info) ?? throw new Exception("Unable to start " + file);
     process.StandardInput.Close();

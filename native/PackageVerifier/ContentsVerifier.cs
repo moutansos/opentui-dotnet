@@ -91,6 +91,9 @@ internal static class ContentsVerifier
         Require(metadata.Elements().Single(e => e.Name.LocalName == "id").Value == "Bbt.OpenTui"
             && metadata.Elements().Single(e => e.Name.LocalName == "version").Value == version, "Nuspec package identity/version mismatch");
         Require(metadata.Elements().Single(e => e.Name.LocalName == "license").Value == "MIT AND LGPL-2.1-or-later", "Nuspec native license expression mismatch");
+        Require(!metadata.Descendants().Any(e => e.Name.LocalName == "dependency" &&
+            ((string?)e.Attribute("id"))?.StartsWith("Bbt.OpenTui.TreeSitter", StringComparison.OrdinalIgnoreCase) == true),
+            "The core package must not depend on Tree-sitter");
         XElement? repository = metadata.Elements().SingleOrDefault(e => e.Name.LocalName == "repository");
         Require((string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl,
             $"Nuspec repository URL/type mismatch: expected git {RepositoryUrl}");
@@ -105,12 +108,7 @@ internal static class ContentsVerifier
         string? assemblyVersion = ReadAssemblyInformationalVersion(reader);
         Require(assemblyVersion == expectedVersion,
             $"Packaged DLL source revision mismatch: expected {expectedVersion}, got {assemblyVersion ?? "(missing)"}");
-        var resource = reader.ManifestResources.Select(h => reader.GetManifestResource(h))
-            .Single(r => reader.GetString(r.Name) == "opentui.lock.json");
-        var data = pe.GetSectionData(pe.PEHeaders.CorHeader!.ResourcesDirectory.RelativeVirtualAddress).GetContent();
-        int offset = checked((int)resource.Offset);
-        int length = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
-        Require(data.AsSpan(offset + 4, length).SequenceEqual(locked), "DLL embedded lock mismatch (stale build)");
+        Require(EmbeddedResource(pe, "opentui.lock.json").AsSpan().SequenceEqual(locked), "DLL embedded lock mismatch (stale build)");
         Console.WriteLine($"Package contents verified: {Path.GetFullPath(package)} (source commit {sourceCommit}; runtime checked separately)");
 
         byte[] Read(string name)
@@ -118,6 +116,101 @@ internal static class ContentsVerifier
             using Stream stream = archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing package entry: " + name);
             using MemoryStream memory = new(); stream.CopyTo(memory); return memory.ToArray();
         }
+    }
+
+    internal static void VerifyTreeSitter(string package, string root, string sourceCommit, string version)
+    {
+        const string id = "Bbt.OpenTui.TreeSitter";
+        const string nuspec = id + ".nuspec";
+        const string dll = "lib/net10.0/" + id + ".dll";
+        const string binary = "runtimes/linux-x64/native/libbbt-opentui-tree-sitter.so";
+        using ZipArchive archive = ZipFile.OpenRead(package);
+        using Stream relationships = Open(RelationshipsPath);
+        XElement links = XDocument.Load(relationships).Root!;
+        string properties = RelationshipTarget(links, CorePropertiesRelationship);
+        Require(properties == DeterministicCoreProperties || HasGuidCorePropertiesName(properties), "Unexpected Tree-sitter package core-properties path");
+        Require(RelationshipTarget(links, ManifestRelationship) == nuspec, "Wrong Tree-sitter package manifest relationship");
+
+        Dictionary<string, string> files = new(StringComparer.Ordinal)
+        {
+            ["README.md"] = id + "/README.md",
+            ["LICENSE"] = "LICENSE",
+            ["native/sources.lock.json"] = "native/tree-sitter/sources.lock.json",
+            ["native/build.py"] = "native/tree-sitter/build.py",
+        };
+        foreach (string notice in Directory.EnumerateFiles(Path.Combine(root, "native/tree-sitter/notices"), "*.txt"))
+            files.Add("native/notices/" + Path.GetFileName(notice), notice);
+        HashSet<string> expected = new(files.Keys, StringComparer.Ordinal) { nuspec, dll, binary, RelationshipsPath, "[Content_Types].xml", properties };
+        if (archive.GetEntry(".signature.p7s") is not null) expected.Add(".signature.p7s");
+        Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
+            "Unexpected Tree-sitter package assets");
+
+        foreach ((string name, string path) in files)
+            Require(Read(name).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(root, path))), "Stale Tree-sitter package " + name);
+
+        using Stream manifestStream = Open(nuspec);
+        XElement manifest = XDocument.Load(manifestStream).Root!;
+        XNamespace ns = manifest.Name.Namespace;
+        XElement metadata = manifest.Element(ns + "metadata")!;
+        XElement? repository = metadata.Element(ns + "repository");
+        Require((string?)metadata.Element(ns + "id") == id && (string?)metadata.Element(ns + "version") == version &&
+            (string?)metadata.Element(ns + "license") == "MIT AND Apache-2.0" && (string?)metadata.Element(ns + "readme") == "README.md" &&
+            (string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl &&
+            (string?)repository.Attribute("commit") == sourceCommit, "Tree-sitter package metadata mismatch");
+        XElement group = metadata.Element(ns + "dependencies")!.Elements().Single();
+        XElement dependency = group.Elements().Single();
+        Require((string?)group.Attribute("targetFramework") == "net10.0" && dependency.Name == ns + "dependency" &&
+            (string?)dependency.Attribute("id") == "Bbt.OpenTui" && (string?)dependency.Attribute("version") == $"[{version}]",
+            "Tree-sitter must depend only on the exact matched main package");
+
+        using MemoryStream assembly = new(Read(dll));
+        using PEReader pe = new(assembly);
+        Require(ReadAssemblyInformationalVersion(pe.GetMetadataReader()) == version + "+" + sourceCommit, "Tree-sitter assembly source revision mismatch");
+        using Stream native = Open(binary);
+        VerifyTreeSitterChecksum(pe, native);
+
+        using JsonDocument pin = JsonDocument.Parse(Read("native/sources.lock.json"));
+        foreach (JsonProperty query in pin.RootElement.GetProperty("queries").EnumerateObject())
+            Require(Convert.ToHexStringLower(SHA256.HashData(EmbeddedResource(pe, query.Name))) == query.Value.GetString(), "Bundled query mismatch: " + query.Name);
+        Console.WriteLine($"Tree-sitter package contents verified: {package} ({new FileInfo(package).Length:N0} bytes; native asset {archive.GetEntry(binary)!.Length:N0} bytes)");
+
+        Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing Tree-sitter package entry: " + name);
+        byte[] Read(string name)
+        {
+            using Stream item = Open(name);
+            using MemoryStream copy = new();
+            item.CopyTo(copy);
+            return copy.ToArray();
+        }
+    }
+
+    internal static void SnapshotTreeSitterAssembly(string assembly, string snapshot)
+    {
+        byte[] bytes = File.ReadAllBytes(assembly);
+        using PEReader pe = new(new MemoryStream(bytes));
+        using Stream native = File.OpenRead(Path.Combine(snapshot, "libbbt-opentui-tree-sitter.so"));
+        VerifyTreeSitterChecksum(pe, native);
+        // Copy the exact bytes checked above, not a second read of the mutable build output.
+        using FileStream output = new(Path.Combine(snapshot, Path.GetFileName(assembly)), FileMode.CreateNew, FileAccess.Write);
+        output.Write(bytes);
+        Console.WriteLine("Tree-sitter package DLL checksum matches the private native snapshot.");
+    }
+
+    private static void VerifyTreeSitterChecksum(PEReader pe, Stream native)
+    {
+        string embedded = Encoding.ASCII.GetString(EmbeddedResource(pe, "tree-sitter-native.sha256"));
+        string actual = Convert.ToHexStringLower(SHA256.HashData(native));
+        Require(embedded == actual, "Tree-sitter package DLL checksum does not match the verified native asset. Rebuild before packing.");
+    }
+
+    private static byte[] EmbeddedResource(PEReader pe, string name)
+    {
+        MetadataReader reader = pe.GetMetadataReader();
+        var resource = reader.ManifestResources.Select(h => reader.GetManifestResource(h)).Single(r => reader.GetString(r.Name) == name);
+        var data = pe.GetSectionData(pe.PEHeaders.CorHeader!.ResourcesDirectory.RelativeVirtualAddress).GetContent();
+        int offset = checked((int)resource.Offset);
+        int length = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
+        return data.AsSpan(offset + 4, length).ToArray();
     }
 
     private static string RelationshipTarget(XElement relationships, string type)
