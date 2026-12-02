@@ -315,15 +315,17 @@ await scene.Render().Presentation;
 - Changing the source, file type, theme, base group, visibility options (`Conceal`,
   `DrawUnstyledText`, `Streaming`), highlighter or hooks supersedes the old request. Use
   `RefreshHighlighting()` after changing definitions in place or changing a client registry.
-  Requests use complete snapshots, like the pinned `Code.ts`. They start after a mutation even
-  when hidden, detached or culled; there is no dependency on a future native `UPDATE` hook.
+  Requests use complete snapshots, like the pinned `Code.ts`. Changes in one owner turn launch
+  only the latest snapshot on a deferred turn, even when hidden, detached or culled. A superseded
+  parser cannot hold up newer work; there is no dependency on a future native `UPDATE` hook.
 - `DrawUnstyledText` defaults to `true`: new source can paint in the document's default style
   while pending. With `false`, the native view measures the source but gates its paint. In
   streaming mode a settled view keeps painting its previous document until the
   highlight arrives, as long as the native scene reaches it. For an omitted block, the updated
   source is measured immediately and cannot paint until it settles. The paint gate does not
-  change native hit membership. `HighlightingDone` waits for application or supersession of
-  that request; use the normal presentation fence to observe a delivered frame.
+  change native hit membership. `HighlightingDone` waits for application, supersession or native
+  node retirement, including direct Context shutdown. Use the normal presentation fence to
+  observe a delivered frame.
 - `OnHighlight` and `OnChunks` are ordered, cancellable `ValueTask` hooks. Each invocation
   starts on the owner, outside native callbacks. After an asynchronous wait, application code
   that needs owner affinity should explicitly dispatch again. Return `null` to keep the input.
@@ -334,7 +336,8 @@ await scene.Render().Presentation;
   less-specific ones; equal-specificity captures apply in query/hook order. `Conceal` defaults
   to `true`; it applies capture conceal metadata and `conceal.*` groups. Generated ranges snap
   outward to .NET text elements, and a contiguous conceal replacement is emitted once, even if
-  another capture intersects it. Existing `StyledText` rules apply to hook-supplied chunks,
+  another capture intersects it. Skipped trailing whitespace is outside the replacement's range.
+  Existing `StyledText` rules apply to hook-supplied chunks,
   including links. Use `Content` to update the source; the renderable controls view text.
 - `PlainText`, selected bytes and line information refer to the actual native document. Unlike
   pinned `Code.ts`, logical line numbers aren't remapped to raw source after conceal or a hook

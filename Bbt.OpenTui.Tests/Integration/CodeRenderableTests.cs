@@ -200,6 +200,67 @@ public sealed class CodeRenderableTests
     }
 
     [TestMethod]
+    [DataRow("ab c", "c")]
+    [DataRow("x! y", "x y")]
+    [DataRow("x!\r\n@ \u0301y", "x- y")]
+    public async Task ConcealSuffixNeverEmitsOrExtendsAReplacementRange(string content, string expected)
+    {
+        (ImmutableArray<CodeHighlight> Captures, CodeSourceRange[] Ranges) fixture = content switch
+        {
+            "ab c" => ([new(0, 2, "conceal"), new(1, 2, "conceal", Conceal: " "), new(3, 4, "keyword")],
+                [new(3, 4)]),
+            "x! y" => ([new(1, 2, "conceal", Conceal: " "), new(3, 4, "keyword")],
+                [new(0, 1), new(1, 2), new(3, 4)]),
+            _ => ([new(1, 2, "conceal", Conceal: "-", ConcealLines: ""), new(2, 3, "conceal", Conceal: "*"),
+                new(4, 5, "conceal", Conceal: " "), new(7, 8, "keyword")],
+                [new(0, 1), new(1, 2), new(4, 5), new(7, 8)]),
+        };
+        await using HostedRuntimeDriver driver = new(2, 6);
+        var scene = driver.Host.Context;
+        await using TreeSitterClient client = new(scene.ResourceContext);
+        using SyntaxStyle style = Theme(scene);
+        const string url = "https://opentui.com/conceal";
+        CodeChunkContext? observed = null;
+        using CodeRenderable code = new(scene)
+        {
+            Content = content, Filetype = "typescript", SyntaxStyle = style, WrapMode = WrapMode.Character,
+            OnHighlight = (_, _, _) => ValueTask.FromResult<ImmutableArray<CodeHighlight>?>(fixture.Captures),
+            OnChunks = (text, context, _) =>
+            {
+                observed = context;
+                return ValueTask.FromResult<StyledText?>(new StyledText(text.Chunks.Select(chunk =>
+                    chunk.Text == expected[^1..] ? StyledText.Link(url, chunk) : chunk)));
+            },
+            Highlighter = client,
+        };
+        using TextRenderable plain = new(scene) { Content = expected, WrapMode = WrapMode.Character };
+        scene.Root.Add(code);
+        scene.Root.Add(plain);
+        await driver.StartAsync();
+        await code.HighlightingDone.WaitAsync(Timeout);
+        await driver.RunUntilIdleAsync();
+
+        Assert.AreEqual(expected, code.PlainText);
+        Assert.IsNotNull(observed);
+        Assert.AreEqual(content, observed.Source.Content);
+        CollectionAssert.AreEqual(fixture.Ranges, observed.SourceRanges.ToArray());
+        var lines = code.GetLogicalLineInfo();
+        CollectionAssert.AreEqual(plain.GetLogicalLineInfo().ToArray(), lines.ToArray());
+        var frame = await driver.CaptureAsync();
+        for (int row = 0; row < lines.Count; row++)
+            Assert.AreEqual(frame.GetText(0, plain.Bounds.Y + row, 2), frame.GetText(0, row, 2));
+        var tail = new CellPoint((int)lines[^1].Width - 1, lines.Count - 1);
+        Assert.AreEqual(Accent, frame[tail.X, tail.Y].Foreground);
+        Assert.AreEqual(url, await driver.ReadAsync(() => scene.GetLinkAt(tail)));
+        await driver.DispatchAsync(() =>
+        {
+            Assert.IsTrue(driver.Host.StartSelection(code, new(0, 0), SelectionBehavior.Word));
+            driver.Host.UpdateSelection(tail, finishDragging: true);
+        });
+        Assert.AreEqual(expected, code.GetSelectedText());
+    }
+
+    [TestMethod]
     public async Task PackagedMarkdownConcealAndInjectionUseTheRenderedNativeDocument()
     {
         await using HostedRuntimeDriver driver = new(30, 10);
@@ -380,6 +441,114 @@ public sealed class CodeRenderableTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    public async Task ClosingABorrowedOwnerDirectlySettlesARequestThatIgnoresCancellation(bool inChunks, bool synchronousProvider)
+    {
+        using ResourceContext owner = new();
+        using RenderContext scene = new(owner, 15, 3);
+        var source = new GatedHighlighter(owner, synchronousProvider);
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateChunks = new TaskCompletionSource<StyledText?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CodeRenderable code = new(scene)
+        {
+            Content = "old", Filetype = "example", DrawUnstyledText = false,
+            OnChunks = (_, _, token) => { entered.TrySetResult(token); return new(lateChunks.Task); },
+            Highlighter = source,
+        };
+        if (inChunks) scene.Root.Add(code);
+        Task pending = code.HighlightingDone;
+        var request = await source.Next();
+        try
+        {
+            if (inChunks) request.Result.SetResult([]);
+            CancellationToken token = inChunks ? await entered.Task.WaitAsync(Timeout) : request.Token;
+            var listener = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registered = token.Register(() => listener.TrySetResult(owner.CheckAccess()));
+            await owner.DisposeAsync(); // The scene borrows this owner; no RenderContext.Dispose() runs first.
+            Assert.IsTrue(code.IsDisposed && token.IsCancellationRequested);
+            await pending.WaitAsync(Timeout);
+            Assert.IsFalse(await listener.Task.WaitAsync(Timeout), "Retirement must not invoke application cancellation callbacks on the owner.");
+            if (!inChunks) Assert.IsFalse(entered.Task.IsCompleted);
+        }
+        finally
+        {
+            request.Result.TrySetResult([]);
+            lateChunks.TrySetResult(new StyledText("STALE"));
+        }
+    }
+
+    [TestMethod]
+    public async Task EightAppendsInOneOwnerTurnLaunchOnlyTheLatestWhileTheOriginalProviderIsStillBlocked()
+    {
+        using RenderContext scene = new(25, 3);
+        var source = new GatedHighlighter(scene.ResourceContext, blockBeforeReturning: true);
+        using CodeRenderable code = new(scene) { Content = "a", Filetype = "example", Highlighter = source };
+        var originalTask = code.HighlightingDone;
+        var original = await source.Next(); // Detached and idle: a render is not needed to start parsing.
+        HighlightReply? latest = null;
+        try
+        {
+            var latestTask = Task.CompletedTask;
+            scene.ResourceContext.Invoke(() =>
+            {
+                latestTask = originalTask;
+                for (int append = 0; append < 8; append++)
+                {
+                    code.Content += "b";
+                    Assert.IsTrue(latestTask.IsCompletedSuccessfully, "Each superseded generation settles during the mutation.");
+                    latestTask = code.HighlightingDone;
+                }
+                Assert.IsFalse(source.TryRead(out _), "The provider cannot begin inside the mutation turn.");
+            });
+            Assert.IsTrue(original.Token.IsCancellationRequested);
+            latest = await source.Next();
+            Assert.AreEqual("abbbbbbbb", latest.Content);
+            Assert.IsFalse(latest.OnOwner);
+            latest.Result.SetResult([]);
+            await latestTask.WaitAsync(Timeout); // The original provider has not even returned its ValueTask.
+            Assert.IsFalse(source.TryRead(out _));
+            scene.Root.Add(code);
+            var frame = await scene.Render().Presentation.WaitAsync(Timeout);
+            Assert.AreEqual("abbbbbbbb", frame?.GetText(0, 0, 9));
+        }
+        finally
+        {
+            original.Result.TrySetResult([]);
+            latest?.Result.TrySetResult([]);
+            while (source.TryRead(out var extra)) extra!.Result.TrySetResult([]);
+        }
+    }
+
+    [TestMethod]
+    public async Task RetiringBeforeTheDeferredLaunchDoesNotAffectAnotherNodeSharingTheProvider()
+    {
+        using RenderContext scene = new(20, 3);
+        var source = new GatedHighlighter(scene.ResourceContext);
+        using CodeRenderable retired = new(scene) { Content = "retired", Filetype = "example" };
+        using CodeRenderable survivor = new(scene) { Content = "survivor", Filetype = "example" };
+        scene.ResourceContext.Invoke(() =>
+        {
+            retired.Highlighter = source;
+            Task pending = retired.HighlightingDone;
+            Assert.IsFalse(pending.IsCompleted);
+            retired.Dispose();
+            Assert.IsTrue(pending.IsCompletedSuccessfully);
+            survivor.Highlighter = source;
+            scene.Root.Add(survivor);
+        });
+        var request = await source.Next();
+        Assert.AreEqual("survivor", request.Content);
+        Assert.IsFalse(request.Token.IsCancellationRequested);
+        request.Result.SetResult([]);
+        await survivor.HighlightingDone.WaitAsync(Timeout);
+        Assert.IsFalse(source.TryRead(out _));
+        var frame = await scene.Render().Presentation.WaitAsync(Timeout);
+        Assert.AreEqual("survivor", frame?.GetText(0, 0, 8));
+    }
+
+    [TestMethod]
     public async Task ReplacingTheFiletypeWhileChunksArePendingKeepsTheLastSettledFallback()
     {
         await using HostedRuntimeDriver driver = new(18, 3);
@@ -456,7 +625,7 @@ public sealed class CodeRenderableTests
         internal TaskCompletionSource<ImmutableArray<CodeHighlight>?> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class GatedHighlighter(ResourceContext owner) : ICodeHighlighter
+    private sealed class GatedHighlighter(ResourceContext owner, bool blockBeforeReturning = false) : ICodeHighlighter
     {
         private readonly Channel<HighlightReply> requests = Channel.CreateUnbounded<HighlightReply>();
         public ResourceContext ResourceContext => owner;
@@ -464,8 +633,10 @@ public sealed class CodeRenderableTests
         {
             var reply = new HighlightReply(content, cancellationToken, owner.CheckAccess());
             requests.Writer.TryWrite(reply);
+            if (blockBeforeReturning) return ValueTask.FromResult(reply.Result.Task.GetAwaiter().GetResult());
             return new(reply.Result.Task); // Deliberately allows late replies after cancellation.
         }
         internal Task<HighlightReply> Next() => Receive(requests);
+        internal bool TryRead(out HighlightReply? reply) => requests.Reader.TryRead(out reply);
     }
 }

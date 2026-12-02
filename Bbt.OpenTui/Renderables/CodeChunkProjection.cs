@@ -7,7 +7,7 @@ namespace Bbt.OpenTui.Renderables;
 // Operates on copied source, captures and definitions only. The native view handles all cell layout.
 internal static class CodeChunkProjection
 {
-    private readonly record struct Span(int Start, int End, int Order, int Specificity, SyntaxStyleDefinition? Style,
+    private readonly record struct Span(int Start, int End, int SkippedEnd, int Order, int Specificity, SyntaxStyleDefinition? Style,
         string? Replacement, bool ContainsInjection, bool SuppressedInInjection);
     private readonly record struct Boundary(int Offset, int Index, bool Start);
 
@@ -34,9 +34,7 @@ internal static class CodeChunkProjection
             int end = Snap(capture.End, end: true);
             string? replacement = conceal ? GetReplacement(capture) : null;
             int skippedEnd = conceal ? Snap(SkipFollowing(content, capture, end), end: true) : end;
-            if (replacement is null && skippedEnd != end)
-                spans.Add(new(end, skippedEnd, order, 0, null, "", false, false));
-            spans.Add(new(start, replacement is null ? end : skippedEnd, order, capture.Group.Count(c => c == '.'),
+            spans.Add(new(start, end, skippedEnd, order, capture.Group.Count(c => c == '.'),
                 FindStyle(capture.Group), replacement, capture.ContainsInjection,
                 capture.Group == "markup.raw.block" && capture.InjectionLanguage is null));
         }
@@ -58,22 +56,25 @@ internal static class CodeChunkProjection
             int order = spans[left].Order.CompareTo(spans[right].Order);
             return order != 0 ? order : left.CompareTo(right);
         }));
-        int offset = 0, boundary = 0, lastConceal = -1;
+        int offset = 0, boundary = 0, skipUntil = 0, lastConceal = -1;
         while (boundary < boundaries.Count)
         {
             cancellationToken.ThrowIfCancellationRequested();
             int end = boundaries[boundary].Offset;
-            if (offset < end) Emit(end);
+            EmitUntil(end);
             // All ends and starts at the same offset are applied before emitting anything.
             do
             {
                 var change = boundaries[boundary++];
                 if (change.Start) active.Add(change.Index);
-                else active.Remove(change.Index);
+                else
+                {
+                    active.Remove(change.Index);
+                    skipUntil = Math.Max(skipUntil, spans[change.Index].SkippedEnd);
+                }
             } while (boundary < boundaries.Count && boundaries[boundary].Offset == end);
-            offset = end;
         }
-        if (offset < content.Length) Emit(content.Length);
+        EmitUntil(content.Length);
         return (new StyledText(chunks), ranges?.ToImmutable() ?? []);
 
         int Snap(int index, bool end)
@@ -83,6 +84,18 @@ internal static class CodeChunkProjection
             int next = ~found;
             if (!end) return elements[next - 1];
             return next < elements.Length ? elements[next] : content.Length;
+        }
+
+        void EmitUntil(int end)
+        {
+            // A skipped suffix suppresses all captures there and never contributes to a replacement's source range.
+            if (offset < skipUntil)
+            {
+                offset = Math.Min(end, skipUntil);
+                lastConceal = -1;
+            }
+            if (offset < end) Emit(end);
+            offset = end;
         }
 
         void Emit(int end)

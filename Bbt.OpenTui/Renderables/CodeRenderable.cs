@@ -29,9 +29,10 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
         ICodeHighlighter? Highlighter = null, bool Conceal = true, bool DrawUnstyledText = true, bool Streaming = false,
         string? BaseHighlight = null, CodeHighlightHook? OnHighlight = null, CodeChunksHook? OnChunks = null);
 
-    private Options options = new();
+    private static readonly Options DefaultOptions = new();
+    private Options options = DefaultOptions;
     private HighlightRequest? pending;
-    private Task highlightingDone = Task.CompletedTask;
+    private bool launchQueued;
     private bool paintEnabled = true;
     private string? settledContent;
 
@@ -87,11 +88,11 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
     public CodeChunksHook? OnChunks { get => Read(() => options.OnChunks); set => Mutate(() => Change(options with { OnChunks = value })); }
 
     /// <summary>Whether the current snapshot is awaiting highlighting or publication on the owner.</summary>
-    public bool IsHighlighting => Read(() => !highlightingDone.IsCompleted);
+    public bool IsHighlighting => Read(() => pending is { Completion.IsCompleted: false });
 
-    /// <summary>Completes after the current snapshot is applied to the native view or superseded.
+    /// <summary>Completes after the current snapshot is applied, superseded or retired with the native node.
     /// This is not a frame presentation fence.</summary>
-    public Task HighlightingDone => Read(() => highlightingDone);
+    public Task HighlightingDone => Read(() => pending?.Completion ?? Task.CompletedTask);
 
     /// <summary>Highlight again after changing a borrowed style's definitions or the parser registry.</summary>
     public void RefreshHighlighting() => Mutate(() => Change(options, force: true));
@@ -111,23 +112,68 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
             settledContent = null;
         }
 
+        NativeRetirement ??= new HighlightRetirement(this);
         options = next;
         pending?.Cancel();
         pending = highlight ? new() : null;
-        highlightingDone = pending is { } request ? Task.Run(() => HighlightAsync(request, next)) : Task.CompletedTask;
+        if (pending is null || launchQueued) return;
+        launchQueued = true;
+        _ = LaunchDeferredAsync();
     }
 
-    private async Task HighlightAsync(HighlightRequest request, Options snapshot)
+    private async Task LaunchDeferredAsync()
+    {
+        NativeOwnerState owner = Context.ResourceContext.Native.State;
+        try
+        {
+            await owner.InvokeAsync(NativeOperation.Mutation, state =>
+            {
+                launchQueued = false;
+                if (pending is not { } request) return 0;
+                if (!CanPublish(state, request)) { request.Cancel(); return 0; }
+
+                Options snapshot = options;
+                request.Started = true;
+                try
+                {
+                    var work = StartProvider(snapshot.Highlighter!, snapshot.Content, snapshot.Filetype!, request.Token);
+                    _ = HighlightAsync(request, snapshot, work);
+                }
+                catch (Exception error) { request.Finish(error); }
+                return 0;
+            }, defer: true).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Admission can close during the setter. A rejection after the owner exits is
+            // already covered by native retirement; only the submitting owner may edit pending.
+            if (owner.CheckAccess)
+            {
+                launchQueued = false;
+                pending?.Cancel();
+            }
+        }
+    }
+
+    // A provider may block before returning a ValueTask. Keep the parser invocation independent
+    // of the renderable and let the rest of the pipeline detach from it on cancellation.
+    private static Task<ImmutableArray<CodeHighlight>?> StartProvider(ICodeHighlighter highlighter, string content, string filetype,
+        CancellationToken token) => Task.Run(async () =>
+    {
+        token.ThrowIfCancellationRequested();
+        return await highlighter.HighlightAsync(content, filetype, token).ConfigureAwait(false);
+    });
+
+    private async Task HighlightAsync(HighlightRequest request, Options snapshot, Task<ImmutableArray<CodeHighlight>?> work)
     {
         CancellationToken token = request.Token;
+        Exception? failure = null;
         try
         {
             StyledText? styled = null;
             try
             {
-                token.ThrowIfCancellationRequested();
-                var captures = await AwaitWorkAsync(snapshot.Highlighter!.HighlightAsync(snapshot.Content, snapshot.Filetype!, token), token)
-                    .ConfigureAwait(false);
+                var captures = await AwaitWorkAsync(work, token).ConfigureAwait(false);
                 if (captures is { } highlights)
                     styled = await TransformAsync(request, snapshot, highlights.IsDefault ? [] : highlights).ConfigureAwait(false);
             }
@@ -156,7 +202,8 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (ObjectDisposedException) when (token.IsCancellationRequested ||
             Context.ResourceContext.Native.State.Phase != NativeOwnerPhase.Active) { }
-        finally { request.Finish(); }
+        catch (Exception error) { failure = error; }
+        finally { request.Finish(failure); }
     }
 
     private async Task<StyledText?> TransformAsync(HighlightRequest request, Options snapshot, ImmutableArray<CodeHighlight> highlights)
@@ -166,7 +213,7 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
         if (snapshot.OnHighlight is { } onHighlight)
         {
             var callback = await OnOwnerAsync(request, () => onHighlight(highlights, source, token)).ConfigureAwait(false);
-            highlights = await AwaitWorkAsync(callback, token).ConfigureAwait(false) ?? highlights;
+            highlights = await AwaitWorkAsync(callback.AsTask(), token).ConfigureAwait(false) ?? highlights;
             if (highlights.IsDefault) highlights = [];
         }
         if (highlights.IsEmpty && snapshot.OnChunks is null && snapshot.BaseHighlight is null) return null;
@@ -179,20 +226,22 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
 
         var context = new CodeChunkContext(source, highlights, ranges);
         var transform = await OnOwnerAsync(request, () => onChunks(text, context, token)).ConfigureAwait(false);
-        return await AwaitWorkAsync(transform, token).ConfigureAwait(false) ?? text;
+        return await AwaitWorkAsync(transform.AsTask(), token).ConfigureAwait(false) ?? text;
     }
 
     private Task<T> OnOwnerAsync<T>(HighlightRequest request, Func<T> action)
     {
         request.Token.ThrowIfCancellationRequested();
-        return Context.ResourceContext.Native.InvokeAsync(NativeOperation.Mutation, _ =>
-            ReferenceEquals(request, pending) && !request.Token.IsCancellationRequested && !IsDisposed && HasNativeNode &&
-            Context.Session.AcceptsSceneOperations && HasSelectionView ? action() : default!);
+        return Context.ResourceContext.Native.State.InvokeAsync(NativeOperation.Mutation, owner =>
+            CanPublish(owner, request) ? action() : default!, defer: true);
     }
 
-    private static async Task<T> AwaitWorkAsync<T>(ValueTask<T> operation, CancellationToken token)
+    private bool CanPublish(NativeOwnerState owner, HighlightRequest request) =>
+        ReferenceEquals(request, pending) && owner.Phase == NativeOwnerPhase.Active && !request.Token.IsCancellationRequested &&
+        !IsDisposed && HasNativeNode && Context.Session.AcceptsSceneOperations && HasSelectionView;
+
+    private static async Task<T> AwaitWorkAsync<T>(Task<T> work, CancellationToken token)
     {
-        Task<T> work = operation.AsTask();
         try { return await work.WaitAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -245,22 +294,41 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
 
     protected override void DisposeResources()
     {
+        RetireHighlights(releaseSettings: true);
+        base.DisposeResources();
+    }
+
+    private void RetireHighlights(bool releaseSettings)
+    {
         pending?.Cancel();
         pending = null;
-        options = new();
-        settledContent = null;
-        base.DisposeResources();
+        launchQueued = false;
+        if (releaseSettings)
+        {
+            options = DefaultOptions;
+            settledContent = null;
+        }
+    }
+
+    private sealed class HighlightRetirement(CodeRenderable renderable) : NativeRetirementState
+    {
+        internal override void Retire() => renderable.RetireHighlights(releaseSettings:
+            renderable.Context.ResourceContext.Native.State.Phase != NativeOwnerPhase.Active ||
+            !renderable.Context.Session.AcceptsSceneOperations);
     }
 
     private sealed class HighlightRequest
     {
         private readonly CancellationTokenSource cancellation = new();
+        private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly object gate = new();
         private Task? callbacks;
         private bool finished;
 
         internal HighlightRequest() => Token = cancellation.Token;
         internal CancellationToken Token { get; }
+        internal Task Completion => completion.Task;
+        internal bool Started { get; set; } // Owner only; a never-launched request has no worker to finish it.
 
         internal void Cancel()
         {
@@ -268,13 +336,22 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
             {
                 // Cancellation registrations are application code. Invalidate synchronously,
                 // but never run their bodies from a setter or the owner's disposal turn.
-                if (!finished) callbacks = cancellation.CancelAsync();
+                if (finished) return;
+                callbacks ??= cancellation.CancelAsync();
+                completion.TrySetResult();
             }
+            if (!Started) Finish();
         }
 
-        internal void Finish()
+        internal void Finish(Exception? error = null)
         {
-            lock (gate) finished = true;
+            lock (gate)
+            {
+                if (finished) return;
+                finished = true;
+                if (error is null) completion.TrySetResult();
+                else completion.TrySetException(error);
+            }
             if (callbacks is null) cancellation.Dispose();
             else _ = DisposeAfterCancellationAsync(callbacks);
         }
