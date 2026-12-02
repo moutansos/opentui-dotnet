@@ -124,7 +124,7 @@ public partial class Renderable : BaseRenderable
                         {
                             ot_handle ownSession = session;
                             return Native.ot_scene_create_node(pointer, &ownSession, kind, NativeNumber, output);
-                        }, native => { Publish(native.GetHandle(owner), native); return native; }, owningSession: session, retirement: measurement);
+                        }, native => { Publish(native.GetHandle(owner), native); return native; }, owningSession: session, retirement: nativeLifetime);
                 }
                 catch (Exception primary)
                 {
@@ -828,7 +828,7 @@ public partial class Renderable : BaseRenderable
     // Owned pieces of a composite participate in the real scene even when its public API is a leaf.
     private protected int AddStructuralChild(Renderable child, int? index = null)
     {
-        if (measurement.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
+        if (nativeLifetime.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
         child.CheckMutable();
         if (ReferenceEquals(child, Context.Root)) throw new InvalidOperationException("The context root cannot be reparented.");

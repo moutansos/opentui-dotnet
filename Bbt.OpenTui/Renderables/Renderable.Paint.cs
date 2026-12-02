@@ -131,15 +131,31 @@ public partial class Renderable
         RenderContext.ThrowCleanup(failures);
     }
 
-    private sealed class Measurement : NativeRetirementState
+    private sealed class NodeLifetime : NativeRetirementState
     {
         internal Func<float, MeasureMode, float, MeasureMode, LayoutSize>? Provider;
-        internal override void Retire() => Provider = null;
+        internal NativeRetirementState? Additional;
+
+        internal override void Retire()
+        {
+            Provider = null;
+            NativeRetirementState? additional = Additional;
+            Additional = null;
+            additional?.Retire();
+        }
     }
 
     // Native holds one static entry point and a checked identity, never a rooted application delegate.
     // The owner ledger has a weak link to this node-owned state; successful retirement clears it.
-    private readonly Measurement measurement = new();
+    private readonly NodeLifetime nativeLifetime = new();
+
+    // Built-in cleanup for the exact native node, including Context close without managed scene disposal.
+    // Like all ledger retirement observers, this must do only managed cleanup and never call application code.
+    private protected NativeRetirementState? NativeRetirement
+    {
+        get => nativeLifetime.Additional;
+        set => nativeLifetime.Additional = value;
+    }
 
     /// <summary>Set (or clear) the single provider on a leaf. Clearing does not restore native text measurement.
     /// A provider runs synchronously on the owner and may only read completed scene data.</summary>
@@ -150,7 +166,7 @@ public partial class Renderable
         NativeOwnerState owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner);
         owner.Check(Native.ot_scene_set_measure(owner.Pointer, &node, provider is null ? null : &Measure), "ot_scene_set_measure", node);
-        measurement.Provider = provider;
+        nativeLifetime.Provider = provider;
         Context.RequestRender();
     });
 
@@ -167,7 +183,7 @@ public partial class Renderable
     /// <summary>Invalidate the cached custom measurement and request a frame. No-op without a custom provider.</summary>
     public unsafe void InvalidateIntrinsicSize() => Mutate(() =>
     {
-        if (measurement.Provider is null) return;
+        if (nativeLifetime.Provider is null) return;
         NativeOwnerState owner = Context.ResourceContext.Native.State;
         ot_handle node = NodeHandle(owner);
         owner.Check(Native.ot_scene_mark_dirty(owner.Pointer, &node), "ot_scene_mark_dirty", node);
@@ -184,7 +200,7 @@ public partial class Renderable
         {
             using var scope = owner.EnterCallback(NativeCallbackPhase.Measure);
             var identity = new ot_handle { context_id = contextId, slot = slot, generation = generation };
-            var provider = owner.FindRetirement<Measurement>(identity)?.Provider ??
+            var provider = owner.FindRetirement<NodeLifetime>(identity)?.Provider ??
                 throw new InvalidDataException("Native measurement did not name a live managed provider.");
             LayoutSize size = provider(width, (MeasureMode)widthMode, height, (MeasureMode)heightMode);
             result[0] = size.Width;

@@ -20,6 +20,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo slider --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo styled-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-nodes --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-selection --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo syntax-highlighted-code --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
