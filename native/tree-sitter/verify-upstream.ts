@@ -33,7 +33,8 @@ function request(type: string, payload: object, response: string) {
 
 try {
   await request("INIT", { dataPath: resolve(dataPath), treeSitterWasmPath: requireFromUpstream.resolve("web-tree-sitter/tree-sitter.wasm") }, "INIT_RESPONSE")
-  for (const filetypeParser of await getParsers()) worker.postMessage({ type: "ADD_FILETYPE_PARSER", filetypeParser })
+  const defaults = await getParsers()
+  for (const filetypeParser of defaults) worker.postMessage({ type: "ADD_FILETYPE_PARSER", filetypeParser })
   const snapshots = await Bun.file(new URL("../../Bbt.OpenTui.Tests/Fixtures/tree-sitter-opentui-0.8.4.json", import.meta.url)).json()
   let captures = 0
   for (const { filetype, source, captures: expected } of snapshots) {
@@ -43,6 +44,28 @@ try {
     captures += expected.length
   }
   console.log(`OpenTUI 0.8.4: ${snapshots.length} fixtures and ${captures} captures match`)
+
+  const local = await Bun.file(new URL("../../Bbt.OpenTui.Tests/Fixtures/tree-sitter-local-opentui-0.8.4.json", import.meta.url)).json()
+  const query = local.predicates.map(([predicate]: [string, string], i: number) =>
+    `((identifier) @p${i} (#${predicate.replace(" ", ` @p${i} `)}))`).join("\n")
+  const queryPath = join(resolve(dataPath), "verify-local.scm")
+  await Bun.write(queryPath, query)
+  const javascript = defaults.find((parser: { filetype: string }) => parser.filetype === "javascript")
+  assert(javascript)
+  worker.postMessage({ type: "ADD_FILETYPE_PARSER", filetypeParser: {
+    filetype: "test-lang", aliases: ["test-lang-react"], wasm: javascript.wasm, queries: { highlights: [queryPath] },
+  } })
+  const highlightLocal = (filetype: string) => request("ONESHOT_HIGHLIGHT", { filetype, content: local.source, messageId: "local" }, "ONESHOT_HIGHLIGHT_RESPONSE")
+  const result = await highlightLocal("test-lang")
+  const alias = await highlightLocal("test-lang-react")
+  assert(result.hasParser && alias.hasParser)
+  assert.deepEqual(alias.highlights, result.highlights)
+  for (const [i, [predicate, expected]] of local.predicates.entries()) {
+    const captured = result.highlights.filter(([, , group]: [number, number, string]) => group === `p${i}`)
+      .map(([start, end]: [number, number]) => local.source.slice(start, end)).join(" ")
+    assert.equal(captured, expected, predicate)
+  }
+  console.log(`OpenTUI 0.8.4: local query fixture (${local.predicates.length} Lua predicates) matches`)
 } finally {
   worker.terminate()
 }

@@ -30,4 +30,7 @@
   <Target Name="CheckTreeSitterAsset" BeforeTargets="PrepareForBuild;GenerateNuspec">
     <Error Condition="!Exists('$(TreeSitterNative)') Or !Exists('$(TreeSitterNative).sha256')" Text="Pinned Tree-sitter asset missing. Run: python3 native/tree-sitter/build.py" />
   </Target>
+  <Target Name="VerifyTreeSitterPackageAsset" BeforeTargets="GenerateNuspec" DependsOnTargets="CheckTreeSitterAsset">
+    <Exec Command="python3 &quot;$(TreeSitterRoot)/build.py&quot; --verify-pack &quot;$(TreeSitterNative)&quot;" />
+  </Target>
 </Project>

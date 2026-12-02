@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -8,16 +7,15 @@ namespace Bbt.OpenTui.TreeSitter;
 
 internal sealed unsafe class Grammar : IDisposable
 {
-    private readonly FileStream? libraryFile;
-    private readonly nint library;
+    private static long nextLocalLoad;
+    private readonly nint ownedLibrary;
     private readonly nint parser;
     internal Query Highlights { get; }
     internal Query? Injections { get; }
 
-    private Grammar(nint module, string export, string label, byte[] highlights, byte[]? injections, FileStream? file = null)
+    private Grammar(nint module, string export, string label, byte[] highlights, byte[]? injections, bool ownsModule = false)
     {
-        library = module;
-        libraryFile = file;
+        if (ownsModule) ownedLibrary = module;
         nint language = ((delegate* unmanaged[Cdecl]<nint>)NativeLibrary.GetExport(module, export))();
         if (language == 0) throw new InvalidDataException($"Tree-sitter grammar '{label}' returned no language.");
         uint abi = ts_language_abi_version(language);
@@ -61,32 +59,49 @@ internal sealed unsafe class Grammar : IDisposable
         byte[] highlights = description.Highlights.ReadQuery();
         byte[]? injections = description.Injections?.ReadQuery();
         token.ThrowIfCancellationRequested();
-        FileStream file = File.OpenRead(description.Library.Path);
+        TreeSitterAsset asset = description.Library;
+        // glibc may retain a module after dlclose (for example, DF_1_NODELETE).
+        // Give every load a fresh absolute name; /proc/self/fd numbers can be reused.
+        long load = Interlocked.Increment(ref nextLocalLoad);
+        DirectoryInfo directory = Directory.CreateTempSubdirectory($"bbt-opentui-grammar-{Environment.ProcessId}-{load}-");
+        string snapshot = Path.Combine(directory.FullName, "grammar.so");
         nint module = 0;
         try
         {
-            using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            Span<byte> buffer = stackalloc byte[8192];
-            int read;
-            while ((read = file.Read(buffer)) > 0)
+            try
             {
+                CopyVerifiedLibrary(asset, snapshot, token);
                 token.ThrowIfCancellationRequested();
-                hash.AppendData(buffer[..read]);
+                module = NativeLibrary.Load(snapshot);
             }
-            VerifyHash(description.Library.Path, description.Library.Sha256, hash.GetHashAndReset());
-            token.ThrowIfCancellationRequested();
-            // Keep the descriptor live until after dlclose. This loads the exact inode
-            // verified above, even if an installer renamed a new version over the path.
-            string fd = file.SafeFileHandle.DangerousGetHandle().ToString(CultureInfo.InvariantCulture);
-            module = NativeLibrary.Load("/proc/self/fd/" + fd);
-            return new(module, description.LanguageExport, description.Library.Path, highlights, injections, file);
+            finally
+            {
+                File.Delete(snapshot);
+                directory.Delete();
+            }
+            return new(module, description.LanguageExport, asset.Path, highlights, injections, ownsModule: true);
         }
         catch
         {
             if (module != 0) NativeLibrary.Free(module);
-            file.Dispose();
             throw;
         }
+    }
+
+    private static void CopyVerifiedLibrary(TreeSitterAsset asset, string snapshot, CancellationToken token)
+    {
+        using FileStream source = File.OpenRead(asset.Path);
+        using FileStream copy = new(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> buffer = stackalloc byte[8192];
+        int read;
+        while ((read = source.Read(buffer)) > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            hash.AppendData(buffer[..read]);
+            copy.Write(buffer[..read]);
+        }
+        VerifyHash(asset.Path, asset.Sha256, hash.GetHashAndReset());
     }
 
     internal nint Parse(ReadOnlySpan<char> text, nint previous, CancellationToken token)
@@ -176,10 +191,6 @@ internal sealed unsafe class Grammar : IDisposable
         Injections?.Dispose();
         Highlights.Dispose();
         ts_parser_delete(parser);
-        if (libraryFile is not null)
-        {
-            NativeLibrary.Free(library);
-            libraryFile.Dispose();
-        }
+        if (ownedLibrary != 0) NativeLibrary.Free(ownedLibrary);
     }
 }

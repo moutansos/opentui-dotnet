@@ -63,6 +63,8 @@ expected SHA-256 and provenance (for example a source repository and commit).
 The grammar must use Tree-sitter language ABI 13–15. Register aliases, basenames,
 extensions and injection mappings on the descriptor; replacing a canonical
 registration verifies the new assets before releasing its old trees and grammar.
+Canonical names and aliases share a namespace. A different registration cannot
+claim either, even with different casing or surrounding whitespace.
 
 Put externally obtained assets in an application-managed, versioned trusted
 directory, for example `$XDG_DATA_HOME/<app>/tree-sitter/<language>/<version>/`
@@ -70,11 +72,21 @@ or `~/.local/share/<app>/tree-sitter/<language>/<version>/` on Linux. There is n
 search or cache population in these directories. Do not accept grammar paths or
 hashes from the document being highlighted. A native grammar is executable code;
 trust its publisher, transitive native dependencies and directory permissions.
-Do not modify a loaded grammar in place. `/proc/self/fd` is used to load the
-same open file that was verified, so sibling dependencies resolved through
-`$ORIGIN` are unsupported; compile a standalone grammar. Query files are limited
-to 1 MiB each and are verified before use.
+The client verifies a private copy in the system temporary directory and loads
+it by a unique path, then removes the copy. The temporary filesystem must allow
+native library loading. Sibling dependencies resolved through `$ORIGIN` are
+unsupported; compile a standalone grammar. Query files are limited to 1 MiB
+each and are verified before use.
+
+## Building and packing from the checkout
 
 The optional package contains source pins and license notices in `native/`.
-Repository builds can prepare the locked native asset explicitly with
-`python3 native/tree-sitter/build.py` (`--offline` uses only existing assets).
+`python3 native/tree-sitter/build.py` prepares the native asset for local builds
+and can reuse an existing output; `--rebuild` forces a fresh build. For releases,
+run `dotnet script --disable-isolated-load-context build.csx -- --pack` (or
+`--ci`). Both rebuild from SHA-256-locked source archives before building or
+testing. Packaging checks the ELF and its embedded-checksum input against a
+second clean native build in a different directory. Direct `dotnet pack` also
+runs this comparison and requires the prepared asset and source cache. Use
+`--offline` on `build.csx` to require cached, valid archives. A matching ELF and
+checksum sidecar alone cannot stand in for those archives.

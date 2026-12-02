@@ -10,6 +10,6 @@
     <Compile Include="../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs" Link="Sandbox/DemoPaintSurface.cs" />
     <Compile Include="../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
     <None Include="Snapshots/*.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Fixtures/tree-sitter-opentui-0.8.4.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/tree-sitter-*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

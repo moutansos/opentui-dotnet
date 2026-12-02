@@ -3,6 +3,7 @@ using System.Text;
 using static Bbt.OpenTui.TreeSitter.Native;
 using Regex = System.Text.RegularExpressions.Regex;
 using RegexOptions = System.Text.RegularExpressions.RegexOptions;
+using RegexParseException = System.Text.RegularExpressions.RegexParseException;
 
 namespace Bbt.OpenTui.TreeSitter;
 
@@ -128,19 +129,28 @@ internal sealed unsafe class Query : IDisposable
                 pattern.Predicates.Add(new(steps[1].ValueId, false, op == "any-of?", null, values, null, Membership: true));
                 break;
             case "match?": case "not-match?": case "any-match?": case "any-not-match?":
-            case "lua-match?": case "not-lua-match?": case "any-lua-match?": case "any-not-lua-match?":
+            case "lua-match?": case "not-lua-match?": case "any-lua-match?": case "not-any-lua-match?":
                 RequireComparison(op, steps);
                 if (steps[2].Type != StringStep) throw BadPredicate(op);
                 string expression = Literal(steps[2]);
-                if (op.Contains("lua-", StringComparison.Ordinal))
+                bool isLua = op.Contains("lua-", StringComparison.Ordinal);
+                if (isLua)
                 {
                     // Upstream only translates the subset used by its bundled queries.
                     if (!SupportedLuaPattern.IsMatch(expression)) break;
                     expression = expression.Replace("%d", "0-9", StringComparison.Ordinal).Replace(".", @"[\s\S]", StringComparison.Ordinal);
                     if (expression.EndsWith('$')) expression = expression[..^1] + @"\z";
                 }
-                Regex regex = new(expression, RegexOptions.ECMAScript | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
-                pattern.Predicates.Add(new(steps[1].ValueId, op.StartsWith("any-", StringComparison.Ordinal), !op.Contains("not-", StringComparison.Ordinal), null, [], regex));
+                Regex regex;
+                try { regex = new(expression, RegexOptions.ECMAScript | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250)); }
+                catch (RegexParseException) when (isLua)
+                {
+                    // The upstream worker keeps an untranslatable Lua predicate (e.g. [z-a])
+                    // as custom metadata, so it does not filter captures or fail the query.
+                    break;
+                }
+                bool any = op.StartsWith("any-", StringComparison.Ordinal) || op == "not-any-lua-match?";
+                pattern.Predicates.Add(new(steps[1].ValueId, any, !op.Contains("not-", StringComparison.Ordinal), null, [], regex));
                 break;
             // Contextual predicates (#is-not? local) and editor-specific directives are metadata in the pinned worker.
         }

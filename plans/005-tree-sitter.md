@@ -20,7 +20,7 @@ Measurements on Linux x64 (glibc, GCC 16.2.1, `-O2`, .NET SDK 10.0.114):
 
 | Candidate/artifact | Uncompressed bytes | Deflated bytes |
 | --- | ---: | ---: |
-| Native C engine and six grammar entry points, `libbbt-opentui-tree-sitter.so` | 4,979,696 | 644,808 |
+| Native C engine and six grammar entry points, `libbbt-opentui-tree-sitter.so` | 4,979,696 | 644,730 |
 | Six exact upstream WASM grammar files plus `web-tree-sitter` 0.25.10 engine WASM | 5,016,025 | 585,846 |
 | Wasmtime NuGet 44.0.0, its `runtimes/linux-x64/native/libwasmtime.so` alone | 25,167,952 | 9,132,703 |
 | Wasmtime NuGet 44.0.0, complete published package | 127,277,856 | 48,600,406 (actual `.nupkg`) |
@@ -28,7 +28,7 @@ Measurements on Linux x64 (glibc, GCC 16.2.1, `-O2`, .NET SDK 10.0.114):
 The first two deflated columns sum entry payloads produced by Python's
 `zipfile` with `ZIP_DEFLATED`; the Wasmtime single-RID numbers come directly
 from the published archive's ZIP directory. The 35,631 bytes of query source
-are shared by both designs. The optional native NuGet measured 722,572 bytes (0.69 MiB),
+are shared by both designs. The optional native NuGet measured about 0.69 MiB,
 including the managed client and documentation. A core-only pack and the
 solution pack on the same checkout had identical contents for all 31 payload
 entries (including the core DLL, native image and NuGet dependency metadata).
@@ -66,15 +66,23 @@ release commits. The `.scm` files are byte copies of the pinned OpenTUI asset
 tree with independent digests. Several of their origin comments refer to
 mutable branches; the OpenTUI commit, rather than those URLs, pins the bytes.
 The MIT grammar and OpenTUI notices and the Apache-2.0 nvim-treesitter notice
-ship in the optional package. Compiler-dependent native output is hashed at
-build time and checked against the digest embedded in the matching DLL.
+ship in the optional package. The DLL embeds the digest of its native image;
+the client checks that digest before loading it.
 
 `python3 native/tree-sitter/build.py` is the explicit repository restore/build
-step (`build.csx --build`, `--test`, `--pack`, and `--ci` also invoke it). It
-caches hash-checked source archives in `.build_output/tree-sitter/sources`;
-use `--offline` to prohibit fetching missing archives. Installed applications
-do not download anything. See the [package guide](../Bbt.OpenTui.TreeSitter/README.md)
-for explicit trusted user asset paths, hashes, provenance and library lifetime.
+step. It caches source archives in `.build_output/tree-sitter/sources` and can
+reuse generated output for local builds and tests. `build.csx --pack` and
+`--ci` rebuild before using the native image. The NuGet pack target compiles a
+second time from the source archives in a different clean directory and
+compares the two ELF files byte-for-byte. `-ffile-prefix-map` removes scratch
+paths from C assertions. Each clean build independently checks the source
+archives against the committed digests; the comparison is offline and fails
+on missing/corrupt sources or a stale/modified image or sidecar. The guarantee
+is reproducibility with the same compiler and linker, not across toolchains.
+Direct `dotnet pack` also performs the comparison using the prepared source
+cache. Installed applications do not download anything. See the
+[package guide](../Bbt.OpenTui.TreeSitter/README.md) for trusted user asset paths,
+hashes, provenance and library lifetime.
 
 ## Query and client contract
 
@@ -82,14 +90,17 @@ for explicit trusted user asset paths, hashes, provenance and library lifetime.
 snapshots, and posts publication to the supplied `ResourceContext`. The worker
 never waits for the Context, so a callback may submit new work or join parser
 disposal. OpenTUI work still runs on the Context owner. There is no global
-worker or parser registry. Upstream's line-delta messages become complete
+worker or parser registry. Canonical and alias names share one namespace within
+each client. Upstream's line-delta messages become complete
 versioned snapshots: the client edits a copy of the last accepted tree, passes
 it to the next parse, and exchanges the retained tree only after queries finish.
 It reruns queries on the whole tree and reparses injections. No incremental
 query cost or recursive injection graph is promised.
 
 The upstream worker exposes overlapping, duplicate and zero-width captures and
-evaluates text predicates and the bundled subset of `#lua-match?`. The .NET
+evaluates text predicates and the bundled subset of `#lua-match?`. A Lua
+predicate that cannot be translated, including an invalid translated regex,
+is ignored as in upstream; an invalid regular `#match?` still fails. The .NET
 client also copies conceal metadata. Fenced Markdown captures use the fence
 label, the registered file type resolver and explicit mappings. Registered
 queries can use `@injection.content` with `@injection.language`,
@@ -106,7 +117,9 @@ The [snapshots](../Bbt.OpenTui.Tests/Fixtures/tree-sitter-opentui-0.8.4.json)
 come from the actual upstream worker using `getParsers()` and `web-tree-sitter`
 0.25.10. They use ten source cases from upstream `client.test.ts` (163
 captures), including TypeScript declarations and predicate cases, Markdown
-with fenced TypeScript/TSX, Markdown-inline conceal, JSX/TSX and Zig. To replay,
+with fenced TypeScript/TSX, Markdown-inline conceal, JSX/TSX and Zig. The
+[local-query fixture](../Bbt.OpenTui.Tests/Fixtures/tree-sitter-local-opentui-0.8.4.json)
+also uses the 12 Lua cases from upstream's local parser test. To replay,
 make `web-tree-sitter@0.25.10` and `string-width@7.2.0` resolvable from the
 upstream 0.8.4 checkout, then run:
 
@@ -122,6 +135,7 @@ The managed parity test compares the entire ordered capture sequence, normalizin
 only the one synthetic EOF offset. Headless coverage applies a capture through
 the checked native text API and inspects the presented cell, compares Unicode
 incremental results to a fresh parse, and exercises callback thread affinity,
-cancellation, reentry, owner shutdown and registration replacement/integrity.
+cancellation, reentry, owner shutdown and registration replacement/integrity,
+including a retained `NODELETE` module with the same export name as its successor.
 The full `--ci` run also checks both package contents and clean restore,
 including local grammar registration in trimmed and NativeAOT consumers.

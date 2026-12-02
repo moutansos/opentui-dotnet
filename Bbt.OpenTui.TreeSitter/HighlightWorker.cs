@@ -67,14 +67,16 @@ internal sealed class HighlightWorker : IDisposable
         TreeSitterParser registration = input with
         {
             FileType = fileType,
-            Aliases = Normalize(input.Aliases, RequireToken),
+            Aliases = Normalize(input.Aliases, RequireToken).Remove(fileType),
             Extensions = Normalize(input.Extensions, ext => RequireToken(ExtensionToken(ext))),
             FileNames = Normalize(input.FileNames, RequireFileName),
             InjectionInfoStrings = input.InjectionInfoStrings.ToImmutableDictionary(pair => RequireToken(pair.Key), pair => RequireToken(pair.Value)),
             InjectionNodeTypes = input.InjectionNodeTypes.ToImmutableDictionary(pair => pair.Key, pair => RequireToken(pair.Value), StringComparer.Ordinal)
         };
 
-        ValidateBindings(aliases, registration.Aliases, fileType);
+        foreach (string name in registration.Aliases.Prepend(fileType))
+            if (ResolveExact(name) is string existing && existing != fileType)
+                throw new ArgumentException($"Tree-sitter name '{name}' is already registered to '{existing}'.");
         ValidateBindings(extensions, registration.Extensions, fileType);
         ValidateBindings(fileNames, registration.FileNames, fileType);
         Grammar grammar = Grammar.Local(registration, token);
