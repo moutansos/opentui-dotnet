@@ -1,9 +1,11 @@
+using System.Collections.Immutable;
 using System.Threading.Channels;
+using Bbt.OpenTui.Text;
 
 namespace Bbt.OpenTui.TreeSitter;
 
 /// <summary>Asynchronous Tree-sitter parsing with immutable snapshots published on an OpenTUI owner.</summary>
-public sealed class TreeSitterClient : IAsyncDisposable
+public sealed class TreeSitterClient : IAsyncDisposable, ICodeHighlighter
 {
     private readonly WorkQueue queue;
     private readonly ResourceContext owner;
@@ -14,6 +16,16 @@ public sealed class TreeSitterClient : IAsyncDisposable
     {
         this.owner = owner ?? throw new ArgumentNullException(nameof(owner));
         queue = new(lifetime);
+    }
+
+    ResourceContext ICodeHighlighter.ResourceContext => owner;
+
+    async ValueTask<ImmutableArray<CodeHighlight>?> ICodeHighlighter.HighlightAsync(string content, string filetype,
+        CancellationToken cancellationToken)
+    {
+        var result = await HighlightAsync(content, filetype, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return result.HasParser ? result.Captures.Select(capture => new CodeHighlight(capture.Start, capture.End,
+            capture.Group, capture.InjectionLanguage, capture.ContainsInjection, capture.Conceal, capture.ConcealLines)).ToImmutableArray() : null;
     }
 
     /// <summary>Parse and query without keeping a document. The optional callback runs on the owner before successful completion.</summary>

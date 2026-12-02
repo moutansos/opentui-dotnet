@@ -58,6 +58,8 @@ await host.RunAsync();
 - [Renderable guide and upstream parity](Bbt.OpenTui/Renderables/README.md#upstream-parity):
   boxes, owned and bound text, inline styles, editor/textarea/input, scrollboxes,
   sliders, typed option widgets, selection and custom drawing.
+- [Syntax-highlighted code](Bbt.OpenTui/Renderables/README.md#syntax-highlighted-code): native
+  text-view wrapping and selection with optional packaged Tree-sitter grammars.
 - [Imperative contract](plans/003-imperative-api-contract.md) and
   [architecture/roadmap](plans/004-native-scene-architecture.md): supported
   behavior and intended later scope.

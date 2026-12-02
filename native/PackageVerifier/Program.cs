@@ -106,6 +106,14 @@ using (LayoutTree layout = new())
     renderer.RenderOnce(next => next.DrawText("end", 0, 0, Color.White), background: Color.Black).Presentation.GetAwaiter().GetResult();
     if (renderer.CaptureFrame().ToPlainText() != "end") throw new Exception("resize");
     if (NativeDiagnostics.Version != "{{nativeVersion}}" || NativeDiagnostics.Sha256 != "{{nativeHash}}") throw new Exception("identity");
+    using (RenderContext plainScene = new(renderer.ResourceContext, 12, 2))
+    {
+        using CodeRenderable code = new(plainScene) { Content = "no parser", Filetype = "ts", DrawUnstyledText = false };
+        plainScene.Root.Add(code);
+        CellFrame? fallback = plainScene.Render().Presentation.GetAwaiter().GetResult();
+        if (fallback?.GetText(0, 0, 9) != "no parser" || code.PlainText != "no parser" || !code.HighlightingDone.IsCompletedSuccessfully)
+            throw new Exception("core-only code fallback");
+    }
     using RenderContext context = new(renderer.ResourceContext, 8, 6);
     using Renderer scene = new(context.Session);
     BoxRenderable box = new(context) { Border = BorderSides.All, Layout = new() { Width = LayoutValue.Percent(100) } };

@@ -166,8 +166,13 @@ public sealed unsafe class SyntaxStyle : NativeResource
         });
     }
 
-    private SyntaxStyleDefinition? FindDefinition(string name) =>
-        Definitions.TryGetValue(name, out var definition) || (RootScope(name) is { } root && Definitions.TryGetValue(root, out definition))
+    internal Dictionary<string, SyntaxStyleDefinition> CopyDefinitions() =>
+        Use(NativeOperation.MeasurementRead, (_, _) => new Dictionary<string, SyntaxStyleDefinition>(Definitions, StringComparer.Ordinal));
+
+    private SyntaxStyleDefinition? FindDefinition(string name) => FindDefinition(Definitions, name);
+
+    internal static SyntaxStyleDefinition? FindDefinition(IReadOnlyDictionary<string, SyntaxStyleDefinition> definitions, string name) =>
+        definitions.TryGetValue(name, out var definition) || (RootScope(name) is { } root && definitions.TryGetValue(root, out definition))
             ? definition : null;
 
     private static string? RootScope(string name)

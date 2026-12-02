@@ -24,6 +24,8 @@ TreeSitterHighlight result = await client.HighlightAsync(
 
 ## Documents and ownership
 
+- Assign the client to `CodeRenderable.Highlighter` for asynchronous syntax-highlighted
+  display in a native text view. See the [renderable example and hook contract](../Bbt.OpenTui/Renderables/README.md#syntax-highlighted-code).
 - `HighlightAsync` parses once. `UpdateDocumentAsync` takes a complete text
   snapshot and a strictly increasing version for the given document ID. It
   computes one contiguous splice and reparses with the preceding edited tree if

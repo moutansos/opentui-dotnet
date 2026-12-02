@@ -19,6 +19,8 @@ internal static class TreeSitterConsumer
         File.WriteAllText(Path.Combine(directory, "Program.cs"), """
         using System.Security.Cryptography;
         using Bbt.OpenTui;
+        using Bbt.OpenTui.Renderables;
+        using Bbt.OpenTui.Text;
         using Bbt.OpenTui.TreeSitter;
 
         using ResourceContext owner = new();
@@ -49,6 +51,42 @@ internal static class TreeSitterConsumer
         if (!test.Captures.Any(c => c is { Start: 24, End: 30, Group: "type.builtin" }))
             throw new Exception("TypeScript captures");
         if (!await client.CloseDocumentAsync(1)) throw new Exception("document release");
+
+        using (RenderContext scene = new(owner, 24, 4))
+        {
+            Color accent = Color.Rgb(35, 180, 235);
+            using SyntaxStyle style = SyntaxStyle.FromTheme([new(["keyword"], new(accent, Attributes: TextAttributes.Bold))], owner);
+            const string url = "https://opentui.com/code";
+            int hooks = 0;
+            using CodeRenderable code = new(scene)
+            {
+                Content = "const value = \"👩‍💻\";", Filetype = "ts", SyntaxStyle = style, DrawUnstyledText = false, Streaming = true,
+                OnHighlight = (captures, _, _) =>
+                {
+                    if (!owner.CheckAccess() || !captures.Any(c => c.Group == "keyword")) throw new Exception("Code capture hook");
+                    hooks++;
+                    return ValueTask.FromResult<System.Collections.Immutable.ImmutableArray<CodeHighlight>?>(null);
+                },
+                OnChunks = (text, context, _) =>
+                {
+                    if (!owner.CheckAccess() || context.SourceRanges.Length != text.Chunks.Count) throw new Exception("Code chunk hook");
+                    hooks++;
+                    return ValueTask.FromResult<StyledText?>(new StyledText(text.Chunks.Select(c => c.Text == "const" ? StyledText.Link(url, c) : c)));
+                },
+                Highlighter = client,
+            };
+            scene.Root.Add(code);
+            await code.HighlightingDone;
+            var frame = await scene.Render().Presentation ?? throw new Exception("Code presentation");
+            if (frame.GetText(0, 0, 5) != "const" || frame[0, 0].Foreground != accent || scene.GetLinkAt(new(0, 0)) != url)
+                throw new Exception("Code styled native cells/link");
+            code.Content += "\nconst second = 2;";
+            await code.HighlightingDone;
+            frame = await scene.Render().Presentation ?? throw new Exception("Code append presentation");
+            if (hooks != 4 || code.LineCount != 2 || frame.GetText(0, 1, 17) != "const second = 2;" || frame[0, 1].Foreground != accent)
+                throw new Exception("Code streaming snapshot");
+        }
+
         if (args.Contains("--check-user-parser"))
         {
             string library = Path.Combine(AppContext.BaseDirectory, "libbbt-opentui-tree-sitter.so");

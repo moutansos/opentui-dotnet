@@ -275,6 +275,72 @@ flow.StyledContent = Compose($"Normal {Link("https://opentui.com", Fg("brightBlu
   name. Each snapshot contains the document-global start offset, width, logical source line and
   wrap index. Copies survive mutation and disposal; no native array pointer escapes the lock.
 
+### Syntax-highlighted code
+
+`CodeRenderable` owns one native text buffer and view. It supports the same native wrapping,
+scrolling, line observations and selection as the other text renderables. For a built-in
+parser, install the matching [optional Tree-sitter package](../../Bbt.OpenTui.TreeSitter/README.md):
+
+```csharp
+using Bbt.OpenTui;
+using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Text;
+using Bbt.OpenTui.TreeSitter;
+
+using RenderContext scene = new(48, 8);
+await using TreeSitterClient client = new(scene.ResourceContext);
+using SyntaxStyle syntax = SyntaxStyle.FromTheme([
+    new(["keyword"], new(Color.Rgb(255, 145, 125), Attributes: TextAttributes.Bold)),
+    new(["string"], new(Color.Rgb(155, 210, 250))),
+], scene.ResourceContext);
+using CodeRenderable code = new(scene)
+{
+    Content = "const greeting = \"hello\";",
+    Filetype = "typescript",
+    SyntaxStyle = syntax,
+    Highlighter = client,
+    Streaming = true,
+    DrawUnstyledText = false,
+};
+scene.Root.Add(code);
+await code.HighlightingDone;
+await scene.Render().Presentation;
+```
+
+- `Highlighter` is an explicit, borrowed `ICodeHighlighter`; `TreeSitterClient` implements it.
+  The core package has no parser, bundled grammar or global client. The highlighter and optional
+  `SyntaxStyle` must share the renderable's `ResourceContext`; callers dispose them. Missing
+  highlighters or file types show plain text immediately, regardless of `DrawUnstyledText`.
+  Unsupported types, parse failures and hook failures also settle to plain text.
+- Changing the source, file type, theme, base group, visibility options (`Conceal`,
+  `DrawUnstyledText`, `Streaming`), highlighter or hooks supersedes the old request. Use
+  `RefreshHighlighting()` after changing definitions in place or changing a client registry.
+  Requests use complete snapshots, like the pinned `Code.ts`. They start after a mutation even
+  when hidden, detached or culled; there is no dependency on a future native `UPDATE` hook.
+- `DrawUnstyledText` defaults to `true`: new source can paint in the document's default style
+  while pending. With `false`, the native view measures the source but gates its paint. In
+  streaming mode a settled view keeps painting its previous document until the
+  highlight arrives, as long as the native scene reaches it. For an omitted block, the updated
+  source is measured immediately and cannot paint until it settles. The paint gate does not
+  change native hit membership. `HighlightingDone` waits for application or supersession of
+  that request; use the normal presentation fence to observe a delivered frame.
+- `OnHighlight` and `OnChunks` are ordered, cancellable `ValueTask` hooks. Each invocation
+  starts on the owner, outside native callbacks. After an asynchronous wait, application code
+  that needs owner affinity should explicitly dispatch again. Return `null` to keep the input.
+  Hooks receive immutable snapshots and half-open UTF-16 ranges in `Content`; chunk ranges
+  describe the generated chunks before any hook rewrite. Reentry or disposal prevents stale
+  results from entering later stages or writing to the native view.
+- `BaseHighlight` names an optional initial style group. More-specific captures overlay
+  less-specific ones; equal-specificity captures apply in query/hook order. `Conceal` defaults
+  to `true`; it applies capture conceal metadata and `conceal.*` groups. Generated ranges snap
+  outward to .NET text elements, and a contiguous conceal replacement is emitted once, even if
+  another capture intersects it. Existing `StyledText` rules apply to hook-supplied chunks,
+  including links. Use `Content` to update the source; the renderable controls view text.
+- `PlainText`, selected bytes and line information refer to the actual native document. Unlike
+  pinned `Code.ts`, logical line numbers aren't remapped to raw source after conceal or a hook
+  rewrites text. Use the chunk hook's source ranges for source offsets. The upstream internal
+  `initialStyledText` / `updateStreamingPreview` path isn't part of this API.
+
 ### Text coordinates and native ownership
 
 | Unit | Conversion / contract |
@@ -760,7 +826,8 @@ also include future work. Neither inventory implies managed support for every ex
 | Focus, keyboard/paste, mouse and selection | Owner-thread typed events; managed parser by default, opt-in checked native and shadow paths; presented target routing, capture, coordinated text/editor ranges | Independent propagation/default cancellation and snapshot-at-entry; legacy terminals have no reliable key release. See [runtime](../Runtime/README.md). |
 | ScrollBox, bars, sliders | Native viewport, content, geometry, bars, arrows, culling and edge follow; managed wheel/key/drag policy, anchor/into-view controls, native proportional half-cells | ScrollBox part facades are configuration/observations, not separate tree identities. See [scroll limits](../../native/CONTEXT-SCROLLBOX.md#native-scrolling-policy-and-limits). |
 | Select, TabSelect | Native recorded rendering and width-aware label fit; typed options/bindings, focus, windowing, navigation and activation | Panels are application-owned. ASCII font support is [#120](https://github.com/moutansos/opentui-dotnet/issues/120); no `baseCode` alias matching. |
-| Code, Markdown, Diff, line numbers, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
+| Code | Native text view, async syntax highlighting, concealment and hooks | [Explicit parser, owner dispatch and rendered-document line info](#syntax-highlighted-code). |
+| Markdown, Diff, line numbers, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
 | Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
 | Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
 | Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |
