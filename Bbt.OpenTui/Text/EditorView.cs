@@ -155,7 +155,7 @@ public sealed unsafe class EditorView : NativeResource
         return 0;
     });
     public void DeleteSelection() => Command(OT_EDITOR_DELETE_SELECTION, selectionChanged: true,
-        track: marks => marks.TrackSplice<int>(Selection?.Start ?? Document.CursorPosition.Offset));
+        track: marks => Selection is { } range ? marks.TrackSplice<int>(range.Start, range.End) : marks.TrackSplice<int>(0));
 
     private void MoveCommand(uint command, uint argument, bool respectVirtual) => Mutate((state, handle) =>
     {

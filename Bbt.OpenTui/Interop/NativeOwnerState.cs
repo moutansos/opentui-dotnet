@@ -390,6 +390,18 @@ internal sealed class NativeOwnerState
         return result;
     }
 
+    // A checked cursor probe can run during an edit capture for the same document.
+    // Its temporary movement must not add invalidations to the surrounding operation.
+    internal T RunEditCursorProbe<T>(ot_handle document, Func<T> probe)
+    {
+        EditCapture? outer = editCapture;
+        if (outer is not null && outer.Identity != IdentityOf(document))
+            throw new InvalidOperationException("An edit cursor probe must use the active document.");
+        editCapture = null;
+        try { return RunEditMutation(document, probe, static (_, _) => { }); }
+        finally { editCapture = outer; }
+    }
+
     internal void ValidateRegistration(NativeResourceKind kind, ot_handle? owningSession, ot_handle? owningDocument)
     {
         if ((kind == NativeResourceKind.SceneNode) != owningSession.HasValue || owningSession is { context_id: 0 })

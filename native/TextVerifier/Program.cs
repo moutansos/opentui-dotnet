@@ -46,6 +46,7 @@ Action[] tests =
     context.LiveViewKeepsDocumentAndStyleDuringCompaction,
     retirement.RetainedWrappersDropSubscribersAfterIndividualAndDependentRetirement,
     retirement.SharedSyntaxTableStaysLiveUntilLastBorrowerRetiresEvenIfWrappersRemain,
+    retirement.SyntaxDefinitionsAreReleasedWhenARetainedTableRetires,
     retirement.BusyCloseRetainsLiveStateButSuccessfulContextRetirementClearsIt,
     retirement.ColorMethodsSupportOriginalMethodGroupsAndNullableReset,
     documentStyling.ThemeUsesExactThenRootScopeAndMergesOverridesInOrder,
@@ -54,6 +55,12 @@ Action[] tests =
     extmarks.UnicodeLengthsAndNoOpEditsKeepNativeHistoryInStep,
     extmarks.SelectionReplacementUsesTwoNativeCheckpointsBeforeAnyObserverRuns,
     extmarks.ClearFollowsNativeHistoryAndLateParticipationDoesNotGuessRanges,
+    () => extmarks.VirtualLeftAndVisualUpUseThePrecedingNativeCaretStop("界"),
+    () => extmarks.VirtualLeftAndVisualUpUseThePrecedingNativeCaretStop("\t"),
+    extmarks.VisualDownChecksProgressAfterWalkingOverlappingRanges,
+    .. new[] { "forward", "backward", "range", "selection", "replacement" }.Select<string, Action>(command =>
+        () => extmarks.DeletingANewlineRetiresItsMarkWhenAJoinOffsetsTheLostWidth(command)),
+    extmarks.SelectedReplacementSavesTheSameWidthDeletedStateBeforeTheInsertionStep,
 ];
 int failures = 0;
 foreach (Action test in tests)

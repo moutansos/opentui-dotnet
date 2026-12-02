@@ -98,4 +98,50 @@ public sealed class DocumentStylingRenderTests
         Assert.AreEqual(manual, frame[0, 1].Foreground);
         Assert.AreNotEqual(marked, frame[1, 0].Foreground);
     }
+
+    [TestMethod]
+    public async Task SameWidthDeletionUndoAndRedoKeepTheSurvivingNativeHighlight()
+    {
+        await using TestRenderer test = await TestRenderer.CreateAsync(new() { Width = 8, Height = 3 });
+        var context = test.Renderer.Context;
+        Color suffix = Color.Rgb(80, 220, 60);
+        using SyntaxStyle theme = SyntaxStyle.FromTheme([
+            new(["line-break"], new(Color.Rgb(220, 50, 40), Attributes: TextAttributes.Bold)),
+            new(["suffix"], new(suffix, Attributes: TextAttributes.Underline)),
+        ], context.ResourceContext);
+        var (editor, lineBreak) = await test.ReadAsync(() =>
+        {
+            TextareaRenderable widget = new(context) { Text = "☺\n\uFE0FZ", SyntaxStyle = theme, Layout = new() { Height = 2 } };
+            uint lineBreak = widget.Extmarks.Create(new(1, 2, Style: theme.Resolve("line-break")));
+            widget.Extmarks.Create(new(2, 3, Style: theme.Resolve("suffix")));
+            context.Root.Add(widget);
+            widget.Buffer.SetCursorByOffset(1);
+            return (widget, lineBreak);
+        });
+
+        var frame = await test.RenderOnceAsync();
+        Assert.AreEqual("Z", frame[0, 1].Text);
+        Assert.AreEqual(suffix, frame[0, 1].Foreground);
+
+        await test.DispatchAsync(() => editor.Delete());
+        frame = await test.RenderOnceAsync();
+        Assert.AreEqual("☺\uFE0FZ", frame.GetText(0, 0, 3));
+        Assert.IsTrue(frame[1, 0].IsContinuation);
+        Assert.AreEqual(TextAttributes.None, frame[0, 0].Attributes);
+        Assert.AreEqual(suffix, frame[2, 0].Foreground);
+        Assert.IsNull(await test.ReadAsync(() => editor.Extmarks.Get(lineBreak)));
+
+        await test.DispatchAsync(() => editor.Undo());
+        frame = await test.RenderOnceAsync();
+        Assert.AreEqual("Z", frame[0, 1].Text);
+        Assert.AreEqual(suffix, frame[0, 1].Foreground);
+        Assert.IsNotNull(await test.ReadAsync(() => editor.Extmarks.Get(lineBreak)));
+
+        await test.DispatchAsync(() => editor.Redo());
+        frame = await test.RenderOnceAsync();
+        Assert.AreEqual("☺\uFE0FZ", frame.GetText(0, 0, 3));
+        Assert.AreEqual(TextAttributes.Underline, frame[2, 0].Attributes);
+        Assert.AreEqual(suffix, frame[2, 0].Foreground);
+        Assert.IsNull(await test.ReadAsync(() => editor.Extmarks.Get(lineBreak)));
+    }
 }

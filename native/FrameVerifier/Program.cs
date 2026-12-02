@@ -523,6 +523,7 @@ var splitFooter = new SplitFooterTests();
     ($"Text/Styled/{nameof(styled.NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown)}", styled.NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown),
     ($"Text/Styled/{nameof(documentStyling.BareAndExplicitLinksUseNativeCellsAndEscapeOscControls)}", documentStyling.BareAndExplicitLinksUseNativeCellsAndEscapeOscControls),
     ($"Editor/{nameof(documentStyling.StyledVirtualRangesPaintAndParticipateInTheNormalEditorCommands)}", documentStyling.StyledVirtualRangesPaintAndParticipateInTheNormalEditorCommands),
+    ($"Editor/{nameof(documentStyling.SameWidthDeletionUndoAndRedoKeepTheSurvivingNativeHighlight)}", documentStyling.SameWidthDeletionUndoAndRedoKeepTheSurvivingNativeHighlight),
     ($"Text/{nameof(text.OwnedAndBoundNativeMetadataAlignmentScrollingAndSelection)}", text.OwnedAndBoundNativeMetadataAlignmentScrollingAndSelection),
     ($"Text/{nameof(text.NativeInvalidationDistinguishesPaintIdenticalBytesAndChangedBytes)}", text.NativeInvalidationDistinguishesPaintIdenticalBytesAndChangedBytes),
     ($"Text/{nameof(text.BoundViewOwnershipAndNativeTabWidth)}", text.BoundViewOwnershipAndNativeTabWidth),

@@ -259,18 +259,38 @@ public sealed unsafe class EditBuffer : NativeResource
     internal LogicalCursor PreviousCharacterBoundary => Position(OT_EDIT_POSITION_PREV_CHAR);
 
     // ABI 2 only exposes PREV_CHAR as a query. Probe MOVE_RIGHT and restore the
-    // single-line caret before returning; these transient cursor events are not edits.
+    // logical caret before returning; these transient cursor events are not edits.
     internal uint ProbeNextCharacterOffset(LogicalCursor cursor) => Use(NativeOperation.Mutation, (state, handle) =>
     {
         AdmitSceneMutation?.Invoke();
-        return state.RunEditMutation(handle, () =>
-        {
-            ot_handle id = handle;
-            state.Check(Native.ot_edit_buffer_command(state.Pointer, &id, OT_EDIT_MOVE_RIGHT, 0), "ot_edit_buffer_command", id);
-            try { return Info(state, id).cursor_offset; }
-            finally { state.Check(Native.ot_edit_buffer_set_cursor(state.Pointer, &id, cursor.Row, cursor.Column), "ot_edit_buffer_set_cursor", id); }
-        }, static (_, _) => { });
+        return ProbeNextCharacterOffset(state, handle, cursor);
     });
+
+    private static uint ProbeNextCharacterOffset(NativeOwnerState state, ot_handle handle, LogicalCursor cursor) =>
+        state.RunEditCursorProbe(handle, () =>
+        {
+            ExecuteCommand(state, handle, OT_EDIT_MOVE_RIGHT, 0);
+            try { return Info(state, handle).cursor_offset; }
+            finally { ExecuteCommand(state, handle, OT_EDIT_CURSOR_OFFSET, cursor.Offset); }
+        });
+
+    // PREV_CHAR is relative to the current caret. ABI 2 has no equivalent query at
+    // another offset, and setting an offset only clamps; it does not snap off a wide unit.
+    internal uint PreviousCharacterBoundaryAt(uint offset)
+    {
+        if (offset == 0) return 0;
+        return Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            uint original = Info(state, handle).cursor_offset;
+            if (offset == original) return PreviousCharacterBoundary.Offset;
+            return state.RunEditCursorProbe(handle, () =>
+            {
+                ExecuteCommand(state, handle, OT_EDIT_CURSOR_OFFSET, offset);
+                try { return PreviousCharacterBoundary.Offset; }
+                finally { ExecuteCommand(state, handle, OT_EDIT_CURSOR_OFFSET, original); }
+            });
+        });
+    }
     public LogicalCursor NextWordBoundary() => Position(OT_EDIT_POSITION_NEXT_WORD);
     public LogicalCursor PrevWordBoundary() => Position(OT_EDIT_POSITION_PREV_WORD);
 
@@ -355,8 +375,8 @@ public sealed unsafe class EditBuffer : NativeResource
     {
         uint row = CursorPosition.Row;
         uint start = GetLineStartOffset(row);
-        if (row != 0 && row + 1 == LineCount) start--;
-        return marks.TrackSplice<int>(start);
+        if (row + 1 < LineCount) return marks.TrackSplice<int>(start, GetLineStartOffset(row + 1));
+        return marks.TrackSplice<int>(row == 0 ? start : start - 1, DocumentLength);
     });
     public void Backspace() => DeleteAtCaret(backward: true);
     public void Delete() => DeleteAtCaret(backward: false);
@@ -375,10 +395,13 @@ public sealed unsafe class EditBuffer : NativeResource
             return 0;
         }, track: marks =>
         {
-            uint offset = CursorPosition.Offset;
-            virtualMark = marks.VirtualDeletion(offset, backward);
-            uint start = virtualMark?.Start ?? (backward ? PreviousCharacterBoundary.Offset : offset);
-            return marks.TrackSplice<int>(start, virtualMark?.Id);
+            LogicalCursor cursor = CursorPosition;
+            virtualMark = marks.VirtualDeletion(cursor.Offset, backward);
+            if (virtualMark is { } mark) return marks.TrackSplice<int>(mark.Start, mark.End);
+            if (backward) return marks.TrackSplice<int>(PreviousCharacterBoundary.Offset, cursor.Offset);
+            uint end = cursor.Offset == DocumentLength ? cursor.Offset :
+                Use(NativeOperation.Mutation, (state, handle) => ProbeNextCharacterOffset(state, handle, cursor));
+            return marks.TrackSplice<int>(cursor.Offset, end);
         });
     }
 
@@ -424,7 +447,11 @@ public sealed unsafe class EditBuffer : NativeResource
     {
         DeleteNativeRange(state, handle, startRow, startCol, endRow, endCol);
         return 0;
-    }, track: marks => marks.TrackSplice<int>(Math.Min(PositionToOffset(startRow, startCol), PositionToOffset(endRow, endCol))));
+    }, track: marks =>
+    {
+        uint start = PositionToOffset(startRow, startCol), end = PositionToOffset(endRow, endCol);
+        return marks.TrackSplice<int>(Math.Min(start, end), Math.Max(start, end));
+    });
 
     private static void DeleteNativeRange(NativeOwnerState state, ot_handle handle, uint startRow, uint startCol, uint endRow, uint endCol) =>
         state.Check(Native.ot_edit_buffer_delete_range(state.Pointer, &handle, startRow, startCol, endRow, endCol), "ot_edit_buffer_delete_range", handle);

@@ -34,9 +34,19 @@ public sealed record SyntaxThemeToken(IReadOnlyList<string> Scopes, SyntaxStyleD
 /// <summary>A Context-local style table shared by text and edit documents. Disposal detaches it from all borrowers.</summary>
 public sealed unsafe class SyntaxStyle : NativeResource
 {
-    private readonly Dictionary<string, SyntaxStyleDefinition> definitions = new(StringComparer.Ordinal);
+    private sealed class StyleLifetime : NativeRetirementState
+    {
+        internal Dictionary<string, SyntaxStyleDefinition>? Definitions { get; private set; } = new(StringComparer.Ordinal);
+        internal override void Retire() => Definitions = null;
+    }
 
-    public SyntaxStyle(ResourceContext owner) : base(owner, Create(owner)) { }
+    private readonly StyleLifetime lifetime;
+    // Used only inside Use, after the registration's liveness check on the owner.
+    private Dictionary<string, SyntaxStyleDefinition> Definitions => lifetime.Definitions!;
+
+    public SyntaxStyle(ResourceContext owner) : this(owner, new()) { }
+
+    private SyntaxStyle(ResourceContext owner, StyleLifetime lifetime) : base(owner, Create(owner, lifetime)) => this.lifetime = lifetime;
 
     public static SyntaxStyle FromStyles(IEnumerable<KeyValuePair<string, SyntaxStyleDefinition>> styles, ResourceContext owner)
     {
@@ -68,10 +78,11 @@ public sealed unsafe class SyntaxStyle : NativeResource
         return FromStyles(styles, owner);
     }
 
-    private static NativeRegistration Create(ResourceContext owner)
+    private static NativeRegistration Create(ResourceContext owner, StyleLifetime lifetime)
     {
         ArgumentNullException.ThrowIfNull(owner);
-        return owner.Native.CreateResource(NativeResourceKind.SyntaxStyle, Native.ot_syntax_style_create, static registration => registration);
+        return owner.Native.CreateResource(NativeResourceKind.SyntaxStyle, Native.ot_syntax_style_create, static registration => registration,
+            retirement: lifetime);
     }
 
     public uint Count => Use(NativeOperation.MeasurementRead, static (state, handle) =>
@@ -102,7 +113,7 @@ public sealed unsafe class SyntaxStyle : NativeResource
             uint id;
             fixed (byte* data = bytes)
                 state.Check(Native.ot_syntax_style_register(state.Pointer, &handle, data, (uint)bytes.Length, &options, &id), "ot_syntax_style_register", handle);
-            definitions[name] = definition;
+            Definitions[name] = definition;
             return new TextHighlightStyle(this, id);
         });
     }
@@ -156,7 +167,7 @@ public sealed unsafe class SyntaxStyle : NativeResource
     }
 
     private SyntaxStyleDefinition? FindDefinition(string name) =>
-        definitions.TryGetValue(name, out var definition) || (RootScope(name) is { } root && definitions.TryGetValue(root, out definition))
+        Definitions.TryGetValue(name, out var definition) || (RootScope(name) is { } root && Definitions.TryGetValue(root, out definition))
             ? definition : null;
 
     private static string? RootScope(string name)

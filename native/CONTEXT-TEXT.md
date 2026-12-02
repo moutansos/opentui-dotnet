@@ -36,7 +36,8 @@ VisualCursor cursor = editor.VisualCursor;       // may lay out and scroll
   Views retain their document for GC. A live document retains an attached `SyntaxStyle` because
   native **borrows** the table; successful document or Context retirement drops the reference even
   if the disposed document wrapper is kept alive. Explicit style disposal detaches it from all
-  borrowers; a live view can still draw without it. Setting a different table does not rewrite existing numeric highlight IDs:
+  borrowers and releases its managed scope definitions even if a token still retains the table;
+  a live view can still draw without it. Setting a different table does not rewrite existing numeric highlight IDs:
   clear/reapply those highlights if changing the table should also change the associations.
 - Document destruction **natively** destroys all its views. The managed ledger uses the exact
   Context/slot/generation owning edge and retires these children only on successful native deletion
@@ -100,10 +101,10 @@ application's object references. Type 0 is untyped, other types are registered p
 overlapping lookups return marks in ID order. IDs aren't reused when undo restores a snapshot.
 
 - Inserts at a mark's start move it; inserts strictly inside extend it; inserts at its end
-  are outside. Deletion trims overlaps and removes fully consumed marks. Point marks have no
-  occupied cells. Ordinary changes use the edit's known boundary and its native before/after
-  document lengths, including tabs, newlines, controls, and Unicode widths. Native text,
-  grapheme snapping, history and selection remain authoritative.
+  are outside. Deletion trims overlaps and removes fully consumed marks using the deleted range,
+  even if a Unicode join gives the document back the same number of cells. Suffix offsets shift
+  by the native net width change. Point marks have no occupied cells. Native text, caret stops,
+  history and selection remain authoritative.
 - A selected replacement uses the ABI's two committed history-step bits. It measures the
   surviving native prefix and suffix together to estimate the intermediate width when both
   steps commit, because that temporary root is not readable. This copies the two surviving
@@ -122,8 +123,11 @@ overlapping lookups return marks in ID order. IDs aren't reused when undo restor
   Coordinate setters, native pointer/selection projection, and explicit selection extension
   still use native stops. View-aware movement honors that view's active selection; direct
   buffer commands have no view selection context. Backspace at a virtual range's end and
-  Delete at its start remove the first eligible range in ID order. Corrections may produce
-  another raw cursor invalidation in the same notification batch.
+  Delete at its start remove the first eligible range in ID order. A leftward correction uses
+  the previous checked caret stop from the mark's start, including when a wide cell or tab
+  precedes it. A down movement follows overlapping marks and takes their right exit if the left
+  exit would return to or behind its origin. Corrections may add a raw cursor invalidation in
+  the same batch; temporary caret probes do not deliver invalidations to application observers.
 - Styled marks use checked editor highlights. A typed style token must belong to the attached
   table. A different or disposed table does not apply an old mark's token. The controller reserves
   one unused native highlight reference after its first styled mark; raw line/range additions

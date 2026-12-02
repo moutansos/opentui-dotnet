@@ -117,26 +117,30 @@ public sealed class ExtmarksController
     internal uint MoveOutsideVirtual(uint from, uint target, bool nearest = false)
     {
         if (target == from) return target;
-        bool forward = target > from;
+        bool advancing = target > from;
         foreach (Extmark mark in marks)
         {
             if (!mark.Virtual || !mark.Contains(target)) continue;
-            if (nearest)
-                forward = target - mark.Start >= mark.End - target || (forward && mark.Start <= from + 1);
-            else if (forward ? from > mark.Start : from < mark.End)
+            if (!nearest && (advancing ? from > mark.Start : from < mark.End))
                 continue;
-            // The checked cursor command snaps to a whole native cursor unit.
-            target = forward ? mark.End : Math.Max(1u, mark.Start) - 1;
-            // Continue in the same direction through overlaps, even when an older mark starts later.
-            while (FindVirtual(target) is { } overlap)
-            {
-                uint next = forward ? overlap.End : Math.Max(1u, overlap.Start) - 1;
-                if (next == target) break; // No preceding cell when a mark starts at zero.
-                target = next;
-            }
-            break;
+            if (nearest ? target - mark.Start >= mark.End - target : advancing)
+                return ExitVirtual(mark, forward: true);
+
+            uint previous = ExitVirtual(mark, forward: false);
+            return nearest && advancing && previous <= from ? ExitVirtual(mark, forward: true) : previous;
         }
         return target;
+    }
+
+    private uint ExitVirtual(Extmark mark, bool forward)
+    {
+        while (true)
+        {
+            uint target = forward ? mark.End : document.PreviousCharacterBoundaryAt(mark.Start);
+            if (!forward && target >= mark.Start) return target; // No preceding stop at the origin.
+            if (FindVirtual(target) is not { } overlap) return target;
+            mark = overlap;
+        }
     }
 
     private Extmark? FindVirtual(uint offset)
@@ -145,15 +149,14 @@ public sealed class ExtmarksController
         return null;
     }
 
-    internal Action<T, bool> TrackSplice<T>(uint start, uint? deletedMark = null)
+    internal Action<T, bool> TrackSplice<T>(uint start, uint? deletionEnd = null)
     {
         uint before = document.DocumentLength;
         return (_, changed) =>
         {
             if (!changed) return;
             SaveUndo();
-            if (deletedMark is { } id) marks = Array.FindAll(marks, mark => mark.Id != id);
-            Shift(start, before, document.DocumentLength);
+            Shift(start, before, document.DocumentLength, deletionEnd);
             RefreshHighlights();
         };
     }
@@ -162,10 +165,12 @@ public sealed class ExtmarksController
     {
         uint before = document.DocumentLength;
         uint start = document.CursorPosition.Offset;
+        uint deletionEnd = start;
         uint intermediate = before;
         if (selection is { } range && range.End <= before)
         {
             start = range.Start;
+            deletionEnd = range.End;
             if (inserting && marks.Length != 0)
             {
                 // Native publishes both history steps in one atomic call, without a readable
@@ -182,7 +187,7 @@ public sealed class ExtmarksController
             {
                 SaveUndo();
                 uint deletedLength = steps == 1 ? after : intermediate;
-                Shift(start, before, deletedLength);
+                Shift(start, before, deletedLength, deletionEnd);
                 before = deletedLength;
             }
             if ((steps & 2) != 0)
@@ -247,9 +252,15 @@ public sealed class ExtmarksController
         clearedHistoryRoot = null;
     }
 
-    private void Shift(uint start, uint before, uint after)
+    private void Shift(uint start, uint before, uint after, uint? deletionEnd = null)
     {
-        if (before == after || marks.Length == 0) return;
+        if (marks.Length == 0) return;
+        if (deletionEnd is { } end && end > start)
+        {
+            ShiftDeletion(start, end, before, after);
+            return;
+        }
+        if (before == after) return;
         if (after > before)
         {
             uint width = after - before;
@@ -259,10 +270,20 @@ public sealed class ExtmarksController
             return;
         }
 
-        start = Math.Min(start, after); // A join can remove additional cells before the edit boundary.
-        uint removed = before - after, end = start + removed;
+        // When insertion itself joins clusters, only the measured change in width is known.
+        start = Math.Min(start, after);
+        ShiftDeletion(start, start + (before - after), before, after);
+    }
+
+    private void ShiftDeletion(uint start, uint end, uint before, uint after)
+    {
+        // Retire marks using the old interval. The surviving suffix moves by the
+        // measured delta, which can differ from the interval width at a grapheme join.
+        long delta = (long)after - before;
+        uint ShiftSuffix(uint offset) => (uint)Math.Clamp(offset + delta, 0, after);
+        uint junction = Math.Min(start, ShiftSuffix(end));
+        uint Move(uint offset) => offset < end ? Math.Min(offset, junction) : ShiftSuffix(offset);
         List<Extmark> shifted = new(marks.Length);
-        uint Move(uint offset) => offset <= start ? offset : Math.Max(offset, end) - removed;
         foreach (Extmark mark in marks)
         {
             if (mark.Start >= start && mark.End <= end && mark.End > start && mark.Start < end) continue;

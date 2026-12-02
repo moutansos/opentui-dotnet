@@ -188,6 +188,155 @@ public sealed class ExtmarksTests
         AssertRange(marks, late, 3, 6);
     }
 
+    [TestMethod]
+    [DataRow("界")]
+    [DataRow("\t")]
+    public void VirtualLeftAndVisualUpUseThePrecedingNativeCaretStop(string prefix)
+    {
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner) { Text = prefix + "XYz" };
+        using EditorView view = document.CreateView(2, 5);
+        view.SetWrapMode(WrapMode.Character);
+        Assert.AreEqual(2u, document.MeasureText(prefix));
+        document.Extmarks.Create(new(2, 4, Virtual: true));
+
+        List<(EditChangeKind Kind, uint Offset)> events = [];
+        document.Changed += (_, kind) => events.Add((kind, document.CursorPosition.Offset));
+        document.Cursor = (0, 4);
+        events.Clear();
+        document.MoveLeft();
+        Assert.AreEqual(0u, document.CursorPosition.Offset);
+        CollectionAssert.AreEqual(new[] { (EditChangeKind.CursorChanged, 0u), (EditChangeKind.CursorChanged, 0u) }, events);
+
+        document.Cursor = (0, 4);
+        events.Clear();
+        view.SetCursorByOffset(3);
+        CollectionAssert.AreEqual(new[] { (EditChangeKind.CursorChanged, 0u) }, events);
+
+        document.Cursor = (0, 4);
+        Assert.AreEqual(2u, view.VisualCursor.VisualRow);
+        view.MoveUpVisual();
+        Assert.AreEqual(0u, view.CursorOffset);
+        Assert.AreEqual(0u, view.VisualCursor.VisualColumn);
+        view.MoveDownVisual();
+        Assert.AreEqual(4u, view.CursorOffset, "Moving down must progress when the left stop is the origin");
+        Assert.AreEqual(prefix + "XYz", document.Text);
+        Assert.IsFalse(document.CanUndo);
+    }
+
+    [TestMethod]
+    public void VisualDownChecksProgressAfterWalkingOverlappingRanges()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner) { Text = "aa[abcd]z" };
+        using EditorView view = document.CreateView(2, 5);
+        view.SetWrapMode(WrapMode.Character);
+        var marks = document.Extmarks;
+        marks.Create(new(2, 8, Virtual: true));
+        view.MoveDownVisual();
+        Assert.AreEqual(1u, view.CursorOffset, "Keep the nearer left stop if it advances");
+
+        marks.Create(new(1, 3, Virtual: true));
+        document.Cursor = (0, 0);
+        view.MoveDownVisual();
+        Assert.AreEqual(8u, view.CursorOffset);
+
+        marks.Create(new(7, 9, Virtual: true));
+        document.Cursor = (0, 0);
+        view.MoveDownVisual();
+        Assert.AreEqual(9u, view.CursorOffset, "The fallback must also walk overlapping ends");
+        view.MoveDownVisual();
+        Assert.AreEqual(9u, view.CursorOffset);
+        Assert.IsFalse(document.CanUndo);
+    }
+
+    [TestMethod]
+    [DataRow("forward")]
+    [DataRow("backward")]
+    [DataRow("range")]
+    [DataRow("selection")]
+    [DataRow("replacement")]
+    public void DeletingANewlineRetiresItsMarkWhenAJoinOffsetsTheLostWidth(string command)
+    {
+        const string original = "☺\n\uFE0FZ", joined = "☺\uFE0FZ";
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner) { Text = original };
+        using EditorView view = document.CreateView(8, 2);
+        using SyntaxStyle styles = new(owner);
+        var newlineStyle = styles.Register("newline", new(Color.White, Attributes: TextAttributes.Bold));
+        var suffixStyle = styles.Register("suffix", new(Color.White, Attributes: TextAttributes.Underline));
+        document.SetSyntaxStyle(styles);
+        var marks = document.Extmarks;
+        uint newline = marks.Create(new(1, 2, Style: newlineStyle));
+        uint suffix = marks.Create(new(2, 3, Style: suffixStyle));
+        Assert.AreEqual(3u, document.DocumentLength);
+        document.SetCursorByOffset(command == "backward" ? 2u : 1u);
+        view.Select(1, 2);
+
+        List<EditChangeKind> events = [];
+        document.Changed += (_, kind) =>
+        {
+            events.Add(kind);
+            AssertRange(marks, suffix, 2, 3);
+            bool deleted = document.Text == joined;
+            Assert.AreEqual(deleted, marks.Get(newline) is null);
+            if (!deleted) AssertRange(marks, newline, 1, 2);
+            Assert.IsEmpty(document.GetLineHighlights(deleted ? 1u : 0u));
+            TextHighlight highlight = document.GetLineHighlights(deleted ? 0u : 1u).Single();
+            Assert.AreEqual(deleted ? (2u, 3u, suffixStyle.Id) : (0u, 1u, suffixStyle.Id),
+                (highlight.Start, highlight.End, highlight.StyleId));
+        };
+
+        switch (command)
+        {
+            case "forward": document.Delete(); break;
+            case "backward": document.Backspace(); break;
+            case "range": document.DeleteRange(1, 0, 0, 1); break;
+            case "selection": view.DeleteSelection(); break;
+            case "replacement": view.ReplaceSelection(""); break;
+            default: throw new AssertFailedException($"Unknown edit command: {command}.");
+        }
+        Assert.AreEqual(joined, document.Text);
+        Assert.AreEqual(3u, document.DocumentLength);
+        CollectionAssert.AreEqual(new[] { EditChangeKind.CursorChanged, EditChangeKind.ContentChanged }, events);
+
+        EditChangeKind[] history = [EditChangeKind.CursorChanged, EditChangeKind.ContentChanged, EditChangeKind.HistoryCursorChanged];
+        events.Clear();
+        document.Undo();
+        Assert.AreEqual(original, document.Text);
+        CollectionAssert.AreEqual(history, events);
+        events.Clear();
+        document.Redo();
+        Assert.AreEqual(joined, document.Text);
+        CollectionAssert.AreEqual(history, events);
+    }
+
+    [TestMethod]
+    public void SelectedReplacementSavesTheSameWidthDeletedStateBeforeTheInsertionStep()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner) { Text = "☺\n\uFE0FZ" };
+        using EditorView view = document.CreateView(8, 2);
+        uint newline = document.Extmarks.Create(new(1, 2)), suffix = document.Extmarks.Create(new(2, 3));
+        view.Select(1, 2);
+        view.ReplaceSelection("X");
+        Assert.AreEqual("☺X\uFE0FZ", document.Text);
+        Assert.IsNull(document.Extmarks.Get(newline));
+
+        document.Undo();
+        Assert.AreEqual("☺\uFE0FZ", document.Text);
+        Assert.IsNull(document.Extmarks.Get(newline));
+        AssertRange(document.Extmarks, suffix, 2, 3);
+        document.Undo();
+        Assert.AreEqual("☺\n\uFE0FZ", document.Text);
+        AssertRange(document.Extmarks, newline, 1, 2);
+        AssertRange(document.Extmarks, suffix, 2, 3);
+        document.Redo();
+        document.Redo();
+        Assert.AreEqual("☺X\uFE0FZ", document.Text);
+        Assert.IsNull(document.Extmarks.Get(newline));
+    }
+
     private static void AssertRange(ExtmarksController marks, uint id, uint start, uint end)
     {
         Extmark mark = marks.Get(id) ?? throw new AssertFailedException($"Missing extmark {id}.");
