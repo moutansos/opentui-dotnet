@@ -39,15 +39,16 @@ File.WriteAllText(Path.Combine(workspace, "Consumer.csproj"), $$"""
 </Project>
 """);
 // Compile the actual runnable README example, including its assertions, in every consumer mode.
-string guide = File.ReadAllText(Path.Combine(root, "Bbt.OpenTui.Testing", "README.md")).ReplaceLineEndings("\n");
-string[] example = guide.Split("```csharp\n", 2)[1].Split("\n```", 2)[0].Split("\n\n", 2);
+ReadmeSample.VerifyFixtures();
+string guide = File.ReadAllText(Path.Combine(root, "Bbt.OpenTui.Testing", "README.md"));
+(string imports, string body) = ReadmeSample.Extract(guide);
 File.WriteAllText(Path.Combine(workspace, "TestingSample.cs"), $$"""
-{{example[0]}}
+{{imports}}
 internal static class TestingSample
 {
     internal static async Task RunAsync()
     {
-{{example[1]}}
+{{body}}
     }
 }
 """);

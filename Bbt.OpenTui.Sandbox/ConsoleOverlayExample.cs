@@ -30,6 +30,18 @@ internal static class ConsoleOverlayExample
         host.Root.Add(instructions);
         host.Root.Add(preview);
         console.CopyRequested += (_, selection) => preview.Content = $"Selected: {selection}";
+        if (verify)
+        {
+            bool announcedInputReady = false;
+            host.FrameRendered += (_, _) =>
+            {
+                if (announcedInputReady) return;
+                announcedInputReady = true;
+                // A PTY can see the first frame before its output ticket is acknowledged on the owner.
+                // FrameRendered follows publication of the already-visible overlay's hit area.
+                instructions.Content += "\nCONSOLE-INPUT-READY";
+            };
+        }
 
         bool wroteInitialLog = false;
         host.Resized += (_, _) =>

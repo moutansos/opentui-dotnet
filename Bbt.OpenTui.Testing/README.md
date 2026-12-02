@@ -14,6 +14,7 @@ package, or move the body into an async test in your own test framework. It
 mounts and focuses a real input field, edits through terminal input, and checks
 the native presentation. The package verifier compiles and runs this example.
 
+<!-- package-verifier-sample -->
 ```csharp
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Testing;
