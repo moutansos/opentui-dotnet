@@ -88,12 +88,9 @@ internal static class CodeChunkProjection
 
         void EmitUntil(int end)
         {
-            // A skipped suffix suppresses all captures there and never contributes to a replacement's source range.
-            if (offset < skipUntil)
-            {
-                offset = Math.Min(end, skipUntil);
-                lastConceal = -1;
-            }
+            // A skipped suffix emits nothing. Let the next non-skipped interval decide
+            // whether the previous replacement continues.
+            if (offset < skipUntil) offset = Math.Min(end, skipUntil);
             if (offset < end) Emit(end);
             offset = end;
         }

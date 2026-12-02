@@ -335,10 +335,10 @@ await scene.Render().Presentation;
 - `BaseHighlight` names an optional initial style group. More-specific captures overlay
   less-specific ones; equal-specificity captures apply in query/hook order. `Conceal` defaults
   to `true`; it applies capture conceal metadata and `conceal.*` groups. Generated ranges snap
-  outward to .NET text elements, and a contiguous conceal replacement is emitted once, even if
-  another capture intersects it. Skipped trailing whitespace is outside the replacement's range.
-  Existing `StyledText` rules apply to hook-supplied chunks,
-  including links. Use `Content` to update the source; the renderable controls view text.
+  outward to .NET text elements. A nested whitespace skip leaves a surviving outer replacement
+  and its source range intact. Whitespace skipped after a replacement stays outside its range.
+  Existing `StyledText` rules apply to hook-supplied chunks, including links. Use `Content` to
+  update the source; the renderable controls view text.
 - `PlainText`, selected bytes and line information refer to the actual native document. Unlike
   pinned `Code.ts`, logical line numbers aren't remapped to raw source after conceal or a hook
   rewrites text. Use the chunk hook's source ranges for source offsets. The upstream internal

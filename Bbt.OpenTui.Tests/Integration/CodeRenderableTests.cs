@@ -203,7 +203,10 @@ public sealed class CodeRenderableTests
     [DataRow("ab c", "c")]
     [DataRow("x! y", "x y")]
     [DataRow("x!\r\n@ \u0301y", "x- y")]
-    public async Task ConcealSuffixNeverEmitsOrExtendsAReplacementRange(string content, string expected)
+    [DataRow("ab cd", "!d")]
+    [DataRow("ab\r\ncd", "!d")]
+    [DataRow("ab cxdq", "XXXxXq")]
+    public async Task ConcealSuffixPreservesNativeTextAndExactSourceRanges(string content, string expected)
     {
         (ImmutableArray<CodeHighlight> Captures, CodeSourceRange[] Ranges) fixture = content switch
         {
@@ -211,9 +214,19 @@ public sealed class CodeRenderableTests
                 [new(3, 4)]),
             "x! y" => ([new(1, 2, "conceal", Conceal: " "), new(3, 4, "keyword")],
                 [new(0, 1), new(1, 2), new(3, 4)]),
-            _ => ([new(1, 2, "conceal", Conceal: "-", ConcealLines: ""), new(2, 3, "conceal", Conceal: "*"),
+            "x!\r\n@ \u0301y" => ([new(1, 2, "conceal", Conceal: "-", ConcealLines: ""), new(2, 3, "conceal", Conceal: "*"),
                 new(4, 5, "conceal", Conceal: " "), new(7, 8, "keyword")],
                 [new(0, 1), new(1, 2), new(4, 5), new(7, 8)]),
+            "ab cd" => ([new(0, 4, "conceal", Conceal: "!"), new(1, 2, "conceal", Conceal: " "), new(4, 5, "keyword")],
+                [new(0, 4), new(4, 5)]),
+            "ab\r\ncd" => ([new(0, 5, "conceal", Conceal: "!"), new(1, 2, "conceal", Conceal: " ", ConcealLines: ""),
+                new(5, 6, "keyword")], [new(0, 5), new(5, 6)]),
+            // Identical replacement text from distinct captures must stay separate, including across the skipped space.
+            "ab cxdq" => ([new(0, 1, "conceal", Conceal: "X"), new(1, 2, "conceal", Conceal: "X"),
+                new(1, 2, "conceal", Conceal: " "), new(3, 4, "conceal", Conceal: "X"),
+                new(5, 6, "conceal", Conceal: "X"), new(6, 7, "keyword")],
+                [new(0, 1), new(1, 2), new(3, 4), new(4, 5), new(5, 6), new(6, 7)]),
+            _ => throw new ArgumentOutOfRangeException(nameof(content)),
         };
         await using HostedRuntimeDriver driver = new(2, 6);
         var scene = driver.Host.Context;
