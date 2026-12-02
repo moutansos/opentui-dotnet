@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.2.0</Version>
+    <Description>Deterministic headless rendering, snapshots and input for testing Bbt.OpenTui applications.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/moutansos/opentui-dotnet</RepositoryUrl>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
+    <InternalsVisibleTo Include="Bbt.OpenTui.Tests" />
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="../LICENSE" Pack="true" PackagePath="/" />
+    <None Include="../native/notices/LICENSE" Pack="true" PackagePath="notices/" />
+  </ItemGroup>
+  <!-- This assembly uses the matching managed assembly's internal host seams. -->
+  <Target Name="PinOpenTuiPackageDependency" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions Update="@(_ProjectReferencesWithVersions)">
+        <ProjectVersion>[%(_ProjectReferencesWithVersions.ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
+</Project>

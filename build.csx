@@ -60,7 +60,7 @@ root.SetAction(result =>
         }
         if (p || c)
         {
-            Stage("Pack", () => Run("dotnet", "pack", "Bbt.OpenTui", "-c", "Release", "-o", ".build_output/packages"));
+            Stage("Pack", () => Run("dotnet", "pack", "Bbt.OpenTui.slnx", "-c", "Release", "-o", ".build_output/packages"));
             Stage("Package consumer", () => Run("dotnet", "run", "--project", "native/PackageVerifier", "--", rootPath));
         }
         return 0;

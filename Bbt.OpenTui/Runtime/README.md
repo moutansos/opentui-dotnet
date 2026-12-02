@@ -955,7 +955,10 @@ See the [pin and allocator details](../../native/CONTEXT-DIAGNOSTICS.md) and run
 
 ## Deterministic headless driver
 
-`Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver` drives the production `CliRenderer`
+For application tests, use [`Bbt.OpenTui.Testing`](../../Bbt.OpenTui.Testing/README.md).
+Its public `TestRenderer` shares the driver described below.
+
+`Bbt.OpenTui.Testing/HostedRuntimeDriver.cs` drives the production `CliRenderer`
 over one checked Context/Session, with memory output, explicit dimensions and a
 shared manual `TimeProvider` (10 FPS, so one frame interval is 100 ms). The owner
 uses that same clock for input, frame pacing and native pump deadlines. The harness

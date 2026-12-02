@@ -81,6 +81,13 @@ await host.RunAsync();
   config, measured leaves and floating-point edges. Hosted tree nodes have no
   standalone Yoga handle; use `LayoutOptions` and `GetLayout` for scene geometry.
 
+## Testing applications
+
+[`Bbt.OpenTui.Testing`](Bbt.OpenTui.Testing/README.md) provides a deterministic
+test renderer, manual clock, keyboard and mouse input, frame snapshots and a
+recorder. The guide includes a runnable application test that needs no terminal
+or assertion framework. Use the same version of Testing and `Bbt.OpenTui`.
+
 ## Build and verify
 
 Use SDK **10.0.114** (see `global.json`), Python 3.11+, binutils, a C11 compiler

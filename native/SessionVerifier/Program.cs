@@ -504,7 +504,7 @@ internal static partial class Program
 
     private static async Task TerminalAndClock()
     {
-        ManualClock clock = new();
+        ManualTimeProvider clock = new();
         using ResourceContext owner = new(clock);
         using NativeSession session = new(owner, 8, 1);
         await session.SetupTerminalAsync(TerminalOptions.None).WaitAsync(Limit);
@@ -521,10 +521,10 @@ internal static partial class Program
                 session.Control(core => { if (!core.IsDestroyed) core.Drive(); return 0; });
                 return 0;
             });
-            clock.AdvanceNativeDeadline();
+            if (clock.UntilNextTimer is { } delay && delay <= TimeSpan.FromSeconds(1)) clock.Advance(delay);
         }
         await closing.WaitAsync(Limit);
-        Check(clock.Fires > 0, "native close WAIT_UNTIL driven by manual TimeProvider deadlines");
+        Check(clock.TimersFired > 0, "native close WAIT_UNTIL driven by manual TimeProvider deadlines");
         Check(session.TerminalState == TerminalState.Restored && session.State == SessionState.Closed, "normal close actually restored terminal");
     }
     private static async Task Endpoint()
@@ -709,45 +709,4 @@ internal static partial class Program
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    // Controller-only clock, real Session lifecycle/output. No fake geometry or native timer sleeps.
-    private sealed class ManualClock : TimeProvider
-    {
-        private readonly object gate = new();
-        private readonly List<Timer> timers = new();
-        private long ticks;
-        internal int Fires;
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() { lock (gate) return ticks; }
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        { Timer timer = new(this, callback, state); lock (gate) timers.Add(timer); timer.Change(dueTime, period); return timer; }
-        internal void AdvanceNativeDeadline()
-        {
-            List<Timer> due;
-            lock (gate)
-            {
-                long next = timers.Where(t => t.Due is not null).Select(t => t.Due!.Value).DefaultIfEmpty(long.MaxValue).Min();
-                if (next == long.MaxValue || next - ticks > TimeSpan.FromSeconds(1).Ticks) return;
-                ticks = next; due = timers.Where(t => t.Due <= ticks).ToList();
-                foreach (Timer timer in due) timer.Due = null;
-            }
-            foreach (Timer timer in due) { Fires++; timer.Fire(); }
-        }
-        private sealed class Timer(ManualClock clock, TimerCallback callback, object? state) : ITimer
-        {
-            internal long? Due;
-            private bool disposed;
-            public bool Change(TimeSpan dueTime, TimeSpan period)
-            {
-                lock (clock.gate)
-                {
-                    if (disposed) return false;
-                    if (period != Timeout.InfiniteTimeSpan) throw new InvalidOperationException("Expected one-shot timer");
-                    Due = dueTime == Timeout.InfiniteTimeSpan ? null : checked(clock.ticks + dueTime.Ticks); return true;
-                }
-            }
-            internal void Fire() => callback(state);
-            public void Dispose() { lock (clock.gate) { disposed = true; Due = null; } }
-            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
-        }
-    }
 }

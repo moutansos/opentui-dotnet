@@ -8,6 +8,12 @@ the [#93 terminal lifecycle](../Bbt.OpenTui/Runtime/README.md#terminal-lifecycle
 and [#94 input](CONTEXT-INPUT.md) guides for the input boundary. No
 second layout, paint, hit model, or Session pump was added.
 
+Since #125, the driver, clock and frame snapshot live in
+[`Bbt.OpenTui.Testing`](../Bbt.OpenTui.Testing/README.md). The package's public
+`TestRenderer` uses the same driver as the repository tests. `FrameVerifier`
+source-links the package's driver and the production host so the checked paths
+and existing transport/teardown probes still run together under JIT, trim and AOT.
+
 ## What to assert
 
 - `HostedRuntimeDriver` drives the real host and its canonical memory Session.

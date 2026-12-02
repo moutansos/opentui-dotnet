@@ -33,9 +33,9 @@
     <Compile Include="../../Bbt.OpenTui/Rendering/FrameDraft.cs" Link="Production/FrameDraft.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/FrameDrawingSurface.Colors.cs;../../Bbt.OpenTui/Rendering/FrameColors.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Rendering/Renderer.cs" Link="Production/Renderer.cs" />
-    <Compile Include="../../Bbt.OpenTui.Tests/Harness/FrameSnapshot.cs" Link="Harness/FrameSnapshot.cs" />
+    <Compile Include="../../Bbt.OpenTui.Testing/FrameSnapshot.cs;../../Bbt.OpenTui.Testing/SceneTestMode.cs;../../Bbt.OpenTui.Testing/ManualTimeProvider.cs" Link="Testing/%(Filename)%(Extension)" />
+    <Using Include="Bbt.OpenTui.Testing" />
     <Compile Include="../../Bbt.OpenTui.Tests/Harness/RendererHarness.cs" Link="Harness/RendererHarness.cs" />
-    <Compile Include="../../Bbt.OpenTui.Tests/Harness/SceneTestMode.cs" Link="Harness/SceneTestMode.cs" />
     <EmbeddedResource Include="../opentui.lock.json" LogicalName="opentui.lock.json" />
     <None Include="$(NativeRoot)/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
