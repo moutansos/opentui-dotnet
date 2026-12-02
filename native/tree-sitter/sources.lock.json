@@ -1,0 +1,49 @@
+{
+  "openTuiCommit": "d4a2af24ba50636da5f222367f91746a1bf89644",
+  "sources": {
+    "tree-sitter": {
+      "repository": "tree-sitter/tree-sitter",
+      "version": "0.25.10",
+      "commit": "da6fe9beb4f7f67beb75914ca8e0d48ae48d6406",
+      "sha256": "d7ccf512347cac69a151ff174140ae6563ea01c6424b62dd963c977cfa8a0992",
+      "license": "Tree-sitter.MIT.txt"
+    },
+    "tree-sitter-javascript": {
+      "repository": "tree-sitter/tree-sitter-javascript",
+      "version": "0.25.0",
+      "commit": "44c892e0be055ac465d5eeddae6d3e194424e7de",
+      "sha256": "a13fa28148e41bb939b2c2b8cd73c4b4295273b70cbac55a7a589020f52b9611",
+      "license": "JavaScript.MIT.txt"
+    },
+    "tree-sitter-typescript": {
+      "repository": "tree-sitter/tree-sitter-typescript",
+      "version": "0.23.2",
+      "commit": "f975a621f4e7f532fe322e13c4f79495e0a7b2e7",
+      "sha256": "4de2e82e557810eecb93cb3b31fbb3bd28ba4c91ba9a6c6164bcaa074125b7b5",
+      "license": "TypeScript.MIT.txt"
+    },
+    "tree-sitter-markdown": {
+      "repository": "tree-sitter-grammars/tree-sitter-markdown",
+      "version": "0.5.1",
+      "commit": "2dfd57f547f06ca5631a80f601e129d73fc8e9f0",
+      "sha256": "74138adf4535291593560d401bf0a6f0b3cc8a0c43d0912f462e5590f7e8fbb9",
+      "license": "Markdown.MIT.txt"
+    },
+    "tree-sitter-zig": {
+      "repository": "tree-sitter-grammars/tree-sitter-zig",
+      "version": "1.1.2",
+      "commit": "b670c8df85a1568f498aa5c8cae42f51a90473c0",
+      "sha256": "c7af5b1a992fcaffdf50a11a9974fbf8f09d20c4d9ef42245ac90c152dd3a85a",
+      "license": "Zig.MIT.txt"
+    }
+  },
+  "queries": {
+    "javascript.highlights.scm": "c90e849891a3c8698992e10efdeaff7e7a8f98da47f941489566cb9e60f639b5",
+    "markdown.highlights.scm": "f3b02df1a9213cfecfb6936bce8db2f777edd523fc23ed890695e6cb4552d556",
+    "markdown.injections.scm": "a2bf8c052454acbe765970a4ad2706c60cad7b62a762b927e28f60af1a0ef516",
+    "markdown_inline.highlights.scm": "ca9a109ddd21c5ffdc6b84f00c0a4b2eeb55ae36a0b8eeb9b02348269c5acd22",
+    "typescript.highlights.scm": "8e823819058d480c450ca4ef377a05675f6ed6f7c0460a69b972cdbe940c0893",
+    "typescriptreact.highlights.scm": "a5c4f80e3877362ede003c734f26539a7f603ef51945494d226bf4a46ce260d1",
+    "zig.highlights.scm": "f2232f0fde717543e4541cec871dd8633cb9bc6b5d1686a56b2d469c1dd9e6b6"
+  }
+}

@@ -45,6 +45,8 @@ root.SetAction(result =>
         else throw new ArgumentException("Select --native-restore, --native-pin, --native-ci, --build, --test, --pack or --ci.");
         if (p || c)
             Stage("Matched native source bundle", () => Acquisition.Pin(rootPath, Acquisition.Version, "linux-x64", off, verifyOnly: true).GetAwaiter().GetResult());
+        if (b || t || p || c)
+            Stage("Pinned Tree-sitter grammars", () => Run("python3", off ? ["native/tree-sitter/build.py", "--offline"] : ["native/tree-sitter/build.py"]));
         if (b || c) Stage("Build", () => Run("dotnet", "build", "Bbt.OpenTui.slnx", "-c", "Release"));
         if (t || c) Stage("Native tests", () => Run("dotnet", "test", "Bbt.OpenTui.Tests", "-c", "Release"));
         // Headless render of every demo; the interactive menu is verified by hand.

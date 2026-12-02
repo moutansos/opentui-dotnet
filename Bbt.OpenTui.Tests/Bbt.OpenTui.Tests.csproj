@@ -5,9 +5,11 @@
     <PackageReference Include="MSTest.TestAdapter" />
     <PackageReference Include="MSTest.TestFramework" />
     <ProjectReference Include="../Bbt.OpenTui.Testing/Bbt.OpenTui.Testing.csproj" />
+    <ProjectReference Include="../Bbt.OpenTui.TreeSitter/Bbt.OpenTui.TreeSitter.csproj" />
     <Using Include="Bbt.OpenTui.Testing" />
     <Compile Include="../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs" Link="Sandbox/DemoPaintSurface.cs" />
     <Compile Include="../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
     <None Include="Snapshots/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/tree-sitter-opentui-0.8.4.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
