@@ -34,6 +34,64 @@ public sealed class TestingPackageTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ManualTimeRunsTheWholeDueBatchBeforeReportingFailures(bool multipleFailures)
+    {
+        ManualTimeProvider clock = new();
+        List<string> calls = [];
+        FormatException firstFailure = new("first callback");
+        InvalidOperationException secondFailure = new("second callback");
+        using ITimer later = clock.CreateTimer(_ => calls.Add("disposed"), null, TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+        using ITimer nested = clock.CreateTimer(_ => calls.Add("nested"), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        using ITimer first = clock.CreateTimer(_ =>
+        {
+            calls.Add("first");
+            later.Dispose();
+            nested.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+            clock.Advance(TimeSpan.Zero);
+            throw firstFailure;
+        }, null, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+        using ITimer second = clock.CreateTimer(_ =>
+        {
+            calls.Add("second");
+            if (multipleFailures) throw secondFailure;
+        }, null, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+        using ITimer last = clock.CreateTimer(_ => calls.Add("last"), null, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+
+        if (multipleFailures)
+        {
+            AggregateException error = Assert.ThrowsExactly<AggregateException>(() => clock.Advance(TimeSpan.Zero));
+            CollectionAssert.AreEqual(new Exception[] { firstFailure, secondFailure }, error.InnerExceptions.ToArray());
+        }
+        else Assert.AreSame(firstFailure, Assert.ThrowsExactly<FormatException>(() => clock.Advance(TimeSpan.Zero)));
+
+        Assert.AreEqual(0, clock.PendingTimers);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        CollectionAssert.AreEqual(new[] { "first", "nested", "second", "last" }, calls);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ThrowingTimerDoesNotStrandAPacedNativeFrame(bool advanceThroughFlush)
+    {
+        await using TestRenderer test = await TestRenderer.CreateAsync(new() { TargetFps = 10 });
+        TimeSpan frameInterval = TimeSpan.FromMilliseconds(100);
+        FormatException timerFailure = new("callback failed before the frame deadline ran");
+        // Register before the render is scheduled, so this application timer runs first.
+        using ITimer broken = test.Clock.CreateTimer(_ => throw timerFailure, null, frameInterval, Timeout.InfiniteTimeSpan);
+        await test.DispatchAsync(() => test.Renderer.Root.Add(new TextRenderable(test.Renderer.Context) { Content = "ready" }));
+        Assert.AreEqual(" ", (await test.CaptureAsync()).GetText(0, 0, 1));
+
+        Assert.AreSame(timerFailure, await Assert.ThrowsExactlyAsync<FormatException>(() =>
+            advanceThroughFlush ? test.FlushAsync(maxPasses: 1) : test.AdvanceAsync(frameInterval)));
+        await test.FlushAsync();
+        Assert.AreEqual(frameInterval, test.Clock.GetElapsedTime(0));
+        Assert.AreEqual("ready", (await test.CaptureAsync()).GetText(0, 0, 5));
+    }
+
+    [TestMethod]
     public async Task PresentationAndRecorderOwnTheDeliveredFrames()
     {
         await using TestRenderer test = await TestRenderer.CreateAsync(new() { Width = 12, Height = 2 });
@@ -99,6 +157,44 @@ public sealed class TestingPackageTests
         Assert.AreEqual("🧪", keys[5].Text);
         Assert.AreEqual("a\né👩‍💻", pastes.Single().Text);
         Assert.IsTrue(pastes.Single().IsComplete);
+    }
+
+    [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task LegacyControlChordsStayDistinctFromNamedControlKeys(TerminalInputParserMode parserMode)
+    {
+        await using TestRenderer test = await TestRenderer.CreateAsync(new() { ParserMode = parserMode });
+        List<KeyEventArgs> keys = [];
+        await test.DispatchAsync(() => test.Renderer.KeyDown += (_, key) => keys.Add(key));
+
+        foreach ((string letter, string namedKey, string rawSequence) in new[]
+        {
+            ("h", "backspace", "\x7f"), ("i", "tab", "\t"), ("j", "linefeed", "\n"), ("m", "enter", "\r"),
+        })
+        {
+            foreach (KeyModifiers modifiers in new[] { KeyModifiers.Control, KeyModifiers.Alt | KeyModifiers.Control })
+            foreach (string spelling in new[] { letter, letter.ToUpperInvariant() })
+            {
+                await test.Keyboard.PressKeyAsync(spelling, modifiers);
+                KeyEventArgs key = keys.Single();
+                Assert.AreEqual((letter, modifiers, InputProtocol.ModifyOtherKeys), (key.Key, key.Modifiers, key.Protocol));
+                Assert.IsNull(key.Text);
+                keys.Clear();
+            }
+
+            await test.Keyboard.PressKeyAsync(namedKey);
+            KeyEventArgs named = keys.Single();
+            Assert.AreEqual((namedKey, KeyModifiers.None, InputProtocol.Legacy, rawSequence),
+                (named.Key, named.Modifiers, named.Protocol, named.RawSequence));
+            keys.Clear();
+        }
+
+        await test.Keyboard.PressKeyAsync("c", KeyModifiers.Control);
+        KeyEventArgs ctrlC = keys.Single();
+        Assert.AreEqual(("c", KeyModifiers.Control, InputProtocol.Legacy, "\x03"),
+            (ctrlC.Key, ctrlC.Modifiers, ctrlC.Protocol, ctrlC.RawSequence));
     }
 
     [TestMethod]

@@ -64,7 +64,9 @@ if (!after[2, 0].IsContinuation || before.Diff(after).Count == 0 || recorder.Fra
   and runs timers due at that timestamp once, in registration order, on the
   calling thread. Periodic timers rearm from that timestamp; missed periods are
   coalesced. Advances must be nonnegative and leave UTC time representable.
-  Call `Advance(TimeSpan.Zero)` to run already-due timers. Use
+  Call `Advance(TimeSpan.Zero)` to run already-due timers. Callback failures
+  surface after the due batch runs: one failure is rethrown as-is, and multiple
+  failures are combined in an `AggregateException`. Use
   `test.AdvanceAsync` for the hosted clock, so timer callbacks run on the UI
   owner and ready work drains afterward. Dispose application-owned timers yourself.
 - Checked native retention verification is on by default (`SceneTestMode.Verify`).
@@ -99,8 +101,9 @@ with the scheduler state and last presented text. Run failures propagate.
 `home`/`end`, `insert`/`delete`, `pageup`/`pagedown`, `f1`–`f12`) or one Unicode
 scalar. Pass flags from `KeyModifiers`. Legacy mode uses ordinary terminal
 sequences and uses modifyOtherKeys for character combinations that need explicit
-modifiers. `TestKeyboardMode.ModifyOtherKeys` prefers those explicit sequences
-for modified character keys. `TestKeyboardMode.Kitty` supports the decoder's
+modifiers, such as Ctrl+H/I/J/M and their Alt variants.
+`TestKeyboardMode.ModifyOtherKeys` prefers those explicit sequences for modified
+character keys. `TestKeyboardMode.Kitty` supports the decoder's
 additional function key names, distinct Alt and Meta, and `KeyEventKind.Repeat`
 and `Release`; Kitty linefeed is Enter. Legacy Escape advances the manual clock
 to resolve the parser's Escape ambiguity before the next report. `TypeTextAsync`

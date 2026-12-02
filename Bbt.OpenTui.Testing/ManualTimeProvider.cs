@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 namespace Bbt.OpenTui.Testing;
 
 /// <summary>Deterministic monotonic time. Advance fires due timers synchronously; UI work remains on the production dispatcher.</summary>
@@ -62,7 +64,8 @@ public sealed class ManualTimeProvider : TimeProvider
         }
     }
 
-    /// <summary>Moves time forward, then invokes due callbacks once in registration order on the calling thread.</summary>
+    /// <summary>Moves time forward, then invokes due callbacks once in registration order on the calling thread.
+    /// Reports one callback failure directly or multiple failures as an <see cref="AggregateException"/> after the batch.</summary>
     public void Advance(TimeSpan amount)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(amount, TimeSpan.Zero);
@@ -76,7 +79,17 @@ public sealed class ManualTimeProvider : TimeProvider
                 timer.Due = timer.Period == Timeout.InfiniteTimeSpan ? null : SaturatingAdd(timestamp, timer.Period.Ticks);
             if (due.Count != 0) SignalTimerChanged();
         }
-        foreach (ManualTimer timer in due) timer.Fire();
+
+        // The due batch is already disarmed or rearmed. Do not lose any of those firings on an exception.
+        List<Exception>? failures = null;
+        foreach (ManualTimer timer in due)
+        {
+            try { timer.Fire(); }
+            catch (Exception error) { (failures ??= []).Add(error); }
+        }
+        if (failures is null) return;
+        if (failures.Count == 1) ExceptionDispatchInfo.Throw(failures[0]);
+        throw new AggregateException(failures);
     }
 
     private static long SaturatingAdd(long ticks, long delay) => delay > long.MaxValue - ticks ? long.MaxValue : ticks + delay;

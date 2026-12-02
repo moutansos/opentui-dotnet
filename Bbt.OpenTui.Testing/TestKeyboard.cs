@@ -93,8 +93,12 @@ public sealed class TestKeyboard
                 char letter = wire[0];
                 if (modifiers is KeyModifiers.Control or (KeyModifiers.Control | KeyModifiers.Alt))
                 {
-                    string control = ((char)(char.ToUpperInvariant(letter) - '@')).ToString();
-                    return modifiers.HasFlag(KeyModifiers.Alt) ? "\x1b" + control : control;
+                    char control = (char)(char.ToUpperInvariant(letter) - '@');
+                    if (control is not ('\b' or '\t' or '\n' or '\r'))
+                        return modifiers.HasFlag(KeyModifiers.Alt) ? "\x1b" + control : control.ToString();
+
+                    // These C0 bytes name other keys. Send the unshifted letter with explicit modifiers instead.
+                    code = char.ToLowerInvariant(letter);
                 }
                 if (modifiers == KeyModifiers.Shift) return char.ToUpperInvariant(letter).ToString();
             }
