@@ -21,6 +21,8 @@ if (!contentsOnly || args[0] == "--contents-tests")
     }
 }
 if (contentsOnly) return;
+string feed = Path.Combine(root, ".build_output/packages");
+ContentsVerifier.VerifyTesting(Path.Combine(feed, $"Bbt.OpenTui.Testing.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 string workspace = Path.Combine("/tmp/opencode", "opentui-package-consumer-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(workspace);
 Console.WriteLine("Package consumer workspace: " + workspace);
@@ -33,8 +35,22 @@ File.WriteAllText(Path.Combine(workspace, "Directory.Packages.props"), "<Project
 File.WriteAllText(Path.Combine(workspace, "Consumer.csproj"), $$"""
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
-  <ItemGroup><PackageReference Include="Bbt.OpenTui" Version="{{packageVersion}}" /></ItemGroup>
+  <ItemGroup><PackageReference Include="Bbt.OpenTui.Testing" Version="[{{packageVersion}}]" /></ItemGroup>
 </Project>
+""");
+// Compile the actual runnable README example, including its assertions, in every consumer mode.
+ReadmeSample.VerifyFixtures();
+string guide = File.ReadAllText(Path.Combine(root, "Bbt.OpenTui.Testing", "README.md"));
+(string imports, string body) = ReadmeSample.Extract(guide);
+File.WriteAllText(Path.Combine(workspace, "TestingSample.cs"), $$"""
+{{imports}}
+internal static class TestingSample
+{
+    internal static async Task RunAsync()
+    {
+{{body}}
+    }
+}
 """);
 File.WriteAllText(Path.Combine(workspace, "Program.cs"), $$"""
 using Bbt.OpenTui;
@@ -209,13 +225,29 @@ using (LayoutTree layout = new())
     selection.Selection.Clear();
     if (selectedEditor.View.Selection is not null) throw new Exception("selection projection clear");
 }
+TextReader inputBeforeSample = Console.In;
+TextWriter outputBeforeSample = Console.Out, errorBeforeSample = Console.Error;
+await TestingSample.RunAsync();
+if (!ReferenceEquals(inputBeforeSample, Console.In) || !ReferenceEquals(outputBeforeSample, Console.Out) || !ReferenceEquals(errorBeforeSample, Console.Error))
+    throw new Exception("Testing renderer changed process console streams");
 Console.WriteLine("OK");
 return 0;
 """);
 
-string feed = Path.Combine(root, ".build_output/packages");
 string cache = Path.Combine(workspace, "nuget-cache");
-File.WriteAllText(Path.Combine(workspace, "NuGet.Config"), $"<configuration><packageSources><clear/><add key=\"local\" value=\"{System.Security.SecurityElement.Escape(feed)}\"/><add key=\"nuget\" value=\"https://api.nuget.org/v3/index.json\"/></packageSources></configuration>");
+File.WriteAllText(Path.Combine(workspace, "NuGet.Config"), $"""
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="{System.Security.SecurityElement.Escape(feed)}" />
+    <add key="nuget" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="local"><package pattern="Bbt.OpenTui" /><package pattern="Bbt.OpenTui.Testing" /></packageSource>
+    <packageSource key="nuget"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+""");
 
 await Run("dotnet", ["build", "-c", "Release"]);
 await Smoke("dotnet", [Path.Combine(workspace, "bin/Release/net10.0/Consumer.dll")]);
@@ -281,6 +313,7 @@ async Task<string> Run(string file, IEnumerable<string> arguments, bool quiet = 
     info.Environment["TERM"] = "dumb";
     info.Environment["COLUMNS"] = "1";
     info.Environment["LINES"] = "1";
+    info.Environment["OTUI_SHOW_STATS"] = "1"; // Test defaults ignore the process overlay setting.
     info.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = Path.Combine(workspace, "extracted");
 
     using Process process = Process.Start(info) ?? throw new Exception("Unable to start " + file);

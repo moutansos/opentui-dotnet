@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text;
 using Bbt.OpenTui.Rendering;
 
-namespace Bbt.OpenTui.Tests.Harness;
+namespace Bbt.OpenTui.Testing;
 
 /// <summary>An owned native cell copy. This never holds a Session, native storage or a live lease.</summary>
 public sealed class FrameSnapshot(CellFrame cells)
@@ -13,6 +13,7 @@ public sealed class FrameSnapshot(CellFrame cells)
     public string NativeVersion => frame.NativeVersion;
     public string Rid => frame.Rid;
     public WidthMethod WidthMethod => frame.WidthMethod;
+    public IReadOnlyList<Cell> Cells => frame.Cells;
     public Cell this[int x, int y] => frame[x, y];
     public string GetText(int x, int y, int width) => frame.GetText(x, y, width);
     public IReadOnlyList<Cell> GetRow(int y) => GetRegion(0, y, Width, 1);
@@ -74,15 +75,16 @@ public sealed class FrameSnapshot(CellFrame cells)
             return new(channels[0], channels[1], channels[2], channels[3]);
         }
 
-        Cell[] cells = root.GetProperty("Cells").EnumerateArray().Select(c => new Cell(
-            c.GetProperty("Text").GetString()!,
+        JsonElement encodedCells = root.GetProperty("Cells");
+        if (encodedCells.GetArrayLength() != checked(width * height))
+            throw new InvalidDataException("Snapshot cell count does not match dimensions.");
+
+        Cell[] cells = encodedCells.EnumerateArray().Select(c => new Cell(
+            c.GetProperty("Text").GetString() ?? throw new InvalidDataException("Missing snapshot cell text."),
             ColorFrom(c.GetProperty("Foreground")),
             ColorFrom(c.GetProperty("Background")),
             (TextAttributes)c.GetProperty("Attributes").GetUInt32(),
             c.GetProperty("IsContinuation").GetBoolean())).ToArray();
-
-        if (cells.Length != checked(width * height))
-            throw new InvalidDataException("Snapshot cell count does not match dimensions.");
 
         if (!Enum.TryParse(root.GetProperty("WidthMethod").GetString(), out WidthMethod method) || !Enum.IsDefined(method))
             throw new InvalidDataException("Unknown snapshot width method.");
@@ -93,6 +95,7 @@ public sealed class FrameSnapshot(CellFrame cells)
 
     public IReadOnlyList<string> Diff(FrameSnapshot actual)
     {
+        ArgumentNullException.ThrowIfNull(actual);
         List<string> diff = new();
         if (NativeVersion != actual.NativeVersion) diff.Add($"NativeVersion: {NativeVersion} -> {actual.NativeVersion}");
         if (Rid != actual.Rid) diff.Add($"Rid: {Rid} -> {actual.Rid}");

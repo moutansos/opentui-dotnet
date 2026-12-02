@@ -131,8 +131,10 @@ Full `dotnet script build.csx -- --ci` includes the production solution, tests,
 sandbox `--check`/`--host-check`, and `verify-host.py`. It builds a fresh NuGet
 package, checks the selected DLL's embedded lock, the nuspec, native payload,
 notices and guide, requires the exact asset paths and the repository URL and
-commit of the source checkout, and rejects tampered/stale package contents. The isolated
-consumer restores from that package and runs framework-dependent JIT, trimmed
+commit of the source checkout, and rejects tampered/stale package contents. It also
+verifies the managed-only `Bbt.OpenTui.Testing` package, its notices, provenance
+and exact main dependency. The isolated consumer restores both packages from the
+local feed, compiles the runnable Testing readme example, and runs framework-dependent JIT, trimmed
 self-contained, trimmed single-file and NativeAOT, including missing/corrupt
 library negatives and `verify-headless.py` on a real PTY. The eight focused gates
 are acquisition plus `AbiVerifier`, `OwnerVerifier`, `BufferVerifier`,
@@ -168,6 +170,7 @@ inputs as durable release assets, following
 | Input | Local path |
 | --- | --- |
 | Assembly and matching native binary/header/notices | `.build_output/packages/Bbt.OpenTui.0.2.0.nupkg` |
+| Managed test toolkit with exact main dependency | `.build_output/packages/Bbt.OpenTui.Testing.0.2.0.nupkg` |
 | OpenTUI, FFmpeg, zlib and build-tool sources, plus relink inputs | `.build_output/source/opentui-0.8.4-corresponding-source.tar` |
 | Immutable version, commit, library/header and source checksums | `native/opentui.lock.json` |
 | Source member manifest and relink instructions | `native/SOURCE-BUNDLE.json`, `native/SOURCE-RELINK.md` (also in the package) |

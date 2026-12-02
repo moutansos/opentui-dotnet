@@ -18,6 +18,8 @@
     <Compile Include="../../Bbt.OpenTui/NativeResource.cs" Link="Production/NativeResource.cs" />
     <Compile Include="../../Bbt.OpenTui/NativeExceptions.cs" Link="Production/NativeExceptions.cs" />
     <Compile Include="../../Bbt.OpenTui/NativeDiagnostics.cs" Link="Production/NativeDiagnostics.cs" />
+    <Compile Include="../../Bbt.OpenTui.Testing/ManualTimeProvider.cs" Link="Testing/ManualTimeProvider.cs" />
+    <Using Include="Bbt.OpenTui.Testing" />
     <EmbeddedResource Include="../opentui.lock.json" LogicalName="opentui.lock.json" />
     <None Include="$(NativeRoot)/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

@@ -1,11 +1,14 @@
-namespace Bbt.OpenTui.Tests.Harness;
+using System.Runtime.ExceptionServices;
+
+namespace Bbt.OpenTui.Testing;
 
 /// <summary>Deterministic monotonic time. Advance fires due timers synchronously; UI work remains on the production dispatcher.</summary>
-internal sealed class ManualTimeProvider : TimeProvider
+public sealed class ManualTimeProvider : TimeProvider
 {
     private readonly object gate = new();
     private readonly List<ManualTimer> timers = [];
     private long timestamp;
+    private int timersFired;
     private TaskCompletionSource timerChanged = NewSignal();
 
     internal Task TimerChanged { get { lock (gate) return timerChanged.Task; } }
@@ -17,13 +20,16 @@ internal sealed class ManualTimeProvider : TimeProvider
     }
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(GetTimestamp());
     internal Action? BeforeTimestamp { get; set; }
     public override long GetTimestamp()
     {
         BeforeTimestamp?.Invoke();
         lock (gate) return timestamp;
     }
-    internal int PendingTimers { get { lock (gate) return timers.Count(timer => timer.Due is not null); } }
+    /// <summary>Number of armed timers, including a timer already due but not yet fired.</summary>
+    public int PendingTimers => SampleTimers().Count;
+    internal int TimersFired => Volatile.Read(ref timersFired);
     internal string DescribePendingTimers()
     {
         lock (gate) return string.Join(", ", timers.Where(timer => timer.Due is not null)
@@ -43,33 +49,50 @@ internal sealed class ManualTimeProvider : TimeProvider
         }
     }
 
-    internal TimeSpan? UntilNextTimer => SampleTimers().Delay;
+    /// <summary>Time to the next armed timer, zero if already due, or null if none are armed.</summary>
+    public TimeSpan? UntilNextTimer => SampleTimers().Delay;
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
+        ArgumentNullException.ThrowIfNull(callback);
         lock (gate)
         {
             ManualTimer timer = new(this, callback, state);
-            timers.Add(timer);
             timer.Change(dueTime, period);
+            timers.Add(timer);
             return timer;
         }
     }
 
-    internal void Advance(TimeSpan amount)
+    /// <summary>Moves time forward, then invokes due callbacks once in registration order on the calling thread.
+    /// Reports one callback failure directly or multiple failures as an <see cref="AggregateException"/> after the batch.</summary>
+    public void Advance(TimeSpan amount)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(amount, TimeSpan.Zero);
         List<ManualTimer> due;
         lock (gate)
         {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(amount.Ticks, (DateTimeOffset.MaxValue - DateTimeOffset.UnixEpoch).Ticks - timestamp, nameof(amount));
             timestamp += amount.Ticks;
             due = timers.Where(timer => timer.Due <= timestamp).ToList();
             foreach (ManualTimer timer in due)
-                timer.Due = timer.Period == Timeout.InfiniteTimeSpan ? null : timestamp + timer.Period.Ticks;
+                timer.Due = timer.Period == Timeout.InfiniteTimeSpan ? null : SaturatingAdd(timestamp, timer.Period.Ticks);
             if (due.Count != 0) SignalTimerChanged();
         }
-        foreach (ManualTimer timer in due) timer.Fire();
+
+        // The due batch is already disarmed or rearmed. Do not lose any of those firings on an exception.
+        List<Exception>? failures = null;
+        foreach (ManualTimer timer in due)
+        {
+            try { timer.Fire(); }
+            catch (Exception error) { (failures ??= []).Add(error); }
+        }
+        if (failures is null) return;
+        if (failures.Count == 1) ExceptionDispatchInfo.Throw(failures[0]);
+        throw new AggregateException(failures);
     }
+
+    private static long SaturatingAdd(long ticks, long delay) => delay > long.MaxValue - ticks ? long.MaxValue : ticks + delay;
 
     /// <summary>Fault injection for a provider that invokes its one-shot callback before the due timestamp.</summary>
     internal void FireOneShotEarly() => FireOneShotEarly(maximumRemaining: null);
@@ -101,15 +124,23 @@ internal sealed class ManualTimeProvider : TimeProvider
             lock (clock.gate)
             {
                 if (disposed) return false;
-                long? due = dueTime == Timeout.InfiniteTimeSpan ? null : clock.timestamp + dueTime.Ticks;
+                if (dueTime < TimeSpan.Zero && dueTime != Timeout.InfiniteTimeSpan)
+                    throw new ArgumentOutOfRangeException(nameof(dueTime));
+                if (period < TimeSpan.Zero && period != Timeout.InfiniteTimeSpan)
+                    throw new ArgumentOutOfRangeException(nameof(period));
+                long? due = dueTime == Timeout.InfiniteTimeSpan ? null : SaturatingAdd(clock.timestamp, dueTime.Ticks);
                 if (due != Due) clock.SignalTimerChanged();
                 Due = due;
-                Period = period;
+                Period = period == TimeSpan.Zero ? Timeout.InfiniteTimeSpan : period;
                 return true;
             }
         }
 
-        internal void Fire() => callback(state);
+        internal void Fire()
+        {
+            Interlocked.Increment(ref clock.timersFired);
+            callback(state);
+        }
 
         public void Dispose()
         {

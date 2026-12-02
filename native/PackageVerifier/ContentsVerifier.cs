@@ -134,6 +134,67 @@ internal static class ContentsVerifier
         return target![0] == '/' ? target[1..] : target;
     }
 
+    internal static void VerifyTesting(string package, string root, string sourceCommit, string version)
+    {
+        const string id = "Bbt.OpenTui.Testing";
+        const string nuspecPath = id + ".nuspec";
+        const string assemblyPath = "lib/net10.0/" + id + ".dll";
+        using ZipArchive archive = ZipFile.OpenRead(package);
+        using Stream relationships = Open(RelationshipsPath);
+        XElement links = XDocument.Load(relationships).Root!;
+        string core = RelationshipTarget(links, CorePropertiesRelationship);
+        Require(core == DeterministicCoreProperties || HasGuidCorePropertiesName(core), "Unexpected Testing package core-properties path");
+        Require(RelationshipTarget(links, ManifestRelationship) == nuspecPath, "Wrong Testing package manifest relationship");
+        Dictionary<string, string> files = new(StringComparer.Ordinal)
+        {
+            ["README.md"] = id + "/README.md",
+            ["LICENSE"] = "LICENSE",
+            ["notices/LICENSE"] = "native/notices/LICENSE",
+        };
+        HashSet<string> expected = new(files.Keys, StringComparer.Ordinal)
+        {
+            nuspecPath, assemblyPath, RelationshipsPath, "[Content_Types].xml", core,
+        };
+        if (archive.GetEntry(".signature.p7s") is not null) expected.Add(".signature.p7s");
+        Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
+            "Unexpected Testing package asset set; only the Testing assembly, readme and notices should ship.");
+        foreach ((string name, string path) in files)
+        {
+            using Stream entry = Open(name);
+            using MemoryStream copy = new();
+            entry.CopyTo(copy);
+            Require(copy.ToArray().SequenceEqual(File.ReadAllBytes(Path.Combine(root, path))), "Stale Testing package " + name);
+        }
+
+        using Stream nuspec = Open(nuspecPath);
+        XElement manifest = XDocument.Load(nuspec).Root!;
+        XNamespace ns = manifest.Name.Namespace;
+        XElement metadata = manifest.Element(ns + "metadata")!;
+        Require((string?)metadata.Element(ns + "id") == id && (string?)metadata.Element(ns + "version") == version,
+            "Testing package identity or version does not match the main package");
+        Require((string?)metadata.Element(ns + "license") == "MIT" && (string?)metadata.Element(ns + "readme") == "README.md",
+            "Testing package license or readme metadata is missing");
+        XElement? repository = metadata.Element(ns + "repository");
+        Require((string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl &&
+            (string?)repository.Attribute("commit") == sourceCommit, "Testing package repository provenance mismatch");
+        XElement group = metadata.Element(ns + "dependencies")!.Elements().Single();
+        XElement dependency = group.Elements().Single();
+        Require(group.Name == ns + "group" && (string?)group.Attribute("targetFramework") == "net10.0" && dependency.Name == ns + "dependency" &&
+            (string?)dependency.Attribute("id") == "Bbt.OpenTui" && (string?)dependency.Attribute("version") == $"[{version}]",
+            "Testing must depend only on the exact matched main package");
+
+        using Stream assembly = Open(assemblyPath);
+        using MemoryStream dll = new();
+        assembly.CopyTo(dll);
+        dll.Position = 0;
+        using PEReader pe = new(dll);
+        Require(ReadAssemblyInformationalVersion(pe.GetMetadataReader()) == version + "+" + sourceCommit,
+            "Testing assembly source revision mismatch");
+        Console.WriteLine($"Testing package contents verified: {package} (source commit {sourceCommit})");
+
+        Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing Testing package entry: " + name);
+    }
+
     private static bool HasGuidCorePropertiesName(string path) => path.StartsWith(CorePropertiesPrefix, StringComparison.Ordinal)
         && path.Length == CorePropertiesPrefix.Length + 32 + CorePropertiesExtension.Length
         && path.EndsWith(CorePropertiesExtension, StringComparison.Ordinal)

@@ -25,7 +25,7 @@ if (args is ["--text-demo-snapshot", var demoName])
     IDemo demo = demoName switch { "styled-text" => new StyledTextDemo(), "text-nodes" => new TextNodesDemo(), _ => throw new ArgumentException("Unknown text demo.") };
     using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
     demo.Run(host);
-    Console.WriteLine(new Bbt.OpenTui.Tests.Harness.FrameSnapshot(host.Capture()).Serialize());
+    Console.WriteLine(new FrameSnapshot(host.Capture()).Serialize());
     return;
 }
 if (args.Contains("--drag-pty"))
@@ -58,6 +58,7 @@ var frames = new FrameSchedulingTests();
 var animation = new AnimationTests();
 var post = new PostProcessingTests();
 var headless = new HeadlessDriverTests();
+var testing = new TestingPackageTests();
 var diagnostics = new RenderingDiagnosticsTests();
 var consoleOverlay = new ConsoleOverlayTests();
 var box = new NativeBoxTests();
@@ -537,6 +538,22 @@ var splitFooter = new SplitFooterTests();
     ($"Box/Golden/{nameof(golden.TransparentNativeBoxBorderComposesOverVisibleGlyphs)}", golden.TransparentNativeBoxBorderComposesOverVisibleGlyphs),
     Test($"Golden/{nameof(golden.UnicodeFrameMatchesReviewedGolden)}", golden.UnicodeFrameMatchesReviewedGolden),
     Test($"Golden/{nameof(golden.ReviewedNativeUnicodeCellBoundaries)}", golden.ReviewedNativeUnicodeCellBoundaries),
+    Test($"Testing/{nameof(testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder)}", testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder),
+    Test("Testing/ManualTimeCallbackFailure", () => testing.ManualTimeRunsTheWholeDueBatchBeforeReportingFailures(false)),
+    Test("Testing/ManualTimeMultipleCallbackFailures", () => testing.ManualTimeRunsTheWholeDueBatchBeforeReportingFailures(true)),
+    ("Testing/PacedFrameAfterTimerFailure/Advance", () => testing.ThrowingTimerDoesNotStrandAPacedNativeFrame(false)),
+    ("Testing/PacedFrameAfterTimerFailure/Flush", () => testing.ThrowingTimerDoesNotStrandAPacedNativeFrame(true)),
+    ($"Testing/{nameof(testing.PresentationAndRecorderOwnTheDeliveredFrames)}", testing.PresentationAndRecorderOwnTheDeliveredFrames),
+    ("Testing/LegacyKeys", () => testing.NamedKeysTypeAndPasteThroughTheRealInputSource(TestKeyboardMode.Legacy)),
+    ("Testing/LegacyControlChords/Managed", () => testing.LegacyControlChordsStayDistinctFromNamedControlKeys(TerminalInputParserMode.Managed)),
+    ("Testing/LegacyControlChords/Native", () => testing.LegacyControlChordsStayDistinctFromNamedControlKeys(TerminalInputParserMode.Native)),
+    ("Testing/LegacyControlChords/Shadow", () => testing.LegacyControlChordsStayDistinctFromNamedControlKeys(TerminalInputParserMode.Shadow)),
+    ("Testing/ModifyOtherKeys", () => testing.NamedKeysTypeAndPasteThroughTheRealInputSource(TestKeyboardMode.ModifyOtherKeys)),
+    ("Testing/KittyManaged", () => testing.KittyReportsHaveRealModifiersAndEventKindsWithoutNegotiating(TerminalInputParserMode.Managed)),
+    ("Testing/KittyNative", () => testing.KittyReportsHaveRealModifiersAndEventKindsWithoutNegotiating(TerminalInputParserMode.Native)),
+    ("Testing/KittyShadow", () => testing.KittyReportsHaveRealModifiersAndEventKindsWithoutNegotiating(TerminalInputParserMode.Shadow)),
+    ($"Testing/{nameof(testing.MouseRoutesClickDragAndHorizontalScrollAgainstPresentedHits)}", testing.MouseRoutesClickDragAndHorizontalScrollAgainstPresentedHits),
+    ($"Testing/{nameof(testing.WaitsDriveManualDeadlinesAndDistinguishVisualAndSchedulerIdle)}", testing.WaitsDriveManualDeadlinesAndDistinguishVisualAndSchedulerIdle),
     ($"Headless/{nameof(headless.StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically)}", headless.StatefulUiMountsChangesRendersInspectsAndDisposesDeterministically),
     ($"Headless/{nameof(headless.RunUntilIdleDistinguishesNoPendingWorkFromABoundedLiveLoop)}", headless.RunUntilIdleDistinguishesNoPendingWorkFromABoundedLiveLoop),
     ($"Headless/{nameof(headless.WorkAlreadyDueRunsWithinTheOperationThatCausedIt)}", headless.WorkAlreadyDueRunsWithinTheOperationThatCausedIt),
@@ -796,7 +813,7 @@ static void ScrollDemo(IDemo demo, string body, string heading)
 static async Task KeyboardDiagnosticWaitsForSubmittedPresentation()
 {
     TimeSpan timeout = TimeSpan.FromSeconds(10);
-    var clock = new Bbt.OpenTui.Tests.Harness.ManualTimeProvider();
+    var clock = new ManualTimeProvider();
     bool writable = false;
     TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     using RenderContext scene = new(new NativeSession(40, 3, SessionOutput.ToWriter(bytes =>

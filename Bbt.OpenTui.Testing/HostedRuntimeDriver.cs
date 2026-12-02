@@ -5,7 +5,7 @@ using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Runtime;
 
-namespace Bbt.OpenTui.Tests.Harness;
+namespace Bbt.OpenTui.Testing;
 
 /// <summary>Drives the production host, Context owner, scheduler, input decoder and native scene
 /// with a manual clock. There are no wall-clock sleeps, terminal I/O or second runtime: raw bytes, resizes and EOF
@@ -17,8 +17,10 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private readonly DriverInput source = new();
+    private readonly bool recordHistory;
     private Task? run;
     private bool runObserved, disposed;
+    private long presentations, lastChangedPresentation;
 
     internal ManualTimeProvider Clock { get; } = new();
     internal CliRenderer Host { get; }
@@ -39,18 +41,21 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// <param name="borrowedScene">Optional reusable memory scene; the new host supplies its own clock and input.</param>
     internal HostedRuntimeDriver(int width = 20, int height = 3, bool terminal = false, TerminalInputOptions? input = null,
         SessionOutput? output = null, SessionOptions? sessionOptions = null, CliRendererOptions? options = null, bool alternateScreen = true,
-        SceneTestMode sceneMode = SceneTestMode.Verify, RenderContext? borrowedScene = null, int targetFps = 10)
+        SceneTestMode sceneMode = SceneTestMode.Verify, RenderContext? borrowedScene = null, int targetFps = 10,
+        bool headlessKittyInput = false, bool recordHistory = true)
     {
         if (!Enum.IsDefined(sceneMode)) throw new ArgumentOutOfRangeException(nameof(sceneMode));
         if (borrowedScene is not null && (terminal || output is not null || sessionOptions is not null))
             throw new ArgumentException("Supply a borrowed memory scene or select Session creation options.", nameof(borrowedScene));
+        if (headlessKittyInput && terminal) throw new ArgumentException("A terminal test negotiates Kitty input over the wire.", nameof(headlessKittyInput));
         options = (options ?? new()) with { TimeProvider = Clock, TargetFps = targetFps, Input = input ?? options?.Input ?? new() };
-        Host = borrowedScene is not null ? new(borrowedScene, null, false, options, () => source)
+        this.recordHistory = recordHistory;
+        Host = borrowedScene is not null ? new(borrowedScene, null, false, options, () => source, headlessKittyInput: headlessKittyInput)
             : terminal
             ? CliRenderer.CreateTerminal(output ?? SessionOutput.MemoryOutput(), () => source, alternateScreen, options,
                 width: width, height: height, sessionOptions: sessionOptions)
             : new(new RenderContext(new NativeSession(width, height, output, sessionOptions, timeProvider: Clock)),
-                null, true, options, () => source);
+                null, true, options, () => source, headlessKittyInput: headlessKittyInput);
         try { sceneMode.Apply(Host.Context.Session); }
         catch (Exception primary)
         {
@@ -58,8 +63,13 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
             catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
             throw;
         }
-        Host.FrameRendered += (_, frame) => Frames.Add(frame);
-        Host.FrameAttempted += (_, frame) => Attempts.Add(frame);
+        Host.FrameRendered += (_, frame) =>
+        {
+            presentations++;
+            if (recordHistory) Frames.Add(frame);
+            else if (presentations == 1 || Host.GetNativeStats().CellsUpdated != 0) lastChangedPresentation = presentations;
+        };
+        if (recordHistory) Host.FrameAttempted += (_, frame) => Attempts.Add(frame);
     }
 
     /// <summary>Starts and drains ready work, but does not wait for blocked frame delivery.</summary>
@@ -143,6 +153,69 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// a blocked transport, or any other work that cannot reach quiescence in the given pass budget.</summary>
     internal async Task<int> RunUntilIdleAsync(int maxPasses = DefaultMaxPasses)
     {
+        int first = 0;
+        Observation settled = await DriveAsync(maxPasses, sample: observation => first = observation.Attempts);
+        return settled.Attempts - first;
+    }
+
+    internal async Task<FrameSnapshot> RenderOnceAsync(int maxPasses)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxPasses);
+        long first = 0;
+        await InvokeAsync(() =>
+        {
+            first = presentations;
+            Host.RequestRender();
+        });
+        Observation result = await DriveAsync(maxPasses, (observation, _) => Task.FromResult(observation.Presentations > first));
+        if (result.Presentations <= first || result.Presented is null) throw NotIdle("(requested frame did not present)", result);
+        return new(result.Presented);
+    }
+
+    internal Task WaitForVisualIdleAsync(int quietFrames, int maxPasses)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(quietFrames, 1);
+        long first = 0;
+        return DriveAsync(maxPasses, (observation, _) => Task.FromResult(
+            observation.Presentations - Math.Max(first, observation.LastChangedPresentation) >= quietFrames),
+            sample: observation => first = observation.Presentations);
+    }
+
+    internal async Task WaitForAsync(Func<bool> predicate, int maxPasses)
+    {
+        bool matched = false;
+        Observation result = await DriveAsync(maxPasses, async (observation, token) =>
+        {
+            if (!observation.State.Ending)
+                await InvokeAsync(() =>
+                {
+                    if (!token.IsCancellationRequested) matched = predicate();
+                }).WaitAsync(token);
+            return matched;
+        });
+        if (!matched) throw NotIdle("(became idle before the predicate matched)", result);
+    }
+
+    internal async Task<FrameSnapshot> WaitForFrameAsync(Func<FrameSnapshot, bool> predicate, int maxPasses)
+    {
+        FrameSnapshot? matched = null;
+        CellFrame? previous = null;
+        Observation result = await DriveAsync(maxPasses, (observation, _) =>
+        {
+            if (observation.Presented is { } cells && !ReferenceEquals(previous, cells))
+            {
+                previous = cells;
+                FrameSnapshot frame = new(cells);
+                if (predicate(frame)) matched = frame;
+            }
+            return Task.FromResult(matched is not null);
+        });
+        return matched ?? throw NotIdle("(became idle before the frame predicate matched)", result);
+    }
+
+    private async Task<Observation> DriveAsync(int maxPasses, Func<Observation, CancellationToken, Task<bool>>? stop = null,
+        Action<Observation>? sample = null)
+    {
         ArgumentOutOfRangeException.ThrowIfNegative(maxPasses);
         Task activeRun = RequireRun();
         using CancellationTokenSource bound = new(Timeout);
@@ -150,12 +223,14 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         try
         {
             Observation observed = await ObserveAsync(activeRun, bound.Token);
-            int first = observed.Attempts;
+            sample?.Invoke(observed);
             int advances = 0, readyPasses = 0, settlingPasses = 0;
             while (true)
             {
                 last = observed.State;
-                if (last.IsIdle) return observed.Attempts - first;
+                if (stop is not null && !last.Ending && last.QueuedWork == 0 && !last.OwnerMaintenance && !last.OutputFailed &&
+                    await stop(observed, bound.Token)) return observed;
+                if (last.IsIdle) return observed;
                 if (last.QueuedWork != 0 || last.OwnerMaintenance)
                 {
                     if (readyPasses++ == maxPasses) throw NotIdle($"after {maxPasses} passes (owner work still queued)", observed);
@@ -295,7 +370,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     }
 
     private readonly record struct Observation(DriverState State, int Attempts, CellFrame? Presented, Task NextOwnerTurn, Task TimerChanged,
-        Exception? OutputFailure = null, bool Advanced = false);
+        Exception? OutputFailure = null, bool Advanced = false, long Presentations = 0, long LastChangedPresentation = 0);
 
     private async Task RethrowCompletedRunFailureAsync(Task activeRun)
     {
@@ -326,7 +401,8 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
                 TimeSpan? delay = advance && !cancellation.IsCancellationRequested && queued == 0 && !maintenance
                     ? ending ? pump : next : null;
                 if (delay is { } amount) Clock.Advance(amount);
-                return new Observation(snapshot, Attempts.Count, session.PresentedFrame, nextTurn, changed, failure, delay.HasValue);
+                return new Observation(snapshot, Attempts.Count, session.PresentedFrame, nextTurn, changed, failure, delay.HasValue,
+                    presentations, lastChangedPresentation);
             }).WaitAsync(cancellation);
         }
         catch (ObjectDisposedException) when (owner.State.IsNativeDestroyed)
@@ -397,7 +473,8 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         try
         {
             await AwaitShutdownAsync(Host.DisposeAsync().AsTask());
-            await WaitForTimerDisposalsAsync();
+            // The internal tests also verify timer retirement. Public callers may own timers on this provider.
+            if (recordHistory) await WaitForTimerDisposalsAsync();
         }
         catch (Exception cleanup) when (primary is not null) { throw new AggregateException(primary, cleanup); }
         if (primary is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw();

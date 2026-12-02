@@ -12,6 +12,7 @@ import termios
 import time
 
 
+INPUT_READY = b'CONSOLE-INPUT-READY'
 COPY_PREVIEW = re.compile(rb'Selected:(?: |\x1b\[[0-9;]*[Hm])*CONSOLE')
 
 
@@ -29,7 +30,8 @@ def check(executable, command):
         deadline = time.monotonic() + 15
         sent = sent_copy = sent_replies = False
         while process.poll() is None:
-            assert time.monotonic() < deadline, (bytes(screen[-2000:]), bytes(diagnostics))
+            assert time.monotonic() < deadline, (command, INPUT_READY in screen, sent_copy, sent,
+                                                 bytes(screen[-2000:]), bytes(diagnostics))
             for source in select.select(sources, [], [], 0.10)[0]:
                 chunk = os.read(source, 65536)
                 if not chunk:
@@ -43,7 +45,7 @@ def check(executable, command):
                 assert not diagnostics, 'Console.Error escaped capture'
                 assert not (termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO))
                 if command == b'q' and not COPY_PREVIEW.search(screen):
-                    if not sent_copy:
+                    if not sent_copy and INPUT_READY in screen:
                         # The 40%-high bottom panel's first log row is terminal row 17.
                         # Drag across CONSOLE, then explicitly request the in-scene copy preview.
                         os.write(master, b'\x1b[<0;1;17M\x1b[<32;7;17M\x1b[<0;7;17m\x1b[99;6u')
@@ -67,7 +69,8 @@ def check(executable, command):
         assert b'\\x1B]777;capture-only\\x07' in screen
         assert b'\x1b]52;' not in screen
         if command == b'q':
-            assert sent_copy and COPY_PREVIEW.search(screen)
+            preview = COPY_PREVIEW.search(screen)
+            assert sent_copy and preview and setup < screen.index(INPUT_READY) < preview.start() < restore
         assert screen.index(b'CONSOLE-RESTORED-OUT') > restore
         assert diagnostics == b'CONSOLE-RESTORED-ERROR\n', bytes(diagnostics)
         assert termios.tcgetattr(slave) == before

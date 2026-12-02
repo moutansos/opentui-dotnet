@@ -25,6 +25,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
     private readonly Action outputObserver;
     private readonly bool? setupAlternateScreen;
     private readonly bool terminalDimensions;
+    private readonly bool headlessKittyInput; // Synthetic input can already use Kitty without negotiating on a terminal.
     private readonly int startupCursorReports;
     private readonly bool hostMultiplexer;
     private FrameScheduler? scheduler;
@@ -123,7 +124,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
 
     internal CliRenderer(RenderContext context, Renderer? renderer, bool ownsContext, CliRendererOptions? options,
         Func<IHostInput>? createInput = null, bool? setupAlternateScreen = null, bool terminalDimensions = false,
-        int startupCursorReports = 3, bool hostMultiplexer = false, TerminalSize? initialSize = null)
+        int startupCursorReports = 3, bool hostMultiplexer = false, TerminalSize? initialSize = null, bool headlessKittyInput = false)
     {
         this.options = Validate(options);
         initialOverlayEnabled = this.options.DebugOverlayEnabled ?? ReadOverlayEnvironment();
@@ -134,6 +135,9 @@ public sealed partial class CliRenderer : IAsyncDisposable
         if (this.options.Input.ParserMode == TerminalInputParserMode.Shadow) inputShadow = new();
         if (setupAlternateScreen is not null && !ownsContext)
             throw new ArgumentException("Terminal setup requires the host to own the scene's Session.", nameof(ownsContext));
+        if (headlessKittyInput && (setupAlternateScreen is not null || terminalDimensions || createInput is null))
+            throw new ArgumentException("Headless Kitty input requires a supplied input source without terminal setup.", nameof(headlessKittyInput));
+        this.headlessKittyInput = headlessKittyInput;
         if (renderer is not null && !ReferenceEquals(context.Session, renderer.Session))
             throw new InvalidOperationException("Renderer and scene must share the same Session.");
         if (setupAlternateScreen is not null) context.Session.ClaimHostTerminal(admissionIdentity);
@@ -467,7 +471,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
     }
 
     private void UpdateInputExpectations() => decoder!.Expect(awaitingStartupDa1, cursorReportsRemaining,
-        negotiatedKitty != KittyKeyboardFlags.None, startupThemeOutstanding || themeOutstanding || paletteProbe is { IndexedSent: > 0 }, pixelOutstanding && !pixelExpired);
+        headlessKittyInput || negotiatedKitty != KittyKeyboardFlags.None, startupThemeOutstanding || themeOutstanding || paletteProbe is { IndexedSent: > 0 }, pixelOutstanding && !pixelExpired);
 
     private void EndStartupReplies()
     {

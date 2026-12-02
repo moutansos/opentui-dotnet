@@ -11,10 +11,12 @@
     <Compile Include="../../Bbt.OpenTui/PostProcessing/*.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Rendering/PostProcessingTests.cs" Link="Cases/PostProcessingTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/AnimationTests.cs" Link="Cases/AnimationTests.cs" />
-    <Compile Include="../../Bbt.OpenTui.Tests/Harness/HostedRuntimeDriver.cs;../../Bbt.OpenTui.Tests/Harness/ManualTimeProvider.cs;../../Bbt.OpenTui.Tests/Harness/InputParserHarness.cs;../../Bbt.OpenTui.Tests/Harness/BufferHarness.cs" Link="Harness/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Testing/*.cs" Exclude="../../Bbt.OpenTui.Testing/FrameSnapshot.cs;../../Bbt.OpenTui.Testing/SceneTestMode.cs;../../Bbt.OpenTui.Testing/ManualTimeProvider.cs" Link="Testing/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Harness/InputParserHarness.cs;../../Bbt.OpenTui.Tests/Harness/BufferHarness.cs" Link="Harness/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Input/TerminalInputParserTests.cs;../../Bbt.OpenTui.Tests/Input/TerminalProtocolParserTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/FrameSchedulingTests.cs;../../Bbt.OpenTui.Tests/Rendering/LifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HeadlessDriverTests.cs" Link="Cases/HeadlessDriverTests.cs" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/TestingPackageTests.cs" Link="Cases/TestingPackageTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/RenderingDiagnosticsTests.cs" Link="Cases/RenderingDiagnosticsTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/ConsoleOverlayTests.cs" Link="Cases/ConsoleOverlayTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SelectionTests.cs" Link="Cases/SelectionTests.cs" />

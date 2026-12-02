@@ -41,7 +41,7 @@ internal static class EnhancedKeyDecoder
     internal static string? FunctionalName(int code) => Functional.GetValueOrDefault(code);
 
     // Canonical identities for Kitty event-type forms without a numeric key in the first field.
-    private static int? FunctionalCode(string name)
+    internal static int? FunctionalCode(string name)
     {
         foreach ((int code, string key) in Functional)
             if (key == name && code is not (8 or >= FirstFunctional and < FirstFunctional + 4)) return code;

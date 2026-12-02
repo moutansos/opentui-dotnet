@@ -999,7 +999,7 @@ internal static class Program
 
     private static unsafe void TerminalRestoration()
     {
-        ManualClock clock = new();
+        ManualTimeProvider clock = new();
         using ResourceContext owner = new(new(), clock);
         NativeSessionShutdown? participant = null;
         ot_handle session = owner.Native.Invoke(NativeOperation.Mutation, state =>
@@ -1031,7 +1031,9 @@ internal static class Program
                     case OT_PUMP_OUTPUT_PENDING:
                         owner.Native.Control(state => { DrainCopied(state, session); state.WakeClose(); return 0; });
                         break;
-                    case OT_PUMP_WAIT_UNTIL: clock.AdvanceToNextTimer(); break;
+                    case OT_PUMP_WAIT_UNTIL:
+                        clock.Advance(clock.UntilNextTimer ?? throw new InvalidDataException("Expected a scheduled native deadline"));
+                        break;
                     case OT_PUMP_AGAIN: break;
                     default: owner.Native.State.WakeClose(); break;
                 }
@@ -1040,7 +1042,7 @@ internal static class Program
             catch (ObjectDisposedException) when (owner.Native.State.IsNativeDestroyed) { break; }
         }
         Wait(owner.Native.State.ThreadExited);
-        Check(participant!.RestorationCompleted && !participant.TerminalNeedsRestoration && !participant.Cancelled && clock.TimerFires > 0, "native deadline-driven terminal restoration, no implicit cancel");
+        Check(participant!.RestorationCompleted && !participant.TerminalNeedsRestoration && !participant.Cancelled && clock.TimersFired > 0, "native deadline-driven terminal restoration, no implicit cancel");
     }
 
     private static unsafe void DrainCopied(NativeOwnerState state, ot_handle session)
@@ -1088,53 +1090,4 @@ internal static class Program
         }
     }
 
-    // Clock/transport are test seams, never native resource or geometry substitutes.
-    private sealed class ManualClock : TimeProvider
-    {
-        private readonly object gate = new();
-        private readonly List<ManualTimer> timers = new();
-        private long ticks;
-        internal int TimerFires;
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() { lock (gate) return ticks; }
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch + TimeSpan.FromTicks(GetTimestamp());
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            ManualTimer timer = new(this, callback, state);
-            lock (gate) timers.Add(timer);
-            timer.Change(dueTime, period);
-            return timer;
-        }
-        internal void AdvanceToNextTimer()
-        {
-            List<ManualTimer> due;
-            lock (gate)
-            {
-                long next = timers.Where(t => t.Due is not null).Select(t => t.Due!.Value).DefaultIfEmpty(long.MaxValue).Min();
-                if (next == long.MaxValue) throw new InvalidDataException("Expected a scheduled native deadline");
-                ticks = Math.Max(ticks, next);
-                due = timers.Where(t => t.Due <= ticks).ToList();
-                foreach (ManualTimer timer in due) timer.Due = null;
-            }
-            foreach (ManualTimer timer in due) { TimerFires++; timer.Fire(); }
-        }
-        private sealed class ManualTimer(ManualClock clock, TimerCallback callback, object? state) : ITimer
-        {
-            internal long? Due;
-            private bool disposed;
-            public bool Change(TimeSpan dueTime, TimeSpan period)
-            {
-                lock (clock.gate)
-                {
-                    if (disposed) return false;
-                    if (period != Timeout.InfiniteTimeSpan) throw new InvalidOperationException("Only one-shot timers expected");
-                    Due = dueTime == Timeout.InfiniteTimeSpan ? null : checked(clock.ticks + dueTime.Ticks);
-                    return true;
-                }
-            }
-            internal void Fire() => callback(state);
-            public void Dispose() { lock (clock.gate) { disposed = true; Due = null; } }
-            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
-        }
-    }
 }
