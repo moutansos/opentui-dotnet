@@ -436,7 +436,7 @@ public class TextareaRenderable : EditBufferRenderable
         (uint Start, uint End)? sel = View.Selection;
         if (sel is { } selection && selection.End > selection.Start)
         {
-            Buffer.SetCursorByOffset(toStart ? selection.Start : selection.End);
+            Buffer.SetCursorByOffset(toStart ? selection.Start : selection.End, respectVirtual: false);
             ClearEditorSelection();
             return true;
         }
@@ -457,7 +457,7 @@ public class TextareaRenderable : EditBufferRenderable
     {
         if (!select && CollapseSelection(true)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
-        Buffer.MoveLeft();
+        Buffer.MoveHorizontal(right: false, respectVirtual: !select);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
         else ClearEditorSelection();
         return PublishCursor();
@@ -469,7 +469,7 @@ public class TextareaRenderable : EditBufferRenderable
     {
         if (!select && CollapseSelection(false)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
-        Buffer.MoveRight();
+        Buffer.MoveHorizontal(right: true, respectVirtual: !select);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
         else ClearEditorSelection();
         return PublishCursor();
@@ -480,7 +480,7 @@ public class TextareaRenderable : EditBufferRenderable
     public bool MoveUp(bool select = false) => Edit(() =>
     {
         uint anchor = (uint)Buffer.CursorPosition.Offset;
-        View.MoveUpVisual();
+        View.MoveVertical(down: false, respectVirtual: !select);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
         else ClearEditorSelection();
         return PublishCursor();
@@ -491,7 +491,7 @@ public class TextareaRenderable : EditBufferRenderable
     public bool MoveDown(bool select = false) => Edit(() =>
     {
         uint anchor = (uint)Buffer.CursorPosition.Offset;
-        View.MoveDownVisual();
+        View.MoveVertical(down: true, respectVirtual: !select);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
         else ClearEditorSelection();
         return PublishCursor();
@@ -504,7 +504,7 @@ public class TextareaRenderable : EditBufferRenderable
         if (!select && CollapseSelection(false)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         LogicalCursor next = Buffer.NextWordBoundary();
-        Buffer.SetCursorByOffset(next.Offset);
+        Buffer.SetCursorByOffset(next.Offset, respectVirtual: !select);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
         else ClearEditorSelection();
         return PublishCursor();
@@ -515,7 +515,7 @@ public class TextareaRenderable : EditBufferRenderable
         if (!select && CollapseSelection(true)) return PublishCursor();
         uint anchor = (uint)Buffer.CursorPosition.Offset;
         LogicalCursor previous = Buffer.PrevWordBoundary();
-        Buffer.SetCursorByOffset(previous.Offset);
+        Buffer.SetCursorByOffset(previous.Offset, respectVirtual: !select);
         if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
         else ClearEditorSelection();
         return PublishCursor();

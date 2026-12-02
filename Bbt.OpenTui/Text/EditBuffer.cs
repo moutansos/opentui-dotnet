@@ -15,8 +15,20 @@ public enum EditChangeKind : uint
 /// <summary>An editable document. Its views share content and a logical caret, but own their viewport and selection.</summary>
 public sealed unsafe class EditBuffer : NativeResource
 {
-    private readonly TextResourceState<EventHandler<EditChangeKind>> lifetime;
+    private sealed class EditLifetime : TextResourceState<EventHandler<EditChangeKind>>
+    {
+        internal ExtmarksController? Extmarks { get; set; }
+        internal override void Retire()
+        {
+            Extmarks?.Retire();
+            Extmarks = null;
+            base.Retire();
+        }
+    }
+
+    private readonly EditLifetime lifetime;
     private readonly Queue<(uint Kind, Action? After)> notifications = new();
+    private HashSet<ushort>? manualHighlightReferences;
     private bool delivering;
     private int notificationDepth;
     private int operationDepth;
@@ -28,6 +40,7 @@ public sealed unsafe class EditBuffer : NativeResource
     // Mark the scene's presented mapping stale before any editor subscriber can reenter.
     // This observer only marks accepted native content changes; user notifications keep their order.
     internal Action? SceneContentChanged { get; set; }
+    internal Action? ExtmarkPaintChanged { get; set; }
     // Shared by the document and every view that can mutate its projected editor state.
     // Admission can provide an acceptance callback for an edit during gesture cleanup.
     internal Func<Action?>? AdmitSceneMutation { get; set; }
@@ -64,10 +77,10 @@ public sealed unsafe class EditBuffer : NativeResource
 
     public EditBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode) : this(owner, widthMethod, new()) { }
 
-    private EditBuffer(ResourceContext owner, WidthMethod method, TextResourceState<EventHandler<EditChangeKind>> lifetime)
+    private EditBuffer(ResourceContext owner, WidthMethod method, EditLifetime lifetime)
         : base(owner, Create(owner, method, lifetime)) => this.lifetime = lifetime;
 
-    private static NativeRegistration Create(ResourceContext owner, WidthMethod method, TextResourceState<EventHandler<EditChangeKind>> lifetime)
+    private static NativeRegistration Create(ResourceContext owner, WidthMethod method, EditLifetime lifetime)
     {
         ArgumentNullException.ThrowIfNull(owner);
         var options = TextAbi.DocumentOptions(method);
@@ -91,18 +104,25 @@ public sealed unsafe class EditBuffer : NativeResource
         remove => lifetime.Remove(value);
     }
 
-    internal T Mutate<T>(Func<NativeOwnerState, ot_handle, T> operation, Action? after = null, bool sceneProjection = false) =>
+    /// <summary>Experimental marks shared by this document and its views.</summary>
+    public ExtmarksController Extmarks => Use(NativeOperation.MeasurementRead, (_, _) => lifetime.Extmarks ??= new(this));
+    internal bool HasVirtualExtmarks => lifetime.Extmarks is { HasVirtual: true };
+
+    internal T Mutate<T>(Func<NativeOwnerState, ot_handle, T> operation, Action? after = null, bool sceneProjection = false,
+        Func<ExtmarksController, Action<T, bool>>? track = null) =>
         Use(NativeOperation.Mutation, (state, handle) =>
         {
             Action? acceptSceneMutation = sceneProjection ? null : AdmitSceneMutation?.Invoke();
-            return state.RunEditMutation(handle, () => operation(state, handle), (events, accepted) =>
+            var complete = lifetime.Extmarks is { } extmarks ? track?.Invoke(extmarks) : null;
+            T result = default!;
+            return state.RunEditMutation(handle, () => result = operation(state, handle), (events, accepted) =>
             {
                 if (accepted) acceptSceneMutation?.Invoke();
-                Deliver(events, accepted ? after : null);
+                Deliver(events, accepted ? after : null, accepted && complete is not null ? changed => complete(result, changed) : null);
             });
         });
 
-    private void Deliver(List<uint>? events, Action? after)
+    private void Deliver(List<uint>? events, Action? after, Action<bool>? complete)
     {
         if (!IsLive) return;
         bool contentChanged = false;
@@ -120,7 +140,14 @@ public sealed unsafe class EditBuffer : NativeResource
         if (contentChanged) SceneContentChanged?.Invoke();
         if (after is not null) notifications.Enqueue((0, after));
         if (operationDepth == 0) QueueOperationChanged();
-        PublishNotifications();
+        // Accepted marker state must be visible even to the first raw observer. If only
+        // native highlight projection fails, the accepted edit must still be published.
+        Exception? primary = null;
+        try { complete?.Invoke(contentChanged); }
+        catch (Exception error) { primary = error; }
+        try { PublishNotifications(); }
+        catch (Exception delivery) when (primary is not null) { throw new AggregateException(primary, delivery); }
+        if (primary is not null) ExceptionDispatchInfo.Capture(primary).Throw();
     }
 
     private void QueueOperationChanged()
@@ -190,7 +217,7 @@ public sealed unsafe class EditBuffer : NativeResource
                 state.Check(Native.ot_edit_buffer_set_text(state.Pointer, &handle, data, (uint)bytes.Length, preserveHistory ? 1u : 0),
                     "ot_edit_buffer_set_text", handle);
             return 0;
-        });
+        }, track: marks => (_, _) => marks.ReplaceDocument(preserveHistory));
     }
 
     public void Insert(string text)
@@ -200,7 +227,7 @@ public sealed unsafe class EditBuffer : NativeResource
         {
             fixed (byte* data = bytes) state.Check(Native.ot_edit_buffer_insert_text(state.Pointer, &handle, data, (uint)bytes.Length), "ot_edit_buffer_insert_text", handle);
             return 0;
-        });
+        }, track: marks => marks.TrackSplice<int>(CursorPosition.Offset));
     }
 
     public uint LineCount => Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle).line_count);
@@ -211,6 +238,10 @@ public sealed unsafe class EditBuffer : NativeResource
         {
             state.Check(Native.ot_edit_buffer_set_tab_width(state.Pointer, &handle, value), "ot_edit_buffer_set_tab_width", handle);
             return 0;
+        }, track: marks =>
+        {
+            byte old = TabWidth;
+            return (_, _) => { if (TabWidth != old) marks.TabWidthChanged(); };
         });
     }
 
@@ -311,30 +342,92 @@ public sealed unsafe class EditBuffer : NativeResource
         });
     }
 
-    public void SetCursorByOffset(uint offset) => Command(OT_EDIT_CURSOR_OFFSET, offset);
-    public void MoveLeft() => Command(OT_EDIT_MOVE_LEFT);
-    public void MoveRight() => Command(OT_EDIT_MOVE_RIGHT);
+    public void SetCursorByOffset(uint offset) => SetCursorByOffset(offset, respectVirtual: true);
+    internal void SetCursorByOffset(uint offset, bool respectVirtual) => MoveCommand(OT_EDIT_CURSOR_OFFSET, offset, respectVirtual);
+    public void MoveLeft() => MoveHorizontal(false, respectVirtual: true);
+    public void MoveRight() => MoveHorizontal(true, respectVirtual: true);
+    internal void MoveHorizontal(bool right, bool respectVirtual) => MoveCommand(right ? OT_EDIT_MOVE_RIGHT : OT_EDIT_MOVE_LEFT, 0, respectVirtual);
     public void MoveUp() => Command(OT_EDIT_MOVE_UP);
     public void MoveDown() => Command(OT_EDIT_MOVE_DOWN);
     public void GotoLine(uint line) => Command(OT_EDIT_GOTO_LINE, line);
-    public void NewLine() => Command(OT_EDIT_NEW_LINE);
-    public void DeleteLine() => Command(OT_EDIT_DELETE_LINE);
-    public void Backspace() => Command(OT_EDIT_BACKSPACE);
-    public void Delete() => Command(OT_EDIT_DELETE_FORWARD);
-    public void Clear() => Command(OT_EDIT_CLEAR);
-    public void ClearHistory() => Command(OT_EDIT_CLEAR_HISTORY);
-
-    private void Command(uint command, uint argument = 0) => Mutate((state, handle) =>
+    public void NewLine() => Command(OT_EDIT_NEW_LINE, track: marks => marks.TrackSplice<int>(CursorPosition.Offset));
+    public void DeleteLine() => Command(OT_EDIT_DELETE_LINE, track: marks =>
     {
-        state.Check(Native.ot_edit_buffer_command(state.Pointer, &handle, command, argument), "ot_edit_buffer_command", handle);
+        uint row = CursorPosition.Row;
+        uint start = GetLineStartOffset(row);
+        if (row != 0 && row + 1 == LineCount) start--;
+        return marks.TrackSplice<int>(start);
+    });
+    public void Backspace() => DeleteAtCaret(backward: true);
+    public void Delete() => DeleteAtCaret(backward: false);
+    public void Clear() => Command(OT_EDIT_CLEAR, track: marks => (_, _) => marks.ClearDocument());
+    public void ClearHistory() => Command(OT_EDIT_CLEAR_HISTORY, track: marks => (_, _) => marks.ClearHistory());
+
+    private void DeleteAtCaret(bool backward)
+    {
+        Extmark? virtualMark = null;
+        Mutate((state, handle) =>
+        {
+            if (virtualMark is { } mark && TryOffsetToPosition(mark.Start, out var start) && TryOffsetToPosition(mark.End, out var end))
+                DeleteNativeRange(state, handle, start.Row, start.Column, end.Row, end.Column);
+            else
+                ExecuteCommand(state, handle, backward ? OT_EDIT_BACKSPACE : OT_EDIT_DELETE_FORWARD, 0);
+            return 0;
+        }, track: marks =>
+        {
+            uint offset = CursorPosition.Offset;
+            virtualMark = marks.VirtualDeletion(offset, backward);
+            uint start = virtualMark?.Start ?? (backward ? PreviousCharacterBoundary.Offset : offset);
+            return marks.TrackSplice<int>(start, virtualMark?.Id);
+        });
+    }
+
+    private void MoveCommand(uint command, uint argument, bool respectVirtual) => Mutate((state, handle) =>
+    {
+        void Move(uint offset) => ExecuteCommand(state, handle, command, offset);
+        if (respectVirtual) MoveWithVirtual(Move, argument, byOffset: command == OT_EDIT_CURSOR_OFFSET);
+        else Move(argument);
         return 0;
     });
+
+    // Runs inside the existing native event capture. Cursor correction uses the same checked
+    // document caret; it does not prepare another view or publish an intermediate callback.
+    internal void MoveWithVirtual(Action<uint> move, uint argument, bool byOffset, bool nearest = false)
+    {
+        if (lifetime.Extmarks is not { HasVirtual: true } marks) { move(argument); return; }
+        uint before = CursorPosition.Offset;
+        if (byOffset)
+        {
+            move(marks.MoveOutsideVirtual(before, argument));
+            return;
+        }
+        move(argument);
+        uint current = CursorPosition.Offset;
+        uint target = marks.MoveOutsideVirtual(before, current, nearest);
+        if (target != current) Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            ExecuteCommand(state, handle, OT_EDIT_CURSOR_OFFSET, target);
+            return 0;
+        });
+    }
+
+    private void Command(uint command, uint argument = 0, Func<ExtmarksController, Action<int, bool>>? track = null) => Mutate((state, handle) =>
+    {
+        ExecuteCommand(state, handle, command, argument);
+        return 0;
+    }, track: track);
+
+    private static void ExecuteCommand(NativeOwnerState state, ot_handle handle, uint command, uint argument) =>
+        state.Check(Native.ot_edit_buffer_command(state.Pointer, &handle, command, argument), "ot_edit_buffer_command", handle);
 
     public void DeleteRange(uint startRow, uint startCol, uint endRow, uint endCol) => Mutate((state, handle) =>
     {
-        state.Check(Native.ot_edit_buffer_delete_range(state.Pointer, &handle, startRow, startCol, endRow, endCol), "ot_edit_buffer_delete_range", handle);
+        DeleteNativeRange(state, handle, startRow, startCol, endRow, endCol);
         return 0;
-    });
+    }, track: marks => marks.TrackSplice<int>(Math.Min(PositionToOffset(startRow, startCol), PositionToOffset(endRow, endCol))));
+
+    private static void DeleteNativeRange(NativeOwnerState state, ot_handle handle, uint startRow, uint startCol, uint endRow, uint endCol) =>
+        state.Check(Native.ot_edit_buffer_delete_range(state.Pointer, &handle, startRow, startCol, endRow, endCol), "ot_edit_buffer_delete_range", handle);
 
     public bool CanUndo => Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle).can_undo != 0);
     public bool CanRedo => Use(NativeOperation.MeasurementRead, static (state, handle) => Info(state, handle).can_redo != 0);
@@ -348,7 +441,7 @@ public sealed unsafe class EditBuffer : NativeResource
         uint count;
         state.Check(Native.ot_edit_buffer_history(state.Pointer, &handle, redo ? 1u : 0, bytes, capacity, &count), "ot_edit_buffer_history", handle);
         return 0;
-    });
+    }, track: marks => (_, changed) => { if (changed) marks.History(redo); });
 
     public void SetStyle(Color foreground, Color background, TextAttributes attributes = TextAttributes.None) => SetDefaults(foreground, background, attributes);
 
@@ -377,6 +470,7 @@ public sealed unsafe class EditBuffer : NativeResource
             if (style is null) Attach(null);
             else style.Use(NativeOperation.Mutation, (_, handle) => { Attach(&handle); return 0; });
             lifetime.SyntaxStyle = style;
+            lifetime.Extmarks?.RefreshHighlights();
             return 0;
         });
     }
@@ -393,21 +487,67 @@ public sealed unsafe class EditBuffer : NativeResource
     {
         ArgumentNullException.ThrowIfNull(style);
         if (end < start) throw new ArgumentOutOfRangeException(nameof(end));
-        Highlight(operation, argument, style, start, end, priority, reference);
+        Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            CheckManualHighlightReference(reference);
+            Highlight(state, handle, operation, argument, style, start, end, priority, reference);
+            (manualHighlightReferences ??= []).Add(reference);
+            return 0;
+        });
     }
 
-    public void RemoveHighlights(ushort reference) => Highlight(OT_EDIT_HIGHLIGHT_REMOVE_REF, reference);
-    public void ClearLineHighlights(uint line) => Highlight(OT_EDIT_HIGHLIGHT_CLEAR_LINE, line);
-    public void ClearHighlights() => Highlight(OT_EDIT_HIGHLIGHT_CLEAR_ALL, 0);
+    public void RemoveHighlights(ushort reference) => Use(NativeOperation.Mutation, (state, handle) =>
+    {
+        CheckManualHighlightReference(reference);
+        Highlight(state, handle, OT_EDIT_HIGHLIGHT_REMOVE_REF, reference);
+        manualHighlightReferences?.Remove(reference);
+        return 0;
+    });
+    public void ClearLineHighlights(uint line) => Use(NativeOperation.Mutation, (state, handle) =>
+    {
+        Highlight(state, handle, OT_EDIT_HIGHLIGHT_CLEAR_LINE, line);
+        return 0;
+    });
+    public void ClearHighlights() => Use(NativeOperation.Mutation, (state, handle) =>
+    {
+        Highlight(state, handle, OT_EDIT_HIGHLIGHT_CLEAR_ALL, 0);
+        manualHighlightReferences?.Clear();
+        return 0;
+    });
 
-    private void Highlight(uint operation, uint argument, TextHighlightStyle? style = null, uint start = 0,
-        uint end = 0, byte priority = 0, ushort reference = 0) => Use(NativeOperation.Mutation, (state, handle) =>
+    private void CheckManualHighlightReference(ushort reference)
+    {
+        if (lifetime.Extmarks?.HighlightReference == reference)
+            throw new ArgumentException("This highlight reference belongs to the document's extmarks.", nameof(reference));
+    }
+
+    internal ushort ReserveExtmarkHighlightReference()
+    {
+        for (int candidate = ushort.MaxValue; candidate >= 0; candidate--)
+            if (manualHighlightReferences?.Contains((ushort)candidate) != true) return (ushort)candidate;
+        throw new InvalidOperationException("No highlight reference is available for extmarks.");
+    }
+
+    internal void RemoveExtmarkHighlights(ushort reference) => Use(NativeOperation.Mutation, (state, handle) =>
+    {
+        Highlight(state, handle, OT_EDIT_HIGHLIGHT_REMOVE_REF, reference);
+        return 0;
+    });
+
+    internal void AddExtmarkHighlight(uint start, uint end, TextHighlightStyle style, byte priority, ushort reference) =>
+        Use(NativeOperation.Mutation, (state, handle) =>
+        {
+            Highlight(state, handle, OT_EDIT_HIGHLIGHT_ADD_RANGE, 0, style, start, end, priority, reference);
+            return 0;
+        });
+
+    private void Highlight(NativeOwnerState state, ot_handle handle, uint operation, uint argument,
+        TextHighlightStyle? style = null, uint start = 0, uint end = 0, byte priority = 0, ushort reference = 0)
     {
         ot_edit_highlight record = new() { start = start, end = end, style_id = style?.RequireBound(lifetime.SyntaxStyle) ?? 0, priority = priority, @ref = reference };
         state.Check(Native.ot_edit_buffer_highlight(state.Pointer, &handle, operation, argument, style is null ? null : &record),
             "ot_edit_buffer_highlight", handle);
-        return 0;
-    });
+    }
 
     public IReadOnlyList<TextHighlight> GetLineHighlights(uint line) => Use(NativeOperation.MeasurementRead, (state, handle) =>
         TextAbi.ReadHighlights(state, handle, line, "ot_edit_buffer_get_highlights", Native.ot_edit_buffer_get_highlights));

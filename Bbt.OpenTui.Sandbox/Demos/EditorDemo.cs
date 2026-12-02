@@ -6,7 +6,7 @@ namespace Bbt.OpenTui.Sandbox.Demos;
 public sealed class EditorDemo : IDemo
 {
     public string Title => "Editable wrapped text";
-    public string Description => "Type into a native edit buffer: word wrap, grapheme-aware cursor movement, undo and redo.";
+    public string Description => "Native word wrap and undo/redo. Arrow keys skip the highlighted tag; Backspace can delete it as a unit.";
 
     public void Run(DemoHost host)
     {
@@ -19,14 +19,19 @@ public sealed class EditorDemo : IDemo
         using EditBuffer editor = new(host.TextResourceOwner);
         int eventCount = 0;
         editor.Changed += (_, _) => Interlocked.Increment(ref eventCount);
-        editor.Text = "Type here. Wide text such as 界面 and 👩‍💻 stays intact because the native editor works in graphemes.";
+        editor.Text = "Type here. [sample] Wide text such as 界面 and 👩‍💻 stays intact because the native editor works in graphemes.";
         editor.SetStyle(Palette.Text, Palette.Panel);
+        using SyntaxStyle theme = SyntaxStyle.FromTheme([new(["tag"], new(Palette.Accent, Attributes: TextAttributes.Bold))], host.TextResourceOwner);
+        editor.SetSyntaxStyle(theme);
 
         int viewWidth = Math.Min(host.Width - 4, 46), viewHeight = Math.Min(host.Height - 8, 8);
         using EditorView view = editor.CreateView(viewWidth, viewHeight);
+        uint tagType = view.Extmarks.RegisterType("tag");
+        uint start = editor.MeasureText("Type here. ");
+        view.Extmarks.Create(new(start, start + editor.MeasureText("[sample]"), Virtual: true, Style: theme.Resolve("tag.sample"), TypeId: tagType));
         view.SetWrapMode(WrapMode.Word);
         WrapMode wrap = WrapMode.Word;
-        string status = "ready";
+        string status = "arrows skip [sample]";
 
         void Draw() => host.Render(buffer =>
         {

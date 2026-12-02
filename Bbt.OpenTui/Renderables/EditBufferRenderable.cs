@@ -73,6 +73,7 @@ public class EditBufferRenderable : Renderable
         SetCursorOptions(fresh.GetHandle(Context.ResourceContext.Native.State), showCursor, cursorStyle, cursorColor);
         edit.OperationChanged = OnEditOperation;
         edit.SceneContentChanged = OnSceneContentChanged;
+        edit.ExtmarkPaintChanged = Context.Invalidate;
         edit.AdmitSceneMutation = AdmitSceneMutation;
         view.SelectionWriting = Context.Selection.CheckLocalSelectionWrite;
         view.SelectionChanged += OnViewSelectionChanged;
@@ -89,6 +90,7 @@ public class EditBufferRenderable : Renderable
     /// require RequestRender to schedule a hosted frame. Dispose the renderable, not its owned resources.</summary>
     public EditBuffer Buffer => Read(() => edit);
     public EditorView View => Read(() => view);
+    public ExtmarksController Extmarks => Read(() => edit.Extmarks);
 
     // Built-in setup uses nonvirtual initialization before the checked node is published.
     private protected EditBuffer EditorDocument => edit;
@@ -347,8 +349,8 @@ public class EditBufferRenderable : Renderable
 
     public void Backspace() => Edit(() => { if (!DeleteEditorSelection()) BackspaceAtCaret(); Publish(EditorChangeKind.Content); });
     public void Delete() => Edit(() => { if (!DeleteEditorSelection()) DeleteAtCaret(); Publish(EditorChangeKind.Content); });
-    public void MoveLeft() => MoveCaret(edit.MoveLeft);
-    public void MoveRight() => MoveCaret(edit.MoveRight);
+    public void MoveLeft() => MoveCaret(() => edit.MoveHorizontal(right: false, respectVirtual: edit.HasVirtualExtmarks && !view.HasSelection));
+    public void MoveRight() => MoveCaret(() => edit.MoveHorizontal(right: true, respectVirtual: edit.HasVirtualExtmarks && !view.HasSelection));
     public void MoveUp() => MoveCaret(view.MoveUpVisual);
     public void MoveDown() => MoveCaret(view.MoveDownVisual);
     public void MoveToLineStart() => MoveCaret(() => { var start = view.VisualLineStart; edit.Cursor = (start.LogicalRow, start.LogicalColumn); });
@@ -512,6 +514,7 @@ public class EditBufferRenderable : Renderable
         {
             edit.OperationChanged = null;
             edit.SceneContentChanged = null;
+            edit.ExtmarkPaintChanged = null;
             edit.AdmitSceneMutation = null;
             edit.Dispose(); // checked owning edge also retires the view, after the node unbinds
         }

@@ -38,10 +38,13 @@ public sealed class StyledTextDemo : IDemo
         session.Screen.Add(lyrics);
         session.Screen.Add(status);
         session.Screen.Add(dashboard);
+        using SyntaxStyle links = SyntaxStyle.FromTheme([
+            new(["markup.link.label"], new(blue.Foreground, Attributes: TextAttributes.Underline)),
+        ], session.Context.ResourceContext);
         session.Screen.Add(new TextRenderable(session.Context)
         {
-            StyledContent = new(new StyledChunk("OpenTUI", blue with { Link = "https://opentui.com", Attributes = TextAttributes.Underline }),
-                new StyledChunk(" | Space: update | T: truncate lyrics | Esc/Q: back"))
+            StyledContent = new StyledText(new StyledChunk("OpenTUI", blue with { Link = "https://opentui.com", Attributes = TextAttributes.Underline }),
+                new StyledChunk(" | Space: update | T: truncate lyrics | Esc/Q: back\nDocs: https://opentui.com/docs.")).DetectLinks(links)
         });
         session.KeyDown += (_, key) =>
         {

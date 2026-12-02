@@ -6,6 +6,8 @@ StyledTextTests styled = new();
 EditEventTests events = new();
 TextContextTests context = new();
 TextRetirementTests retirement = new();
+DocumentStylingTests documentStyling = new();
+ExtmarksTests extmarks = new();
 Action[] tests =
 [
     text.CopiedTextBytesSurviveCompactingCollections,
@@ -46,6 +48,12 @@ Action[] tests =
     retirement.SharedSyntaxTableStaysLiveUntilLastBorrowerRetiresEvenIfWrappersRemain,
     retirement.BusyCloseRetainsLiveStateButSuccessfulContextRetirementClearsIt,
     retirement.ColorMethodsSupportOriginalMethodGroupsAndNullableReset,
+    documentStyling.ThemeUsesExactThenRootScopeAndMergesOverridesInOrder,
+    documentStyling.BareUrlsMatchPinnedPunctuationAndPreserveChunkStylingAndExplicitLinks,
+    extmarks.TypedRangesAreSharedAndUseDeterministicHalfOpenBoundaries,
+    extmarks.UnicodeLengthsAndNoOpEditsKeepNativeHistoryInStep,
+    extmarks.SelectionReplacementUsesTwoNativeCheckpointsBeforeAnyObserverRuns,
+    extmarks.ClearFollowsNativeHistoryAndLateParticipationDoesNotGuessRanges,
 ];
 int failures = 0;
 foreach (Action test in tests)

@@ -10,6 +10,8 @@ public sealed unsafe class EditorView : NativeResource
 {
     private readonly TextResourceState<Action> lifetime;
     public EditBuffer Document { get; }
+    /// <summary>Experimental marks shared with the document and its other views.</summary>
+    public ExtmarksController Extmarks => Use(NativeOperation.MeasurementRead, (_, _) => Document.Extmarks);
     // Installed by the owning scene widget; standalone views have no scene guard.
     internal Action? SelectionWriting { get; set; }
     internal event Action? SelectionChanged
@@ -39,11 +41,12 @@ public sealed unsafe class EditorView : NativeResource
         }, registration => new EditorView(owner, registration, lifetime), owningDocument: document, retirement: lifetime);
     }
 
-    private T Mutate<T>(Func<NativeOwnerState, ot_handle, T> action, bool selectionChanged = false, bool sceneProjection = false) =>
+    private T Mutate<T>(Func<NativeOwnerState, ot_handle, T> action, bool selectionChanged = false, bool sceneProjection = false,
+        Func<ExtmarksController, Action<T, bool>>? track = null) =>
         Use(NativeOperation.Mutation, (state, view) =>
         {
             if (selectionChanged && !sceneProjection) SelectionWriting?.Invoke();
-            return Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null, sceneProjection);
+            return Document.Mutate((_, _) => action(state, view), selectionChanged ? NotifySelection : null, sceneProjection, track);
         });
 
     private void NotifySelection()
@@ -138,24 +141,40 @@ public sealed unsafe class EditorView : NativeResource
         return new VisualCursor(cursor.visual_row, cursor.visual_col, cursor.logical_row, cursor.logical_col, cursor.offset);
     });
 
-    public void MoveUpVisual() => Command(OT_EDITOR_MOVE_UP);
-    public void MoveDownVisual() => Command(OT_EDITOR_MOVE_DOWN);
+    public void MoveUpVisual() => MoveVertical(down: false, respectVirtual: true);
+    public void MoveDownVisual() => MoveVertical(down: true, respectVirtual: true);
+    internal void MoveVertical(bool down, bool respectVirtual) =>
+        MoveCommand(down ? OT_EDITOR_MOVE_DOWN : OT_EDITOR_MOVE_UP, 0, respectVirtual);
     public void GotoVisualLineEnd() => Command(OT_EDITOR_GOTO_LINE_END);
     /// <summary>Moves the logical caret; scrolling remains due until a native view observation or render.</summary>
-    public void SetCursorByOffset(uint offset) => Command(OT_EDITOR_CURSOR_OFFSET, offset);
+    public void SetCursorByOffset(uint offset) => MoveCommand(OT_EDITOR_CURSOR_OFFSET, offset, respectVirtual: true);
     public void SetTabIndicator(Rune? indicator) => Use(NativeOperation.Mutation, (state, handle) =>
     {
         state.Check(Native.ot_editor_view_command(state.Pointer, &handle, OT_EDITOR_TAB_INDICATOR, (uint)(indicator?.Value ?? 0)),
             "ot_editor_view_command", handle);
         return 0;
     });
-    public void DeleteSelection() => Command(OT_EDITOR_DELETE_SELECTION, selectionChanged: true);
+    public void DeleteSelection() => Command(OT_EDITOR_DELETE_SELECTION, selectionChanged: true,
+        track: marks => marks.TrackSplice<int>(Selection?.Start ?? Document.CursorPosition.Offset));
 
-    private void Command(uint command, uint argument = 0, bool selectionChanged = false) => Mutate((state, handle) =>
+    private void MoveCommand(uint command, uint argument, bool respectVirtual) => Mutate((state, handle) =>
     {
-        state.Check(Native.ot_editor_view_command(state.Pointer, &handle, command, argument), "ot_editor_view_command", handle);
+        void Move(uint offset) => ExecuteCommand(state, handle, command, offset);
+        if (respectVirtual && Document.HasVirtualExtmarks && !HasSelection)
+            Document.MoveWithVirtual(Move, argument, byOffset: command == OT_EDITOR_CURSOR_OFFSET, nearest: true);
+        else Move(argument);
         return 0;
-    }, selectionChanged);
+    });
+
+    private void Command(uint command, uint argument = 0, bool selectionChanged = false,
+        Func<ExtmarksController, Action<int, bool>>? track = null) => Mutate((state, handle) =>
+    {
+        ExecuteCommand(state, handle, command, argument);
+        return 0;
+    }, selectionChanged, track: track);
+
+    private static void ExecuteCommand(NativeOwnerState state, ot_handle handle, uint command, uint argument) =>
+        state.Check(Native.ot_editor_view_command(state.Pointer, &handle, command, argument), "ot_editor_view_command", handle);
 
     public void SetTabIndicatorColor(Color? color) => Use(NativeOperation.Mutation, (state, handle) =>
     {
@@ -249,8 +268,8 @@ public sealed unsafe class EditorView : NativeResource
             fixed (byte* data = bytes)
                 state.Check(Native.ot_editor_view_replace_selection(state.Pointer, &handle, data, (uint)bytes.Length, &steps),
                     "ot_editor_view_replace_selection", handle);
-            return 0;
-        }, selectionChanged: true);
+            return steps;
+        }, selectionChanged: true, track: marks => marks.TrackSelectionReplacement(Selection, bytes.Length != 0));
     }
 
     public IReadOnlyList<TextLineInfo> GetLineInfo() => GetLines(false);

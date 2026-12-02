@@ -302,6 +302,45 @@ highlight offsets are fixed columns: reapply highlights if tab-width changes aff
 See the [Context text guide](../../native/CONTEXT-TEXT.md) for viewport-local selection, links,
 editor notifications, history and exact pin differences.
 
+### Syntax themes, extmarks and bare links
+
+```csharp
+using SyntaxStyle theme = SyntaxStyle.FromTheme([
+    new(["markup.link.label"], new(Color.Rgb(100, 150, 255), Attributes: TextAttributes.Underline)),
+    new(["tag"], new(Color.Rgb(220, 170, 60), Attributes: TextAttributes.Bold)),
+], context.ResourceContext);
+
+using TextareaRenderable editor = new(context) { Text = "To: [Ada]", SyntaxStyle = theme };
+uint mention = editor.Extmarks.RegisterType("mention");
+editor.Extmarks.Create(new(4, 9, Virtual: true, Style: theme.Resolve("tag.mention"), TypeId: mention));
+
+using TextRenderable docs = new(context)
+{
+    StyledContent = new StyledText("See https://opentui.com/docs.").DetectLinks(theme),
+};
+```
+
+`FromStyles` takes named `SyntaxStyleDefinition` values; `FromTheme` applies each token to its
+listed scopes and the last declaration of a scope wins. `Resolve` and `GetStyle` first check the
+exact name, then the root before the **first** dot: `markup.link.label` falls back to `markup`,
+even if `markup.link` exists. `ResolveExact` is available for exact-only token lookup. `MergeStyles`
+applies definitions left to right. A later specified color overrides an earlier one, and
+`ClearAttributes` explicitly turns off individual flags. `Register` accepts the existing
+`TextStyle`; flags present on it are added when merging.
+
+`EditBuffer.Extmarks`, `EditorView.Extmarks` and `EditBufferRenderable.Extmarks` give access to the
+same controller for a document. Ranges are half-open native display offsets including logical
+newlines. Use `GetAtOffset`, `GetVirtual` or `GetAllForTypeId` to query them. Virtual marks refer to
+real text; supported caret commands can skip them, and Backspace/Delete at the appropriate edge
+can remove their entire range in one native undo step. See the
+[editing and lifetime details](../../native/CONTEXT-TEXT.md#experimental-extmarks).
+
+`StyledText.DetectLinks` finds visible bare HTTP(S) URLs across chunks. It leaves existing linked
+chunks intact, keeps chunk colors and attributes unless the optional link-label theme overlays
+them, and keeps terminal punctuation outside the link. The native text resource holds the actual
+link. Markdown source highlights, concealed delimiters, and the upstream HAST helper are outside
+this API. No current .NET consumer requires a HAST-to-styled-text adapter.
+
 The `styled-text` and `text-nodes` sandbox demos port representative lyrics/status/dashboard/link
 and nested composition/dynamic mutation examples from upstream #52's `4954312d` reference. They use
 typed C# chunks instead of tagged template literals; manual updates replace upstream's timed dashboard.

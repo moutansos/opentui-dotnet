@@ -1,0 +1,196 @@
+using Bbt.OpenTui.Text;
+
+namespace Bbt.OpenTui.Tests.Text;
+
+[TestClass]
+public sealed class ExtmarksTests
+{
+    [TestMethod]
+    public void TypedRangesAreSharedAndUseDeterministicHalfOpenBoundaries()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner) { Text = "abcdef" };
+        using EditorView view = document.CreateView(10, 2), sibling = document.CreateView(10, 2);
+        ExtmarksController marks = view.Extmarks;
+        Assert.AreSame(marks, document.Extmarks);
+        Assert.AreSame(marks, sibling.Extmarks);
+        uint type = marks.RegisterType("mention");
+        Assert.AreEqual(type, marks.RegisterType("mention"));
+        Assert.AreEqual(type, marks.GetTypeId("mention"));
+        Assert.AreEqual("mention", marks.GetTypeName(type));
+        Assert.IsNull(marks.GetTypeName(0));
+
+        object metadata = new();
+        uint outer = marks.Create(new(1, 5, TypeId: type, Data: "abc", Metadata: metadata));
+        uint inner = marks.Create(new(2, 4, TypeId: type));
+        uint point = marks.Create(new(4, 4));
+        var snapshot = marks.Get(outer)!.Value;
+        CollectionAssert.AreEqual(new[] { outer, inner }, marks.GetAtOffset(2).Select(mark => mark.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { outer }, marks.GetAtOffset(4).Select(mark => mark.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { outer, inner }, marks.GetAllForTypeId(type).Select(mark => mark.Id).ToArray());
+        Assert.AreEqual("abc", snapshot.Data);
+        Assert.AreSame(metadata, snapshot.Metadata);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => marks.Create(new(0, 7)));
+        Assert.ThrowsExactly<ArgumentException>(() => marks.Create(new(0, 1, TypeId: type + 1)));
+
+        document.SetCursorByOffset(1);
+        document.Insert("X");
+        AssertRange(marks, outer, 2, 6);
+        AssertRange(marks, inner, 3, 5);
+        AssertRange(marks, point, 5, 5);
+        document.SetCursorByOffset(6);
+        document.Insert("Y");
+        AssertRange(marks, outer, 2, 6); // Insert at the end is outside the half-open range.
+        document.DeleteRange(0, 5, 0, 3); // Reverse endpoints. Fully covers the inner mark.
+        AssertRange(marks, outer, 2, 4);
+        Assert.IsNull(marks.Get(inner));
+        AssertRange(marks, point, 3, 3);
+        Assert.AreEqual((1u, 5u), (snapshot.Start, snapshot.End));
+        document.Undo();
+        AssertRange(marks, inner, 3, 5);
+        document.Redo();
+        Assert.IsNull(marks.Get(inner));
+
+        view.Dispose();
+        AssertRange(sibling.Extmarks, outer, 2, 4);
+        document.Dispose();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => marks.Get(outer));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => _ = sibling.Extmarks);
+    }
+
+    [TestMethod]
+    public void UnicodeLengthsAndNoOpEditsKeepNativeHistoryInStep()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner) { Text = "a界\nB👩‍💻C" };
+        ExtmarksController marks = document.Extmarks;
+        uint emoji = marks.Create(new(5, 7));
+        document.Undo();
+        document.Insert("");
+        document.DeleteRange(0, 0, 0, 0);
+        Assert.IsFalse(document.CanUndo);
+        document.Insert("\t界\r\n");
+        Assert.AreEqual("\t界\na界\nB👩‍💻C", document.Text);
+        AssertRange(marks, emoji, 10, 12);
+        document.SetCursorByOffset(12);
+        document.Backspace();
+        Assert.AreEqual("\t界\na界\nBC", document.Text);
+        Assert.IsNull(marks.Get(emoji));
+        document.Undo();
+        AssertRange(marks, emoji, 10, 12);
+        document.Undo();
+        AssertRange(marks, emoji, 5, 7);
+        document.Redo();
+        AssertRange(marks, emoji, 10, 12);
+        document.SetCursorByOffset(0);
+        document.NewLine();
+        Assert.IsFalse(document.CanRedo);
+        AssertRange(marks, emoji, 11, 13);
+        document.GotoLine(document.LineCount - 1);
+        document.DeleteLine();
+        Assert.IsNull(marks.Get(emoji));
+        document.Undo();
+        AssertRange(marks, emoji, 11, 13);
+
+        document.Text = "eX";
+        Assert.IsEmpty(marks.GetAll());
+        uint suffix = marks.Create(new(1, 2));
+        Assert.IsGreaterThan(emoji, suffix);
+        document.SetCursorByOffset(1);
+        document.Insert("\u0301");
+        Assert.AreEqual("e\u0301X", document.Text);
+        AssertRange(marks, suffix, 1, 2);
+        document.Undo();
+        Assert.AreEqual("eX", document.Text);
+        AssertRange(marks, suffix, 1, 2);
+        document.Redo();
+        Assert.AreEqual("e\u0301X", document.Text);
+        document.ReplaceText("new");
+        Assert.IsEmpty(marks.GetAll());
+        document.Undo();
+        AssertRange(marks, suffix, 1, 2);
+        document.Redo();
+        Assert.IsEmpty(marks.GetAll());
+    }
+
+    [TestMethod]
+    public void SelectionReplacementUsesTwoNativeCheckpointsBeforeAnyObserverRuns()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner) { Text = "ab界cd" };
+        using EditorView view = document.CreateView(12, 2);
+        var marks = document.Extmarks;
+        uint removed = marks.Create(new(2, 4));
+        uint suffix = marks.Create(new(4, 6));
+        List<(EditChangeKind Kind, string Text, uint Start, bool Removed)> events = [];
+        document.Changed += (_, kind) => events.Add((kind, document.Text, marks.Get(suffix)!.Value.Start, marks.Get(removed) is null));
+
+        view.Select(2, 4);
+        view.ReplaceSelection("XY");
+        CollectionAssert.AreEqual(new[] { EditChangeKind.CursorChanged, EditChangeKind.ContentChanged,
+            EditChangeKind.CursorChanged, EditChangeKind.ContentChanged }, events.Select(item => item.Kind).ToArray());
+        Assert.IsTrue(events.All(item => (item.Text, item.Start, item.Removed) == ("abXYcd", 4u, true)));
+        events.Clear();
+
+        document.Undo();
+        Assert.AreEqual("abcd", document.Text);
+        AssertRange(marks, suffix, 2, 4);
+        Assert.IsTrue(events.All(item => (item.Text, item.Start, item.Removed) == ("abcd", 2u, true)));
+        CollectionAssert.AreEqual(new[] { EditChangeKind.CursorChanged, EditChangeKind.ContentChanged, EditChangeKind.HistoryCursorChanged },
+            events.Select(item => item.Kind).ToArray());
+        document.Undo();
+        Assert.AreEqual("ab界cd", document.Text);
+        AssertRange(marks, removed, 2, 4);
+        document.Redo();
+        document.Redo();
+        Assert.AreEqual("abXYcd", document.Text);
+        AssertRange(marks, suffix, 4, 6);
+
+        view.Select(0, 2);
+        view.DeleteSelection();
+        Assert.AreEqual("XYcd", document.Text);
+        AssertRange(marks, suffix, 2, 4);
+    }
+
+    [TestMethod]
+    public void ClearFollowsNativeHistoryAndLateParticipationDoesNotGuessRanges()
+    {
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner) { Text = "abc" };
+        document.Insert("A");
+        var marks = document.Extmarks;
+        uint late = marks.Create(new(1, 4));
+        document.Undo();
+        Assert.AreEqual("abc", document.Text);
+        Assert.IsNull(marks.Get(late));
+        document.Redo();
+        AssertRange(marks, late, 1, 4);
+
+        document.Insert("B");
+        document.Insert("C");
+        document.Undo();
+        Assert.AreEqual("ABabc", document.Text);
+        document.Clear();
+        Assert.AreEqual("", document.Text);
+        Assert.IsFalse(document.CanRedo);
+        Assert.IsEmpty(marks.GetAll());
+        document.Undo();
+        Assert.AreEqual("Aabc", document.Text);
+        AssertRange(marks, late, 1, 4);
+        document.Redo();
+        Assert.AreEqual("ABabc", document.Text);
+        AssertRange(marks, late, 2, 5);
+        document.Redo();
+        Assert.AreEqual("ABCabc", document.Text);
+        AssertRange(marks, late, 3, 6);
+        document.ClearHistory();
+        document.Undo();
+        AssertRange(marks, late, 3, 6);
+    }
+
+    private static void AssertRange(ExtmarksController marks, uint id, uint start, uint end)
+    {
+        Extmark mark = marks.Get(id) ?? throw new AssertFailedException($"Missing extmark {id}.");
+        Assert.AreEqual((start, end), (mark.Start, mark.End));
+    }
+}
