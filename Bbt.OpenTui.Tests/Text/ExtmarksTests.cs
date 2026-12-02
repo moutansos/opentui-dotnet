@@ -337,6 +337,70 @@ public sealed class ExtmarksTests
         Assert.IsNull(document.Extmarks.Get(newline));
     }
 
+    [TestMethod]
+    [DataRow("x", 6u, "abcdefgh\nx12345678")]
+    [DataRow("x界y", 2u, "abcdefgh\nxy\n12345678")]
+    public void ForwardDeleteUndoRestoresTheNativePreferredColumnWithOrWithoutMarks(string middle, uint preferred, string deleted)
+    {
+        using ResourceContext owner = new();
+        string original = $"abcdefgh\n{middle}\n12345678";
+
+        LogicalCursor Run(bool track)
+        {
+            using EditBuffer document = new(owner) { Text = original };
+            uint? id = track ? document.Extmarks.Create(new(0, 1)) : null;
+            document.Cursor = (0, preferred);
+            document.MoveDown();
+            Assert.AreEqual((1u, 1u), document.Cursor);
+            document.Delete();
+            Assert.AreEqual(deleted, document.Text);
+            document.Undo();
+            Assert.AreEqual(original, document.Text);
+            Assert.AreEqual((1u, 1u), document.Cursor);
+            Assert.IsFalse(document.CanUndo, "The forward delete must create only one history point");
+            Assert.IsTrue(document.CanRedo);
+            if (id is { } mark) AssertRange(document.Extmarks, mark, 0, 1);
+            document.MoveDown();
+            return document.CursorPosition;
+        }
+
+        LogicalCursor baseline = Run(false);
+        Assert.AreEqual((2u, preferred), (baseline.Row, baseline.Column));
+        Assert.AreEqual(baseline, Run(true));
+    }
+
+    [TestMethod]
+    [DataRow(WidthMethod.Unicode, "\u200B界Z", 0u, 2u)]
+    [DataRow(WidthMethod.Unicode, "\tZ", 0u, 8u)]
+    [DataRow(WidthMethod.Unicode, "\u0085Z", 0u, 4u)]
+    [DataRow(WidthMethod.UnicodeWide, "☺\uFE0FZ", 0u, 2u)]
+    [DataRow(WidthMethod.NoZwj, "👩‍💻Z", 0u, 2u)]
+    [DataRow(WidthMethod.WcWidth, "👩‍💻Z", 0u, 2u)]
+    [DataRow(WidthMethod.WcWidth, "👩‍💻Z", 2u, 4u)]
+    public void ReadOnlyCharacterBoundsMatchNativeMovesWithoutDisturbingTheEditor(WidthMethod method, string text, uint start, uint end)
+    {
+        using ResourceContext owner = new();
+        using EditBuffer document = new(owner, method) { Text = text, TabWidth = 8 };
+        using EditorView view = document.CreateView(10, 2);
+        view.Select(0, document.DocumentLength);
+        var selection = view.Selection;
+        document.SetCursorByOffset(start);
+        document.MoveRight();
+        Assert.AreEqual(end, document.CursorPosition.Offset, "Checked native character movement is the reference");
+        var cursor = document.CursorPosition;
+        List<EditChangeKind> events = [];
+        document.Changed += (_, kind) => events.Add(kind);
+
+        Assert.AreEqual(end, document.NextCharacterOffset(start));
+        Assert.AreEqual(start, document.PreviousCharacterBoundaryAt(end));
+        for (uint interior = start + 1; interior < end; interior++)
+            Assert.AreEqual(end, document.NextCharacterOffset(interior));
+        Assert.AreEqual(cursor, document.CursorPosition);
+        Assert.AreEqual(selection, view.Selection);
+        Assert.IsEmpty(events);
+        Assert.IsFalse(document.CanUndo || document.CanRedo);
+    }
+
     private static void AssertRange(ExtmarksController marks, uint id, uint start, uint end)
     {
         Extmark mark = marks.Get(id) ?? throw new AssertFailedException($"Missing extmark {id}.");

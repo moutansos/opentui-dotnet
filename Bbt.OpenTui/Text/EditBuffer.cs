@@ -27,6 +27,7 @@ public sealed unsafe class EditBuffer : NativeResource
     }
 
     private readonly EditLifetime lifetime;
+    private readonly WidthMethod widthMethod;
     private readonly Queue<(uint Kind, Action? After)> notifications = new();
     private HashSet<ushort>? manualHighlightReferences;
     private bool delivering;
@@ -78,7 +79,7 @@ public sealed unsafe class EditBuffer : NativeResource
     public EditBuffer(ResourceContext owner, WidthMethod widthMethod = WidthMethod.Unicode) : this(owner, widthMethod, new()) { }
 
     private EditBuffer(ResourceContext owner, WidthMethod method, EditLifetime lifetime)
-        : base(owner, Create(owner, method, lifetime)) => this.lifetime = lifetime;
+        : base(owner, Create(owner, method, lifetime)) => (this.lifetime, widthMethod) = (lifetime, method);
 
     private static NativeRegistration Create(ResourceContext owner, WidthMethod method, EditLifetime lifetime)
     {
@@ -258,38 +259,42 @@ public sealed unsafe class EditBuffer : NativeResource
     public LogicalCursor EndOfLine => Position(OT_EDIT_POSITION_EOL);
     internal LogicalCursor PreviousCharacterBoundary => Position(OT_EDIT_POSITION_PREV_CHAR);
 
-    // ABI 2 only exposes PREV_CHAR as a query. Probe MOVE_RIGHT and restore the
-    // logical caret before returning; these transient cursor events are not edits.
-    internal uint ProbeNextCharacterOffset(LogicalCursor cursor) => Use(NativeOperation.Mutation, (state, handle) =>
-    {
-        AdmitSceneMutation?.Invoke();
-        return ProbeNextCharacterOffset(state, handle, cursor);
-    });
+    internal uint NextCharacterOffset(uint offset) => CharacterRangeAt(offset).End;
+    internal uint PreviousCharacterBoundaryAt(uint offset) => offset == 0 ? 0 : CharacterRangeAt(offset - 1).Start;
 
-    private static uint ProbeNextCharacterOffset(NativeOwnerState state, ot_handle handle, LogicalCursor cursor) =>
-        state.RunEditCursorProbe(handle, () =>
-        {
-            ExecuteCommand(state, handle, OT_EDIT_MOVE_RIGHT, 0);
-            try { return Info(state, handle).cursor_offset; }
-            finally { ExecuteCommand(state, handle, OT_EDIT_CURSOR_OFFSET, cursor.Offset); }
-        });
-
-    // PREV_CHAR is relative to the current caret. ABI 2 has no equivalent query at
-    // another offset, and setting an offset only clamps; it does not snap off a wide unit.
-    internal uint PreviousCharacterBoundaryAt(uint offset)
+    // ABI 2 has no cursor-unit query at an arbitrary offset. A one-cell native range
+    // copies the whole intersected grapheme. Find its start without moving the live caret.
+    private (uint Start, uint End) CharacterRangeAt(uint offset)
     {
-        if (offset == 0) return 0;
-        return Use(NativeOperation.Mutation, (state, handle) =>
+        uint exclusive = offset + 1;
+        string grapheme = GetTextRange(offset, exclusive);
+        if (grapheme.Length == 0) return (offset, offset);
+        uint width = MeasureText(grapheme);
+        if (width <= 1) return (offset, offset + width);
+
+        uint start = offset - Math.Min(offset, width - 1);
+        uint last = offset;
+        while (start < last)
         {
-            uint original = Info(state, handle).cursor_offset;
-            if (offset == original) return PreviousCharacterBoundary.Offset;
-            return state.RunEditCursorProbe(handle, () =>
-            {
-                ExecuteCommand(state, handle, OT_EDIT_CURSOR_OFFSET, offset);
-                try { return PreviousCharacterBoundary.Offset; }
-                finally { ExecuteCommand(state, handle, OT_EDIT_CURSOR_OFFSET, original); }
-            });
-        });
+            uint middle = start + (last - start) / 2;
+            // Moving before the grapheme adds an occupied cell. A copied range can
+            // pick up leading zero-width bytes without changing its measured span.
+            string probe = GetTextRange(middle, exclusive);
+            if (probe == grapheme || MeasureText(probe) == width) last = middle;
+            else start = middle + 1;
+        }
+
+        if (widthMethod != WidthMethod.WcWidth) return (start, start + width);
+
+        // WcWidth moves by code point, while the range reader still copies graphemes.
+        // Ask the same native width method for each scalar's contribution.
+        foreach (Rune rune in grapheme.EnumerateRunes())
+        {
+            uint end = start + MeasureText(rune.ToString());
+            if (offset < end) return (start, end);
+            start = end;
+        }
+        return (offset, offset);
     }
     public LogicalCursor NextWordBoundary() => Position(OT_EDIT_POSITION_NEXT_WORD);
     public LogicalCursor PrevWordBoundary() => Position(OT_EDIT_POSITION_PREV_WORD);
@@ -399,9 +404,7 @@ public sealed unsafe class EditBuffer : NativeResource
             virtualMark = marks.VirtualDeletion(cursor.Offset, backward);
             if (virtualMark is { } mark) return marks.TrackSplice<int>(mark.Start, mark.End);
             if (backward) return marks.TrackSplice<int>(PreviousCharacterBoundary.Offset, cursor.Offset);
-            uint end = cursor.Offset == DocumentLength ? cursor.Offset :
-                Use(NativeOperation.Mutation, (state, handle) => ProbeNextCharacterOffset(state, handle, cursor));
-            return marks.TrackSplice<int>(cursor.Offset, end);
+            return marks.TrackSplice<int>(cursor.Offset, NextCharacterOffset(cursor.Offset));
         });
     }
 

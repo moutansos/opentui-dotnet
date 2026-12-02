@@ -105,6 +105,12 @@ overlapping lookups return marks in ID order. IDs aren't reused when undo restor
   even if a Unicode join gives the document back the same number of cells. Suffix offsets shift
   by the native net width change. Point marks have no occupied cells. Native text, caret stops,
   history and selection remain authoritative.
+- ABI 2 has no arbitrary-offset cursor-unit query. Forward Delete and virtual left exits
+  use checked range copies and native measurement to resolve their boundaries without moving
+  the live caret. The range reader copies whole graphemes even under `WcWidth`, where the
+  editor moves by Unicode scalar; those widths are measured individually. Delete therefore
+  preserves the native preferred column in its undo checkpoint, even after vertical motion
+  has clamped or snapped the visible column.
 - A selected replacement uses the ABI's two committed history-step bits. It measures the
   surviving native prefix and suffix together to estimate the intermediate width when both
   steps commit, because that temporary root is not readable. This copies the two surviving
@@ -127,7 +133,7 @@ overlapping lookups return marks in ID order. IDs aren't reused when undo restor
   the previous checked caret stop from the mark's start, including when a wide cell or tab
   precedes it. A down movement follows overlapping marks and takes their right exit if the left
   exit would return to or behind its origin. Corrections may add a raw cursor invalidation in
-  the same batch; temporary caret probes do not deliver invalidations to application observers.
+  the same batch; reading boundaries does not change caret, selection or history state.
 - Styled marks use checked editor highlights. A typed style token must belong to the attached
   table. A different or disposed table does not apply an old mark's token. The controller reserves
   one unused native highlight reference after its first styled mark; raw line/range additions
