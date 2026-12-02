@@ -74,8 +74,8 @@ IReadOnlyList<uint> sources = gutterSource.GetLineSources(0, 8);
   may prepare native line data at the current viewport. Owned text uses the Session's
   width method at node creation; a bound view uses its document's width method.
   `GetLogicalLineInfo()` reads all virtual rows. `GetLineInfo()` reads the visible
-  window (for owned text, from the observed paint height and accepted vertical offset). `ILineInfoProvider`
-  is the future gutter seam: `GetLineSources(startLine, lineCount)` indexes **virtual**
+  window (for owned text, from the observed paint height and accepted vertical offset). The [gutter](../Bbt.OpenTui/Renderables/README.md#line-number-gutter)
+  uses `ILineInfoProvider`: `GetLineInfo(startLine, lineCount)` and `GetLineSources(startLine, lineCount)` index **virtual**
   rows independent of scrolling, requires nonnegative arguments, and copies only
   the bounded window; zero count or a start past the end returns empty.
 - `ScrollWidth` is the longest unwrapped line in display columns; `ScrollHeight`

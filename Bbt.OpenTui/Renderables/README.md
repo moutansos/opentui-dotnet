@@ -344,6 +344,63 @@ await scene.Render().Presentation;
   rewrites text. Use the chunk hook's source ranges for source offsets. The upstream internal
   `initialStyledText` / `updateStreamingPreview` path isn't part of this API.
 
+### Line-number gutter
+
+```csharp
+var editor = new TextareaRenderable(context)
+{
+    Text = "This line wraps in the available space.\nThe next logical line gets a new number.",
+    Layout = new() { FlexGrow = 1, FlexShrink = 1, Height = 5 },
+};
+var numbered = new LineNumberRenderable(context, editor)
+{
+    Layout = new() { Width = 30 },
+    GutterLayout = new(MinWidth: 4, PaddingRight: 1),
+    LineNumberOffset = 19,
+};
+numbered.SetLineSign(1, new(Before: "▶", BeforeColor: Color.Parse("brightCyan")));
+numbered.SetLineColor(1, Color.FromHex("#385672"));
+panel.Add(numbered);
+```
+
+- Wrap one same-scene renderable implementing `ILineInfoProvider`, including `TextRenderable`,
+  `TextBufferRenderable`, `CodeRenderable`, and `EditBufferRenderable`/`TextareaRenderable`.
+  Pass it to the constructor or add it to an empty wrapper. `Target`, `Children`, and lookups expose
+  the application child; the native gutter spacer is private. `Remove`, `ClearTarget` and native
+  reparenting detach the target without disposing it; disposing the wrapper disposes its attached
+  target. Adding a second child or a non-provider throws. A detached wrapper retains its settings.
+- Keys for line colors, signs, hidden numbers and explicit numbers are zero-based logical rows.
+  The default display is `logical row + 1 + LineNumberOffset`; a remap replaces it outright.
+  `HideLineNumbers` hides only the number, while `ShowLineNumbers = false` collapses the whole
+  gutter and keeps content backgrounds. Visibility settings work before a target is set.
+  The collection properties take owned immutable snapshots; assign a new collection to replace one.
+  Use `SetLineColor`/`ClearLineColor` and `SetLineSign`/`ClearLineSign` for individual rows.
+- The number and signs paint only on native `WrapIndex == 0`, even when the top visible row starts
+  partway through a wrapped line. Decorations follow native vertical offsets and the accepted paint
+  rectangle through ancestor scrolling, clipping and resize. Use viewport-local target coordinates
+  for selection: gutter cells hit the wrapper, text cells hit the target, and the wrapper does not
+  take focus or enter a selection by default. Background decoration paints underneath the target, so
+  its own opaque backgrounds and native selection colors take precedence.
+- Width reserves the longest logical number (including a minus sign), configured minimum/padding, and
+  additional sign columns. Soft-wrap rows do not inflate digit count. Signs are measured by checked
+  native Unicode widths, fit within the accepted native gutter, and respect its clip. A sign text may
+  be up to 65,536 UTF-8 bytes. Gutter dimensions are nonnegative whole cells; requested total width
+  saturates at 16,777,216, the largest consecutive whole-cell range representable in Yoga's float style.
+- The wrapper is always a clipped native flex row. Its explicit height, padding and parent constraints
+  apply; the target drives natural height and retains its own layout options. Use `FlexGrow = 1` and
+  `FlexShrink = 1` on a target that should fill the space remaining beside the gutter. A custom
+  provider reports layout of rows painted from its native border-box origin. Custom provider changes
+  and direct borrowed-view writes should call `RequestRender()` when they do not already schedule a
+  frame. The next frame observes the accepted view and can reflow the gutter when digit count changes.
+  The editor's checked viewport-row query includes wrap indices; its arbitrary off-viewport query
+  must copy the whole native row list because ABI 2 has no start-row parameter for editor views.
+
+The [pinned upstream gutter](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/LineNumberRenderable.ts)
+uses mutable JS maps, overrides requested height and ignores initial gutter visibility. The managed
+API uses typed colors, immutable layout and collection replacements, preserves requested height,
+honors initial visibility, and clips decorations to accepted native child geometry. The sandbox
+`line-numbers` demo shows both a code view and a textarea.
+
 ### Text coordinates and native ownership
 
 | Unit | Conversion / contract |
@@ -830,6 +887,7 @@ also include future work. Neither inventory implies managed support for every ex
 | ScrollBox, bars, sliders | Native viewport, content, geometry, bars, arrows, culling and edge follow; managed wheel/key/drag policy, anchor/into-view controls, native proportional half-cells | ScrollBox part facades are configuration/observations, not separate tree identities. See [scroll limits](../../native/CONTEXT-SCROLLBOX.md#native-scrolling-policy-and-limits). |
 | Select, TabSelect | Native recorded rendering and width-aware label fit; typed options/bindings, focus, windowing, navigation and activation | Panels are application-owned. ASCII font support is [#120](https://github.com/moutansos/opentui-dotnet/issues/120); no `baseCode` alias matching. |
 | Code | Native text view, async syntax highlighting, concealment and hooks | [Explicit parser, owner dispatch and rendered-document line info](#syntax-highlighted-code). |
+| LineNumber | Native flex gutter for text, code and editors with wrapped row decoration | [Typed options, accepted layout and native row observations](#line-number-gutter). |
 | Markdown, Diff, line numbers, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
 | Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
 | Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |

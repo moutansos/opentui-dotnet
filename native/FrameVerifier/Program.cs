@@ -66,6 +66,7 @@ var golden = new GoldenTests();
 var styled = new StyledTextRenderableTests();
 var documentStyling = new DocumentStylingRenderTests();
 var text = new NativeTextRenderableTests();
+var lineNumbers = new LineNumberRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var drawing = new BufferDrawingTests();
@@ -535,6 +536,19 @@ var splitFooter = new SplitFooterTests();
     ($"Text/{nameof(text.StyledCompositionKeepsTypesColorsLinksAndTransparency)}", text.StyledCompositionKeepsTypesColorsLinksAndTransparency),
     ("Text/Sandbox/styled-text", TextDemoChecks.StyledText),
     ("Text/Sandbox/text-nodes", TextDemoChecks.TextNodes),
+    ($"LineNumber/{nameof(lineNumbers.CodeFollowsNativeWrapResizeAndFractionalScrollWithoutChangingHitsOrSelection)}", lineNumbers.CodeFollowsNativeWrapResizeAndFractionalScrollWithoutChangingHitsOrSelection),
+    ($"LineNumber/{nameof(lineNumbers.TextareaTracksWheelCaretAndDirectNativeDocumentEdits)}", lineNumbers.TextareaTracksWheelCaretAndDirectNativeDocumentEdits),
+    ($"LineNumber/{nameof(lineNumbers.DecorationsUseLogicalKeysNativeWidthsAndOwnedSettings)}", lineNumbers.DecorationsUseLogicalKeysNativeWidthsAndOwnedSettings),
+    ($"LineNumber/{nameof(lineNumbers.LogicalDigitChangesResizeAndReparentingUsesAcceptedChildren)}", lineNumbers.LogicalDigitChangesResizeAndReparentingUsesAcceptedChildren),
+    ($"LineNumber/{nameof(lineNumbers.ClippingUsesBothNativePaintBoxesAndDoesNotExposePartialWideSigns)}", lineNumbers.ClippingUsesBothNativePaintBoxesAndDoesNotExposePartialWideSigns),
+    ($"LineNumber/{nameof(lineNumbers.AncestorScrollClipsWrappedRowsAndUpdatesARevealedTarget)}", lineNumbers.AncestorScrollClipsWrappedRowsAndUpdatesARevealedTarget),
+    ($"LineNumber/{nameof(lineNumbers.CustomProviderUsesItsAcceptedNativeRowsAndCanExplicitlyRequestRefresh)}", lineNumbers.CustomProviderUsesItsAcceptedNativeRowsAndCanExplicitlyRequestRefresh),
+    Test("LineNumber/Sandbox", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(60, 16, 1);
+        new LineNumberDemo().Run(host);
+        Assert.IsTrue(host.Capture().ToPlainText().Contains("▶ 21 const port = 3000;", StringComparison.Ordinal));
+    }),
     ($"Box/{nameof(box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing)}", box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing),
     ($"Box/{nameof(box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides)}", box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides),
     ($"Box/{nameof(box.TitleFitsByNativeColumnsAndCanBeClearedIndependently)}", box.TitleFitsByNativeColumnsAndCanBeClearedIndependently),
