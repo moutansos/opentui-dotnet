@@ -2,6 +2,17 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
 
+if (args is ["--snapshot-tree-sitter", string assembly, string snapshot])
+{
+    try { ContentsVerifier.SnapshotTreeSitterAssembly(assembly, snapshot); }
+    catch (Exception error) when (error is IOException or InvalidDataException or BadImageFormatException or InvalidOperationException)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--contents-tests";
 if (args.Length != 1 && !contentsOnly) throw new ArgumentException("Usage: PackageVerifier <root> | --contents-only <exact.nupkg> <root> | --contents-tests <exact.nupkg> <root>");
 string root = Path.GetFullPath(contentsOnly ? args[2] : args.Single());

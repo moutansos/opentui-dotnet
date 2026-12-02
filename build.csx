@@ -69,6 +69,7 @@ root.SetAction(result =>
         if (p || c)
         {
             Stage("Pack", () => Run("dotnet", "pack", "Bbt.OpenTui.slnx", "-c", "Release", "-o", ".build_output/packages"));
+            if (c) Stage("Tree-sitter pack regressions", () => Run("python3", "native/tree-sitter/test-pack.py"));
             Stage("Package consumer", () => Run("dotnet", "run", "--project", "native/PackageVerifier", "--", rootPath));
         }
         return 0;

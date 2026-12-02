@@ -9,12 +9,13 @@
     <RepositoryUrl>https://github.com/moutansos/opentui-dotnet</RepositoryUrl>
     <TreeSitterRoot>$(MSBuildThisFileDirectory)../native/tree-sitter</TreeSitterRoot>
     <TreeSitterNative>$(MSBuildThisFileDirectory)../.build_output/tree-sitter/linux-x64/libbbt-opentui-tree-sitter.so</TreeSitterNative>
+    <BeforePack>PrepareTreeSitterPackSnapshot;$(BeforePack)</BeforePack>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
     <EmbeddedResource Include="Queries/*.scm" LogicalName="%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="$(TreeSitterNative).sha256" LogicalName="tree-sitter-native.sha256" WithCulture="false" />
-    <None Include="$(TreeSitterNative)" Link="libbbt-opentui-tree-sitter.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/linux-x64/native/" />
+    <None Include="$(TreeSitterNative)" Link="libbbt-opentui-tree-sitter.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <None Include="../LICENSE" Pack="true" PackagePath="/" />
     <None Include="$(TreeSitterRoot)/sources.lock.json;$(TreeSitterRoot)/build.py" Pack="true" PackagePath="native/" />
@@ -27,10 +28,41 @@
       </_ProjectReferencesWithVersions>
     </ItemGroup>
   </Target>
-  <Target Name="CheckTreeSitterAsset" BeforeTargets="PrepareForBuild;GenerateNuspec">
+  <Target Name="CheckTreeSitterAsset" BeforeTargets="PrepareForBuild" Condition="'$(_TreeSitterPackDirectory)' == ''">
     <Error Condition="!Exists('$(TreeSitterNative)') Or !Exists('$(TreeSitterNative).sha256')" Text="Pinned Tree-sitter asset missing. Run: python3 native/tree-sitter/build.py" />
   </Target>
-  <Target Name="VerifyTreeSitterPackageAsset" BeforeTargets="GenerateNuspec" DependsOnTargets="CheckTreeSitterAsset">
-    <Exec Command="python3 &quot;$(TreeSitterRoot)/build.py&quot; --verify-pack &quot;$(TreeSitterNative)&quot;" />
+  <!-- Pack initializes this before Build; the fallback also covers GenerateNuspec invoked directly. -->
+  <Target Name="PrepareTreeSitterPackSnapshot" BeforeTargets="_GetPackageFiles" DependsOnTargets="CheckTreeSitterAsset">
+    <PropertyGroup>
+      <_TreeSitterPackId>$([System.Guid]::NewGuid())</_TreeSitterPackId>
+      <_TreeSitterPackDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'tree-sitter-pack', '$(_TreeSitterPackId)'))</_TreeSitterPackDirectory>
+      <_TreeSitterPackNative>$(_TreeSitterPackDirectory)libbbt-opentui-tree-sitter.so</_TreeSitterPackNative>
+    </PropertyGroup>
+    <Exec Command="python3 &quot;$(TreeSitterRoot)/build.py&quot; --pack-snapshot &quot;$(TreeSitterNative)&quot; &quot;$(_TreeSitterPackDirectory)&quot;" />
+    <ItemGroup>
+      <EmbeddedResource Remove="$(TreeSitterNative).sha256" />
+      <EmbeddedResource Include="$(_TreeSitterPackNative).sha256" LogicalName="tree-sitter-native.sha256" WithCulture="false" />
+      <None Remove="$(TreeSitterNative)" />
+      <None Include="$(_TreeSitterPackNative)" Link="libbbt-opentui-tree-sitter.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/linux-x64/native/" />
+    </ItemGroup>
+  </Target>
+  <!-- NuGet has selected the actual DLL (also with NoBuild) but has not calculated or read its pack inputs yet. -->
+  <Target Name="SnapshotTreeSitterPackageAssembly" BeforeTargets="_CalculateInputsOutputsForPack" DependsOnTargets="PrepareTreeSitterPackSnapshot">
+    <ItemGroup>
+      <_TreeSitterPackAssembly Include="@(_BuildOutputInPackage)" Condition="'%(_BuildOutputInPackage.IsKeyOutput)' == 'true' And '%(_BuildOutputInPackage.TargetPath)' == '$(TargetFileName)'" />
+    </ItemGroup>
+    <Error Condition="'@(_TreeSitterPackAssembly->Count())' != '1'" Text="NuGet must select exactly one Tree-sitter assembly to pack." />
+    <Exec Command="dotnet run --project &quot;$(TreeSitterRoot)/../PackageVerifier&quot; --no-launch-profile -- --snapshot-tree-sitter &quot;@(_TreeSitterPackAssembly->'%(FinalOutputPath)')&quot; &quot;$(_TreeSitterPackDirectory)&quot;" />
+    <ItemGroup>
+      <_BuildOutputInPackage Remove="@(_TreeSitterPackAssembly)" />
+      <_BuildOutputInPackage Include="$(_TreeSitterPackDirectory)$(TargetFileName)" FinalOutputPath="$(_TreeSitterPackDirectory)$(TargetFileName)" TargetFramework="$(TargetFramework)" TargetPath="$(TargetFileName)" IsKeyOutput="true" />
+    </ItemGroup>
+    <OnError ExecuteTargets="RemoveTreeSitterPackSnapshot" />
+  </Target>
+  <Target Name="RemoveTreeSitterPackSnapshot" AfterTargets="GenerateNuspec" Condition="'$(_TreeSitterPackDirectory)' != '' And '$(ContinuePackingAfterGeneratingNuspec)' == 'true'">
+    <RemoveDir Directories="$(_TreeSitterPackDirectory)" />
+  </Target>
+  <Target Name="CleanTreeSitterPackSnapshots" AfterTargets="Clean">
+    <RemoveDir Directories="$(BaseIntermediateOutputPath)tree-sitter-pack" />
   </Target>
 </Project>

@@ -79,8 +79,13 @@ paths from C assertions. Each clean build independently checks the source
 archives against the committed digests; the comparison is offline and fails
 on missing/corrupt sources or a stale/modified image or sidecar. The guarantee
 is reproducibility with the same compiler and linker, not across toolchains.
-Direct `dotnet pack` also performs the comparison using the prepared source
-cache. Installed applications do not download anything. See the
+The second clean build supplies a private pack snapshot. Normal Pack compiles
+against that snapshot's checksum, including incremental builds with outdated
+digest timestamps. Before NuGet archives either artifact, the pack target
+checks the embedded resource in the exact selected DLL and stages its verified
+bytes next to the ELF. `--no-build` rejects a stale DLL; a later replacement of
+the shared ELF, sidecar or DLL cannot change the archive. Direct `dotnet pack`
+uses the prepared source cache. Installed applications do not download anything. See the
 [package guide](../Bbt.OpenTui.TreeSitter/README.md) for trusted user asset paths,
 hashes, provenance and library lifetime.
 
@@ -139,3 +144,6 @@ cancellation, reentry, owner shutdown and registration replacement/integrity,
 including a retained `NODELETE` module with the same export name as its successor.
 The full `--ci` run also checks both package contents and clean restore,
 including local grammar registration in trimmed and NativeAOT consumers.
+It also exercises normal incremental Pack and `--no-build` with a stale DLL and
+uses an MSBuild target to deterministically replace the shared ELF, sidecar and
+DLL after validation but before NuGet writes the package.

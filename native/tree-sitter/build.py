@@ -89,7 +89,7 @@ def compile_native(compiler, pins, work, offline):
     return image
 
 
-def build(offline, rebuild, verify_pack):
+def build(offline, rebuild, pack_snapshot):
     if platform.system() != 'Linux' or platform.machine() != 'x86_64' or platform.libc_ver()[0] != 'glibc':
         raise RuntimeError('Tree-sitter package build requires linux-x64/glibc')
 
@@ -110,26 +110,32 @@ def build(offline, rebuild, verify_pack):
 
     with (OUTPUT / 'build.lock').open('w') as gate:
         fcntl.flock(gate, fcntl.LOCK_EX)
-        if not rebuild and verify_pack is None and image.is_file() and sha.is_file() and fingerprint.is_file() and fingerprint.read_text() == build_id:
+        if not rebuild and pack_snapshot is None and image.is_file() and sha.is_file() and fingerprint.is_file() and fingerprint.read_text() == build_id:
             check(image, sha.read_text())
             print(f'Using cached Tree-sitter linux-x64 for local build: {image.stat().st_size:,} bytes')
             return
 
         # Keep the temporary build on the output filesystem for atomic publication.
-        prefix = 'pack-rebuild-' if verify_pack is not None else 'build-'
+        prefix = 'pack-rebuild-' if pack_snapshot is not None else 'build-'
         with tempfile.TemporaryDirectory(prefix=prefix, dir=OUTPUT) as temp:
             work = Path(temp)
-            built = compile_native(compiler, manifest['sources'], work, offline or verify_pack is not None)
+            built = compile_native(compiler, manifest['sources'], work, offline or pack_snapshot is not None)
             expected = digest(built)
             print(f'Clean Tree-sitter linux-x64 build in {work}: {built.stat().st_size:,} bytes, SHA-256 {expected}', flush=True)
-            if verify_pack is not None:
+            if pack_snapshot is not None:
+                candidate, snapshot = pack_snapshot
                 # The cached image, its sidecar and its build ID are all editable.
                 # Packaging trusts only the independent rebuild from locked sources.
-                sidecar = verify_pack.with_name(verify_pack.name + '.sha256')
-                if built.read_bytes() != verify_pack.read_bytes() or sidecar.read_text() != expected:
-                    raise ValueError(f'Tree-sitter package asset does not match the clean rebuild: {verify_pack}. '
+                sidecar = candidate.with_name(candidate.name + '.sha256')
+                if built.read_bytes() != candidate.read_bytes() or sidecar.read_text() != expected:
+                    raise ValueError(f'Tree-sitter package asset does not match the clean rebuild: {candidate}. '
                                      'Run python3 native/tree-sitter/build.py --rebuild before packing.')
-                print(f'Tree-sitter package asset is byte-identical to the clean rebuild: {verify_pack}', flush=True)
+                # Never let NuGet read the shared cache after this comparison. It
+                # uses this invocation's clean rebuild and a checksum made from it.
+                snapshot.mkdir(mode=0o700, parents=True)
+                shutil.copyfile(built, snapshot / BINARY)
+                (snapshot / sha.name).write_text(expected)
+                print(f'Tree-sitter package asset is byte-identical to the clean rebuild; snapshot: {snapshot}', flush=True)
                 return
 
             (work / sha.name).write_text(expected)
@@ -143,6 +149,7 @@ if __name__ == '__main__':
     parser.add_argument('--offline', action='store_true', help='Use only checksum-pinned cached source archives')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--rebuild', action='store_true', help='Ignore cached native output and build from locked sources')
-    mode.add_argument('--verify-pack', type=Path, metavar='LIBRARY', help='Compare the package input against a fresh offline build')
+    mode.add_argument('--pack-snapshot', type=Path, nargs=2, metavar=('LIBRARY', 'DIRECTORY'),
+                      help='Verify the package input against a fresh offline build and stage that build in a new directory')
     args = parser.parse_args()
-    build(args.offline, args.rebuild, args.verify_pack)
+    build(args.offline, args.rebuild, args.pack_snapshot)

@@ -167,10 +167,7 @@ internal static class ContentsVerifier
         using PEReader pe = new(assembly);
         Require(ReadAssemblyInformationalVersion(pe.GetMetadataReader()) == version + "+" + sourceCommit, "Tree-sitter assembly source revision mismatch");
         using Stream native = Open(binary);
-        string actual = Convert.ToHexStringLower(SHA256.HashData(native));
-        string built = File.ReadAllText(Path.Combine(root, ".build_output/tree-sitter/linux-x64/libbbt-opentui-tree-sitter.so.sha256"));
-        string embedded = Encoding.ASCII.GetString(EmbeddedResource(pe, "tree-sitter-native.sha256"));
-        Require(actual == built && actual == embedded, "Tree-sitter package native asset did not match the prepared build and embedded checksum");
+        VerifyTreeSitterChecksum(pe, native);
 
         using JsonDocument pin = JsonDocument.Parse(Read("native/sources.lock.json"));
         foreach (JsonProperty query in pin.RootElement.GetProperty("queries").EnumerateObject())
@@ -185,6 +182,25 @@ internal static class ContentsVerifier
             item.CopyTo(copy);
             return copy.ToArray();
         }
+    }
+
+    internal static void SnapshotTreeSitterAssembly(string assembly, string snapshot)
+    {
+        byte[] bytes = File.ReadAllBytes(assembly);
+        using PEReader pe = new(new MemoryStream(bytes));
+        using Stream native = File.OpenRead(Path.Combine(snapshot, "libbbt-opentui-tree-sitter.so"));
+        VerifyTreeSitterChecksum(pe, native);
+        // Copy the exact bytes checked above, not a second read of the mutable build output.
+        using FileStream output = new(Path.Combine(snapshot, Path.GetFileName(assembly)), FileMode.CreateNew, FileAccess.Write);
+        output.Write(bytes);
+        Console.WriteLine("Tree-sitter package DLL checksum matches the private native snapshot.");
+    }
+
+    private static void VerifyTreeSitterChecksum(PEReader pe, Stream native)
+    {
+        string embedded = Encoding.ASCII.GetString(EmbeddedResource(pe, "tree-sitter-native.sha256"));
+        string actual = Convert.ToHexStringLower(SHA256.HashData(native));
+        Require(embedded == actual, "Tree-sitter package DLL checksum does not match the verified native asset. Rebuild before packing.");
     }
 
     private static byte[] EmbeddedResource(PEReader pe, string name)

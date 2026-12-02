@@ -85,8 +85,11 @@ The optional package contains source pins and license notices in `native/`.
 and can reuse an existing output; `--rebuild` forces a fresh build. For releases,
 run `dotnet script --disable-isolated-load-context build.csx -- --pack` (or
 `--ci`). Both rebuild from SHA-256-locked source archives before building or
-testing. Packaging checks the ELF and its embedded-checksum input against a
-second clean native build in a different directory. Direct `dotnet pack` also
-runs this comparison and requires the prepared asset and source cache. Use
+testing. The pack target compares the cached ELF and sidecar against a second
+clean native build, then stages the clean ELF and checksum in a private pack
+directory. Normal `dotnet pack` compiles against that checksum; `--no-build`
+requires an already matching DLL. Both verify the checksum embedded in the
+exact DLL selected by NuGet and archive a private copy of that DLL with the
+staged ELF. Direct `dotnet pack` requires the prepared asset and source cache. Use
 `--offline` on `build.csx` to require cached, valid archives. A matching ELF and
 checksum sidecar alone cannot stand in for those archives.
