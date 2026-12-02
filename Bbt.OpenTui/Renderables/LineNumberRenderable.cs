@@ -331,6 +331,7 @@ public sealed class LineNumberRenderable : Renderable
         Renderable? target = TargetCore;
         CellRect clip = Intersect(surface.Bounds, surface.Clip);
         if (clip.Width == 0) return;
+        if (target is not null && !surface.RequireLiveTarget(target)) return;
 
         // Native UPDATE runs at most once per node per attempt. A later child's update can
         // cross a digit boundary after ours. Use the accepted width for this recording and

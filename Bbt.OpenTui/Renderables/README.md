@@ -381,6 +381,8 @@ panel.Add(numbered);
   for selection: gutter cells hit the wrapper, text cells hit the target, and the wrapper does not
   take focus or enter a selection by default. Background decoration paints underneath the target, so
   its own opaque backgrounds and native selection colors take precedence.
+  A target retired during recorded paint loses its decorations in that same presentation;
+  the surviving wrapper's own paint handlers still run in native order.
 - Width reserves the longest logical number (including a minus sign), configured minimum/padding, and
   additional sign columns. Soft-wrap rows do not inflate digit count. Signs are measured by checked
   native Unicode widths, fit within the accepted native gutter, and respect its clip. A sign text may
@@ -392,8 +394,10 @@ panel.Add(numbered);
   provider reports layout of rows painted from its native border-box origin. Custom provider changes
   and direct borrowed-view writes should call `RequestRender()` when they do not already schedule a
   frame. The next frame observes the accepted view and can reflow the gutter when digit count changes.
-  The editor's checked viewport-row query includes wrap indices; its arbitrary off-viewport query
-  must copy the whole native row list because ABI 2 has no start-row parameter for editor views.
+  The gutter numbers the active editor view, including a multiline placeholder while it is displayed.
+  `EditBufferRenderable.LineCount` still reports the editable document's count; the `ILineInfoProvider`
+  count reports the active view's unwrapped rows. The checked viewport-row query includes wrap indices;
+  an arbitrary off-viewport query must copy the whole native list because ABI 2 has no editor start-row parameter.
 
 The [pinned upstream gutter](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/LineNumberRenderable.ts)
 uses mutable JS maps, overrides requested height and ignores initial gutter visibility. The managed
@@ -888,7 +892,7 @@ also include future work. Neither inventory implies managed support for every ex
 | Select, TabSelect | Native recorded rendering and width-aware label fit; typed options/bindings, focus, windowing, navigation and activation | Panels are application-owned. ASCII font support is [#120](https://github.com/moutansos/opentui-dotnet/issues/120); no `baseCode` alias matching. |
 | Code | Native text view, async syntax highlighting, concealment and hooks | [Explicit parser, owner dispatch and rendered-document line info](#syntax-highlighted-code). |
 | LineNumber | Native flex gutter for text, code and editors with wrapped row decoration | [Typed options, accepted layout and native row observations](#line-number-gutter). |
-| Markdown, Diff, line numbers, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
+| Markdown, Diff, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
 | Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
 | Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
 | Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |

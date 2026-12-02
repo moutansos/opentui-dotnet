@@ -175,6 +175,9 @@ public class EditBufferRenderable : Renderable, ILineInfoProvider
     /// <summary>Native viewport row offset; reading settles any pending caret scroll.</summary>
     public int ScrollY => Read(() => view.Viewport?.Y ?? 0);
     double ILineInfoProvider.ScrollY => ScrollY;
+    // Width zero reads the active view's unwrapped metrics, including a displayed placeholder,
+    // without changing the viewport. The public LineCount still describes the editable document.
+    uint ILineInfoProvider.LineCount => Read(() => view.Measure(0, 0).LineCount);
 
     /// <summary>All virtual rows of the native view, including wrapped rows outside the viewport.</summary>
     public int VirtualLineCount => Read(() => view.TotalVirtualLineCount);

@@ -5,6 +5,7 @@ namespace Bbt.OpenTui.Renderables;
 /// <summary>Native logical and wrapped row information, for consumers such as line-number gutters.</summary>
 public interface ILineInfoProvider
 {
+    /// <summary>Unwrapped logical row count of the current view, including an active placeholder.</summary>
     uint LineCount { get; }
     int VirtualLineCount { get; }
     double ScrollY { get; }

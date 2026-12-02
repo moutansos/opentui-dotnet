@@ -13,6 +13,9 @@ internal sealed unsafe class SceneRecording : IDisposable
     private HashSet<NativeResource>? resources;
     private uint slot, phase;
     private bool pendingSlot;
+    private int phaseStart;
+    private uint phaseTarget;
+    private List<(uint Target, int Start, int End)>? dependentPhases;
     internal ReadOnlySpan<byte> Bytes => MemoryMarshal.AsBytes(words.AsSpan())[..length];
 
     internal void StartPhase(uint slot, uint phase)
@@ -20,6 +23,40 @@ internal sealed unsafe class SceneRecording : IDisposable
         this.slot = slot;
         this.phase = phase;
         pendingSlot = true;
+    }
+
+    internal void RequireLiveTarget(uint target)
+    {
+        if (!pendingSlot || phaseTarget != 0 || target == 0)
+            throw new InvalidOperationException("A paint phase must declare its target dependency before drawing.");
+        phaseTarget = target;
+        phaseStart = length;
+    }
+
+    internal void CompletePhase()
+    {
+        if (phaseTarget == 0) return;
+        if (length > phaseStart) (dependentPhases ??= []).Add((phaseTarget, phaseStart, length));
+        phaseTarget = 0;
+    }
+
+    internal void OmitRetiringPhases(Predicate<uint> isRetiring)
+    {
+        if (dependentPhases is null) return;
+        // Whole phases include their SLOT prefix and any stack operations. Compact the
+        // retained ranges in place after callbacks finish, with no changes to slot indices.
+        Span<byte> bytes = MemoryMarshal.AsBytes(words.AsSpan())[..length];
+        int consumed = 0, written = 0;
+        foreach (var (target, start, end) in dependentPhases)
+        {
+            if (!isRetiring(target)) continue;
+            bytes[consumed..start].CopyTo(bytes[written..]);
+            written += start - consumed;
+            consumed = end;
+        }
+        if (consumed == 0) return;
+        bytes[consumed..].CopyTo(bytes[written..]);
+        length = written + length - consumed;
     }
 
     internal void Draw<T>(T draw, ReadOnlySpan<byte> top = default, ReadOnlySpan<byte> bottom = default,
@@ -154,6 +191,8 @@ internal sealed unsafe class SceneRecording : IDisposable
     {
         GC.KeepAlive(resources); // Native playback or explicit cancellation has returned.
         resources = null;
+        dependentPhases = null;
+        phaseTarget = 0;
         words = [];
         length = 0;
         pendingSlot = false;

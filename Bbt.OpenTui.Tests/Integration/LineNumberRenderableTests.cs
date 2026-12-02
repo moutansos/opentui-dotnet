@@ -98,6 +98,65 @@ public sealed class LineNumberRenderableTests
     }
 
     [TestMethod]
+    public async Task TextareaNumbersTheActivePlaceholderAndResizesOnRealTypingAndClearing()
+    {
+        await using HostedRuntimeDriver driver = new(18, 13);
+        RenderContext scene = driver.Host.Context;
+        TextareaRenderable editor = new(scene)
+        {
+            Placeholder = string.Join('\n', Enumerable.Range(1, 11).Select(number => $"line {number}")),
+            Layout = Viewport with { Height = 11 }, WrapMode = WrapMode.Character,
+        };
+        ILineInfoProvider provider = editor;
+        LineNumberRenderable lines = new(scene, editor);
+        scene.Root.Add(lines);
+        editor.Focus();
+        await driver.StartAsync();
+
+        FrameSnapshot frame = await driver.CaptureAsync();
+        AssertRow(frame, 0, "  1 line 1");
+        AssertRow(frame, 9, " 10 line 10");
+        AssertRow(frame, 10, " 11 line 11");
+        await driver.DispatchAsync(() =>
+        {
+            Assert.AreEqual(1u, editor.LineCount, "The public editor count describes the editable document.");
+            EditorViewport? viewport = editor.View.Viewport;
+            Assert.AreEqual(11u, provider.LineCount);
+            Assert.AreEqual(new CellRect(4, 0, 14, 11), editor.Bounds);
+            Assert.AreEqual(viewport, editor.View.Viewport, "The intrinsic count must not resize or scroll the native view.");
+            lines.Foreground = Color.White;
+        });
+        await driver.RunUntilIdleAsync();
+        var stats = await driver.ReadAsync(driver.Host.GetNativeStats);
+        Assert.AreEqual(0ul, stats.FrameWork.YogaSolves, "Measuring the active view in a paint-only frame must not dirty Yoga.");
+
+        await driver.InputAsync("X");
+        await driver.RunUntilIdleAsync();
+        frame = await driver.CaptureAsync();
+        AssertRow(frame, 0, " 1 X");
+        AssertRow(frame, 10, "");
+        Assert.AreEqual("X", await driver.ReadAsync(() => editor.Text));
+        Assert.AreEqual(1u, await driver.ReadAsync(() => provider.LineCount));
+        Assert.AreSame(editor, await driver.ReadAsync(() => scene.HitTest(new(3, 0))));
+
+        await driver.InputAsync("\x7f");
+        await driver.RunUntilIdleAsync();
+        frame = await driver.CaptureAsync();
+        AssertRow(frame, 9, " 10 line 10");
+        AssertRow(frame, 10, " 11 line 11");
+        Assert.AreEqual("", await driver.ReadAsync(() => editor.Text));
+        Assert.AreEqual(11u, await driver.ReadAsync(() => provider.LineCount));
+        Assert.AreSame(lines, await driver.ReadAsync(() => scene.HitTest(new(3, 0))));
+
+        await driver.DispatchAsync(() => editor.Placeholder = null);
+        await driver.RunUntilIdleAsync();
+        frame = await driver.CaptureAsync();
+        AssertRow(frame, 0, " 1");
+        AssertRow(frame, 10, "");
+        Assert.AreEqual(1u, await driver.ReadAsync(() => provider.LineCount));
+    }
+
+    [TestMethod]
     public async Task DecorationsUseLogicalKeysNativeWidthsAndOwnedSettings()
     {
         await using HostedRuntimeDriver driver = new(21, 5);
@@ -204,6 +263,89 @@ public sealed class LineNumberRenderableTests
         });
         await driver.RunUntilIdleAsync();
         AssertRow(await driver.CaptureAsync(), 0, "");
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task FirstRetirementPresentationDropsOnlyTargetDecorationsInEitherPaintOrder(bool retireFirst)
+    {
+        await using HostedRuntimeDriver driver = new(16, 5);
+        RenderContext scene = driver.Host.Context;
+        CodeRenderable code = new(scene) { Content = "target\nlast", Layout = Viewport with { Height = 2 } };
+        LineNumberRenderable lines = new(scene, code)
+        {
+            Layout = new() { Width = 16, Height = 3, Position = PositionType.Absolute, Inset = new() { Top = 0 } },
+            Background = GutterColor,
+        };
+        lines.SetLineColor(0, new(GutterColor, Paper));
+        lines.SetLineColor(1, new(GutterColor, Paper));
+        lines.SetLineSign(0, new(Before: ">", After: "!"));
+
+        Renderable trigger = new(scene)
+        {
+            Layout = new() { Width = 16, Height = 1, Position = PositionType.Absolute, Inset = new() { Top = 3 } },
+        };
+        scene.Root.Add(retireFirst ? trigger : lines);
+        scene.Root.Add(retireFirst ? lines : trigger);
+
+        bool retire = false;
+        List<string> callbacks = [];
+        RecordingSurface? expired = null;
+        trigger.AfterRender += (_, surface) =>
+        {
+            callbacks.Add("trigger");
+            if (retire && !code.IsDisposed) surface.RequestRetirement(code);
+            surface.DrawText("kept", 0, 3, Color.White);
+        };
+        lines.BeforeRender += (_, surface) =>
+        {
+            callbacks.Add("before");
+            surface.DrawText("B", 12, 2, Color.White);
+            expired = surface;
+        };
+        lines.AfterRender += (_, surface) =>
+        {
+            callbacks.Add("after");
+            surface.DrawText("A", 13, 2, Color.White);
+        };
+
+        CellFrame? firstRetiredFrame = null;
+        Renderable? firstRetiredHit = null;
+        driver.Host.FrameRendered += (_, _) =>
+        {
+            if (!retire || !code.IsDisposed || firstRetiredFrame is not null) return;
+            firstRetiredFrame = driver.Host.CaptureFrame();
+            firstRetiredHit = scene.HitTest(new(5, 0));
+        };
+        await driver.StartAsync();
+        FrameSnapshot initial = await driver.CaptureAsync();
+        AssertRow(initial, 0, "> 1! target");
+        Assert.AreEqual(GutterColor, initial[0, 1].Background);
+        Assert.AreEqual(Paper, initial[15, 1].Background);
+        Assert.AreSame(code, await driver.ReadAsync(() => scene.HitTest(new(5, 0))));
+
+        await driver.DispatchAsync(() => { callbacks.Clear(); retire = true; trigger.RequestRender(); });
+        await driver.AdvanceAsync();
+        await driver.DispatchAsync(() =>
+        {
+            Assert.HasCount(2, driver.Frames, "Inspect the first retirement presentation before its follow-up frame.");
+            Assert.IsNotNull(firstRetiredFrame);
+            Assert.AreEqual(new CellRect(0, 0, 16, 3), lines.Bounds);
+            Assert.AreSame(lines, firstRetiredHit);
+            Assert.IsNull(lines.Target);
+            Assert.AreEqual("BA", firstRetiredFrame.GetText(12, 2, 2));
+            Assert.AreEqual("kept", firstRetiredFrame.GetText(0, 3, 4));
+            for (int row = 0; row < 2; row++)
+            {
+                Assert.AreEqual(new string(' ', 16), firstRetiredFrame.GetText(0, row, 16));
+                for (int column = 0; column < 16; column++)
+                    Assert.AreEqual(initial[15, 4].Background, firstRetiredFrame[column, row].Background);
+            }
+            string[] expected = retireFirst ? ["trigger", "before", "after"] : ["before", "after", "trigger"];
+            CollectionAssert.AreEqual(expected, callbacks);
+            Assert.ThrowsExactly<ObjectDisposedException>(() => expired!.DrawText("stale", 0, 0, Color.White));
+        });
     }
 
     [TestMethod]
