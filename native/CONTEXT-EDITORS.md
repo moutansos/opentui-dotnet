@@ -94,11 +94,10 @@ See [ADR004](../plans/004-native-scene-architecture.md), [text resources](CONTEX
   left bias and consumes all zero-weight leaves there. A different chunk becoming terminal
   after deletion does not imply that the old tail survived. At-caret deletions
   use the same preservation for a partial suffix. Backspace queries native
-  `PREV_CHAR`; when a forward delete may reach a proven tail, the pin's checked
-  `MOVE_RIGHT` provides its cursor-unit boundary. The temporary caret move and
-  restoration run inside the owner capture without publishing probe events,
-  editing history, or preparing the view. A range starting at zero keeps native
-  full-delete semantics. The policy does not infer byte positions from display
+  `PREV_CHAR`; when a forward delete may reach a proven tail, it resolves the
+  cursor-unit boundary from checked range copies and native measurement, like
+  extmark tracking. Reading it leaves the caret and preferred column intact. A range
+  starting at zero keeps native full-delete semantics. The policy does not infer byte positions from display
   columns or apply to direct `Buffer` edits. A pure deletion is one checked undo
   checkpoint; replacement remains two.
   For a rejected insertion at the terminal boundary it can likewise try before

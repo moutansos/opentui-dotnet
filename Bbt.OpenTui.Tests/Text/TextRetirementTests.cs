@@ -67,6 +67,27 @@ public sealed unsafe class TextRetirementTests
     }
 
     [TestMethod]
+    public void SyntaxDefinitionsAreReleasedWhenARetainedTableRetires()
+    {
+        using ResourceContext owner = new();
+        using SyntaxStyle explicitTable = new(owner), contextTable = new(owner);
+        WeakReference explicitName = RegisterScope(explicitTable), contextName = RegisterScope(contextTable);
+        EditEventTests.Compact();
+        Assert.IsTrue(explicitName.IsAlive && contextName.IsAlive);
+
+        explicitTable.Dispose();
+        EditEventTests.Compact();
+        Assert.IsFalse(explicitName.IsAlive);
+        Assert.IsTrue(contextName.IsAlive);
+
+        owner.Dispose();
+        EditEventTests.Compact();
+        Assert.IsFalse(contextName.IsAlive);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => contextTable.MergeStyles());
+        GC.KeepAlive(explicitTable);
+    }
+
+    [TestMethod]
     public void BusyCloseRetainsLiveStateButSuccessfulContextRetirementClearsIt()
     {
         using ResourceContext owner = new();
@@ -149,6 +170,14 @@ public sealed unsafe class TextRetirementTests
         object payload = new();
         view.SelectionChanged += () => GC.KeepAlive(payload);
         return new(payload);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference RegisterScope(SyntaxStyle style)
+    {
+        string name = new('s', 1000);
+        style.Register(name, new(Color.White));
+        return new(name);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

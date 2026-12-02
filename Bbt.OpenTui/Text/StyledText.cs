@@ -36,6 +36,10 @@ public sealed class StyledText
     public IReadOnlyList<StyledChunk> Chunks { get; }
     public override string ToString() => string.Concat(Chunks.Select(chunk => chunk.Text));
 
+    /// <summary>Adds links to visible bare HTTP(S) URLs, including URLs split across chunks.
+    /// Existing links are preserved. An optional theme supplies the <c>markup.link.label</c> style.</summary>
+    public StyledText DetectLinks(SyntaxStyle? syntaxStyle = null) => BareLinks.Detect(this, syntaxStyle);
+
     /// <summary>Composes literal text, formatted values, styled chunks and other styled text without flattening their styles.</summary>
     public static StyledText Compose(StyledTextInterpolatedStringHandler text) => text.Build();
 

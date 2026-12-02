@@ -141,6 +141,7 @@ internal static unsafe class TextAbi
             if (chunk.Style.Link is { Length: > 0 } link)
             {
                 if (!allowLinks) throw new ArgumentException("The native editor placeholder does not support hyperlinks.", nameof(chunks));
+                link = EscapeLinkControls(link);
                 if (TextCoordinates.Utf8.GetByteCount(link) <= 512)
                 {
                     byte[] url = TextCoordinates.Utf8.GetBytes(link);
@@ -153,5 +154,24 @@ internal static unsafe class TextAbi
             records.Add(record);
         }
         return (bytes.ToArray(), records.ToArray(), urls.ToArray());
+    }
+
+    // The pinned renderer writes the URL verbatim in OSC 8. Control characters must
+    // be escaped before handing it to native, without changing existing URL escapes.
+    private static string EscapeLinkControls(string link)
+    {
+        int first = 0;
+        while (first < link.Length && !char.IsControl(link[first])) first++;
+        if (first == link.Length) return link;
+
+        var escaped = new StringBuilder(link.Length);
+        escaped.Append(link.AsSpan(0, first));
+        foreach (char character in link.AsSpan(first))
+        {
+            if (!char.IsControl(character)) { escaped.Append(character); continue; }
+            if (character >= '\u0080') escaped.Append("%C2");
+            escaped.Append('%').Append(((int)character).ToString("X2", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return escaped.ToString();
     }
 }

@@ -29,6 +29,7 @@
     <Compile Include="../../Bbt.OpenTui/Renderables/TextareaRenderable.cs;../../Bbt.OpenTui/Renderables/InputRenderable.cs;../../Bbt.OpenTui/Input/KeyBindings.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/EditBufferRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/InputRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/GoldenTests.cs;../../Bbt.OpenTui.Tests/Integration/NativeBoxTests.cs;../../Bbt.OpenTui.Tests/Integration/StyledTextRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/NativeTextRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/DocumentStylingRenderTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <None Include="../../Bbt.OpenTui.Tests/Snapshots/unicode.json" Link="Snapshots/unicode.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TerminalControlTests.cs" Link="Cases/TerminalControlTests.cs" />

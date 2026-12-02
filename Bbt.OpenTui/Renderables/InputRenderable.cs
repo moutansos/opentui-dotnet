@@ -247,10 +247,9 @@ public class InputRenderable : TextareaRenderable
     {
         var cursor = LogicalCursor;
         uint end = Buffer.DocumentLength;
-        // The native cursor unit can differ from the grapheme copied by the range API.
-        // Probe its end only if there is a separately stored tail to protect.
+        // Resolve the cursor unit only if there is a separately stored tail to protect.
         CompleteDeletion(DeleteWithTerminalTail(cursor.Offset, end, base.DeleteAtCaret,
-            () => end - cursor.Offset == 1 || Buffer.ProbeNextCharacterOffset(cursor) == end));
+            () => end - cursor.Offset == 1 || Buffer.NextCharacterOffset(cursor.Offset) == end));
     }
 
     private void CompleteDeletion((string Prefix, string Tail, uint Caret)? deleted)

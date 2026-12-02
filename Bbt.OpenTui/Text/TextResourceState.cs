@@ -10,7 +10,7 @@ internal class TextResourceState : NativeRetirementState
     internal override void Retire() => SyntaxStyle = null;
 }
 
-internal sealed class TextResourceState<THandler> : TextResourceState where THandler : Delegate
+internal class TextResourceState<THandler> : TextResourceState where THandler : Delegate
 {
     private readonly Lock gate = new();
     private THandler? handlers;

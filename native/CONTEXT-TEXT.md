@@ -36,7 +36,8 @@ VisualCursor cursor = editor.VisualCursor;       // may lay out and scroll
   Views retain their document for GC. A live document retains an attached `SyntaxStyle` because
   native **borrows** the table; successful document or Context retirement drops the reference even
   if the disposed document wrapper is kept alive. Explicit style disposal detaches it from all
-  borrowers; a live view can still draw without it. Setting a different table does not rewrite existing numeric highlight IDs:
+  borrowers and releases its managed scope definitions even if a token still retains the table;
+  a live view can still draw without it. Setting a different table does not rewrite existing numeric highlight IDs:
   clear/reapply those highlights if changing the table should also change the associations.
 - Document destruction **natively** destroys all its views. The managed ledger uses the exact
   Context/slot/generation owning edge and retires these children only on successful native deletion
@@ -87,7 +88,68 @@ These decisions use `packages/native/include/opentui.h`, `context.zig`, `context
 `text-buffer-view.zig` and `syntax-style.zig`, checked against the pinned Core text, view, edit,
 editor and syntax-style TypeScript wrappers. No second layout, hit testing, paint, or history model
 is introduced. There is no claim of public wrapper parity for unrelated checked ABI functions
-(e.g. the multi-document styled batch, extmarks, or higher widget behaviors).
+(e.g. the multi-document styled batch or higher widget behaviors).
+
+## Experimental extmarks
+
+The OpenTUI 0.8.4 checked ABI has no extmark handle, splice notification, or history-root query.
+Its TypeScript controller simulates marks by wrapping public calls. In C#, the lazy controller is
+owned by the edit **document** and is shared by all its views. Disposing a view leaves the marks
+available elsewhere; disposing the document retires the controller. Its operations use the same
+Context owner as text and selection. Query results are copied; `Data` and `Metadata` retain the
+application's object references. Type 0 is untyped, other types are registered per document, and
+overlapping lookups return marks in ID order. IDs aren't reused when undo restores a snapshot.
+
+- Inserts at a mark's start move it; inserts strictly inside extend it; inserts at its end
+  are outside. Deletion trims overlaps and removes fully consumed marks using the deleted range,
+  even if a Unicode join gives the document back the same number of cells. Suffix offsets shift
+  by the native net width change. Point marks have no occupied cells. Native text, caret stops,
+  history and selection remain authoritative.
+- ABI 2 has no arbitrary-offset cursor-unit query. Forward Delete and virtual left exits
+  use checked range copies and native measurement to resolve their boundaries without moving
+  the live caret. The range reader copies whole graphemes even under `WcWidth`, where the
+  editor moves by Unicode scalar; those widths are measured individually. Delete therefore
+  preserves the native preferred column in its undo checkpoint, even after vertical motion
+  has clamped or snapped the visible column.
+- A selected replacement uses the ABI's two committed history-step bits. It measures the
+  surviving native prefix and suffix together to estimate the intermediate width when both
+  steps commit, because that temporary root is not readable. This copies the two surviving
+  ranges only for a marked document and a nonempty replacement. The simulation cannot track
+  individual byte identities in graphemes that join/resegment at an edit, or precisely recover
+  all byte boundaries for partial cursor units and separate zero-width spans. Use whole native
+  caret stops as edit and virtual-mark boundaries.
+- Mark snapshots attach to accepted native history steps before public edit, selection and
+  widget observers run. No-op insertion/deletion and rejected edits don't advance them. Undoing past the first
+  observed step has no older mark snapshot; redoing to a tracked step restores its snapshot.
+  Setting `Text` clears marks and history, `ReplaceText` clears marks with an undo point, and
+  `Clear()` follows the native clear without making a separate undo point. `ClearHistory()`
+  retains current marks. Changing tab width clamps the numeric mark offsets to the new end
+  and discards the saved mark snapshots; native text history remains available.
+- Horizontal caret commands, `SetCursorByOffset`, and visual up/down can skip virtual ranges.
+  Coordinate setters, native pointer/selection projection, and explicit selection extension
+  still use native stops. View-aware movement honors that view's active selection; direct
+  buffer commands have no view selection context. Backspace at a virtual range's end and
+  Delete at its start remove the first eligible range in ID order. A leftward correction uses
+  the previous checked caret stop from the mark's start, including when a wide cell or tab
+  precedes it. A down movement follows overlapping marks and takes their right exit if the left
+  exit would return to or behind its origin. Corrections may add a raw cursor invalidation in
+  the same batch; reading boundaries does not change caret, selection or history state.
+- Styled marks use checked editor highlights. A typed style token must belong to the attached
+  table. A different or disposed table does not apply an old mark's token. The controller reserves
+  one unused native highlight reference after its first styled mark; raw line/range additions
+  and removal by reference can't use that reference. Reprojection leaves manual highlights
+  intact. Explicit raw line/all clearing removes the painted highlights, and subsequent mark
+  reprojection can paint them again. To remove the marks as well, use the controller.
+
+## Bare links
+
+`StyledText.DetectLinks` accepts visible chunks instead of Markdown source ranges or highlight
+groups. It uses the pinned bare HTTP(S) matching and punctuation rules, including balanced
+parentheses, and preserves already-linked spans. The `markup.link.label` definition, if supplied,
+overlays colors and adds attributes to the detected chunks. Visible text and existing URL escapes
+stay intact. Before passing a target to native, the common styled-chunk encoder percent-escapes
+C0, DEL and C1 controls for OSC 8; native still owns link IDs, URL length limits and paint.
+The HAST-to-styled-text helper is out of scope for #113; no .NET consumer needs it.
 
 ## Reproduction
 

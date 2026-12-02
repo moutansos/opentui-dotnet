@@ -64,6 +64,7 @@ var consoleOverlay = new ConsoleOverlayTests();
 var box = new NativeBoxTests();
 var golden = new GoldenTests();
 var styled = new StyledTextRenderableTests();
+var documentStyling = new DocumentStylingRenderTests();
 var text = new NativeTextRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
@@ -520,6 +521,9 @@ var splitFooter = new SplitFooterTests();
     ($"Text/Styled/{nameof(styled.StyledAssignmentPlainReplacementInsetsAndTruncationUseNativeMeasurement)}", styled.StyledAssignmentPlainReplacementInsetsAndTruncationUseNativeMeasurement),
     ($"Text/Styled/{nameof(styled.GraphemesSplitAcrossChunksAreNotSplitIntoIndependentLayoutRuns)}", styled.GraphemesSplitAcrossChunksAreNotSplitIntoIndependentLayoutRuns),
     ($"Text/Styled/{nameof(styled.NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown)}", styled.NativeTabsKeepStylesAndHiddenInlineMutationsReflowWhenShown),
+    ($"Text/Styled/{nameof(documentStyling.BareAndExplicitLinksUseNativeCellsAndEscapeOscControls)}", documentStyling.BareAndExplicitLinksUseNativeCellsAndEscapeOscControls),
+    ($"Editor/{nameof(documentStyling.StyledVirtualRangesPaintAndParticipateInTheNormalEditorCommands)}", documentStyling.StyledVirtualRangesPaintAndParticipateInTheNormalEditorCommands),
+    ($"Editor/{nameof(documentStyling.SameWidthDeletionUndoAndRedoKeepTheSurvivingNativeHighlight)}", documentStyling.SameWidthDeletionUndoAndRedoKeepTheSurvivingNativeHighlight),
     ($"Text/{nameof(text.OwnedAndBoundNativeMetadataAlignmentScrollingAndSelection)}", text.OwnedAndBoundNativeMetadataAlignmentScrollingAndSelection),
     ($"Text/{nameof(text.NativeInvalidationDistinguishesPaintIdenticalBytesAndChangedBytes)}", text.NativeInvalidationDistinguishesPaintIdenticalBytesAndChangedBytes),
     ($"Text/{nameof(text.BoundViewOwnershipAndNativeTabWidth)}", text.BoundViewOwnershipAndNativeTabWidth),

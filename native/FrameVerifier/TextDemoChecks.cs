@@ -12,12 +12,14 @@ internal static class TextDemoChecks
             [3] = " ERROR: Connection failed", [4] = " SUCCESS: Data loaded", [5] = "  NOTICE  System update available",
             [7] = " System Stats: Update 7", [8] = " CPU Load: 91% | Connection: RECONNECTING",
             [9] = " Progress: ███████░░░░░", [11] = " OpenTUI | Space: update | T: truncate lyrics | Esc/Q: back",
+            [12] = " Docs: https://opentui.com/docs.",
         }, async driver =>
         {
             var frame = await driver.CaptureAsync();
             Assert.AreEqual(Color.Rgb(80, 150, 255), frame[11, 1].Foreground);
             Assert.AreEqual(TextAttributes.Underline, frame[11, 1].Attributes);
             Assert.AreEqual("https://opentui.com", driver.Host.Context.GetLinkAt(new(1, 11)));
+            Assert.AreEqual("https://opentui.com/docs", driver.Host.Context.GetLinkAt(new(7, 12)));
             await driver.InputAsync(new KeyEventArgs("space"));
             await driver.RunUntilIdleAsync();
             Assert.AreEqual("System Stats: Update 8", (await driver.CaptureAsync()).GetText(1, 7, 22));
