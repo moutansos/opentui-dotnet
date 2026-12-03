@@ -555,6 +555,8 @@ var splitFooter = new SplitFooterTests();
     }),
     ($"Diff/{nameof(diff.UnifiedUsesFirstFileAndRemapsAcrossHunksAndNoNewlineMarkers)}", diff.UnifiedUsesFirstFileAndRemapsAcrossHunksAndNoNewlineMarkers),
     ($"Diff/{nameof(diff.ProducerPreamblesShowFirstFileAndPreserveStrictHunkCounts)}", diff.ProducerPreamblesShowFirstFileAndPreserveStrictHunkCounts),
+    ("Diff/GnuOnlyInBeforeFirstFile", () => diff.GnuRecursiveStatusRecordsDoNotConsumeHunkLinesOrMaskGarbage(true)),
+    ("Diff/GnuOnlyInBetweenFiles", () => diff.GnuRecursiveStatusRecordsDoNotConsumeHunkLinesOrMaskGarbage(false)),
     ($"Diff/{nameof(diff.MalformedAndMetadataOnlyInputReplaceNativeContentAndHits)}", diff.MalformedAndMetadataOnlyInputReplaceNativeContentAndHits),
     ($"Diff/{nameof(diff.DiffOwnsPaneSourceOptionsViewAndPlacementWhileKeepingNativeSelection)}", diff.DiffOwnsPaneSourceOptionsViewAndPlacementWhileKeepingNativeSelection),
     ($"Diff/{nameof(diff.SplitMeasuresClippedPaneAtNativeMinimumWidthAndScrollsInSync)}", diff.SplitMeasuresClippedPaneAtNativeMinimumWidthAndScrollsInSync),

@@ -12,6 +12,15 @@ public sealed class DiffRenderableTests
 {
     private static readonly Color Accent = Color.Rgb(54, 180, 209);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+    // Captured from LC_ALL=C TZ=UTC diff -ru old new with fixed file timestamps.
+    private const string GnuFirstFile = "diff -ru old/file.txt new/file.txt\n" +
+        "--- old/file.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
+        "+++ new/file.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
+        "@@ -1,2 +1,2 @@\n unchanged\n-old\n+new\n";
+    private const string GnuSecondFile = "diff -ru old/second.txt new/second.txt\n" +
+        "--- old/second.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
+        "+++ new/second.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
+        "@@ -1 +1 @@\n-before\n+later-file\n";
 
     [TestMethod]
     public async Task UnifiedUsesFirstFileAndRemapsAcrossHunksAndNoNewlineMarkers()
@@ -49,15 +58,7 @@ public sealed class DiffRenderableTests
     [TestMethod]
     public async Task ProducerPreamblesShowFirstFileAndPreserveStrictHunkCounts()
     {
-        // Captured from LC_ALL=C TZ=UTC diff -ru old new with fixed file timestamps.
-        const string recursive = "diff -ru old/file.txt new/file.txt\n" +
-            "--- old/file.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
-            "+++ new/file.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
-            "@@ -1,2 +1,2 @@\n unchanged\n-old\n+new\n" +
-            "diff -ru old/second.txt new/second.txt\n" +
-            "--- old/second.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
-            "+++ new/second.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
-            "@@ -1 +1 @@\n-before\n+later-file\n";
+        const string recursive = GnuFirstFile + GnuSecondFile;
         // Concatenated output of pinned jsdiff 9.0.0 createPatch for the same file pairs.
         const string jsdiff = "Index: file.txt\n===================================================================\n" +
             "--- file.txt\n+++ file.txt\n@@ -1,2 +1,2 @@\n unchanged\n-old\n+new\n" +
@@ -88,6 +89,43 @@ public sealed class DiffRenderableTests
             await driver.DispatchAsync(() => diff.Patch = patch.Replace("+new\n", "+new\n+extra\n"));
             Assert.IsNotNull(diff.ParseError);
         }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task GnuRecursiveStatusRecordsDoNotConsumeHunkLinesOrMaskGarbage(bool beforeFirstFile)
+    {
+        // GNU emits these at different positions when only old/aaa-only.txt or only
+        // new/middle-only.txt exists alongside the two changed files in the fixtures above.
+        string status = beforeFirstFile ? "Only in old: aaa-only.txt\n" : "Only in new: middle-only.txt\n";
+        string patch = beforeFirstFile ? status + GnuFirstFile + GnuSecondFile : GnuFirstFile + status + GnuSecondFile;
+        await using HostedRuntimeDriver driver = new(56, 6);
+        var scene = driver.Host.Context;
+        var diff = new DiffRenderable(scene) { Patch = patch };
+        scene.Root.Add(diff);
+        await driver.StartAsync();
+
+        Assert.IsNull(diff.ParseError);
+        Assert.AreEqual("old/file.txt", diff.OldPath);
+        Assert.AreEqual("new/file.txt", diff.NewPath);
+        string frame = (await driver.CaptureAsync()).ToPlainText();
+        StringAssert.Contains(frame, "2 - old");
+        StringAssert.Contains(frame, "2 + new");
+        Assert.IsFalse(frame.Contains("Only in", StringComparison.Ordinal));
+        Assert.IsFalse(frame.Contains("later-file", StringComparison.Ordinal));
+
+        await driver.DispatchAsync(() => diff.Patch = patch.Replace(status, status + "unrelated output\n"));
+        Assert.IsNotNull(diff.ParseError, "Recognizing a status record must not stop or loosen header validation.");
+        await driver.DispatchAsync(() => diff.Patch = patch.Replace(status, "Only in old: \n"));
+        Assert.IsNotNull(diff.ParseError, "A status record needs both a directory and a name.");
+
+        string incomplete = GnuFirstFile.Replace("@@ -1,2 +1,2 @@", "@@ -1,3 +1,3 @@") + status + GnuSecondFile;
+        await driver.DispatchAsync(() => diff.Patch = incomplete);
+        StringAssert.Contains(diff.ParseError!, "Hunk lines do not match the declared old/new counts.");
+        await driver.DispatchAsync(() => diff.Patch = GnuFirstFile.Replace(" unchanged\n", " " + status) + GnuSecondFile);
+        Assert.IsNull(diff.ParseError);
+        StringAssert.Contains((await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses)).ToPlainText(), status.TrimEnd());
     }
 
     [TestMethod]

@@ -433,7 +433,8 @@ context.Root.Add(diff);
 - The viewer uses a built-in, dependency-free C# unified-patch parser in place of upstream's
   `diff`/`parsePatch`. It reads the first file, supports headerless hunks, Git rename metadata, GNU
   recursive `diff -ru` file preambles, jsdiff `Index:`/underline headers, LF and CRLF, omitted or
-  zero counts, and `\ No newline at end of file` markers. A marker annotates
+  zero counts, and `\ No newline at end of file` markers. GNU `Only in <directory>: <name>`
+  status lines outside hunks are skipped. A no-newline marker annotates
   a line without adding a row. `OldPath` and `NewPath` are informational header values (rename
   names take precedence, Git quoting is preserved). A rename without hunks or a binary patch
   has no code rows. The widget never opens a path or applies a patch.

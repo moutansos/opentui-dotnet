@@ -29,6 +29,12 @@ internal sealed record UnifiedPatch(string? OldPath, string? NewPath, ImmutableA
         for (int i = 0; i < lines.Length;)
         {
             string line = lines[i];
+            if (IsGnuDirectoryStatus(line))
+            {
+                // Recursive diff reports unmatched entries without a file header or hunk.
+                i++;
+                continue;
+            }
             if (line.StartsWith("diff --git ", StringComparison.Ordinal))
             {
                 if (recognized) break;
@@ -163,6 +169,18 @@ internal sealed record UnifiedPatch(string? OldPath, string? NewPath, ImmutableA
     {
         int tab = header.IndexOf('\t', 4);
         return tab < 0 ? header[4..] : header[4..tab];
+    }
+
+    private static bool IsGnuDirectoryStatus(string line)
+    {
+        const string Prefix = "Only in ";
+        const string Separator = ": ";
+        if (!line.StartsWith(Prefix, StringComparison.Ordinal) || line.Length < Prefix.Length + Separator.Length + 2)
+            return false;
+
+        // Leave at least one character for both the directory and the entry name.
+        int separator = line.IndexOf(Separator, Prefix.Length + 1, StringComparison.Ordinal);
+        return separator >= 0 && separator + Separator.Length < line.Length;
     }
 
     private static bool IsGitMetadata(string line) => line.StartsWith("index ", StringComparison.Ordinal) ||
