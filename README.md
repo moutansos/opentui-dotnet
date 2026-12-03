@@ -60,6 +60,8 @@ await host.RunAsync();
   sliders, typed option widgets, selection and custom drawing.
 - [Syntax-highlighted code](Bbt.OpenTui/Renderables/README.md#syntax-highlighted-code): native
   text-view wrapping and selection with optional packaged Tree-sitter grammars.
+- [Unified and split diffs](Bbt.OpenTui/Renderables/README.md#unified-and-split-diffs):
+  aligned wrapping, patch line numbers and signs, and optional linked scrolling and highlighting.
 - [Imperative contract](plans/003-imperative-api-contract.md) and
   [architecture/roadmap](plans/004-native-scene-architecture.md): supported
   behavior and intended later scope.

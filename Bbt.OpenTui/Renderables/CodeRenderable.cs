@@ -35,6 +35,10 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
     private bool launchQueued;
     private bool paintEnabled = true;
     private string? settledContent;
+    // Composites can project the accepted source presentation into their native documents.
+    // The ordinary code view retains its original conceal and publication behavior.
+    internal bool PreserveLineBreaks { get; init; }
+    internal Action<string, StyledText?>? PresentationChanged { get; set; }
 
     /// <summary>Original source. <see cref="TextFlowRenderable.PlainText"/> reflects the current native document.</summary>
     public string Content
@@ -59,12 +63,7 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
         get => Read(() => options.Style);
         set => Mutate(() =>
         {
-            if (value is not null)
-            {
-                if (!ReferenceEquals(value.ResourceContext, Context.ResourceContext))
-                    throw Context.ResourceContext.Native.State.Error(OT_WRONG_CONTEXT, "Code syntax style Context check", query: false);
-                ObjectDisposedException.ThrowIf(!value.IsLive, value);
-            }
+            ValidateSyntaxStyle(Context, value);
             Change(options with { Style = value });
         });
     }
@@ -74,10 +73,23 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
         get => Read(() => options.Highlighter);
         set => Mutate(() =>
         {
-            if (value is not null && !ReferenceEquals(value.ResourceContext, Context.ResourceContext))
-                throw new ArgumentException("The highlighter must use this renderable's ResourceContext.", nameof(value));
+            ValidateHighlighter(Context, value);
             Change(options with { Highlighter = value });
         });
+    }
+
+    internal static void ValidateSyntaxStyle(RenderContext context, SyntaxStyle? value)
+    {
+        if (value is null) return;
+        if (!ReferenceEquals(value.ResourceContext, context.ResourceContext))
+            throw context.ResourceContext.Native.State.Error(OT_WRONG_CONTEXT, "Code syntax style Context check", query: false);
+        ObjectDisposedException.ThrowIf(!value.IsLive, value);
+    }
+
+    internal static void ValidateHighlighter(RenderContext context, ICodeHighlighter? value)
+    {
+        if (value is not null && !ReferenceEquals(value.ResourceContext, context.ResourceContext))
+            throw new ArgumentException("The highlighter must use this renderable's ResourceContext.", nameof(value));
     }
 
     public bool Conceal { get => Read(() => options.Conceal); set => Mutate(() => Change(options with { Conceal = value })); }
@@ -221,7 +233,7 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
         var definitions = await OnOwnerAsync(request, () => snapshot.Style?.CopyDefinitions()).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         var (text, ranges) = CodeChunkProjection.Create(snapshot.Content, highlights, definitions, snapshot.BaseHighlight,
-            snapshot.Conceal, snapshot.OnChunks is not null, token);
+            snapshot.Conceal, snapshot.OnChunks is not null, token, PreserveLineBreaks);
         if (snapshot.OnChunks is not { } onChunks) return text;
 
         var context = new CodeChunkContext(source, highlights, ranges);
@@ -253,7 +265,9 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
         }
     }
 
-    private void WriteText(string content, StyledText? text, bool show, bool replace = true)
+    internal void SetPresentation(string content, StyledText? text) => WriteText(content, text, true, publish: false);
+
+    private void WriteText(string content, StyledText? text, bool show, bool replace = true, bool publish = true)
     {
         FlushTextProperties();
         bool wasPainted = paintEnabled;
@@ -270,6 +284,7 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
             throw;
         }
         if (show) SetPaint(true);
+        if (replace && publish) PresentationChanged?.Invoke(content, text);
         if (IsPointerEligible && (replace || show != wasPainted)) Context.Invalidate();
     }
 
@@ -305,6 +320,7 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
         launchQueued = false;
         if (releaseSettings)
         {
+            PresentationChanged = null;
             options = DefaultOptions;
             settledContent = null;
         }

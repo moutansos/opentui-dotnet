@@ -67,6 +67,7 @@ var styled = new StyledTextRenderableTests();
 var documentStyling = new DocumentStylingRenderTests();
 var text = new NativeTextRenderableTests();
 var lineNumbers = new LineNumberRenderableTests();
+var diff = new DiffRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var drawing = new BufferDrawingTests();
@@ -551,6 +552,16 @@ var splitFooter = new SplitFooterTests();
         using DemoHost host = DemoHost.CreateHeadless(60, 16, 1);
         new LineNumberDemo().Run(host);
         Assert.IsTrue(host.Capture().ToPlainText().Contains("▶ 21 const port = 3000;", StringComparison.Ordinal));
+    }),
+    ($"Diff/{nameof(diff.UnifiedUsesFirstFileAndRemapsAcrossHunksAndNoNewlineMarkers)}", diff.UnifiedUsesFirstFileAndRemapsAcrossHunksAndNoNewlineMarkers),
+    ($"Diff/{nameof(diff.MalformedAndMetadataOnlyInputReplaceNativeContentAndHits)}", diff.MalformedAndMetadataOnlyInputReplaceNativeContentAndHits),
+    ($"Diff/{nameof(diff.SplitAlignsNativeWrappedRowsOnFirstPaintResizeAndWheelScroll)}", diff.SplitAlignsNativeWrappedRowsOnFirstPaintResizeAndWheelScroll),
+    ($"Diff/{nameof(diff.SplitSyncsHorizontalNativeOffsetsAndHidingGuttersKeepsColors)}", diff.SplitSyncsHorizontalNativeOffsetsAndHidingGuttersKeepsColors),
+    ($"Diff/{nameof(diff.HighlightAndMultilineConcealPreservePatchNumbersAndCancelRetiredPanes)}", diff.HighlightAndMultilineConcealPreservePatchNumbersAndCancelRetiredPanes),
+    Test("Diff/Sandbox", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(52, 12, 1);
+        new DiffDemo().Run(host);
     }),
     ($"Box/{nameof(box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing)}", box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing),
     ($"Box/{nameof(box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides)}", box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides),

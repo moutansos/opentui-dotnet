@@ -47,6 +47,9 @@ public sealed class LineNumberRenderable : Renderable
     private WidthMethod signWidthMethod;
     private int beforeWidth, afterWidth, remappedDigits;
 
+    // A diff's projected padding rows have no number and cannot widen its gutter.
+    internal bool ExplicitLineNumbersOnly { get; init; }
+
     public LineNumberRenderable(RenderContext context, string? id = null) : base(context, recordSelf: true, id)
     {
         try
@@ -168,10 +171,8 @@ public sealed class LineNumberRenderable : Renderable
         get => Read(() => gutterLayout);
         set => Mutate(() =>
         {
-            ArgumentNullException.ThrowIfNull(value);
             if (gutterLayout == value) return;
-            if (!ValidWidth(value.MinWidth) || !ValidWidth(value.PaddingLeft) || !ValidWidth(value.PaddingRight) ||
-                !ValidWidth(value.MinDigits) || !ValidWidth(value.MinAfterWidth)) throw new ArgumentOutOfRangeException(nameof(value));
+            ValidateLayout(value);
             gutterLayout = value;
             Remeasure();
         });
@@ -245,9 +246,16 @@ public sealed class LineNumberRenderable : Renderable
     public void SetLineSign(uint line, LineSign sign) => Mutate(() => ChangeSigns(signs.SetItem(line, sign)));
     public void ClearLineSign(uint line) => Mutate(() => ChangeSigns(signs.Remove(line)));
 
-    private static bool ValidWidth(int value) => (uint)value <= MaximumWidth;
+    internal static void ValidateLayout(GutterLayout value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        if (!ValidWidth(value.MinWidth) || !ValidWidth(value.PaddingLeft) || !ValidWidth(value.PaddingRight) ||
+            !ValidWidth(value.MinDigits) || !ValidWidth(value.MinAfterWidth)) throw new ArgumentOutOfRangeException(nameof(value));
 
-    private static void ValidateColor(LineColorConfig color)
+        static bool ValidWidth(int width) => (uint)width <= MaximumWidth;
+    }
+
+    internal static void ValidateColor(LineColorConfig color)
     {
         color.Gutter?.ValidatePacked(nameof(color));
         color.Content?.ValidatePacked(nameof(color));
@@ -319,8 +327,9 @@ public sealed class LineNumberRenderable : Renderable
     private int CalculateWidth(Renderable? target)
     {
         if (!showLineNumbers || target is not ILineInfoProvider provider || !HasLineInfo(target)) return 0;
-        int digits = Math.Max(Math.Max(gutterLayout.MinDigits, remappedDigits), Number(1L + lineNumberOffset).Length);
-        digits = Math.Max(digits, Number((long)provider.LineCount + lineNumberOffset).Length);
+        int digits = Math.Max(Math.Max(gutterLayout.MinDigits, remappedDigits), 1);
+        if (!ExplicitLineNumbersOnly)
+            digits = Math.Max(digits, Math.Max(Number(1L + lineNumberOffset).Length, Number((long)provider.LineCount + lineNumberOffset).Length));
         long bodyWidth = Math.Max(gutterLayout.MinWidth, (long)digits + gutterLayout.PaddingLeft + gutterLayout.PaddingRight);
         return (int)Math.Min(MaximumWidth, bodyWidth + beforeWidth + Math.Max(afterWidth, gutterLayout.MinAfterWidth));
     }
@@ -401,9 +410,10 @@ public sealed class LineNumberRenderable : Renderable
         if (after >= beforeWidth)
             DrawSign(sign.After, sign.AfterColor, after, rightAlign: false);
 
-        if (!hiddenNumbers.Contains(line))
+        bool remapped = numbers.TryGetValue(line, out int numberValue);
+        if ((remapped || !ExplicitLineNumbersOnly) && !hiddenNumbers.Contains(line))
         {
-            string number = Number(numbers.TryGetValue(line, out int remapped) ? remapped : 1L + line + lineNumberOffset);
+            string number = Number(remapped ? numberValue : 1L + line + lineNumberOffset);
             int column = after - number.Length;
             if (column >= (long)beforeWidth + gutterLayout.PaddingLeft && Intersects(column, number.Length))
                 surface.DrawText(number, bounds.X + column, y, foreground, Color.Transparent);

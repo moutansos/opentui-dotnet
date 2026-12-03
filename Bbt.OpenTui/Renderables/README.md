@@ -405,6 +405,68 @@ API uses typed colors, immutable layout and collection replacements, preserves r
 honors initial visibility, and clips decorations to accepted native child geometry. The sandbox
 `line-numbers` demo shows both a code view and a textarea.
 
+### Unified and split diffs
+
+```csharp
+using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Text;
+
+var diff = new DiffRenderable(context)
+{
+    Patch = """
+        --- a/app.ts
+        +++ b/app.ts
+        @@ -12,2 +12,2 @@
+        -const greeting = "Welcome to the workspace";
+        +const greeting = "Hello, 世界";
+         print(greeting);
+        """,
+    View = DiffView.Split,
+    SyncScroll = true,
+    WrapMode = WrapMode.Word,
+    Layout = new() { Height = 8 },
+    Colors = new() { Added = new(Content: Color.Parse("#163b2a")) },
+};
+context.Root.Add(diff);
+```
+
+- The viewer uses a built-in, dependency-free C# unified-patch parser in place of upstream's
+  `diff`/`parsePatch`. It reads the first file, supports headerless hunks, Git rename metadata, LF
+  and CRLF, omitted or zero counts, and `\ No newline at end of file` markers. A marker annotates
+  a line without adding a row. `OldPath` and `NewPath` are informational header values (rename
+  names take precedence, Git quoting is preserved). A rename without hunks or a binary patch
+  has no code rows. The widget never opens a path or applies a patch.
+- Malformed hunk ranges, counts or headers set `ParseError` and show a diagnostic followed by
+  the patch as plain text. Control characters other than tabs and line breaks display as `�`.
+  An empty patch clears the panes. Combined merge diffs and email patch envelopes are outside
+  this parser's unified-file format.
+- Unified is the default. Removed rows keep their old line numbers; added and context rows show
+  new numbers. Split pairs runs of changes in order and retains old and new numbers respectively.
+  Native views resolve wrapping at the actual pane widths. The shorter line gets blank padding
+  in its native document; those rows have no line number or sign and can appear in native selection.
+  `GetHunkRowOffsets(side)` returns zero-based visual rows after a prepared frame.
+- Use `Colors` to set content and gutter backgrounds separately for each line kind, plus sign
+  colors and the common gutter colors. `GutterLayout` adjusts width and padding;
+  `ShowLineNumbers = false` hides the gutter and its signs while retaining content colors.
+  Signs and numbers appear once per logical line, including when the text wraps.
+- Mouse wheel scrolls the pane under the pointer; Shift+wheel scrolls horizontally when wrapping
+  is off. Enable `SyncScroll` to copy the active pane's accepted offsets to the other pane on
+  wheel input or a `ScrollTo(x, y, side)` call. Each native view clamps to its own extent; horizontal
+  offsets can differ. `GetScrollOffset(side)` reads the accepted offset in display columns and
+  virtual rows. Replacing `Patch` or switching views rebuilds panes and starts them at the top.
+- Optional highlighting uses `Filetype`, a borrowed same-Context `ICodeHighlighter` (such as
+  `TreeSitterClient`) and a borrowed `SyntaxStyle`. Without a usable highlighter the diff remains
+  readable in plain text. `Conceal` defaults to `false`; when enabled, concealment preserves
+  logical line breaks so patch numbers and sides stay aligned. `HighlightingDone` waits for
+  the current highlight requests, and the next prepared frame reflects the result. Dispose the
+  diff to retire the panes and pending requests; it does not dispose the theme or highlighter.
+
+The [pinned upstream Diff](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Diff.ts)
+uses string options, a fallback syntax style and pane-local line-color overrides. This API uses
+typed view, wrap and color settings, defaults to plain text without a parser, and exposes styling
+by patch line kind. The code views and gutters are owned parts of the diff. The sandbox demo is
+`unified-and-split-diff`.
+
 ### Text coordinates and native ownership
 
 | Unit | Conversion / contract |
@@ -892,7 +954,8 @@ also include future work. Neither inventory implies managed support for every ex
 | Select, TabSelect | Native recorded rendering and width-aware label fit; typed options/bindings, focus, windowing, navigation and activation | Panels are application-owned. ASCII font support is [#120](https://github.com/moutansos/opentui-dotnet/issues/120); no `baseCode` alias matching. |
 | Code | Native text view, async syntax highlighting, concealment and hooks | [Explicit parser, owner dispatch and rendered-document line info](#syntax-highlighted-code). |
 | LineNumber | Native flex gutter for text, code and editors with wrapped row decoration | [Typed options, accepted layout and native row observations](#line-number-gutter). |
-| Markdown, Diff, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
+| Diff | Implemented | [Unified and split diffs](#unified-and-split-diffs). |
+| Markdown, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
 | Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
 | Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
 | Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |
