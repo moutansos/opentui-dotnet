@@ -16,6 +16,36 @@ public sealed class CodeRenderableTests
     private static readonly Color Paper = Color.Rgb(30, 50, 60);
 
     [TestMethod]
+    public async Task SplitDiffUsesPackagedTypeScriptThroughCodeRenderable()
+    {
+        await using HostedRuntimeDriver driver = new(40, 7);
+        var scene = driver.Host.Context;
+        await using TreeSitterClient client = new(scene.ResourceContext);
+        using SyntaxStyle theme = SyntaxStyle.FromTheme([
+            new(["keyword"], new(Accent, Attributes: TextAttributes.Bold)),
+        ], scene.ResourceContext);
+        using var diff = new DiffRenderable(scene)
+        {
+            View = DiffView.Split, WrapMode = WrapMode.Word, Highlighter = client, Filetype = "typescript", SyntaxStyle = theme,
+            Patch = "@@ -1,2 +1,2 @@\n-const greeting = \"Long message\";\n+const x = '界';\n ready();",
+            Layout = new() { Height = 7 },
+        };
+        scene.Root.Add(diff);
+        await driver.StartAsync();
+        await diff.HighlightingDone.WaitAsync(Timeout);
+        await driver.RunUntilIdleAsync();
+        var frame = await driver.CaptureAsync();
+        Assert.AreEqual("const", frame.GetText(5, 0, 5));
+        Assert.AreEqual("const", frame.GetText(25, 0, 5));
+        Assert.AreEqual(Accent, frame[5, 0].Foreground);
+        Assert.AreEqual(Accent, frame[25, 0].Foreground);
+        Assert.AreEqual(TextAttributes.Bold, frame[25, 0].Attributes);
+        int readyRow = Enumerable.Range(1, 6).Single(row => frame.GetText(5, row, 8) == "ready();");
+        Assert.IsGreaterThan(1, readyRow);
+        Assert.AreEqual("ready();", frame.GetText(25, readyRow, 8));
+    }
+
+    [TestMethod]
     public async Task StreamingKeepsTheLastStyledViewUntilTheLatestRealParseIsPresented()
     {
         bool writable = true;

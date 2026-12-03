@@ -13,7 +13,7 @@ internal static class CodeChunkProjection
 
     internal static (StyledText Text, ImmutableArray<CodeSourceRange> Ranges) Create(string content,
         ImmutableArray<CodeHighlight> highlights, IReadOnlyDictionary<string, SyntaxStyleDefinition>? definitions,
-        string? baseHighlight, bool conceal, bool includeRanges, CancellationToken cancellationToken)
+        string? baseHighlight, bool conceal, bool includeRanges, CancellationToken cancellationToken, bool preserveLineBreaks = false)
     {
         SyntaxStyleDefinition? FindStyle(string name) => definitions is null ? null : SyntaxStyle.FindDefinition(definitions, name);
         TextStyle fallback = FindStyle("default")?.ApplyTo(default) ?? default;
@@ -33,6 +33,8 @@ internal static class CodeChunkProjection
             int start = Snap(capture.Start, end: false);
             int end = Snap(capture.End, end: true);
             string? replacement = conceal ? GetReplacement(capture) : null;
+            if (preserveLineBreaks && replacement is not null)
+                replacement = replacement.Replace("\r", "").Replace("\n", "");
             int skippedEnd = conceal ? Snap(SkipFollowing(content, capture, end), end: true) : end;
             spans.Add(new(start, end, skippedEnd, order, capture.Group.Count(c => c == '.'),
                 FindStyle(capture.Group), replacement, capture.ContainsInjection,
@@ -56,7 +58,7 @@ internal static class CodeChunkProjection
             int order = spans[left].Order.CompareTo(spans[right].Order);
             return order != 0 ? order : left.CompareTo(right);
         }));
-        int offset = 0, boundary = 0, skipUntil = 0, lastConceal = -1;
+        int offset = 0, boundary = 0, skipUntil = 0, lastConceal = -1, replacementChunk = -1;
         while (boundary < boundaries.Count)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -90,7 +92,12 @@ internal static class CodeChunkProjection
         {
             // A skipped suffix emits nothing. Let the next non-skipped interval decide
             // whether the previous replacement continues.
-            if (offset < skipUntil) offset = Math.Min(end, skipUntil);
+            if (offset < skipUntil)
+            {
+                int skipped = Math.Min(end, skipUntil);
+                PreserveBreaks(skipped);
+                offset = skipped;
+            }
             if (offset < end) Emit(end);
             offset = end;
         }
@@ -111,9 +118,14 @@ internal static class CodeChunkProjection
                 string replacement = spans[concealIndex].Replacement!;
                 if (replacement.Length != 0)
                 {
-                    if (lastConceal != concealIndex) Add(replacement, fallback, end);
-                    else if (ranges is not null) ranges[^1] = ranges[^1] with { End = end };
+                    if (lastConceal != concealIndex)
+                    {
+                        replacementChunk = chunks.Count;
+                        Add(replacement, fallback, end);
+                    }
+                    else if (ranges is not null) ranges[replacementChunk] = ranges[replacementChunk] with { End = end };
                 }
+                PreserveBreaks(end);
                 lastConceal = concealIndex;
                 return;
             }
@@ -135,6 +147,14 @@ internal static class CodeChunkProjection
         {
             chunks.Add(new(text, style));
             ranges?.Add(new(offset, end));
+        }
+
+        void PreserveBreaks(int end)
+        {
+            // Diff documents already use LF and keep one logical source row per patch row.
+            if (!preserveLineBreaks) return;
+            int breaks = content.AsSpan(offset, end - offset).Count('\n');
+            if (breaks > 0) Add(new string('\n', breaks), default, end);
         }
     }
 

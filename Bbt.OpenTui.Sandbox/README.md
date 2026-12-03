@@ -76,6 +76,9 @@ Drag across read-only nodes, hold outside the viewport for bounded autoscroll, o
 and use drag/Shift+arrows. A preview uses `RenderContext.Selection.GetSelectedText()` without
 clipboard integration. Headless runs construct the same scene and apply a programmatic range.
 
+`unified-and-split-diff` displays a renamed file with two hunks, shared scrolling, and word
+wrapping. F2 switches views, PgUp/PgDn or the mouse wheel scroll, and Escape returns.
+
 `input-form` ports upstream's multi-field input example onto `InputRenderable`: name, email and comment fields,
 Tab/Shift+Tab application-owned focus switching, Enter validation, Ctrl+R programmatic reset, and separate
 input/commit/activation feedback. Headless runs script edits, invalid/valid submissions and focus commits.

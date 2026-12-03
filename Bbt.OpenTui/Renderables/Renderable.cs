@@ -144,6 +144,31 @@ public partial class Renderable : BaseRenderable
     // Runtime services must walk the actual tree, not a widget's logical application-child facade.
     internal Renderable? StructuralParent => parent;
     internal IReadOnlyList<Renderable> StructuralChildren => IsDisposed ? [] : Context.Read(() => Array.AsReadOnly(children.ToArray()));
+
+    private Renderable? partOwner;
+    private bool ownerUpdatingPart;
+    internal bool IsOwnedPart => partOwner is not null;
+
+    // Owned parts still participate in the native scene and selection. Only their composite
+    // can change source, configuration or placement through the ordinary renderable setters.
+    private protected void OwnPart(Renderable part) => part.partOwner = this;
+
+    private protected void UpdateOwnedPart(Renderable part, Action update)
+    {
+        Context.VerifyAccess();
+        if (!ReferenceEquals(part.partOwner, this) || part.ownerUpdatingPart)
+            throw new InvalidOperationException("Expected an owned renderable part.");
+        part.ownerUpdatingPart = true;
+        try { update(); }
+        finally { part.ownerUpdatingPart = false; }
+    }
+
+    internal void CheckOwnedPartMutation()
+    {
+        if (IsOwnedPart && !ownerUpdatingPart)
+            throw new InvalidOperationException("Change this renderable through its owning composite.");
+    }
+
     private protected Renderable? StructuralChildAt(int index) => (uint)index < (uint)children.Count ? children[index] : null;
     public override bool IsDisposed => disposed || Context.IsDisposed;
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
@@ -783,10 +808,13 @@ public partial class Renderable : BaseRenderable
         ObjectDisposedException.ThrowIf(disposed, this);
     }
 
-    protected void CheckMutable()
+    protected void CheckMutable() => CheckMutable(allowOwnedPart: false);
+
+    private void CheckMutable(bool allowOwnedPart)
     {
         Check();
         Context.CheckMutable();
+        if (!allowOwnedPart) CheckOwnedPartMutation();
         if (disposing || HasDisposingAncestor()) throw new InvalidOperationException("Cannot mutate a node being disposed.");
     }
 
@@ -814,7 +842,7 @@ public partial class Renderable : BaseRenderable
     internal void CheckRenderRequest(bool recording)
     {
         if (recording) Check(); // Disposal/staging cannot begin in a RECORD callback.
-        else CheckMutable();
+        else CheckMutable(allowOwnedPart: true);
     }
 
     protected virtual bool CanHaveChildren => true;
@@ -831,7 +859,7 @@ public partial class Renderable : BaseRenderable
     {
         if (nativeLifetime.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
-        child.CheckMutable();
+        child.CheckMutable(allowOwnedPart: ReferenceEquals(child.partOwner, this));
         if (ReferenceEquals(child, Context.Root)) throw new InvalidOperationException("The context root cannot be reparented.");
         for (Renderable? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
             if (ReferenceEquals(ancestor, child)) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
@@ -1104,7 +1132,11 @@ public partial class Renderable : BaseRenderable
     {
         if (IsDisposed) return;
         if (ReferenceEquals(this, Context.Root)) { Context.Dispose(); return; }
-        Context.Mutate(DisposeFromContext);
+        Context.Mutate(() =>
+        {
+            CheckOwnedPartMutation();
+            DisposeFromContext();
+        });
     }
 
     internal void DisposeFromContext()
@@ -1150,6 +1182,7 @@ public partial class Renderable : BaseRenderable
 
     private void ClearHandlers()
     {
+        partOwner = null;
         attachmentChanged = null;
         geometryChanged = null;
         beforeRender = afterRender = null;
