@@ -99,6 +99,10 @@ callbacks on the published `Selection` event retain their usual admission.
 Hiding, detaching, disposing, or disabling an endpoint cancels its gesture even
 if it is restored in the same callback.
 Custom contributors provide copied text without a native document range.
+[`TextTableRenderable`](CONTEXT-TEXT-TABLE.md) contributes one tab/newline-delimited
+block and reports its native cell ranges through `GetCellSelections()`. A drag
+anchored in the table can continue through blank viewport cells while it stays
+in the table's selection scope.
 
 Explicit text-leaf `SetLocalSelection`, `UpdateLocalSelection` and `ClearSelection`
 are local operations. An accepted local write to a participating leaf ends the

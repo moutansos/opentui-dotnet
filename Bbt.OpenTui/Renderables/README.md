@@ -471,6 +471,54 @@ through scene children and hits; configure, scroll, or dispose the diff through 
 Its panes do not expose mutable native views. Text remains selectable through the scene.
 The sandbox demo is `unified-and-split-diff`.
 
+### Styled text tables
+
+```csharp
+using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Rendering;
+using static Bbt.OpenTui.Text.StyledText;
+
+var table = new TextTableRenderable(context)
+{
+    Layout = new() { Width = LayoutValue.Percent(100) },
+    ColumnWidthMode = TextTableColumnWidthMode.Content,
+    BorderStyle = BorderStyle.Rounded,
+    CellPaddingX = 1,
+    Content =
+    [
+        [new(Bold("Service")), new(Bold("Status"))],
+        [new("Worker"), Compose($"{Fg("brightGreen", "Ready")} · 東京 e\u0301")],
+    ],
+};
+context.Root.Add(table);
+```
+
+- Assign `Content` to replace the rows. The table takes a read-only snapshot, pads ragged
+  rows to the longest row, and treats null cells and rows as empty. Header styling is up
+  to the caller. `Foreground`, `Background` and `Attributes` supply cell defaults;
+  `BackgroundColor` fills the table's layout box, including space outside a content-width grid.
+- `ColumnWidthMode.Full` (default) spreads extra width evenly, with earlier columns taking
+  any remainder. `Content` keeps extra space outside the grid. `WrapMode.Word` (default)
+  and `Character` fit narrow widths using the `Proportional` or `Balanced` `ColumnFitter`.
+  `None` preserves intrinsic widths. Columns keep at least one text cell plus padding;
+  if they still overflow, native scene clipping applies. A `ScrollBoxRenderable` can
+  expose the table's wrapped height inside a smaller vertical viewport.
+- `Border` controls separators. `OuterBorder` follows it until changed independently;
+  assigning the current value is a no-op, and `ResetOuterBorder()` resumes following.
+  `ShowBorders = false` hides glyphs while preserving their space. `ColumnGap` applies
+  when inner separators are disabled. `CellPadding`, `CellPaddingX` and `CellPaddingY`
+  are whole-cell counts per side and clamp negative values to zero.
+- Drag within one cell for a partial selection. A vertical drag staying in one column
+  locks that column; moving across columns selects a grid region. `GetSelectedText()`
+  joins nonempty cells with tabs and rows with LF, preserving logical line breaks inside
+  cells. `GetCellSelections()` reports each half-open native display-column range with its
+  zero-based row and column; `GetSelection()` returns the first. The shared selection
+  coordinator treats the table's text as one formatted contribution.
+
+See [native table behavior and adaptations](../../native/CONTEXT-TEXT-TABLE.md) and the
+`text-table` sandbox demo.
+
 ### Text coordinates and native ownership
 
 | Unit | Conversion / contract |
@@ -959,7 +1007,8 @@ also include future work. Neither inventory implies managed support for every ex
 | Code | Native text view, async syntax highlighting, concealment and hooks | [Explicit parser, owner dispatch and rendered-document line info](#syntax-highlighted-code). |
 | LineNumber | Native flex gutter for text, code and editors with wrapped row decoration | [Typed options, accepted layout and native row observations](#line-number-gutter). |
 | Diff | Implemented | [Unified and split diffs](#unified-and-split-diffs). |
-| Markdown, text tables, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
+| TextTable | Native measured styled cells, wrapping, fitted columns, grid borders and copy | [Styled text tables](#styled-text-tables). |
+| Markdown, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
 | Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
 | Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
 | Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |
