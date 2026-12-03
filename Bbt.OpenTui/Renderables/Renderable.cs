@@ -144,7 +144,7 @@ public partial class Renderable : BaseRenderable
     // Runtime services must walk the actual tree, not a widget's logical application-child facade.
     internal Renderable? StructuralParent => parent;
     internal IReadOnlyList<Renderable> StructuralChildren => IsDisposed ? [] : Context.Read(() => Array.AsReadOnly(children.ToArray()));
-    private protected Renderable? StructuralChildAt(int index) => index < children.Count ? children[index] : null;
+    private protected Renderable? StructuralChildAt(int index) => (uint)index < (uint)children.Count ? children[index] : null;
     public override bool IsDisposed => disposed || Context.IsDisposed;
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;

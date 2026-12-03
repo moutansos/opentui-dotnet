@@ -192,7 +192,11 @@ public sealed class LineNumberRenderable : Renderable
     public IReadOnlySet<uint> HideLineNumbers
     {
         get => Read(() => hiddenNumbers);
-        set => Mutate(() => Set(ref hiddenNumbers, value.ToImmutableHashSet()));
+        set => Mutate(() =>
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            Set(ref hiddenNumbers, value.ToImmutableHashSet());
+        });
     }
 
     /// <summary>Explicit numbers keyed by zero-based logical row. The offset does not apply to these values.</summary>
@@ -201,6 +205,7 @@ public sealed class LineNumberRenderable : Renderable
         get => Read(() => numbers);
         set => Mutate(() =>
         {
+            ArgumentNullException.ThrowIfNull(value);
             numbers = value.ToImmutableDictionary();
             remappedDigits = 0;
             foreach (int number in numbers.Values) remappedDigits = Math.Max(remappedDigits, Number(number).Length);
@@ -213,6 +218,7 @@ public sealed class LineNumberRenderable : Renderable
         get => Read(() => colors);
         set => Mutate(() =>
         {
+            ArgumentNullException.ThrowIfNull(value);
             var next = value.ToImmutableDictionary();
             foreach (LineColorConfig color in next.Values) ValidateColor(color);
             Set(ref colors, next);
@@ -222,7 +228,11 @@ public sealed class LineNumberRenderable : Renderable
     public IReadOnlyDictionary<uint, LineSign> LineSigns
     {
         get => Read(() => signs);
-        set => Mutate(() => ChangeSigns(value.ToImmutableDictionary()));
+        set => Mutate(() =>
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            ChangeSigns(value.ToImmutableDictionary());
+        });
     }
 
     public void SetLineColor(uint line, LineColorConfig color) => Mutate(() =>
