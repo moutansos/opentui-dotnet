@@ -109,6 +109,12 @@ public sealed class CodeRenderable(RenderContext context, string? id = null) : T
     /// <summary>Highlight again after changing a borrowed style's definitions or the parser registry.</summary>
     public void RefreshHighlighting() => Mutate(() => Change(options, force: true));
 
+    // A diff validates borrowed settings at its public boundary and applies them together.
+    // Provider code must never run while the owning composite can mutate its parts.
+    internal void ConfigureOwnedHighlighting(string? filetype, SyntaxStyle? style, ICodeHighlighter? highlighter, bool conceal) =>
+        Change(options with { Filetype = string.IsNullOrWhiteSpace(filetype) ? null : filetype, Style = style,
+            Highlighter = highlighter, Conceal = conceal });
+
     private void Change(Options next, bool force = false)
     {
         if (!force && ReferenceEquals(next.Highlighter, options.Highlighter) && next == options) return;

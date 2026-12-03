@@ -554,7 +554,10 @@ var splitFooter = new SplitFooterTests();
         Assert.IsTrue(host.Capture().ToPlainText().Contains("▶ 21 const port = 3000;", StringComparison.Ordinal));
     }),
     ($"Diff/{nameof(diff.UnifiedUsesFirstFileAndRemapsAcrossHunksAndNoNewlineMarkers)}", diff.UnifiedUsesFirstFileAndRemapsAcrossHunksAndNoNewlineMarkers),
+    ($"Diff/{nameof(diff.ProducerPreamblesShowFirstFileAndPreserveStrictHunkCounts)}", diff.ProducerPreamblesShowFirstFileAndPreserveStrictHunkCounts),
     ($"Diff/{nameof(diff.MalformedAndMetadataOnlyInputReplaceNativeContentAndHits)}", diff.MalformedAndMetadataOnlyInputReplaceNativeContentAndHits),
+    ($"Diff/{nameof(diff.DiffOwnsPaneSourceOptionsViewAndPlacementWhileKeepingNativeSelection)}", diff.DiffOwnsPaneSourceOptionsViewAndPlacementWhileKeepingNativeSelection),
+    ($"Diff/{nameof(diff.SplitMeasuresClippedPaneAtNativeMinimumWidthAndScrollsInSync)}", diff.SplitMeasuresClippedPaneAtNativeMinimumWidthAndScrollsInSync),
     ($"Diff/{nameof(diff.SplitAlignsNativeWrappedRowsOnFirstPaintResizeAndWheelScroll)}", diff.SplitAlignsNativeWrappedRowsOnFirstPaintResizeAndWheelScroll),
     ($"Diff/{nameof(diff.SplitSyncsHorizontalNativeOffsetsAndHidingGuttersKeepsColors)}", diff.SplitSyncsHorizontalNativeOffsetsAndHidingGuttersKeepsColors),
     ($"Diff/{nameof(diff.HighlightAndMultilineConcealPreservePatchNumbersAndCancelRetiredPanes)}", diff.HighlightAndMultilineConcealPreservePatchNumbersAndCancelRetiredPanes),

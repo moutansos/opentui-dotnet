@@ -431,8 +431,9 @@ context.Root.Add(diff);
 ```
 
 - The viewer uses a built-in, dependency-free C# unified-patch parser in place of upstream's
-  `diff`/`parsePatch`. It reads the first file, supports headerless hunks, Git rename metadata, LF
-  and CRLF, omitted or zero counts, and `\ No newline at end of file` markers. A marker annotates
+  `diff`/`parsePatch`. It reads the first file, supports headerless hunks, Git rename metadata, GNU
+  recursive `diff -ru` file preambles, jsdiff `Index:`/underline headers, LF and CRLF, omitted or
+  zero counts, and `\ No newline at end of file` markers. A marker annotates
   a line without adding a row. `OldPath` and `NewPath` are informational header values (rename
   names take precedence, Git quoting is preserved). A rename without hunks or a binary patch
   has no code rows. The widget never opens a path or applies a patch.
@@ -464,8 +465,10 @@ context.Root.Add(diff);
 The [pinned upstream Diff](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Diff.ts)
 uses string options, a fallback syntax style and pane-local line-color overrides. This API uses
 typed view, wrap and color settings, defaults to plain text without a parser, and exposes styling
-by patch line kind. The code views and gutters are owned parts of the diff. The sandbox demo is
-`unified-and-split-diff`.
+by patch line kind. The code views and gutters are owned parts of the diff. They can be inspected
+through scene children and hits; configure, scroll, or dispose the diff through its public API.
+Its panes do not expose mutable native views. Text remains selectable through the scene.
+The sandbox demo is `unified-and-split-diff`.
 
 ### Text coordinates and native ownership
 

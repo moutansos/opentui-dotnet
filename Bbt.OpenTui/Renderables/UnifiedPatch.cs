@@ -12,6 +12,7 @@ internal readonly record struct PatchLine(string Text, PatchLineKind Kind, int O
 internal sealed record UnifiedPatch(string? OldPath, string? NewPath, ImmutableArray<ImmutableArray<PatchLine>> Hunks)
 {
     private const string NoNewline = "\\ No newline at end of file";
+    private const string FileSeparator = "===================================================================";
 
     internal static UnifiedPatch? Parse(string patch)
     {
@@ -32,6 +33,22 @@ internal sealed record UnifiedPatch(string? OldPath, string? NewPath, ImmutableA
             {
                 if (recognized) break;
                 gitHeader = recognized = true;
+            }
+            else if (line.StartsWith("diff ", StringComparison.Ordinal) ||
+                line.StartsWith("Index: ", StringComparison.Ordinal) || line == FileSeparator)
+            {
+                // GNU recursive diffs label each file with the diff command. jsdiff can
+                // emit an index, an underline, or both. Require actual file headers after
+                // any of them so a loose preamble cannot hide invalid hunk payload.
+                int headers = i + 1;
+                if (line.StartsWith("Index: ", StringComparison.Ordinal) && headers < lines.Length && lines[headers] == FileSeparator)
+                    headers++;
+                if (headers + 1 >= lines.Length || !lines[headers].StartsWith("--- ", StringComparison.Ordinal) ||
+                    !lines[headers + 1].StartsWith("+++ ", StringComparison.Ordinal))
+                    throw Error(i, "Expected --- and +++ file headers after the patch preamble.");
+                if (recognized) break;
+                i = headers;
+                continue;
             }
             else if (line.StartsWith("--- ", StringComparison.Ordinal))
             {
@@ -81,6 +98,7 @@ internal sealed record UnifiedPatch(string? OldPath, string? NewPath, ImmutableA
         header = header[2..];
         if (!ReadRange(ref header, out int newStart, out int newCount) ||
             !header.StartsWith(" @@", StringComparison.Ordinal)) throw Error(index, "Invalid new hunk range.");
+        if (header.Length > 3 && header[3] is not (' ' or '\t')) throw Error(index, "Invalid hunk header delimiter.");
 
         var result = ImmutableArray.CreateBuilder<PatchLine>();
         int oldRemaining = oldCount, newRemaining = newCount;

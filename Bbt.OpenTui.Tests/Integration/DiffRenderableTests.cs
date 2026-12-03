@@ -47,6 +47,50 @@ public sealed class DiffRenderableTests
     }
 
     [TestMethod]
+    public async Task ProducerPreamblesShowFirstFileAndPreserveStrictHunkCounts()
+    {
+        // Captured from LC_ALL=C TZ=UTC diff -ru old new with fixed file timestamps.
+        const string recursive = "diff -ru old/file.txt new/file.txt\n" +
+            "--- old/file.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
+            "+++ new/file.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
+            "@@ -1,2 +1,2 @@\n unchanged\n-old\n+new\n" +
+            "diff -ru old/second.txt new/second.txt\n" +
+            "--- old/second.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
+            "+++ new/second.txt\t2020-01-02 03:04:05.000000000 +0000\n" +
+            "@@ -1 +1 @@\n-before\n+later-file\n";
+        // Concatenated output of pinned jsdiff 9.0.0 createPatch for the same file pairs.
+        const string jsdiff = "Index: file.txt\n===================================================================\n" +
+            "--- file.txt\n+++ file.txt\n@@ -1,2 +1,2 @@\n unchanged\n-old\n+new\n" +
+            "Index: second.txt\n===================================================================\n" +
+            "--- second.txt\n+++ second.txt\n@@ -1,1 +1,1 @@\n-before\n+later-file\n";
+
+        await using HostedRuntimeDriver driver = new(42, 6);
+        var scene = driver.Host.Context;
+        var diff = new DiffRenderable(scene) { Layout = new() { Height = 6 } };
+        scene.Root.Add(diff);
+        await driver.StartAsync();
+
+        foreach (var (patch, oldPath, newPath) in new[] { (recursive, "old/file.txt", "new/file.txt"), (jsdiff, "file.txt", "file.txt") })
+        {
+            await driver.DispatchAsync(() => diff.Patch = patch);
+            var frame = await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+            Assert.IsNull(diff.ParseError);
+            Assert.AreEqual(oldPath, diff.OldPath);
+            Assert.AreEqual(newPath, diff.NewPath);
+            StringAssert.Contains(frame.ToPlainText(), "2 - old");
+            StringAssert.Contains(frame.ToPlainText(), "2 + new");
+            Assert.IsFalse(frame.ToPlainText().Contains("later-file", StringComparison.Ordinal));
+            CollectionAssert.AreEqual(new[] { 0 }, diff.GetHunkRowOffsets().ToArray());
+
+            await driver.DispatchAsync(() => diff.Patch = patch.Replace("@@ -1,2 +1,2 @@", "@@ -1,3 +1,3 @@"));
+            StringAssert.StartsWith((await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses)).ToPlainText(), "Error parsing diff:");
+            Assert.IsNotNull(diff.ParseError);
+            await driver.DispatchAsync(() => diff.Patch = patch.Replace("+new\n", "+new\n+extra\n"));
+            Assert.IsNotNull(diff.ParseError);
+        }
+    }
+
+    [TestMethod]
     public async Task MalformedAndMetadataOnlyInputReplaceNativeContentAndHits()
     {
         await using HostedRuntimeDriver driver = new(56, 6);
@@ -58,7 +102,8 @@ public sealed class DiffRenderableTests
         Assert.IsInstanceOfType<CodeRenderable>(oldCode);
 
         string[] invalid = ["@@ -1,2 +1 @@\n-\u001B[31mO\0\n+N", "@@ -2147483647,2 +1 @@\n-N\n+M",
-            "@@ -0 +1 @@\n-N\n+M", "@@ -1 +1 @@\n\\ No newline at end of file\n-N\n+M", "@@ -1 +1 @@\n-N\n+M\n+extra", "--- old\n@@ -1 +1 @@\n-N\n+M"];
+            "@@ -0 +1 @@\n-N\n+M", "@@ -1 +1 @@\n\\ No newline at end of file\n-N\n+M", "@@ -1 +1 @@\n-N\n+M\n+extra", "--- old\n@@ -1 +1 @@\n-N\n+M",
+            "@@ -1 +1 @@@\n-N\n+M", "Index: file.txt\n===================================================================\n@@ -1 +1 @@\n-N\n+M"];
         foreach (string patch in invalid)
         {
             await driver.DispatchAsync(() => diff.Patch = patch);
@@ -85,6 +130,79 @@ public sealed class DiffRenderableTests
         await driver.DispatchAsync(diff.Dispose);
         await driver.RunUntilIdleAsync();
         Assert.AreNotSame(diff, await driver.ReadAsync(() => scene.HitTest(new(35, 0))));
+    }
+
+    [TestMethod]
+    public async Task DiffOwnsPaneSourceOptionsViewAndPlacementWhileKeepingNativeSelection()
+    {
+        await using HostedRuntimeDriver driver = new(28, 4);
+        var scene = driver.Host.Context;
+        var diff = new DiffRenderable(scene)
+        {
+            View = DiffView.Split, WrapMode = WrapMode.Character, Patch = "@@ -1 +1 @@\n-abcdef\n+xy", Layout = new() { Height = 4 },
+        };
+        scene.Root.Add(diff);
+        await driver.StartAsync();
+        var gutter = (LineNumberRenderable)diff.Children[0];
+        var code = (CodeRenderable)gutter.Children[0];
+
+        await driver.DispatchAsync(() =>
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => code.Content = "a\nb\nc");
+            Assert.ThrowsExactly<InvalidOperationException>(() => code.OnChunks = (_, _, _) => throw new NotSupportedException());
+            Assert.ThrowsExactly<InvalidOperationException>(() => _ = ((TextBufferRenderable)code).View);
+            Assert.ThrowsExactly<InvalidOperationException>(() => code.WrapMode = WrapMode.Word);
+            Assert.ThrowsExactly<InvalidOperationException>(() => code.Layout = new() { Width = 1 });
+            Assert.ThrowsExactly<InvalidOperationException>(() => gutter.ShowLineNumbers = false);
+            Assert.ThrowsExactly<InvalidOperationException>(gutter.ClearTarget);
+            Assert.ThrowsExactly<InvalidOperationException>(() => diff.Remove(gutter));
+            Assert.ThrowsExactly<InvalidOperationException>(() => scene.Root.Add(code));
+            Assert.ThrowsExactly<InvalidOperationException>(() => scene.Root.Add(gutter));
+            Assert.ThrowsExactly<InvalidOperationException>(code.Dispose);
+            Assert.ThrowsExactly<InvalidOperationException>(gutter.Dispose);
+        });
+        Assert.AreSame(code, await driver.ReadAsync(() => scene.HitTest(new(5, 0))));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Down, 5, 0, MouseButton.Left));
+        await driver.InputAsync(new MouseEventArgs(MouseEventKind.Up, 7, 0, MouseButton.Left));
+        Assert.AreEqual("abc", await driver.ReadAsync(() => scene.Selection.GetSelectedText()));
+
+        await driver.DispatchAsync(() => diff.Patch = "@@ -5 +8 @@\n-before\n+after");
+        var frame = await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+        Assert.IsTrue(code.IsDisposed && gutter.IsDisposed);
+        StringAssert.Contains(frame.ToPlainText(), "5 - before");
+        StringAssert.Contains(frame.ToPlainText(), "8 + after");
+
+        var replacement = diff.Children[0].Children[0];
+        await driver.DispatchAsync(() => diff.AfterRender += (_, surface) =>
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => surface.RequestRetirement(replacement));
+            surface.RequestRetirement(diff);
+        });
+        await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+        Assert.IsTrue(diff.IsDisposed && replacement.IsDisposed);
+    }
+
+    [TestMethod]
+    public async Task SplitMeasuresClippedPaneAtNativeMinimumWidthAndScrollsInSync()
+    {
+        await using HostedRuntimeDriver driver = new(11, 2);
+        var scene = driver.Host.Context;
+        var diff = new DiffRenderable(scene)
+        {
+            View = DiffView.Split, SyncScroll = true, WrapMode = WrapMode.Character,
+            Patch = "@@ -1 +1 @@\n-a\n+12345678\n@@ -2 +2 @@\n b", Layout = new() { Height = 2 },
+        };
+        scene.Root.Add(diff);
+        await driver.StartAsync();
+        Assert.AreEqual(1, diff.Children[0].Children[0].Bounds.Width);
+        Assert.AreEqual(0, diff.Children[1].Children[0].Bounds.Width);
+        CollectionAssert.AreEqual(new[] { 0, 8 }, diff.GetHunkRowOffsets().ToArray());
+        CollectionAssert.AreEqual(new[] { 0, 8 }, diff.GetHunkRowOffsets(DiffSide.Right).ToArray());
+        await driver.DispatchAsync(() => diff.ScrollTo(0, 99, DiffSide.Right));
+        var frame = await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+        Assert.AreEqual((0d, 7d), diff.GetScrollOffset(DiffSide.Right));
+        Assert.AreEqual((0d, 7d), diff.GetScrollOffset());
+        Assert.AreEqual("b", frame[5, 1].Text);
     }
 
     [TestMethod]

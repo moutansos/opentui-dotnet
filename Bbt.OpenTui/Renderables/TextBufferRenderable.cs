@@ -72,9 +72,10 @@ public class TextBufferRenderable : TextFlowRenderable
         if (IsPointerEligible && Context.Session.AcceptsSceneOperations) Context.Invalidate();
     }
 
-    protected TextBuffer TextBuffer => View.Document;
-    protected TextBufferView TextView => View;
-    public TextBufferView View => Read(() => view!);
+    protected TextBuffer TextBuffer => TextView.Document;
+    protected TextBufferView TextView => Read(() => view!);
+    public TextBufferView View => Read(() => IsOwnedPart
+        ? throw new InvalidOperationException("The native view belongs to the owning composite.") : view!);
     private protected override TextBufferView? BoundView => view;
 
     private T ReadView<T>(Func<TextBufferView, T> read) => Read(() => view!.Use(NativeOperation.MeasurementRead, (_, _) => read(view)));

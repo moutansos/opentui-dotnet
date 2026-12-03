@@ -243,8 +243,8 @@ public sealed class DiffRenderable : Renderable
     public void RefreshHighlighting() => Mutate(() =>
     {
         if (parseError is not null) return;
-        Active(left)?.Code.RefreshHighlighting();
-        Active(right)?.Code.RefreshHighlighting();
+        if (Active(left) is { } a) UpdateOwnedPart(a.Code, a.Code.RefreshHighlighting);
+        if (Active(right) is { } b) UpdateOwnedPart(b.Code, b.Code.RefreshHighlighting);
     });
 
     /// <summary>Scrolls the selected native view, and its partner when split sync is enabled.</summary>
@@ -296,15 +296,15 @@ public sealed class DiffRenderable : Renderable
 
     private void ConfigureCode(CodeRenderable code, bool highlight)
     {
-        code.WrapMode = codeOptions.WrapMode;
-        code.Foreground = codeOptions.Foreground ?? Color.White;
-        code.SelectionBackground = codeOptions.SelectionBackground;
-        code.SelectionForeground = codeOptions.SelectionForeground;
-        if (!highlight) return;
-        code.Filetype = codeOptions.Filetype;
-        code.SyntaxStyle = codeOptions.Style is { IsLive: true } ? codeOptions.Style : null;
-        code.Conceal = codeOptions.Conceal;
-        code.Highlighter = codeOptions.Highlighter;
+        UpdateOwnedPart(code, () =>
+        {
+            code.WrapMode = codeOptions.WrapMode;
+            code.Foreground = codeOptions.Foreground ?? Color.White;
+            code.SelectionBackground = codeOptions.SelectionBackground;
+            code.SelectionForeground = codeOptions.SelectionForeground;
+        });
+        if (highlight) code.ConfigureOwnedHighlighting(codeOptions.Filetype,
+            codeOptions.Style is { IsLive: true } ? codeOptions.Style : null, codeOptions.Highlighter, codeOptions.Conceal);
     }
 
     private void Rebuild(string source, UnifiedPatch? parsed, string? error, DiffView mode)
@@ -359,18 +359,20 @@ public sealed class DiffRenderable : Renderable
             var pane = new Pane(gutter, code, rows, widthMethod);
             code.PresentationChanged = (text, styled) => { pane.Accept(text, styled); needsProjection = true; };
             code.Content = errorText ?? string.Join('\n', rows.Select(row => row.Text));
-            ConfigureCode(code, errorText is null);
             gutter.Add(code);
+            if (split) code.GeometryChanged += (_, _) => ReconcileProjection();
+            OwnPart(code);
+            OwnPart(gutter);
+            ConfigureCode(code, errorText is null);
             ApplyGutter(pane, digits);
             Decorate(pane);
-            if (split) code.GeometryChanged += (_, _) => ReconcileProjection();
             return pane;
         }
         catch (Exception primary)
         {
             List<Exception> failures = [primary];
-            RenderContext.TryCleanup(gutter.Dispose, failures);
-            if (code is not null) RenderContext.TryCleanup(code.Dispose, failures);
+            RenderContext.TryCleanup(gutter.DisposeFromContext, failures);
+            if (code is not null) RenderContext.TryCleanup(code.DisposeFromContext, failures);
             RenderContext.ThrowCleanup(failures);
             throw;
         }
@@ -379,8 +381,11 @@ public sealed class DiffRenderable : Renderable
     private void ApplyGutter(Pane? pane, int? digits = null)
     {
         if (pane is null || pane.Gutter.IsDisposed) return;
-        pane.Gutter.ShowLineNumbers = showLineNumbers && pane.Rows.Length != 0;
-        pane.Gutter.GutterLayout = gutterLayout with { MinDigits = Math.Max(gutterLayout.MinDigits, digits ?? minDigits) };
+        UpdateOwnedPart(pane.Gutter, () =>
+        {
+            pane.Gutter.ShowLineNumbers = showLineNumbers && pane.Rows.Length != 0;
+            pane.Gutter.GutterLayout = gutterLayout with { MinDigits = Math.Max(gutterLayout.MinDigits, digits ?? minDigits) };
+        });
     }
 
     private void Decorate(Pane? pane)
@@ -407,11 +412,14 @@ public sealed class DiffRenderable : Renderable
             }
             display += 1u + (uint)pane.Padding[i];
         }
-        pane.Gutter.Foreground = colors.GutterForeground;
-        pane.Gutter.Background = colors.GutterBackground;
-        pane.Gutter.LineNumbers = numbers;
-        pane.Gutter.LineColors = backgrounds;
-        pane.Gutter.LineSigns = signs;
+        UpdateOwnedPart(pane.Gutter, () =>
+        {
+            pane.Gutter.Foreground = colors.GutterForeground;
+            pane.Gutter.Background = colors.GutterBackground;
+            pane.Gutter.LineNumbers = numbers;
+            pane.Gutter.LineColors = backgrounds;
+            pane.Gutter.LineSigns = signs;
+        });
     }
 
     private static (Row[] Left, Row[] Right, int[] Starts) ProjectRows(UnifiedPatch? parsed, bool split)
@@ -500,9 +508,9 @@ public sealed class DiffRenderable : Renderable
             b.SetPadding(padRight);
             Decorate(b);
         }
-        if (b is not null) b.Code.ScrollTo(b.Code.ScrollX, b.Code.ScrollY);
+        if (b is not null) ScrollView(b.Code, b.Code.ScrollX, b.Code.ScrollY);
         if (needsProjection || realign) Decorate(a);
-        a.Code.ScrollTo(a.Code.ScrollX, a.Code.ScrollY);
+        ScrollView(a.Code, a.Code.ScrollX, a.Code.ScrollY);
         measuredSize = size;
         needsProjection = false;
     }
@@ -510,14 +518,12 @@ public sealed class DiffRenderable : Renderable
     private static int[] MeasureRows(Pane pane, int width, TextBufferView measure)
     {
         int[] counts = new int[pane.Rows.Length];
-        if (width > 0)
-        {
-            if (pane.Styled is { } styled) measure.Document.SetStyledText(styled);
-            else measure.Document.Text = pane.Text;
-            measure.SetViewportSize(width, 1);
-            foreach (var row in measure.GetLogicalLineInfo()) counts[row.SourceLine]++;
-        }
-        // Empty paired rows participate even if native reports no rows at a zero-width pane.
+        if (pane.Styled is { } styled) measure.Document.SetStyledText(styled);
+        else measure.Document.Text = pane.Text;
+        // The scene prepares even a fully clipped text view at a minimum width of one cell.
+        measure.SetViewportSize(Math.Max(1, width), 1);
+        foreach (var row in measure.GetLogicalLineInfo()) counts[row.SourceLine]++;
+        // An empty paired line occupies a row even when the document contains no visible text.
         for (int i = 0; i < counts.Length; i++) counts[i] = Math.Max(1, counts[i]);
         return counts;
     }
@@ -575,10 +581,12 @@ public sealed class DiffRenderable : Renderable
 
     private void Scroll(Pane pane, double x, double y)
     {
-        pane.Code.ScrollTo(x, y);
+        ScrollView(pane.Code, x, y);
         if (syncScroll && Active(ReferenceEquals(pane, left) ? right : left) is { } partner)
-            partner.Code.ScrollTo(pane.Code.ScrollX, pane.Code.ScrollY);
+            ScrollView(partner.Code, pane.Code.ScrollX, pane.Code.ScrollY);
     }
+
+    private void ScrollView(CodeRenderable code, double x, double y) => UpdateOwnedPart(code, () => code.ScrollTo(x, y));
 
     protected override void DisposeResources()
     {
@@ -600,8 +608,8 @@ public sealed class DiffRenderable : Renderable
     {
         if (pane is null) return;
         List<Exception> failures = [];
-        RenderContext.TryCleanup(pane.Gutter.Dispose, failures);
-        RenderContext.TryCleanup(pane.Code.Dispose, failures);
+        RenderContext.TryCleanup(pane.Gutter.DisposeFromContext, failures);
+        RenderContext.TryCleanup(pane.Code.DisposeFromContext, failures);
         RenderContext.ThrowCleanup(failures);
     }
 }
