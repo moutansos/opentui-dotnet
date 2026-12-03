@@ -803,9 +803,12 @@ public sealed partial class RenderContext : IDisposable
                     RecordingSurface surface = new(owner, recording, slot, pending);
                     try { node.RecordPhase(phase, surface); }
                     finally { surface.Revoke(); }
+                    recording.CompletePhase();
                     return !interrupted();
                 }
             }
+            if (pending.HasPendingNodes)
+                recording.OmitRetiringPhases(number => nodes.TryGetValue(number, out Renderable? target) && pending.Contains(target));
             return true;
         }
     }

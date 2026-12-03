@@ -30,7 +30,7 @@ public readonly record struct EditorTraits(EditorCapture Capture = EditorCapture
 
 /// <summary>A focusable native editor leaf owning one document and view. The scene owns measurement,
 /// viewport size, paint and terminal cursor placement. Keyboard defaults are supplied by subclasses.</summary>
-public class EditBufferRenderable : Renderable
+public class EditBufferRenderable : Renderable, ILineInfoProvider
 {
     private EditBuffer edit = null!;
     private EditorView view = null!;
@@ -174,6 +174,31 @@ public class EditBufferRenderable : Renderable
 
     /// <summary>Native viewport row offset; reading settles any pending caret scroll.</summary>
     public int ScrollY => Read(() => view.Viewport?.Y ?? 0);
+    double ILineInfoProvider.ScrollY => ScrollY;
+    // Width zero reads the active view's unwrapped metrics, including a displayed placeholder,
+    // without changing the viewport. The public LineCount still describes the editable document.
+    uint ILineInfoProvider.LineCount => Read(() => view.Measure(0, 0).LineCount);
+
+    /// <summary>All virtual rows of the native view, including wrapped rows outside the viewport.</summary>
+    public int VirtualLineCount => Read(() => view.TotalVirtualLineCount);
+    public IReadOnlyList<TextLineInfo> GetLogicalLineInfo() => Read(() => view.GetLogicalLineInfo());
+
+    /// <inheritdoc cref="ILineInfoProvider.GetLineInfo"/>
+    public IReadOnlyList<TextLineInfo> GetLineInfo(int startLine, int lineCount) => Read<IReadOnlyList<TextLineInfo>>(() =>
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(startLine);
+        ArgumentOutOfRangeException.ThrowIfNegative(lineCount);
+        if (lineCount == 0) return [];
+        // ABI 2 can copy a visible editor viewport or all rows; it cannot start an editor copy
+        // at an arbitrary virtual row. Keep the gutter on the viewport path, even deep in a file.
+        if (view.Viewport is { } viewport && startLine >= viewport.Y &&
+            (long)startLine + lineCount <= (long)viewport.Y + viewport.Height)
+            return ILineInfoProvider.Slice(view.GetLineInfo(), startLine - viewport.Y, lineCount);
+        return ILineInfoProvider.Slice(view.GetLogicalLineInfo(), startLine, lineCount);
+    });
+
+    public IReadOnlyList<uint> GetLineSources(int startLine, int lineCount) =>
+        ILineInfoProvider.Sources(GetLineInfo(startLine, lineCount));
 
     public bool ShowCursor { get => Read(() => showCursor); set => Mutate(() => ChangeCursor(value, cursorStyle, cursorColor)); }
     public EditorCursorStyle CursorStyle { get => Read(() => cursorStyle); set => Mutate(() => ChangeCursor(showCursor, value, cursorColor)); }

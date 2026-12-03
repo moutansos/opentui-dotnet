@@ -45,6 +45,16 @@ public sealed unsafe class RecordingSurface
     public CellRect Clip { get { _ = Writer; return clip; } }
     public float InheritedOpacity { get { _ = Writer; return opacity; } }
 
+    // A built-in phase may decorate a different node while preserving its own paint
+    // position. Skip pending targets now, and qualify the phase against later requests.
+    internal bool RequireLiveTarget(Renderable target)
+    {
+        var writer = Writer;
+        if (retirements!.Contains(target)) return false;
+        writer.RequireLiveTarget(target.NativeNumber);
+        return true;
+    }
+
     /// <summary>Request checked retirement of a live non-root node and its subtree after recording,
     /// before playback. This is not immediate disposal. Later phases of those nodes are skipped.</summary>
     public void RequestRetirement(Renderable node)

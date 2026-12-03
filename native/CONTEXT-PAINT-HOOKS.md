@@ -90,7 +90,10 @@ facades. `RecordingSurface.RequestRetirement` is the explicit #91 exception:
 - During recording, requests only enqueue and deduplicate by identity. The current
   phase finishes; later phases of pending nodes/descendants are skipped. Later
   compositions from pending sources emit no command; earlier commands keep the full
-  original handle. If recording throws, is interrupted, or preflush fails before
+  original handle. A built-in phase that decorates another node can qualify its commands
+  against that target. A pending target suppresses the phase, including earlier commands
+  removed after the last callback; other phases keep native order.
+  If recording throws, is interrupted, or preflush fails before
   retirement starts, no intent is applied.
 - Before acknowledging the exact ticket, the owner proceeds child-first through
   requested nodes, then requested independent buffers. There are no application

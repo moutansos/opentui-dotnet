@@ -51,15 +51,16 @@ public abstract unsafe class TextFlowRenderable : Renderable, ILineInfoProvider
     public IReadOnlyList<TextLineInfo> GetLineInfo() => Read(() => BoundView is { } view ? view.GetLineInfo() :
         ReadLines((int)ReadScroll().Y, ViewportSize().Height));
 
-    public IReadOnlyList<uint> GetLineSources(int startLine, int lineCount) => Read(() =>
+    /// <inheritdoc cref="ILineInfoProvider.GetLineInfo"/>
+    public IReadOnlyList<TextLineInfo> GetLineInfo(int startLine, int lineCount) => Read(() =>
     {
         ArgumentOutOfRangeException.ThrowIfNegative(startLine);
         ArgumentOutOfRangeException.ThrowIfNegative(lineCount);
-        IReadOnlyList<TextLineInfo> lines = ReadLines(startLine, lineCount);
-        uint[] sources = new uint[lines.Count];
-        for (int i = 0; i < sources.Length; i++) sources[i] = lines[i].SourceLine;
-        return Array.AsReadOnly(sources);
+        return lineCount == 0 ? [] : ReadLines(startLine, lineCount);
     });
+
+    public IReadOnlyList<uint> GetLineSources(int startLine, int lineCount) =>
+        ILineInfoProvider.Sources(GetLineInfo(startLine, lineCount));
 
     /// <summary>Longest unwrapped line in display columns.</summary>
     public uint ScrollWidth => Read(() => BoundView is { } view ? view.Measure(0, 0).MaximumWidth : Info().width_cols_max);

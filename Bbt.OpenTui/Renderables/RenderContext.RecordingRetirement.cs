@@ -19,6 +19,7 @@ public sealed partial class RenderContext
         private List<Action>? notifications;
         private bool changed, resetRootHook;
         internal bool HasAccepted => changed;
+        internal bool HasPendingNodes => pendingNodes is not null;
 
         internal bool Contains(Renderable node) => pendingNodes?.Contains(node) == true;
         internal bool Contains(OptimizedBuffer source) => pendingSources?.Contains(source) == true || pendingNodeSurfaces?.Contains(source) == true;
