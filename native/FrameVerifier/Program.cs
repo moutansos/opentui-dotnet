@@ -579,6 +579,13 @@ var splitFooter = new SplitFooterTests();
     Test($"TextTable/{nameof(tables.ReplacementObserverCanRenderOnlyTheAcceptedGridOnTheOwner)}", tables.ReplacementObserverCanRenderOnlyTheAcceptedGridOnTheOwner),
     ($"TextTable/{nameof(tables.TableContributesOneFormattedBlockBetweenOrdinaryTextParticipants)}", tables.TableContributesOneFormattedBlockBetweenOrdinaryTextParticipants),
     ($"TextTable/{nameof(tables.ConstrainedSceneClipsCellHitsAndRetiresPrivateNativeSubtree)}", tables.ConstrainedSceneClipsCellHitsAndRetiresPrivateNativeSubtree),
+    ($"TextTable/{nameof(tables.ScrollingTheAnchorOutsideTheViewportKeepsItsFullNativeRange)}", tables.ScrollingTheAnchorOutsideTheViewportKeepsItsFullNativeRange),
+    ($"TextTable/{nameof(tables.ReturningToAnchorCellAfterReflowUsesTheOriginalNativeOffset)}", tables.ReturningToAnchorCellAfterReflowUsesTheOriginalNativeOffset),
+    ($"TextTable/{nameof(tables.RetirementClearObserverSeesNeutralProjectionAndPreviousSnapshotSurvives)}", tables.RetirementClearObserverSeesNeutralProjectionAndPreviousSnapshotSurvives),
+    ($"TextTable/{nameof(tables.ReplacingProjectedCellsFromAnotherParticipantHookImmediatelyHidesOldRanges)}", tables.ReplacingProjectedCellsFromAnotherParticipantHookImmediatelyHidesOldRanges),
+    ($"TextTable/{nameof(tables.AbsoluteAutoWidthRetainsWrappedRowsWhenOuterBordersConsumeTheBudget)}", tables.AbsoluteAutoWidthRetainsWrappedRowsWhenOuterBordersConsumeTheBudget),
+    ($"TextTable/{nameof(tables.FractionalWidthAndOriginUseTheNativeAcceptedWrappingBudget)}", tables.FractionalWidthAndOriginUseTheNativeAcceptedWrappingBudget),
+    ($"TextTable/{nameof(tables.HugePointWidthCapsNativeScrollExtentAtTheGridEdge)}", tables.HugePointWidthCapsNativeScrollExtentAtTheGridEdge),
     Test("TextTable/Sandbox", () =>
     {
         using DemoHost host = DemoHost.CreateHeadless(62, 17, 1);

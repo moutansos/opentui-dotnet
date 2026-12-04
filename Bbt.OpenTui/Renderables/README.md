@@ -503,14 +503,16 @@ context.Root.Add(table);
   and `Character` fit narrow widths using the `Proportional` or `Balanced` `ColumnFitter`.
   `None` preserves intrinsic widths. Columns keep at least one text cell plus padding;
   if they still overflow, native scene clipping applies. A `ScrollBoxRenderable` can
-  expose the table's wrapped height inside a smaller vertical viewport.
+  expose the table's wrapped height inside a smaller vertical viewport. Grid widths
+  and point-based horizontal size constraints cap at 16,777,216 cells.
 - `Border` controls separators. `OuterBorder` follows it until changed independently;
   assigning the current value is a no-op, and `ResetOuterBorder()` resumes following.
   `ShowBorders = false` hides glyphs while preserving their space. `ColumnGap` applies
   when inner separators are disabled. `CellPadding`, `CellPaddingX` and `CellPaddingY`
   are whole-cell counts per side and clamp negative values to zero.
 - Drag within one cell for a partial selection. A vertical drag staying in one column
-  locks that column; moving across columns selects a grid region. `GetSelectedText()`
+  locks that column; moving across columns selects a grid region. Scrolling and reflow
+  keep the original native anchor even when it leaves the viewport. `GetSelectedText()`
   joins nonempty cells with tabs and rows with LF, preserving logical line breaks inside
   cells. `GetCellSelections()` reports each half-open native display-column range with its
   zero-based row and column; `GetSelection()` returns the first. The shared selection

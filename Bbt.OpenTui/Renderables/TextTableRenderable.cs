@@ -38,6 +38,7 @@ public sealed partial class TextTableRenderable : Renderable
         internal override bool SharesSelectionIdentity => true;
         private protected override bool SelectableByDefault => false;
         internal TextBufferView NativeView => TextView;
+        internal TextBufferView CreateSelectionView() => TextBuffer.CreateView();
         internal void Load(StyledText content) => TextBuffer.SetStyledText(content);
         internal void SetStyle(Color foreground, Color background, TextAttributes attributes) =>
             TextBuffer.SetStyle(foreground, background, attributes);
@@ -147,7 +148,13 @@ public sealed partial class TextTableRenderable : Renderable
         JustifyContent = JustifyContent.FlexStart,
         FlexShrink = value.FlexShrink ?? 0,
         Overflow = Overflow.Hidden,
+        Width = LimitPoints(value.Width),
+        MinWidth = LimitPoints(value.MinWidth),
+        MaxWidth = value.MaxWidth.Unit == LayoutUnit.Undefined ? MaxPointSize : LimitPoints(value.MaxWidth),
     };
+
+    private static LayoutValue LimitPoints(LayoutValue value) => value.Unit == LayoutUnit.Point && value.Value > MaxPointSize
+        ? LayoutValue.Points(MaxPointSize) : value;
 
     /// <summary>Rows of immutable styled cells. Null rows and cells are empty; ragged rows use the longest row's column count.</summary>
     public IReadOnlyList<IReadOnlyList<StyledText?>?> Content
@@ -294,7 +301,13 @@ public sealed partial class TextTableRenderable : Renderable
         set => Mutate(() => { value?.ValidatePacked(nameof(value)); selectionBackground = value; });
     }
 
-    private LayoutOptions GridLayout() => new() { FlexShrink = 0, Padding = new(spacing.OuterPadding), RowGap = spacing.Border ? 1 : 0 };
+    private LayoutOptions GridLayout() => new()
+    {
+        // Avoid Yoga's zero-inner-width shortcut during an absolute auto-size pass.
+        // The grid can overflow by its hard minimum; the public table clips it.
+        FlexShrink = 0, MinWidth = spacing.OuterPadding * 2 + 1, MaxWidth = MaxPointSize,
+        Padding = new(spacing.OuterPadding), RowGap = spacing.Border ? 1 : 0,
+    };
 
     private void Rebuild(IReadOnlyList<IReadOnlyList<StyledText?>?> snapshot, WrapMode wrap)
     {
@@ -329,6 +342,7 @@ public sealed partial class TextTableRenderable : Renderable
         Context.MarkSelectionGeometryChanged();
         Context.Invalidate();
         List<Exception> cleanup = [];
+        RenderContext.TryCleanup(ForgetTableProjection, cleanup);
         if (previous is not null) RenderContext.TryCleanup(previous.DisposeFromContext, cleanup);
         RenderContext.TryCleanup(Context.Selection.Reconcile, cleanup);
         RenderContext.ThrowCleanup(cleanup);
@@ -416,6 +430,11 @@ public sealed partial class TextTableRenderable : Renderable
         int? budget = mode == MeasureMode.Undefined || !float.IsFinite(width) ? null : PointWidth(width);
         int[] widths = Fit(target, budget);
         long requiredWidth = widths.Sum(cols => (long)cols) + (long)spacing.BetweenColumns * (widths.Length - 1);
+        // A fractional origin can make the rounded native extent differ by one cell.
+        // Feedback corrects the wrapping height without driving Yoga's width negotiation.
+        if (Context.Session.PreparingScene && budget is { } offered && target.AppliedBudget is { } accepted &&
+            offered != accepted && Math.Abs(width - accepted) < 1)
+            widths = Fit(target, accepted);
         uint lines = 1;
         for (int column = 0; column < widths.Length; column++)
         {
@@ -425,10 +444,11 @@ public sealed partial class TextTableRenderable : Renderable
                 ? cell.Text.NativeView.Measure(textWidth, 0) : cell.Intrinsic;
             lines = Math.Max(lines, measurement.LineCount);
         }
-        return new(Math.Min(requiredWidth, budget ?? MaxPointSize), Math.Min(MaxPointSize, lines + 2L * spacing.Y));
+        return new(budget is null ? Math.Min(requiredWidth, MaxPointSize) : Math.Min(requiredWidth, width),
+            Math.Min(MaxPointSize, lines + 2L * spacing.Y));
     }
 
-    private static int PointWidth(float width) => (int)Math.Clamp(width, 0, MaxPointSize);
+    private static int PointWidth(float width) => (int)MathF.Round(Math.Clamp(width, 0, MaxPointSize), MidpointRounding.AwayFromZero);
 
     protected override void OnLifecyclePass()
     {
@@ -443,6 +463,8 @@ public sealed partial class TextTableRenderable : Renderable
         if (target.AppliedBudget == budget) return;
         PlaceColumns(target, Fit(target, budget));
         target.AppliedBudget = budget;
+        if (target.Wrap != WrapMode.None)
+            foreach (Row row in target.Rows) row.Sizer.InvalidateIntrinsicSize();
     }
 
     private void PlaceColumns(Grid target, int[] widths)
@@ -488,7 +510,7 @@ public sealed partial class TextTableRenderable : Renderable
     {
         grid = null;
         content = [];
-        projectedCells.Clear();
+        ForgetTableProjection();
         base.DisposeResources();
     }
 }
