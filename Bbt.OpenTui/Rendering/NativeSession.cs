@@ -374,6 +374,23 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable, IClipboardTer
                 throw new InvalidOperationException("This run does not own the active terminal Session reservation.");
     }
     internal bool PreparingScene { get; set; } // Canonical owner only.
+    private int compositeTreeUpdateDepth;
+
+    // Detached composite replacements can take several checked moves. Keep nested
+    // frame/measure calls from observing partially committed placement.
+    internal void UpdateCompositeTree(Action update)
+    {
+        compositeTreeUpdateDepth++;
+        try { update(); }
+        finally { compositeTreeUpdateDepth--; }
+    }
+
+    internal void CheckLayoutAdmission()
+    {
+        if (compositeTreeUpdateDepth != 0)
+            throw new InvalidOperationException("Cannot enter layout or render during a composite tree update.");
+    }
+
     internal ulong LastSceneDoneFrame => state.LastSceneDoneFrame; // Owner only; includes a DONE draft later cancelled.
     internal uint StorageEpoch => state.StorageEpoch; // Owner only.
     internal void RequireNoRetainedDraft() => Invoke(core => core.HasRetainedFrame
@@ -381,6 +398,7 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable, IClipboardTer
     public FrameDraft BeginFrame(Color? background = null, bool useMouse = false) => Invoke(_ =>
     {
         if (Hosted || PreparingScene || IsDetached) throw new InvalidOperationException("The scene owns frame submission.");
+        CheckLayoutAdmission();
         return BeginSceneFrame(background, useMouse)!;
     });
     internal FrameDraft? BeginSceneFrame(Color? background, bool useMouse, Func<uint>? getExcludedHitNumber = null,

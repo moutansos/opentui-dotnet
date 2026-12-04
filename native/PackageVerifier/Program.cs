@@ -106,13 +106,23 @@ using (LayoutTree layout = new())
     renderer.RenderOnce(next => next.DrawText("end", 0, 0, Color.White), background: Color.Black).Presentation.GetAwaiter().GetResult();
     if (renderer.CaptureFrame().ToPlainText() != "end") throw new Exception("resize");
     if (NativeDiagnostics.Version != "{{nativeVersion}}" || NativeDiagnostics.Sha256 != "{{nativeHash}}") throw new Exception("identity");
-    using (RenderContext plainScene = new(renderer.ResourceContext, 12, 2))
+    using (RenderContext plainScene = new(renderer.ResourceContext, 18, 8))
     {
         using CodeRenderable code = new(plainScene) { Content = "no parser", Filetype = "ts", DrawUnstyledText = false };
         plainScene.Root.Add(code);
         CellFrame? fallback = plainScene.Render().Presentation.GetAwaiter().GetResult();
         if (fallback?.GetText(0, 0, 9) != "no parser" || code.PlainText != "no parser" || !code.HighlightingDone.IsCompletedSuccessfully)
             throw new Exception("core-only code fallback");
+        code.Dispose();
+        using MarkdownRenderable markdown = new(plainScene) { Streaming = true, Content = "# Ready\n\n```ts\nplain fence" };
+        plainScene.Root.Add(markdown);
+        var heading = markdown.Children[0];
+        markdown.Content += "\n```";
+        markdown.Streaming = false;
+        CellFrame? formatted = plainScene.Render().Presentation.GetAwaiter().GetResult();
+        if (formatted?.GetText(0, 0, 5) != "Ready" || formatted.GetText(0, 2, 11) != "plain fence" ||
+            !ReferenceEquals(heading, markdown.Children[0]) || markdown.Children[1] is not CodeRenderable { Filetype: "typescript" })
+            throw new Exception("core-only Markdown after streaming");
     }
     using RenderContext context = new(renderer.ResourceContext, 8, 6);
     using Renderer scene = new(context.Session);

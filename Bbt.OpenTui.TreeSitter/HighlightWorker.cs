@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using static Bbt.OpenTui.TreeSitter.Native;
-using static Bbt.OpenTui.TreeSitter.TreeSitterFileTypes;
+using static Bbt.OpenTui.Text.CodeFileTypes;
 
 namespace Bbt.OpenTui.TreeSitter;
 

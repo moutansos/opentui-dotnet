@@ -23,6 +23,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-selection --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo syntax-highlighted-code --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo line-numbers --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-table --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo markdown --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
@@ -83,6 +84,10 @@ wrapping. F2 switches views, PgUp/PgDn or the mouse wheel scroll, and Escape ret
 `text-table` displays styled service status and wrapping Unicode cells. Resize the terminal,
 drag across the grid to preview copied text, or use F2 to switch fitters and F3 to switch
 between full and content widths. Escape returns to the menu.
+
+`markdown` shows a document with inline styles, links, a quote, a table and a source fence.
+Scroll with the mouse wheel, press F2 to append a streamed chunk, F3 to toggle Markdown
+markers, and Escape to return to the menu. The headless run shows the same initial document.
 
 `input-form` ports upstream's multi-field input example onto `InputRenderable`: name, email and comment fields,
 Tab/Shift+Tab application-owned focus switching, Enter validation, Ctrl+R programmatic reset, and separate

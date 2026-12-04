@@ -146,12 +146,19 @@ public partial class Renderable : BaseRenderable
     internal IReadOnlyList<Renderable> StructuralChildren => IsDisposed ? [] : Context.Read(() => Array.AsReadOnly(children.ToArray()));
 
     private Renderable? partOwner;
+    private bool protectPartPlacementOnly;
     private bool ownerUpdatingPart;
-    internal bool IsOwnedPart => partOwner is not null;
+    internal bool IsOwnedPart => partOwner is not null && !protectPartPlacementOnly;
+    internal bool HasPartOwner => partOwner is not null;
+    internal bool HasPlacementOnlyOwner => partOwner is not null && protectPartPlacementOnly;
 
     // Owned parts still participate in the native scene and selection. Only their composite
     // can change source, configuration or placement through the ordinary renderable setters.
-    private protected void OwnPart(Renderable part) => part.partOwner = this;
+    private protected void OwnPart(Renderable part, bool placementOnly = false)
+    {
+        part.partOwner = this;
+        part.protectPartPlacementOnly = placementOnly;
+    }
 
     private protected void UpdateOwnedPart(Renderable part, Action update)
     {
@@ -163,9 +170,9 @@ public partial class Renderable : BaseRenderable
         finally { part.ownerUpdatingPart = false; }
     }
 
-    internal void CheckOwnedPartMutation()
+    internal void CheckOwnedPartMutation(bool placement = false)
     {
-        if (IsOwnedPart && !ownerUpdatingPart)
+        if ((placement ? HasPartOwner : IsOwnedPart) && !ownerUpdatingPart)
             throw new InvalidOperationException("Change this renderable through its owning composite.");
     }
 
@@ -857,11 +864,12 @@ public partial class Renderable : BaseRenderable
     });
 
     // Owned pieces of a composite participate in the real scene even when its public API is a leaf.
-    private protected int AddStructuralChild(Renderable child, int? index = null)
+    private protected int AddStructuralChild(Renderable child, int? index = null, List<Action>? attachmentNotices = null)
     {
         if (nativeLifetime.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
         child.CheckMutable(allowOwnedPart: ReferenceEquals(child.partOwner, this));
+        if (!ReferenceEquals(child.partOwner, this)) child.CheckOwnedPartMutation(placement: true);
         if (ReferenceEquals(child, Context.Root)) throw new InvalidOperationException("The context root cannot be reparented.");
         for (Renderable? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
             if (ReferenceEquals(ancestor, child)) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
@@ -898,10 +906,17 @@ public partial class Renderable : BaseRenderable
         ReconcilePreviousScrollAnchors(previousParent, failures);
         RenderContext.TryCleanup(child.ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.Invalidate, failures);
-        if (child.IsCurrentAttachment(revision) && (childWasAttached || attached))
-            RenderContext.TryCleanup(() => child.NotifyAttachment(previousParent, this, childWasAttached
-                ? attached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
-                : AttachmentReason.Inserted, child.IsEffectivelyVisibleCore), failures);
+        if (childWasAttached || attached)
+        {
+            var reason = childWasAttached ? attached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway : AttachmentReason.Inserted;
+            void Notify()
+            {
+                if (child.IsCurrentAttachment(revision))
+                    child.NotifyAttachment(previousParent, this, reason, child.IsEffectivelyVisibleCore);
+            }
+            if (attachmentNotices is null) RenderContext.TryCleanup(Notify, failures);
+            else attachmentNotices.Add(Notify);
+        }
         RenderContext.ThrowCleanup(failures);
 
         return inserted;
@@ -925,6 +940,7 @@ public partial class Renderable : BaseRenderable
         if (index < 0) return false;
 
         child.CheckMutable();
+        child.CheckOwnedPartMutation(placement: true);
         child.MoveNative(null, 0);
         child.Unlink(AttachmentReason.Removed);
 
@@ -1136,7 +1152,7 @@ public partial class Renderable : BaseRenderable
         if (ReferenceEquals(this, Context.Root)) { Context.Dispose(); return; }
         Context.Mutate(() =>
         {
-            CheckOwnedPartMutation();
+            CheckOwnedPartMutation(placement: true);
             DisposeFromContext();
         });
     }

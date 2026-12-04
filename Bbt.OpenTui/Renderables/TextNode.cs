@@ -167,6 +167,8 @@ public sealed class TextNode : IDisposable
         TextNode destination = FindRoot();
         TextNode? source = previousParent?.FindRoot();
         if (ReferenceEquals(source, destination)) source = null;
+        destination.owner?.CheckOwnedPartMutation();
+        source?.owner?.CheckOwnedPartMutation();
         bool hasNativeFlow = destination.owner is not null || source?.owner is not null;
         bool destinationMappingChanged = false, sourceMappingChanged = false;
         if (hasNativeFlow)

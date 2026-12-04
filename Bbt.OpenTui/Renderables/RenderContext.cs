@@ -627,6 +627,7 @@ public sealed partial class RenderContext : IDisposable
     /// <summary>Solve the existing Session root without painting or presenting. No hook phases are driven.</summary>
     public void MeasureLayout() => Mutate(() =>
     {
+        Session.CheckLayoutAdmission();
         if (Session.PreparingScene) throw new InvalidOperationException("Cannot solve recursively during frame preparation.");
         Session.MeasureScene();
     });
@@ -653,6 +654,7 @@ public sealed partial class RenderContext : IDisposable
         Action<FrameDraft>? afterPaint = null)
     {
         CheckMutable();
+        Session.CheckLayoutAdmission();
         if (Session.PreparingScene) throw new InvalidOperationException("Cannot render recursively during frame preparation.");
         Session.PreparingScene = true;
         RecordingRetirement? retirements = null;

@@ -15,6 +15,7 @@
     <NativeRoot>$(MSBuildThisFileDirectory)../.build_output/native</NativeRoot>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Markdig" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <EmbeddedResource Include="../native/opentui.lock.json" LogicalName="opentui.lock.json" />
     <None Include="$(NativeRoot)/$(NativeVersion)/linux-x64/libopentui.so" Link="libopentui.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/linux-x64/native/" />

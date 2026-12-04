@@ -30,7 +30,7 @@ public sealed partial class RenderContext
             if (!ReferenceEquals(node.Context, context) || ReferenceEquals(node, context.Root))
                 throw new InvalidOperationException("Recording retirement requires a non-root node in the current Session.");
             node.CheckRecordingRetirement(owner);
-            node.CheckOwnedPartMutation();
+            node.CheckOwnedPartMutation(placement: true);
             if (Contains(node)) return;
             pendingNodes ??= new(ReferenceEqualityComparer.Instance);
             postorder ??= [];

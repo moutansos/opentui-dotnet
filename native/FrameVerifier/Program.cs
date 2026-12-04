@@ -69,6 +69,7 @@ var text = new NativeTextRenderableTests();
 var lineNumbers = new LineNumberRenderableTests();
 var diff = new DiffRenderableTests();
 var tables = new TextTableRenderableTests();
+var markdown = new MarkdownRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var drawing = new BufferDrawingTests();
@@ -592,6 +593,22 @@ var splitFooter = new SplitFooterTests();
         using DemoHost host = DemoHost.CreateHeadless(62, 17, 1);
         new TextTableDemo().Run(host);
         StringAssert.Contains(host.Capture().ToPlainText(), "東京 and e\u0301 👩‍💻");
+    }),
+    ($"Markdown/{nameof(markdown.MatchesPinnedDocumentTreeAndCharacterFrame)}", markdown.MatchesPinnedDocumentTreeAndCharacterFrame),
+    ($"Markdown/{nameof(markdown.MatchesPinnedNestedListAndVisibleMarkersSnapshots)}", markdown.MatchesPinnedNestedListAndVisibleMarkersSnapshots),
+    ($"Markdown/{nameof(markdown.LongStreamBuildsOnlyTheChangingTailAndKeepsPresentedPrefixNodes)}", markdown.LongStreamBuildsOnlyTheChangingTailAndKeepsPresentedPrefixNodes),
+    ($"Markdown/{nameof(markdown.EveryStreamingBoundaryMatchesAFullRenderAndRepairsEarlyReferences)}", markdown.EveryStreamingBoundaryMatchesAFullRenderAndRepairsEarlyReferences),
+    ($"Markdown/{nameof(markdown.HookTransfersOnlyValidNodesAndClosesTheDefaultFactory)}", markdown.HookTransfersOnlyValidNodesAndClosesTheDefaultFactory),
+    ($"Markdown/{nameof(markdown.RecordingAndMeasurementRejectBeforeAnyMarkdownHookOrTreeChange)}", markdown.RecordingAndMeasurementRejectBeforeAnyMarkdownHookOrTreeChange),
+    ($"Markdown/{nameof(markdown.TablePresetsAndSafeLinksUseNativeCellsWithoutLoadingMarkup)}", markdown.TablePresetsAndSafeLinksUseNativeCellsWithoutLoadingMarkup),
+    ($"Markdown/{nameof(markdown.AttachmentFailureReportsAfterTheNewDocumentIsAccepted)}", markdown.AttachmentFailureReportsAfterTheNewDocumentIsAccepted),
+    Test("Markdown/Sandbox", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(60, 24, 1);
+        new MarkdownDemo().Run(host);
+        var frame = host.Capture().ToPlainText();
+        StringAssert.Contains(frame, "Build report");
+        StringAssert.Contains(frame, "Console.WriteLine");
     }),
     ($"Box/{nameof(box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing)}", box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing),
     ($"Box/{nameof(box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides)}", box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides),
