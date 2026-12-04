@@ -768,6 +768,100 @@ public sealed class MarkdownRenderableTests
         Assert.IsFalse(frame.ToPlainText().Contains("original", StringComparison.Ordinal));
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task NestedMarkdownCannotOwnAnotherDocumentsDefault(bool wrapInInnerBlock)
+    {
+        using RenderContext scene = new(36, 12);
+        MarkdownRenderable? nested = null;
+        BoxRenderable? innerBlock = null;
+        CodeRenderable? fallback = null;
+        TextRenderable? staged = null;
+        List<AttachmentReason> announcements = [];
+        bool conflict = true;
+        const string initial = "accepted";
+        const string replacement = "staged\n\n```text\noriginal\n```";
+        var markdown = new MarkdownRenderable(scene)
+        {
+            Options = new()
+            {
+                RenderNode = (node, ctx) =>
+                {
+                    if (node.Source == "staged")
+                    {
+                        staged = new TextRenderable(ctx.Context) { Content = "staged" };
+                        staged.AttachmentChanged += (_, change) => announcements.Add(change.Reason);
+                        return staged;
+                    }
+                    if (node.Kind != MarkdownNodeKind.Code) return null;
+
+                    var code = (CodeRenderable)ctx.DefaultRender();
+                    fallback = code;
+                    code.AttachmentChanged += (_, change) => announcements.Add(change.Reason);
+                    nested = new MarkdownRenderable(ctx.Context);
+                    nested.AttachmentChanged += (_, change) => announcements.Add(change.Reason);
+                    if (conflict)
+                    {
+                        nested.Options = new()
+                        {
+                            RenderNode = (_, inner) =>
+                            {
+                                if (!wrapInInnerBlock) return code;
+                                innerBlock = new BoxRenderable(inner.Context);
+                                innerBlock.AttachmentChanged += (_, change) => announcements.Add(change.Reason);
+                                innerBlock.Add(code);
+                                return innerBlock;
+                            },
+                        };
+                        nested.Content = "internal block";
+                        return nested;
+                    }
+
+                    // A custom wrapper can contain a default and an independent document.
+                    nested.Content = "independent";
+                    var wrapper = new BoxRenderable(ctx.Context);
+                    wrapper.Add(code);
+                    wrapper.Add(nested);
+                    return wrapper;
+                },
+            },
+            Content = initial,
+        };
+        scene.Root.Add(markdown);
+        var accepted = markdown.Children.Single();
+        var before = (await scene.Render().Presentation)!;
+        Assert.AreSame(accepted, scene.HitTest(new(0, 0)));
+
+        var rejection = Assert.ThrowsExactly<InvalidOperationException>(() => markdown.Content = replacement);
+        StringAssert.Contains(rejection.Message, "owned by another composite");
+        Assert.AreEqual(initial, markdown.Content);
+        Assert.AreSame(accepted, markdown.Children.Single());
+        Assert.IsEmpty(announcements);
+        Assert.IsTrue(staged!.IsDisposed && nested!.IsDisposed && fallback!.IsDisposed);
+        Assert.AreEqual(wrapInInnerBlock, innerBlock?.IsDisposed == true);
+        var after = (await scene.Render().Presentation)!;
+        Assert.AreEqual(before.ToPlainText(), after.ToPlainText());
+        Assert.AreSame(accepted, scene.HitTest(new(0, 0)));
+
+        conflict = false;
+        markdown.Content = replacement;
+        var recoveredFallback = fallback!;
+        var recoveredNested = nested!;
+        Assert.IsTrue(accepted.IsDisposed);
+        recoveredNested.Content = "updated independently";
+        var repaired = (await scene.Render().Presentation)!;
+        Assert.AreEqual("original", repaired.GetText(0, recoveredFallback.Bounds.Y, 8));
+        Assert.AreEqual("updated independently", repaired.GetText(0, recoveredNested.Bounds.Y, 21));
+        Assert.AreSame(recoveredFallback, scene.HitTest(new(0, recoveredFallback.Bounds.Y)));
+        recoveredNested.Content = "";
+        _ = await scene.Render().Presentation;
+        Assert.AreSame(recoveredFallback, scene.HitTest(new(0, recoveredFallback.Bounds.Y)));
+        Assert.AreEqual(replacement, markdown.Content);
+        markdown.Content = "retired";
+        Assert.IsTrue(recoveredFallback.IsDisposed && recoveredNested.IsDisposed);
+    }
+
     private sealed class MeasurementMutation : Renderable
     {
         internal MeasurementMutation(RenderContext scene, Action action) : base(scene)

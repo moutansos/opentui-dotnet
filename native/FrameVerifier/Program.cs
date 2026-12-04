@@ -611,6 +611,8 @@ var splitFooter = new SplitFooterTests();
     ($"Markdown/{nameof(markdown.CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent)}", markdown.CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent),
     ("Markdown/NestedDefaultWrappers/Dispose", () => markdown.NestedDefaultWrappersCannotLeaveOrRetireIndependently(false)),
     ("Markdown/NestedDefaultWrappers/Recording", () => markdown.NestedDefaultWrappersCannotLeaveOrRetireIndependently(true)),
+    ("Markdown/NestedMarkdownOwnership/Direct", () => markdown.NestedMarkdownCannotOwnAnotherDocumentsDefault(false)),
+    ("Markdown/NestedMarkdownOwnership/Box", () => markdown.NestedMarkdownCannotOwnAnotherDocumentsDefault(true)),
     Test("Markdown/Sandbox", () =>
     {
         using DemoHost host = DemoHost.CreateHeadless(60, 24, 1);

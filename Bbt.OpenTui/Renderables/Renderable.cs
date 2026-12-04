@@ -164,6 +164,14 @@ public partial class Renderable : BaseRenderable
 
     private protected void OwnWrappedPart(Renderable part, Renderable wrapper)
     {
+        // An inner composite can replace its own blocks without the public placement
+        // guards. A default cannot be claimed through a path already owned by one.
+        for (Renderable? node = part; node is not null && !ReferenceEquals(node, wrapper); node = node.parent)
+        {
+            if (node.HasPartOwner || node.wrapsOwnedPart)
+                throw new InvalidOperationException("A default renderable cannot be wrapped through a part owned by another composite.");
+        }
+
         OwnPart(part);
         // A move or retirement anywhere along this path would take the owned
         // part with it. Other descendants and the wrappers' mutable state remain free.
