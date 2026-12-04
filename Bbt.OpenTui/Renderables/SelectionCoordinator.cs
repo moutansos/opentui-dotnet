@@ -264,8 +264,12 @@ public sealed class SelectionCoordinator
         Apply(static () => { });
     }
 
-    private bool ProjectionInvalidated() => touched.Keys.Any(node => node is TextFlowRenderable text &&
-        (text.ProjectionOverwritten || gesture is not null && text.GestureDocumentChanged));
+    private bool ProjectionInvalidated() => touched.Keys.Any(node => node switch
+    {
+        TextFlowRenderable text => text.ProjectionOverwritten || gesture is not null && text.GestureDocumentChanged,
+        TextTableRenderable table => gesture is not null && table.GestureDocumentChanged,
+        _ => false,
+    });
 
     // Application hooks run only on the owner, outside native callbacks. Tree changes during hooks
     // invalidate the pass, then reconcile before publishing any observable snapshot.
@@ -382,6 +386,11 @@ public sealed class SelectionCoordinator
             {
                 if (!owned || remap || old!.Value.Focus != local.Focus) ApplyEditorGesture(editor, local, owned);
             }
+            else if (node is TextTableRenderable table)
+            {
+                if (!owned || remapFocus || old!.Value with { IsDragging = local.IsDragging } != local)
+                    table.ApplyTableSelection(local);
+            }
             if (!owned || old != local)
                 if (Eligible(node)) node.OnSelectionChanged(local);
         }
@@ -420,6 +429,8 @@ public sealed class SelectionCoordinator
             if (node is TextFlowRenderable text) RenderContext.TryCleanup(text.ResetSelectionProjection, failures);
             else if (node is EditBufferRenderable editor && node.HasNativeNode && !node.IsDisposed)
                 RenderContext.TryCleanup(editor.ResetSelectionProjection, failures);
+            else if (node is TextTableRenderable table && node.HasNativeNode && !node.IsDisposed)
+                RenderContext.TryCleanup(() => table.ApplyTableSelection(null), failures);
             if (!node.IsDisposed && node.HasNativeNode) RenderContext.TryCleanup(() => node.OnSelectionChanged(null), failures);
         }
         RenderContext.ThrowCleanup(failures);
@@ -607,6 +618,9 @@ public sealed class SelectionCoordinator
                 if (hit?.AncestorChain().Contains(candidate.Node) != true) hit = null;
             }
         }
+        if (!Eligible(hit) && active.AnchorTarget is TextTableRenderable table && ReferenceEquals(active.ExtentTarget, table) &&
+            (hit is null || table.AncestorChain().Contains(hit)) && context.Root.PaintBoxCore.Cells.Contains(position))
+            hit = table; // The table can extend its grid/column drag through blank viewport cells.
         if (Eligible(hit) && (hit is not EditBufferRenderable || ReferenceEquals(hit, active.AnchorTarget)))
         {
             var next = active with { ExtentTarget = hit!, Focus = Local(hit!, position) };

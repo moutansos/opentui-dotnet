@@ -22,6 +22,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-nodes --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-selection --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo syntax-highlighted-code --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo line-numbers --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo text-table --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo input-form --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
@@ -78,6 +79,10 @@ clipboard integration. Headless runs construct the same scene and apply a progra
 
 `unified-and-split-diff` displays a renamed file with two hunks, shared scrolling, and word
 wrapping. F2 switches views, PgUp/PgDn or the mouse wheel scroll, and Escape returns.
+
+`text-table` displays styled service status and wrapping Unicode cells. Resize the terminal,
+drag across the grid to preview copied text, or use F2 to switch fitters and F3 to switch
+between full and content widths. Escape returns to the menu.
 
 `input-form` ports upstream's multi-field input example onto `InputRenderable`: name, email and comment fields,
 Tab/Shift+Tab application-owned focus switching, Enter validation, Ctrl+R programmatic reset, and separate

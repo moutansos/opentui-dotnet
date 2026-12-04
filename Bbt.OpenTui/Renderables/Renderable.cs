@@ -613,6 +613,8 @@ public partial class Renderable : BaseRenderable
     internal bool IsPointerEligible => !disposing && !IsDisposed && IsEffectivelyVisibleCore;
     internal bool CanCapturePointer => IsPointerEligible && (!CaptureRequiresFocusable || IsFocusEligible);
     internal virtual Renderable? PointerIdentity => this;
+    // Private composite placements can have native hits without independently entering selection.
+    internal virtual bool SharesSelectionIdentity => false;
     internal virtual bool TryScrollKey(KeyEventArgs key) => false;
     internal virtual void NotifyNativeScroll(Func<bool> interrupted) =>
         throw new InvalidDataException("Native scroll request did not name a scroll box.");
@@ -996,7 +998,7 @@ public partial class Renderable : BaseRenderable
     private void ApplyEligibility() => Context.ReconcileIneligibleFocus(this, settleFocus =>
     {
         List<Exception> failures = [];
-        RenderContext.TryCleanup(Context.Selection.EligibilityChanged, failures);
+        if (!SharesSelectionIdentity) RenderContext.TryCleanup(Context.Selection.EligibilityChanged, failures);
         // A held control leaves capture at the accepted hide/detach. An ancestor's cleanup
         // may immediately reveal or reattach it before the eligibility walk reaches it.
         if (Context.CapturedCore is { CaptureRequiresFocusable: true, IsPointerEligible: false } held && held.AncestorChain().Contains(this))

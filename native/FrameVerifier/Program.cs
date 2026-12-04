@@ -68,6 +68,7 @@ var documentStyling = new DocumentStylingRenderTests();
 var text = new NativeTextRenderableTests();
 var lineNumbers = new LineNumberRenderableTests();
 var diff = new DiffRenderableTests();
+var tables = new TextTableRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var drawing = new BufferDrawingTests();
@@ -567,6 +568,30 @@ var splitFooter = new SplitFooterTests();
     {
         using DemoHost host = DemoHost.CreateHeadless(52, 12, 1);
         new DiffDemo().Run(host);
+    }),
+    ($"TextTable/{nameof(tables.RendersPinnedNarrowTieAndPaddedHardMinimumFixtures)}", tables.RendersPinnedNarrowTieAndPaddedHardMinimumFixtures),
+    ($"TextTable/{nameof(tables.MatchesPinnedProportionalAndBalancedWidthsAndWideFullExpansion)}", tables.MatchesPinnedProportionalAndBalancedWidthsAndWideFullExpansion),
+    ($"TextTable/{nameof(tables.NativeWrapMeasuresUnicodeClustersAndKeepsBordersAlignedAfterResize)}", tables.NativeWrapMeasuresUnicodeClustersAndKeepsBordersAlignedAfterResize),
+    ($"TextTable/{nameof(tables.BordersColorsPaddingGapAndRaggedReplacementUseNativePlacement)}", tables.BordersColorsPaddingGapAndRaggedReplacementUseNativePlacement),
+    ($"TextTable/{nameof(tables.CopyMatchesGridAndColumnLockedFormatAndReportsNativeOffsets)}", tables.CopyMatchesGridAndColumnLockedFormatAndReportsNativeOffsets),
+    ($"TextTable/{nameof(tables.InFlightReplacementFencesGesturesAndReentrantChangesKeepLatestContent)}", tables.InFlightReplacementFencesGesturesAndReentrantChangesKeepLatestContent),
+    ($"TextTable/{nameof(tables.PendingNativeOutputDefersProjectionUntilItsPresentedHits)}", tables.PendingNativeOutputDefersProjectionUntilItsPresentedHits),
+    Test($"TextTable/{nameof(tables.ReplacementObserverCanRenderOnlyTheAcceptedGridOnTheOwner)}", tables.ReplacementObserverCanRenderOnlyTheAcceptedGridOnTheOwner),
+    ($"TextTable/{nameof(tables.TableContributesOneFormattedBlockBetweenOrdinaryTextParticipants)}", tables.TableContributesOneFormattedBlockBetweenOrdinaryTextParticipants),
+    ($"TextTable/{nameof(tables.ConstrainedSceneClipsCellHitsAndRetiresPrivateNativeSubtree)}", tables.ConstrainedSceneClipsCellHitsAndRetiresPrivateNativeSubtree),
+    ($"TextTable/{nameof(tables.ScrollingTheAnchorOutsideTheViewportKeepsItsFullNativeRange)}", tables.ScrollingTheAnchorOutsideTheViewportKeepsItsFullNativeRange),
+    ($"TextTable/{nameof(tables.ReturningToAnchorCellAfterReflowUsesTheOriginalNativeOffset)}", tables.ReturningToAnchorCellAfterReflowUsesTheOriginalNativeOffset),
+    ($"TextTable/{nameof(tables.RetirementClearObserverSeesNeutralProjectionAndPreviousSnapshotSurvives)}", tables.RetirementClearObserverSeesNeutralProjectionAndPreviousSnapshotSurvives),
+    ($"TextTable/{nameof(tables.ReplacingProjectedCellsFromAnotherParticipantHookImmediatelyHidesOldRanges)}", tables.ReplacingProjectedCellsFromAnotherParticipantHookImmediatelyHidesOldRanges),
+    ($"TextTable/{nameof(tables.AbsoluteAutoWidthRetainsWrappedRowsWhenOuterBordersConsumeTheBudget)}", tables.AbsoluteAutoWidthRetainsWrappedRowsWhenOuterBordersConsumeTheBudget),
+    ($"TextTable/{nameof(tables.FractionalWidthAndOriginUseTheNativeAcceptedWrappingBudget)}", tables.FractionalWidthAndOriginUseTheNativeAcceptedWrappingBudget),
+    ($"TextTable/{nameof(tables.MeasureOnlyReflowRevalidatesNativeRowHeightWhenRoundedWidthStaysTheSame)}", tables.MeasureOnlyReflowRevalidatesNativeRowHeightWhenRoundedWidthStaysTheSame),
+    ($"TextTable/{nameof(tables.HugePointWidthCapsNativeScrollExtentAtTheGridEdge)}", tables.HugePointWidthCapsNativeScrollExtentAtTheGridEdge),
+    Test("TextTable/Sandbox", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(62, 17, 1);
+        new TextTableDemo().Run(host);
+        StringAssert.Contains(host.Capture().ToPlainText(), "東京 and e\u0301 👩‍💻");
     }),
     ($"Box/{nameof(box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing)}", box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing),
     ($"Box/{nameof(box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides)}", box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides),
