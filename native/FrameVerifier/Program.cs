@@ -585,6 +585,7 @@ var splitFooter = new SplitFooterTests();
     ($"TextTable/{nameof(tables.ReplacingProjectedCellsFromAnotherParticipantHookImmediatelyHidesOldRanges)}", tables.ReplacingProjectedCellsFromAnotherParticipantHookImmediatelyHidesOldRanges),
     ($"TextTable/{nameof(tables.AbsoluteAutoWidthRetainsWrappedRowsWhenOuterBordersConsumeTheBudget)}", tables.AbsoluteAutoWidthRetainsWrappedRowsWhenOuterBordersConsumeTheBudget),
     ($"TextTable/{nameof(tables.FractionalWidthAndOriginUseTheNativeAcceptedWrappingBudget)}", tables.FractionalWidthAndOriginUseTheNativeAcceptedWrappingBudget),
+    ($"TextTable/{nameof(tables.MeasureOnlyReflowRevalidatesNativeRowHeightWhenRoundedWidthStaysTheSame)}", tables.MeasureOnlyReflowRevalidatesNativeRowHeightWhenRoundedWidthStaysTheSame),
     ($"TextTable/{nameof(tables.HugePointWidthCapsNativeScrollExtentAtTheGridEdge)}", tables.HugePointWidthCapsNativeScrollExtentAtTheGridEdge),
     Test("TextTable/Sandbox", () =>
     {

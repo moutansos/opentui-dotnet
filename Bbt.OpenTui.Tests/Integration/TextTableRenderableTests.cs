@@ -507,6 +507,41 @@ public sealed class TextTableRenderableTests
     }
 
     [TestMethod]
+    public async Task MeasureOnlyReflowRevalidatesNativeRowHeightWhenRoundedWidthStaysTheSame()
+    {
+        await using HostedRuntimeDriver driver = new(20, 14);
+        var scene = driver.Host.Context;
+        var table = new TextTableRenderable(scene)
+        {
+            Layout = new() { Position = PositionType.Absolute, Width = 8, Inset = new() { Left = 4, Top = 3 } },
+            WrapMode = WrapMode.Character,
+            Content = [[new("abcdefghijklmnopqrstuvwxyz")]],
+        };
+        scene.Root.Add(table);
+        await driver.StartAsync();
+        var initial = await driver.CaptureAsync();
+        Assert.AreEqual(new CellRect(4, 3, 8, 7), table.Bounds);
+        Assert.AreEqual("│yz    │", initial.GetText(4, 8, 8));
+        Assert.AreEqual("└──────┘", initial.GetText(4, 9, 8));
+
+        await driver.DispatchAsync(() =>
+        {
+            table.Layout = table.Layout with { Width = 8.6f, Inset = table.Layout.Inset with { Left = 3.6f } };
+            scene.MeasureLayout();
+            Assert.AreEqual(8, table.Bounds.Width, "The native rounded width stayed the same.");
+        });
+        var corrected = await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+        Assert.AreEqual(new CellRect(4, 3, 8, 7), table.Bounds);
+        Assert.AreEqual(initial.ToPlainText(), corrected.ToPlainText());
+
+        await driver.RunUntilIdleAsync();
+        var repeated = await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+        Assert.AreEqual(corrected.ToPlainText(), repeated.ToPlainText());
+        Assert.AreEqual(0ul, (await driver.ReadAsync(driver.Host.GetNativeStats)).FrameWork.YogaSolves);
+        Assert.AreEqual(0, await driver.RunUntilIdleAsync());
+    }
+
+    [TestMethod]
     public async Task HugePointWidthCapsNativeScrollExtentAtTheGridEdge()
     {
         await using HostedRuntimeDriver driver = new(25, 8);

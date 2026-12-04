@@ -91,6 +91,7 @@ public sealed partial class TextTableRenderable : Renderable
         internal int[] IntrinsicWidths { get; } = new int[columns];
         internal WrapMode Wrap { get; } = wrap;
         internal int? AppliedBudget { get; set; }
+        internal bool RowMeasurementNeedsRevalidation { get; set; }
     }
 
     private IReadOnlyList<IReadOnlyList<StyledText?>?> content = [];
@@ -432,9 +433,14 @@ public sealed partial class TextTableRenderable : Renderable
         long requiredWidth = widths.Sum(cols => (long)cols) + (long)spacing.BetweenColumns * (widths.Length - 1);
         // A fractional origin can make the rounded native extent differ by one cell.
         // Feedback corrects the wrapping height without driving Yoga's width negotiation.
-        if (Context.Session.PreparingScene && budget is { } offered && target.AppliedBudget is { } accepted &&
+        if (target.Wrap != WrapMode.None && budget is { } offered && target.AppliedBudget is { } accepted &&
             offered != accepted && Math.Abs(width - accepted) < 1)
-            widths = Fit(target, accepted);
+        {
+            if (Context.Session.PreparingScene) widths = Fit(target, accepted);
+            // A measure-only solve can cache the provisional height even if the next
+            // rounded width matches the existing columns. Remember to invalidate that cache.
+            else target.RowMeasurementNeedsRevalidation = true;
+        }
         uint lines = 1;
         for (int column = 0; column < widths.Length; column++)
         {
@@ -460,11 +466,16 @@ public sealed partial class TextTableRenderable : Renderable
         float width = target.ReadNativeLayout(LayoutObservation.Yoga, flush: false).width;
         if (!float.IsFinite(width)) return;
         int budget = Math.Max(0, PointWidth(width) - spacing.OuterPadding * 2);
-        if (target.AppliedBudget == budget) return;
-        PlaceColumns(target, Fit(target, budget));
-        target.AppliedBudget = budget;
-        if (target.Wrap != WrapMode.None)
+        bool columnsChanged = target.AppliedBudget != budget;
+        if (columnsChanged)
+        {
+            PlaceColumns(target, Fit(target, budget));
+            target.AppliedBudget = budget;
+        }
+        bool revalidate = Context.Session.PreparingScene && target.RowMeasurementNeedsRevalidation;
+        if (target.Wrap != WrapMode.None && (columnsChanged || revalidate))
             foreach (Row row in target.Rows) row.Sizer.InvalidateIntrinsicSize();
+        if (revalidate) target.RowMeasurementNeedsRevalidation = false;
     }
 
     private void PlaceColumns(Grid target, int[] widths)

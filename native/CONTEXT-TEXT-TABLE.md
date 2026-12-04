@@ -9,8 +9,8 @@ the width and copy policies. See the [public table guide](../Bbt.OpenTui/Rendera
 - Each cell is a private native box and a checked bound text view in the table's Session.
   Native Yoga places rows and cells. A measured leaf in each row supplies the row's
   natural size to Yoga from checked text measurements at the fitted widths, even for a
-  measure-only solve. Its provider only reads; preparation applies fitted widths to
-  the native cell boxes. The managed fitter consumes native display-column measurements
+  measure-only solve. Its provider only reads native state; preparation applies fitted
+  widths to the native cell boxes. The managed fitter consumes native display-column measurements
   and supplies a sizing policy; native wrapping and viewport preparation own the text.
 - Border spacing and cell padding are native Yoga styles. A scoped `GRID` recording
   uses boundary coordinates observed from the prepared native rows and cells. The scene
@@ -22,7 +22,9 @@ the width and copy policies. See the [public table guide](../Bbt.OpenTui/Rendera
   scene still clips the result to the requested table bounds. During frame preparation,
   the fitted paint budget comes from the native rounded grid extent. A fractional
   placement can change that budget by one cell from the initial measurement; the fit
-  feeds back into native row measurement before paint.
+  feeds back into native row measurement before paint. If `MeasureLayout()` cached a
+  row height at a different provisional budget, the next preparation revalidates the
+  native measurement even when the rounded width and column placements stay the same.
 - `Content` takes immutable `StyledText` cell snapshots. A replacement prepares a
   detached grid before replacing the accepted one. The table also replaces its owned
   views on a wrap-mode change. Either replacement cancels the current gesture, and the
