@@ -189,10 +189,9 @@ public sealed partial class MarkdownRenderable : Renderable
                     continue;
                 }
 
-                var (part, custom, reservedDefault) = projection.Create(entry.Block, entry.Node, topLevel: true);
+                var (part, custom) = projection.Create(entry.Block, entry.Node, topLevel: true);
                 created.Add(part);
-                if (!custom) ApplyMargin(part, margin);
-                OwnPart(part, placementOnly: custom, reservedDefault: reservedDefault);
+                if (!custom) UpdateOwnedPart(part, () => ApplyMargin(part, margin));
                 oldIndices[i] = -1;
                 result[i] = new(entry, part, margin);
             }
@@ -212,7 +211,7 @@ public sealed partial class MarkdownRenderable : Renderable
         catch (Exception primary)
         {
             List<Exception> failures = [primary];
-            foreach (var part in created) RenderContext.TryCleanup(part.DisposeFromContext, failures);
+            foreach (var part in created) RenderContext.TryCleanup(() => DisposeUnpublishedCompositePart(part), failures);
             foreach (var (part, layout) in margins)
                 if (!part.IsDisposed) RenderContext.TryCleanup(() => UpdateOwnedPart(part, () => part.Layout = layout), failures);
             if (changedLinkRefresh && !IsDisposed) RenderContext.TryCleanup(() => SetLinkRefresh(previousLinkRefresh), failures);

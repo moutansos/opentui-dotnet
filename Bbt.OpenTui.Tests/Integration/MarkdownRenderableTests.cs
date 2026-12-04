@@ -1034,6 +1034,169 @@ public sealed class MarkdownRenderableTests
         Assert.IsTrue(quote.IsDisposed && first.IsDisposed && second.IsDisposed);
     }
 
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task CandidateAcceptedDuringUnusedDefaultCleanupStaysWithItsNewParent(bool cleanupThrows, bool useComposite)
+    {
+        using RenderContext scene = new(40, 14);
+        var markdown = new MarkdownRenderable(scene);
+        Renderable destination = useComposite ? new MarkdownRenderable(scene) : new BoxRenderable(scene);
+        var cleanupFailure = new InvalidOperationException("unused default cleanup failed");
+        TextRenderable? candidate = null;
+        TextRenderable? staged = null;
+        bool reclaim = true;
+        List<AttachmentReason> candidateNotices = [], stagedNotices = [];
+        const string source = "staged\n\n> ```cleanup\n> ignored\n> ```";
+        markdown.Options = new()
+        {
+            RenderNode = (node, ctx) =>
+            {
+                if (node.Source == "staged")
+                {
+                    staged = new TextRenderable(ctx.Context) { Content = node.Source };
+                    staged.AttachmentChanged += (_, change) => stagedNotices.Add(change.Reason);
+                    return staged;
+                }
+                if (node.Kind != MarkdownNodeKind.Quote) return null;
+                _ = ctx.DefaultRender();
+                candidate = new TextRenderable(ctx.Context) { Content = "owned elsewhere" };
+                candidate.AttachmentChanged += (_, change) => candidateNotices.Add(change.Reason);
+                return candidate;
+            },
+            CodeBlockRenderers = new Dictionary<string, MarkdownNodeRenderer>
+            {
+                ["cleanup"] = (_, ctx) => new CleanupRenderable(ctx.Context, () =>
+                {
+                    if (!reclaim) return;
+                    if (destination is MarkdownRenderable peer)
+                    {
+                        peer.Options = new() { RenderNode = (_, _) => candidate };
+                        peer.Content = "peer accepted";
+                    }
+                    else destination.Add(candidate!);
+                    if (cleanupThrows) throw cleanupFailure;
+                }),
+            },
+        };
+        markdown.Content = "stable";
+        scene.Root.Add(markdown);
+        scene.Root.Add(destination);
+        _ = await scene.Render().Presentation;
+        var old = markdown.Children.Single();
+
+        var rejection = Assert.ThrowsExactly<InvalidOperationException>(() => markdown.Content = source);
+        if (cleanupThrows) Assert.AreSame(cleanupFailure, rejection);
+        else StringAssert.Contains(rejection.Message, "detached, unowned");
+        var preserved = candidate!;
+        Assert.IsFalse(preserved.IsDisposed);
+        Assert.AreSame(destination, preserved.Parent);
+        Assert.AreSame(preserved, destination.Children.Single());
+        CollectionAssert.AreEqual(new[] { AttachmentReason.Inserted }, candidateNotices);
+        Assert.AreEqual("stable", markdown.Content);
+        Assert.AreSame(old, markdown.Children.Single());
+        Assert.IsTrue(staged!.IsDisposed);
+        Assert.IsEmpty(stagedNotices);
+        Assert.AreSame(old, scene.HitTest(new(0, 0)));
+
+        var frame = (await scene.Render().Presentation)!;
+        Assert.AreEqual("stable", frame.GetText(0, 0, 6));
+        Assert.AreEqual("owned elsewhere", frame.GetText(0, preserved.Bounds.Y, 15));
+        Assert.AreSame(preserved, scene.HitTest(new(0, preserved.Bounds.Y)));
+
+        reclaim = false;
+        markdown.Content = source;
+        Assert.AreSame(candidate, markdown.Children[^1]);
+        markdown.Dispose();
+        Assert.IsTrue(candidate!.IsDisposed);
+        Assert.IsFalse(preserved.IsDisposed);
+        Assert.AreSame(preserved, destination.Children.Single());
+        frame = (await scene.Render().Presentation)!;
+        Assert.AreEqual("owned elsewhere", frame.GetText(0, preserved.Bounds.Y, 15));
+        Assert.AreSame(preserved, scene.HitTest(new(0, preserved.Bounds.Y)));
+    }
+
+    [TestMethod]
+    public async Task NativeStageRollbackKeepsOtherClaimedRootsPrivateDuringCleanup()
+    {
+        using RenderContext scene = new(40, 12);
+        Renderable deep = scene.Root;
+        for (int level = 1; level <= 253; level++)
+        {
+            var box = new BoxRenderable(scene);
+            deep.Add(box);
+            deep = box;
+        }
+
+        var destination = new BoxRenderable(scene);
+        var sibling = new TextRenderable(scene) { Content = "unrelated" };
+        destination.Add(sibling);
+        scene.Root.Add(destination);
+        Renderable? first = null, second = null;
+        bool reject = true, cleaned = false;
+        List<AttachmentReason> stagedNotices = [];
+        const string before = "stable\n\nend", after = "stable\n\nnew A\n\nnew B\n\nend";
+        var markdown = new MarkdownRenderable(scene);
+        markdown.Options = new()
+        {
+            Streaming = true,
+            RenderNode = (node, ctx) =>
+            {
+                if (!reject || node.Source is not ("new A" or "new B")) return null;
+                if (node.Source == "new A")
+                {
+                    first = new CleanupRenderable(ctx.Context, () =>
+                    {
+                        Assert.AreEqual(before, markdown.Content);
+                        Assert.IsNull(second!.Parent);
+                        Assert.ThrowsExactly<InvalidOperationException>(() => destination.Add(second));
+                        Assert.ThrowsExactly<InvalidOperationException>(second.Dispose);
+                        cleaned = true;
+                    }) { Layout = new() { Height = 1 } };
+                    first.AttachmentChanged += (_, change) => stagedNotices.Add(change.Reason);
+                    return first;
+                }
+                var tooDeep = new BoxRenderable(ctx.Context);
+                tooDeep.Add(new TextRenderable(ctx.Context) { Content = node.Source });
+                tooDeep.AttachmentChanged += (_, change) => stagedNotices.Add(change.Reason);
+                return second = tooDeep;
+            },
+        };
+        markdown.Content = before;
+        deep.Add(markdown);
+        var initial = (await scene.Render().Presentation)!;
+        var old = markdown.Children.ToArray();
+        scene.Selection.Set(new(old[0], 0), new(old[1], 3));
+        int selectionChanges = 0;
+        scene.Selection.Changed += (_, _) => selectionChanges++;
+
+        var failure = Assert.ThrowsExactly<NativeException>(() => markdown.Content = after);
+        Assert.AreEqual(Bbt.OpenTui.Interop.NativeConstants.OT_OBJECT_LIMIT, failure.Error.Status);
+        StringAssert.Contains(failure.Message, "ot_scene_move_node");
+        Assert.IsTrue(cleaned && first!.IsDisposed && second!.IsDisposed);
+        Assert.IsEmpty(stagedNotices);
+        Assert.AreEqual(0, selectionChanges);
+        Assert.AreEqual(before, markdown.Content);
+        CollectionAssert.AreEqual(old, markdown.Children.ToArray());
+        Assert.AreSame(sibling, destination.Children.Single());
+        var rolledBack = (await scene.Render().Presentation)!;
+        Assert.AreEqual(initial.ToPlainText(), rolledBack.ToPlainText());
+        Assert.AreSame(old[0], scene.HitTest(new(0, old[0].Bounds.Y)));
+
+        reject = false;
+        markdown.Content = after;
+        var frame = (await scene.Render().Presentation)!;
+        StringAssert.Contains(frame.ToPlainText(), "new B");
+        Assert.AreSame(sibling, destination.Children.Single());
+    }
+
+    private sealed class CleanupRenderable(RenderContext scene, Action cleanup) : Renderable(scene)
+    {
+        protected override void DisposeResources() => cleanup();
+    }
+
     private sealed class MeasurementMutation : Renderable
     {
         internal MeasurementMutation(RenderContext scene, Action action) : base(scene)

@@ -596,7 +596,9 @@ document.Streaming = false;
   of the Markdown block. During the callback a default is reserved for that render
   attempt. You can put it in detached wrappers, but neither it nor a wrapper
   containing it can be attached to the scene, disposed, or adopted by a different
-  composite during that attempt. A rejected custom result still belongs to its caller.
+  composite during that attempt. A custom result transfers only after unused defaults
+  have been disposed and the result is still detached and unowned. A rejected result
+  stays with its caller or the parent that accepted it during cleanup.
   Unrelated custom children, including a separate nested Markdown document, remain mutable. `Children`
   exposes block identities for observation; configure built-in blocks through Markdown.
 - Updates and callbacks run on the Context owner. An invalid render result or callback

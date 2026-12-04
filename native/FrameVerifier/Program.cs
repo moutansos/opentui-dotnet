@@ -620,6 +620,11 @@ var splitFooter = new SplitFooterTests();
         markdown.ProvisionalDefaultCanBeAssembledButNotPublishedOrDisposedOutsideItsAttempt),
     ($"Markdown/{nameof(markdown.NestedHookCannotPublishOrDisposeTheDefaultContainerWhileItIsBeingBuilt)}",
         markdown.NestedHookCannotPublishOrDisposeTheDefaultContainerWhileItIsBeingBuilt),
+    .. new[] { false, true }.SelectMany(cleanupThrows => new[] { false, true }.Select(useComposite =>
+        ($"Markdown/CleanupCandidateOwnership/Throws={cleanupThrows}/Composite={useComposite}",
+            (Func<Task>)(() => markdown.CandidateAcceptedDuringUnusedDefaultCleanupStaysWithItsNewParent(cleanupThrows, useComposite))))),
+    ($"Markdown/{nameof(markdown.NativeStageRollbackKeepsOtherClaimedRootsPrivateDuringCleanup)}",
+        markdown.NativeStageRollbackKeepsOtherClaimedRootsPrivateDuringCleanup),
     Test("Markdown/Sandbox", () =>
     {
         using DemoHost host = DemoHost.CreateHeadless(60, 24, 1);

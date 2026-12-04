@@ -21,14 +21,12 @@ public sealed partial class MarkdownRenderable
         private Color Foreground => options.Foreground ?? Color.White;
         private Color Background => options.Background ?? Color.Transparent;
 
-        internal (Renderable Part, bool Custom, Renderable? ReservedDefault) Create(Block block, MarkdownNode node,
+        internal (Renderable Part, bool Custom) Create(Block block, MarkdownNode node,
             bool topLevel = false, TextStyle inherited = default)
         {
             var renderNode = topLevel ? options.RenderNode : null;
             MarkdownNodeRenderer? renderCode = node.Language is { } language ? options.CodeBlockRenderers?.GetValueOrDefault(language) : null;
-            if (renderNode is null && renderCode is null) return (CreateDefault(block, node, inherited), false, null);
-
-            Renderable? fallback = null, accepted = null;
+            Renderable? fallback = null;
             bool buildingFallback = false;
             Renderable DefaultRender()
             {
@@ -57,24 +55,20 @@ public sealed partial class MarkdownRenderable
             {
                 var custom = Invoke(renderNode) ?? Invoke(renderCode);
                 var candidate = custom ?? DefaultRender();
-                if (!ReferenceEquals(candidate.Context, Context) || candidate.IsDisposed || candidate.HasPartOwner ||
-                    candidate.StructuralParent is not null || candidate.ContainsStructuralNode(owner) || ReferenceEquals(candidate, Context.Root))
-                    throw new InvalidOperationException("A Markdown renderer must return a live, detached, unowned node in the same scene.");
-                Context.CheckReservedCompositeParts(candidate, fallback);
-                accepted = candidate;
-                owner.CheckMutable();
-                if (fallback is not null && !accepted.ContainsStructuralNode(fallback))
+                if (fallback is not null && !candidate.ContainsStructuralNode(fallback))
                 {
                     fallback.DisposeFromContext();
                     fallback = null;
                 }
-                if (fallback is not null && !ReferenceEquals(accepted, fallback)) owner.OwnWrappedPart(fallback, accepted);
-                return (accepted, custom is not null && !ReferenceEquals(custom, fallback), fallback);
+                // Releasing an unused default may run custom descendant cleanup. A
+                // returned candidate is still caller-owned until after that boundary.
+                bool isCustom = custom is not null && !ReferenceEquals(custom, fallback);
+                owner.ClaimDetachedCompositePart(candidate, placementOnly: isCustom, reservedDefault: fallback);
+                return (candidate, isCustom);
             }
             catch (Exception primary)
             {
                 List<Exception> failures = [primary];
-                if (accepted is not null) RenderContext.TryCleanup(accepted.DisposeFromContext, failures);
                 if (fallback is not null) RenderContext.TryCleanup(fallback.DisposeFromContext, failures);
                 RenderContext.ThrowCleanup(failures);
                 throw;
@@ -213,8 +207,8 @@ public sealed partial class MarkdownRenderable
             Block? previous = null;
             foreach (Block child in container.Where(MarkdownParser.IsVisible))
             {
-                var (renderable, custom, reservedDefault) = Create(child, parser.Describe(child), inherited: inherited);
-                AddOwned(parent, renderable, custom, reservedDefault);
+                var (renderable, custom) = Create(child, parser.Describe(child), inherited: inherited);
+                AddClaimed(parent, renderable);
                 if (!custom && previous is not null && child is not ListBlock &&
                     parser.HasBlankLine(previous, child, insideQuote: IsInsideQuote(container)))
                     owner.UpdateOwnedPart(renderable, () => ApplyMargin(renderable, 1));
@@ -229,17 +223,19 @@ public sealed partial class MarkdownRenderable
             return false;
         }
 
-        private void AddOwned(Renderable parent, Renderable part, bool custom = false, Renderable? reservedDefault = null)
+        private void AddOwned(Renderable parent, Renderable part)
         {
-            try
-            {
-                owner.AddDetachedCompositeChild(parent, part, reservedDefault);
-                owner.OwnPart(part, placementOnly: custom, reservedDefault: reservedDefault);
-            }
+            owner.ClaimDetachedCompositePart(part);
+            AddClaimed(parent, part);
+        }
+
+        private void AddClaimed(Renderable parent, Renderable part)
+        {
+            try { owner.AddDetachedCompositeChild(parent, part); }
             catch (Exception primary)
             {
                 List<Exception> failures = [primary];
-                RenderContext.TryCleanup(part.DisposeFromContext, failures);
+                RenderContext.TryCleanup(() => owner.DisposeUnpublishedCompositePart(part), failures);
                 RenderContext.ThrowCleanup(failures);
             }
         }
