@@ -2,6 +2,8 @@ using Bbt.OpenTui.Text;
 using Markdig;
 using Markdig.Extensions.EmphasisExtras;
 using Markdig.Extensions.Tables;
+using Markdig.Parsers;
+using Markdig.Renderers;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 
@@ -9,13 +11,14 @@ namespace Bbt.OpenTui.Renderables;
 
 internal sealed class MarkdownParser(string source)
 {
-    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
-        .UsePreciseSourceLocation()
-        .UsePipeTables(new() { UseGfmRules = true })
-        .UseAutoLinks()
-        .UseTaskLists()
-        .UseEmphasisExtras(EmphasisExtraOptions.Strikethrough)
-        .Build();
+    private static readonly MarkdownPipeline Pipeline = CreatePipeline();
+
+    private static MarkdownPipeline CreatePipeline()
+    {
+        var builder = new MarkdownPipelineBuilder().UsePreciseSourceLocation();
+        builder.Extensions.Add(new GfmTables());
+        return builder.UseAutoLinks().UseTaskLists().UseEmphasisExtras(EmphasisExtraOptions.Strikethrough).Build();
+    }
 
     internal readonly record struct SyntaxPart(Type Kind, int Start, int End, string? Url);
 
@@ -33,7 +36,7 @@ internal sealed class MarkdownParser(string source)
     // References have document-wide scope, and a final source line can retroactively
     // change its enclosing block. Always parse with full grammar context; reconcile
     // the accepted blocks separately so this never requires recreating stable nodes.
-    internal Entry[] Parse() => ParseDocument().Where(IsVisible).Select(block => new Entry(
+    internal Entry[] Parse() => Markdown.Parse(Source, Pipeline).Where(IsVisible).Select(block => new Entry(
         block, Describe(block), Descendants(block).Select(part => new SyntaxPart(part.GetType(),
             part.Span.Start - block.Span.Start, (part is Block child ? SourceEnd(child) : part.Span.End) - block.Span.Start,
             (part as LinkInline)?.Url)).ToArray())).ToArray();
@@ -41,55 +44,58 @@ internal sealed class MarkdownParser(string source)
     private static IEnumerable<MarkdownObject> Descendants(Block block) => block is LeafBlock { Inline: { } inline }
         ? inline.Descendants() : block.Descendants();
 
-    private MarkdownDocument ParseDocument()
+    private sealed class GfmTables : IMarkdownExtension
     {
-        var document = Markdown.Parse(Source, Pipeline);
-        List<int> emptyRows = [];
-        foreach (var parent in document.Descendants<ContainerBlock>().Prepend(document))
+        public void Setup(MarkdownPipelineBuilder pipeline)
         {
-            for (int i = 1; i < parent.Count; i++)
+            var parsers = pipeline.BlockParsers;
+            var paragraph = parsers.OfType<ParagraphBlockParser>().Single();
+            int insertion = parsers.IndexOf(paragraph);
+            new PipeTableExtension(new() { UseGfmRules = true }).Setup(pipeline);
+            // Pinned Markdig registers the GFM table opener and then the row parser,
+            // immediately before the paragraph fallback. Keep their precedence.
+            if (parsers.IndexOf(paragraph) != insertion + 2)
+                throw new InvalidOperationException("Unexpected Markdig GFM table parser order.");
+            parsers[insertion + 1] = new LonePipeRowParser(parsers[insertion + 1]);
+        }
+
+        public void Setup(MarkdownPipeline pipeline, IMarkdownRenderer renderer) { }
+    }
+
+    private sealed class LonePipeRowParser(BlockParser rows) : BlockParser
+    {
+        private static readonly object PlaceholderText = new();
+
+        public override BlockState TryOpen(BlockProcessor processor)
+        {
+            var line = processor.Line;
+            if (!IsLonePipe(line.AsSpan())) return rows.TryOpen(processor);
+
+            // Marked consumes this as an empty row. Give only the GFM row parser a
+            // one-cell placeholder of the same length; it still checks whether this
+            // line belongs to the open table. Every other parser sees the original.
+            if (processor.Document.GetData(PlaceholderText) is not ValueTuple<string, string> text ||
+                !ReferenceEquals(text.Item1, line.Text))
             {
-                if (parent[i - 1] is Table table && parent[i] is ParagraphBlock paragraph &&
-                    paragraph.Line == table.Line + table.Count + 1 && IsLonePipeLine(paragraph.Span.Start))
-                    CollectLonePipeLines(paragraph, emptyRows);
+                text = (line.Text, line.Text.Replace('|', 'x'));
+                processor.Document.SetData(PlaceholderText, text);
             }
-        }
-
-        if (emptyRows.Count == 0) return document;
-        // Marked keeps a lone `|` as an empty row, whereas Markdig's GFM scanner
-        // ends the table. Only normalize rows in the adjacent continuation of an
-        // already recognized table. A one-cell placeholder keeps all source offsets.
-        string normalized = string.Create(Source.Length, (Source, emptyRows), static (text, state) =>
-        {
-            state.Source.AsSpan().CopyTo(text);
-            foreach (int index in state.emptyRows) text[index] = 'x';
-        });
-        return Markdown.Parse(normalized, Pipeline);
-    }
-
-    private void CollectLonePipeLines(ParagraphBlock continuation, List<int> rows)
-    {
-        int start = continuation.Span.Start;
-        while (start <= continuation.Span.End)
-        {
-            int first = start;
-            while (first < Source.Length && Source[first] is ' ' or '\t' or '>') first++;
-            if (IsLonePipeLine(first)) rows.Add(first);
-            int end = Source.IndexOf('\n', start);
-            if (end < 0) break;
-            start = end + 1;
+            processor.Line = new(text.Item2, line.Start, line.End, line.NewLine);
+            try { return rows.TryOpen(processor); }
+            finally { processor.Line = line; }
         }
     }
 
-    private bool IsLonePipeLine(int start)
+    private static bool IsLonePipe(ReadOnlySpan<char> line)
     {
-        if ((uint)start >= (uint)Source.Length || Source[start] != '|') return false;
-        int next = start + 1;
-        while (next < Source.Length && Source[next] is ' ' or '\t') next++;
-        return next == Source.Length || Source[next] == '\n';
+        if (line.IsEmpty || line[0] != '|') return false;
+        foreach (char c in line[1..])
+            if (c is not (' ' or '\t' or '\v' or '\f')) return false;
+        return true;
     }
 
-    internal bool IsEmptyTableRow(TableRow row) => !row.IsHeader && IsLonePipeLine(row.Span.Start);
+    internal bool IsEmptyTableRow(TableRow row) => !row.IsHeader &&
+        IsLonePipe(Source.AsSpan(row.Span.Start, row.Span.End - row.Span.Start + 1));
 
     internal static bool IsVisible(Block block) => block is not (LinkReferenceDefinitionGroup or LinkReferenceDefinition);
 

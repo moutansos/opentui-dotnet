@@ -604,9 +604,13 @@ var splitFooter = new SplitFooterTests();
     ($"Markdown/{nameof(markdown.AttachmentFailureReportsAfterTheNewDocumentIsAccepted)}", markdown.AttachmentFailureReportsAfterTheNewDocumentIsAccepted),
     ($"Markdown/{nameof(markdown.HtmlBlocksAndTagsStayLiteralWithoutSuppressingAdjacentMarkdown)}", markdown.HtmlBlocksAndTagsStayLiteralWithoutSuppressingAdjacentMarkdown),
     ($"Markdown/{nameof(markdown.MatchesPinnedGfmRaggedRowsEscapedPipesAndLonePipes)}", markdown.MatchesPinnedGfmRaggedRowsEscapedPipesAndLonePipes),
+    ("Markdown/LonePipeBeforeIndentedCode", () => markdown.MatchesPinnedLonePipeBlockBoundaries(true)),
+    ("Markdown/LonePipeBeforeRule", () => markdown.MatchesPinnedLonePipeBlockBoundaries(false)),
     ($"Markdown/{nameof(markdown.LinkedImageAltCellsUseEnclosingTargetWithoutPromotingBlockedLinks)}", markdown.LinkedImageAltCellsUseEnclosingTargetWithoutPromotingBlockedLinks),
     ($"Markdown/{nameof(markdown.ReplacementPublishesSelectionAndAllNotificationsOnlyAfterCommit)}", markdown.ReplacementPublishesSelectionAndAllNotificationsOnlyAfterCommit),
     ($"Markdown/{nameof(markdown.CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent)}", markdown.CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent),
+    ("Markdown/NestedDefaultWrappers/Dispose", () => markdown.NestedDefaultWrappersCannotLeaveOrRetireIndependently(false)),
+    ("Markdown/NestedDefaultWrappers/Recording", () => markdown.NestedDefaultWrappersCannotLeaveOrRetireIndependently(true)),
     Test("Markdown/Sandbox", () =>
     {
         using DemoHost host = DemoHost.CreateHeadless(60, 24, 1);

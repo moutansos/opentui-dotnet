@@ -148,6 +148,7 @@ public partial class Renderable : BaseRenderable
     private Renderable? partOwner;
     private bool protectPartPlacementOnly;
     private bool ownerUpdatingPart;
+    private bool wrapsOwnedPart;
     private Renderable? retiringCompositeParent;
     internal bool IsOwnedPart => partOwner is not null && !protectPartPlacementOnly;
     internal bool HasPartOwner => partOwner is not null;
@@ -161,6 +162,15 @@ public partial class Renderable : BaseRenderable
         part.protectPartPlacementOnly = placementOnly;
     }
 
+    private protected void OwnWrappedPart(Renderable part, Renderable wrapper)
+    {
+        OwnPart(part);
+        // A move or retirement anywhere along this path would take the owned
+        // part with it. Other descendants and the wrappers' mutable state remain free.
+        for (var node = part.parent; node is not null && !ReferenceEquals(node, wrapper); node = node.parent)
+            node.wrapsOwnedPart = true;
+    }
+
     private protected void UpdateOwnedPart(Renderable part, Action update)
     {
         Context.VerifyAccess();
@@ -171,9 +181,10 @@ public partial class Renderable : BaseRenderable
         finally { part.ownerUpdatingPart = false; }
     }
 
-    internal void CheckOwnedPartMutation(bool placement = false)
+    internal void CheckOwnedPartMutation(bool placement = false, Renderable? destination = null)
     {
-        if ((placement ? HasPartOwner : IsOwnedPart) && !ownerUpdatingPart)
+        bool owned = placement ? HasPartOwner && !ReferenceEquals(partOwner, destination) : IsOwnedPart;
+        if ((placement && wrapsOwnedPart) || (owned && !ownerUpdatingPart))
             throw new InvalidOperationException("Change this renderable through its owning composite.");
     }
 
@@ -871,7 +882,7 @@ public partial class Renderable : BaseRenderable
         if (nativeLifetime.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
         child.CheckMutable(allowOwnedPart: ReferenceEquals(child.partOwner, this));
-        if (!ReferenceEquals(child.partOwner, this)) child.CheckOwnedPartMutation(placement: true);
+        child.CheckOwnedPartMutation(placement: true, destination: this);
         if (ReferenceEquals(child, Context.Root)) throw new InvalidOperationException("The context root cannot be reparented.");
         for (Renderable? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
             if (ReferenceEquals(ancestor, child)) throw new InvalidOperationException("A renderable tree cannot contain cycles.");

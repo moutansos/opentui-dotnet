@@ -61,7 +61,7 @@ public sealed partial class MarkdownRenderable
                     fallback.DisposeFromContext();
                     fallback = null;
                 }
-                if (fallback is not null && !ReferenceEquals(accepted, fallback)) owner.OwnPart(fallback);
+                if (fallback is not null && !ReferenceEquals(accepted, fallback)) owner.OwnWrappedPart(fallback, accepted);
                 return (accepted, custom is not null && !ReferenceEquals(custom, fallback));
             }
             catch (Exception primary)

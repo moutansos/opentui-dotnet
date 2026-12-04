@@ -460,6 +460,64 @@ public sealed class MarkdownRenderableTests
         await driver.DispatchAsync(() => markdown.Content += "\n\n|\n\nSeparate paragraph");
         Assert.AreSame(table, markdown.Children[0]);
         Assert.AreEqual("|", ((TextRenderable)markdown.Children[1]).PlainText);
+
+        await driver.DispatchAsync(() => markdown.Content = "> - | A | B |\n>   |---|---|\n>   |\n>   \\|\n>   short\n>\n>   |\n>\n> | outside");
+        var quote = markdown.Children.Single();
+        var itemContent = quote.Children[0].Children[0].Children[1];
+        table = (TextTableRenderable)itemContent.Children[0];
+        Assert.HasCount(4, table.Content);
+        Assert.IsTrue(table.Content[1]!.All(cell => cell is null));
+        Assert.AreEqual("|", table.Content[2]![0]!.ToString());
+        Assert.AreEqual("short", table.Content[3]![0]!.ToString());
+        Assert.AreEqual("|", ((TextRenderable)itemContent.Children[1]).PlainText);
+        Assert.AreEqual("| outside", ((TextRenderable)quote.Children[1]).PlainText);
+        frame = await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+        Assert.AreEqual("|", frame[table.Bounds.X + 2, table.Bounds.Y + 5].Text);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task MatchesPinnedLonePipeBlockBoundaries(bool indentedCode)
+    {
+        await using HostedRuntimeDriver driver = new(60, 18);
+        var scene = driver.Host.Context;
+        const string prefix = "| A | B |\n|---|---|\n|";
+        List<MarkdownNode> nodes = [];
+        var markdown = new MarkdownRenderable(scene)
+        {
+            Options = new()
+            {
+                Streaming = true,
+                RenderNode = (node, _) => { nodes.Add(node); return null; },
+                TableOptions = new() { WidthMode = TextTableColumnWidthMode.Content, CellPaddingX = 1 },
+            },
+            Content = prefix,
+        };
+        scene.Root.Add(markdown);
+        await driver.StartAsync();
+        var table = (TextTableRenderable)markdown.Children.Single();
+        string separator = indentedCode ? "\n    |\n" : "\n---\n\n";
+        string last = indentedCode ? "| a | b |" : "After";
+        await driver.DispatchAsync(() => markdown.Content += separator + last);
+        var frame = await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+
+        Assert.AreSame(table, markdown.Children[0]);
+        CollectionAssert.AreEqual(new[] { MarkdownNodeKind.Table, indentedCode ? MarkdownNodeKind.Code : MarkdownNodeKind.Rule,
+            MarkdownNodeKind.Paragraph }, nodes.Select(node => node.Kind).ToArray());
+        Assert.AreEqual(prefix, nodes[0].Source);
+        Assert.AreEqual(indentedCode ? "    |" : "---", nodes[1].Source);
+        string middle = indentedCode ? "|" : new string('─', 60);
+        Assert.AreEqual($"┌───┬───┐\n│ A │ B │\n├───┼───┤\n│   │   │\n└───┴───┘\n\n{middle}\n\n{last}", Frame(frame));
+        CollectionAssert.AreEqual(new[] { (0, 5), (6, 1), (8, 1) }, markdown.Children.Select(node => (node.Bounds.Y, node.Bounds.Height)).ToArray());
+        Assert.AreSame(table, scene.HitTest(new(2, 3)));
+        if (indentedCode)
+        {
+            var code = (CodeRenderable)markdown.Children[1];
+            Assert.AreEqual("|", code.Content);
+            Assert.AreSame(code, scene.HitTest(new(0, 6)));
+        }
+        else Assert.IsInstanceOfType<BoxRenderable>(markdown.Children[1]);
     }
 
     [TestMethod]
@@ -636,6 +694,78 @@ public sealed class MarkdownRenderableTests
         Assert.AreSame(applicationView, custom.View);
         applicationView!.Document.Text = "changed";
         Assert.AreEqual("changed", custom.PlainText);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task NestedDefaultWrappersCannotLeaveOrRetireIndependently(bool retireDocumentInRecording)
+    {
+        using RenderContext scene = new(36, 12);
+        var markdown = new MarkdownRenderable(scene);
+        scene.Root.Add(markdown);
+        BoxRenderable? outer = null, inner = null;
+        CodeRenderable? fallback = null;
+        TextRenderable? custom = null;
+        bool insertionChecked = false;
+        markdown.Options = new()
+        {
+            RenderNode = (_, ctx) =>
+            {
+                fallback = (CodeRenderable)ctx.DefaultRender();
+                inner = new BoxRenderable(ctx.Context);
+                inner.Add(fallback);
+                custom = new TextRenderable(ctx.Context) { Content = "free" };
+                inner.Add(custom);
+                outer = new BoxRenderable(ctx.Context);
+                outer.Add(inner);
+                outer.AttachmentChanged += (_, change) =>
+                {
+                    if (change.Reason != AttachmentReason.Inserted) return;
+                    Assert.ThrowsExactly<InvalidOperationException>(() => scene.Root.Add(inner!));
+                    Assert.ThrowsExactly<InvalidOperationException>(() => inner!.Dispose());
+                    insertionChecked = true;
+                };
+                return outer;
+            },
+        };
+        markdown.Content = "```text\noriginal\n```";
+        Assert.IsTrue(insertionChecked);
+        Assert.ThrowsExactly<InvalidOperationException>(() => scene.Root.Add(inner!));
+        Assert.ThrowsExactly<InvalidOperationException>(() => outer!.Remove(inner!));
+        Assert.ThrowsExactly<InvalidOperationException>(() => inner!.Dispose());
+        Assert.AreSame(outer, inner!.Parent);
+        Assert.AreSame(inner, fallback!.Parent);
+        inner.Opacity = 0.8f;
+        custom!.Content = "movable";
+        scene.Root.Add(custom);
+        Assert.AreSame(scene.Root, custom.Parent);
+
+        using var recorder = new BoxRenderable(scene) { Layout = new() { Height = 1 } };
+        bool recordingChecked = false;
+        Action<Renderable, RecordingSurface> checkRetirement = (_, surface) =>
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => surface.RequestRetirement(inner));
+            Assert.ThrowsExactly<InvalidOperationException>(() => surface.RequestRetirement(fallback));
+            recordingChecked = true;
+            if (retireDocumentInRecording) surface.RequestRetirement(markdown);
+        };
+        recorder.BeforeRender += checkRetirement;
+        scene.Root.Add(recorder);
+        var frame = (await scene.Render().Presentation)!;
+        recorder.BeforeRender -= checkRetirement;
+        Assert.IsTrue(recordingChecked);
+        if (!retireDocumentInRecording)
+        {
+            Assert.AreEqual("original", frame.GetText(0, 0, 8));
+            Assert.AreSame(fallback, scene.HitTest(new(0, 0)));
+            markdown.Dispose();
+        }
+        Assert.IsTrue(markdown.IsDisposed && outer!.IsDisposed && inner.IsDisposed && fallback.IsDisposed);
+        Assert.IsFalse(custom.IsDisposed);
+        frame = (await scene.Render().Presentation)!;
+        StringAssert.Contains(frame.ToPlainText(), "movable");
+        Assert.IsFalse(frame.ToPlainText().Contains("original", StringComparison.Ordinal));
     }
 
     private sealed class MeasurementMutation : Renderable

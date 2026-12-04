@@ -591,7 +591,9 @@ document.Streaming = false;
   disposed. Return a live, detached, unowned renderable from the same scene. Markdown
   owns its placement and disposal, while custom widgets continue to manage their own
   state and layout. The default code block's native view stays private, including
-  during the callback and when the default is wrapped in a custom widget. `Children`
+  during the callback and when the default is wrapped in a custom widget. Wrappers
+  containing a built-in default cannot be detached, moved, or retired independently
+  of the Markdown block; unrelated custom children remain movable. `Children`
   exposes block identities for observation; configure built-in blocks through Markdown.
 - Updates and callbacks run on the Context owner. An invalid render result or callback
   failure during preparation leaves the accepted document intact. Selection and
