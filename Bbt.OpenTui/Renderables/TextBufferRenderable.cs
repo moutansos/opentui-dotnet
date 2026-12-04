@@ -74,7 +74,8 @@ public class TextBufferRenderable : TextFlowRenderable
 
     protected TextBuffer TextBuffer => TextView.Document;
     protected TextBufferView TextView => Read(() => view!);
-    public TextBufferView View => Read(() => IsOwnedPart
+    internal bool HideView { get; init; }
+    public TextBufferView View => Read(() => IsOwnedPart || HideView
         ? throw new InvalidOperationException("The native view belongs to the owning composite.") : view!);
     private protected override TextBufferView? BoundView => view;
 

@@ -146,12 +146,74 @@ public partial class Renderable : BaseRenderable
     internal IReadOnlyList<Renderable> StructuralChildren => IsDisposed ? [] : Context.Read(() => Array.AsReadOnly(children.ToArray()));
 
     private Renderable? partOwner;
+    private bool protectPartPlacementOnly;
     private bool ownerUpdatingPart;
-    internal bool IsOwnedPart => partOwner is not null;
+    private bool wrapsOwnedPart;
+    private Renderable? retiringCompositeParent;
+    internal bool IsOwnedPart => partOwner is not null && !protectPartPlacementOnly;
+    internal bool HasPartOwner => partOwner is not null;
+    internal bool HasPlacementOnlyOwner => partOwner is not null && protectPartPlacementOnly;
 
     // Owned parts still participate in the native scene and selection. Only their composite
     // can change source, configuration or placement through the ordinary renderable setters.
-    private protected void OwnPart(Renderable part) => part.partOwner = this;
+    private protected void OwnPart(Renderable part)
+    {
+        Context.CheckReservedCompositeParts(part);
+        part.partOwner = this;
+        part.protectPartPlacementOnly = false;
+    }
+
+    private protected void ClaimDetachedCompositePart(Renderable part, bool placementOnly = false, Renderable? reservedDefault = null)
+    {
+        CheckMutable();
+        CheckDetachedCompositePart(part, expectedOwner: null);
+        Context.CheckReservedCompositeParts(part, reservedDefault);
+        if (reservedDefault is not null)
+        {
+            if (!Context.IsReservedCompositePart(reservedDefault) || !part.ContainsStructuralNode(reservedDefault))
+                throw new InvalidOperationException("The Markdown default left its wrapper during the render attempt.");
+            if (!ReferenceEquals(part, reservedDefault)) OwnWrappedPart(reservedDefault, part);
+        }
+
+        // No application code runs between checking the returned subtree and claiming it.
+        part.partOwner = this;
+        part.protectPartPlacementOnly = placementOnly;
+        if (reservedDefault is not null) Context.ReleaseCompositePart(reservedDefault);
+    }
+
+    private void CheckDetachedCompositePart(Renderable part, Renderable? expectedOwner)
+    {
+        if (!ReferenceEquals(part.Context, Context) || part.disposed || part.parent is not null || part.attached ||
+            part.retiringCompositeParent is not null || !ReferenceEquals(part.partOwner, expectedOwner) || part.wrapsOwnedPart ||
+            part.ContainsStructuralNode(this) || ReferenceEquals(part, Context.Root))
+            throw new InvalidOperationException(expectedOwner is null
+                ? "A Markdown renderer must return a live, detached, unowned node in the same scene."
+                : "Expected a detached root owned by this composite before native placement.");
+        part.CheckMutable(allowOwnedPart: true);
+    }
+
+    private protected void DisposeUnpublishedCompositePart(Renderable part)
+    {
+        if (ReferenceEquals(part.partOwner, this) && part.parent is null && !part.attached && part.retiringCompositeParent is null)
+            part.DisposeFromContext();
+    }
+
+    private void OwnWrappedPart(Renderable part, Renderable wrapper)
+    {
+        // An inner composite can replace its own blocks without the public placement
+        // guards. A default cannot be claimed through a path already owned by one.
+        for (Renderable? node = part; node is not null && !ReferenceEquals(node, wrapper); node = node.parent)
+        {
+            if (node.HasPartOwner || node.wrapsOwnedPart)
+                throw new InvalidOperationException("A default renderable cannot be wrapped through a part owned by another composite.");
+        }
+
+        part.partOwner = this;
+        // A move or retirement anywhere along this path would take the owned
+        // part with it. Other descendants and the wrappers' mutable state remain free.
+        for (var node = part.parent; node is not null && !ReferenceEquals(node, wrapper); node = node.parent)
+            node.wrapsOwnedPart = true;
+    }
 
     private protected void UpdateOwnedPart(Renderable part, Action update)
     {
@@ -163,10 +225,18 @@ public partial class Renderable : BaseRenderable
         finally { part.ownerUpdatingPart = false; }
     }
 
-    internal void CheckOwnedPartMutation()
+    internal void CheckOwnedPartMutation(bool placement = false, Renderable? destination = null)
     {
-        if (IsOwnedPart && !ownerUpdatingPart)
+        bool owned = placement ? HasPartOwner && !ReferenceEquals(partOwner, destination) : IsOwnedPart;
+        if ((placement && wrapsOwnedPart) || (owned && !ownerUpdatingPart))
             throw new InvalidOperationException("Change this renderable through its owning composite.");
+    }
+
+    internal bool ContainsStructuralNode(Renderable node)
+    {
+        for (Renderable? ancestor = node; ancestor is not null; ancestor = ancestor.parent)
+            if (ReferenceEquals(ancestor, this)) return true;
+        return false;
     }
 
     private protected Renderable? StructuralChildAt(int index) => (uint)index < (uint)children.Count ? children[index] : null;
@@ -817,7 +887,8 @@ public partial class Renderable : BaseRenderable
         Check();
         Context.CheckMutable();
         if (!allowOwnedPart) CheckOwnedPartMutation();
-        if (disposing || HasDisposingAncestor()) throw new InvalidOperationException("Cannot mutate a node being disposed.");
+        if (disposing || retiringCompositeParent is not null || HasDisposingAncestor())
+            throw new InvalidOperationException("Cannot mutate a node being disposed.");
     }
 
     protected void Set<T>(ref T field, T value)
@@ -853,18 +924,39 @@ public partial class Renderable : BaseRenderable
     {
         ArgumentNullException.ThrowIfNull(child);
         if (!CanHaveChildren) throw new InvalidOperationException("This renderable is a leaf.");
+        if (Context.IsAssemblingCompositePart(this))
+            throw new InvalidOperationException("Cannot change children while a Markdown default is being assembled.");
         return AddStructuralChild(child, index);
     });
 
     // Owned pieces of a composite participate in the real scene even when its public API is a leaf.
-    private protected int AddStructuralChild(Renderable child, int? index = null)
+    private protected int AddStructuralChild(Renderable child, int? index = null) => AddStructuralChild(child, index, null);
+
+    private protected void AddDetachedCompositeChild(Renderable parent, Renderable child)
+    {
+        if (!ReferenceEquals(parent.Context, Context) || parent.attached)
+            throw new InvalidOperationException("Expected detached nodes for composite assembly.");
+        parent.CheckMutable();
+        CheckDetachedCompositePart(child, expectedOwner: this);
+        parent.AddStructuralChild(child, null, this);
+    }
+
+    private int AddStructuralChild(Renderable child, int? index, Renderable? assemblyOwner)
     {
         if (nativeLifetime.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
-        child.CheckMutable(allowOwnedPart: ReferenceEquals(child.partOwner, this));
+        Renderable placementOwner = assemblyOwner ?? this;
+        child.CheckMutable(allowOwnedPart: ReferenceEquals(child.partOwner, placementOwner));
+        child.CheckOwnedPartMutation(placement: true, destination: placementOwner);
         if (ReferenceEquals(child, Context.Root)) throw new InvalidOperationException("The context root cannot be reparented.");
-        for (Renderable? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
-            if (ReferenceEquals(ancestor, child)) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
+        if (child.ContainsStructuralNode(this)) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
+        if (assemblyOwner is not null) Context.CheckReservedCompositeParts(child);
+        else if (Context.HasReservedCompositeParts)
+        {
+            bool detachedWrapper = !attached && !AncestorChain().Any(node =>
+                node.HasPartOwner || node.wrapsOwnedPart || Context.IsReservedCompositePart(node));
+            Context.CheckReservedCompositeParts(child, allowDetachedWrappers: detachedWrapper);
+        }
 
         int target = index ?? children.Count;
         if (target < 0 || target > children.Count) throw new ArgumentOutOfRangeException(nameof(index));
@@ -891,6 +983,9 @@ public partial class Renderable : BaseRenderable
         }
         child.parent = this;
         child.SetScrollAncestry(scrollDescendant || nativeScroll);
+        // Internal detached assembly has no membership change in the input scene.
+        // Reconcile eligibility and publish notifications at the composite commit.
+        if (assemblyOwner is not null) return inserted;
         child.SetAttached(attached);
         long revision = ++child.attachmentRevision;
         Context.ReconcileFocusedAncestors();
@@ -907,6 +1002,118 @@ public partial class Renderable : BaseRenderable
         return inserted;
     }
 
+    // A composite's new roots are detached. Its retained roots are already in the desired
+    // relative order. Only publish placement after all checked moves have succeeded.
+    private protected Action<List<Exception>> ReplaceCompositeChildren(Renderable[] next, int[] previousIndices)
+    {
+        CheckMutable();
+        var previous = children.ToArray();
+        foreach (var child in previous)
+            if (!ReferenceEquals(child.parent, this) || !ReferenceEquals(child.partOwner, this) || child.attached != attached)
+                throw new InvalidOperationException("Expected the current children to belong to this composite before native placement.");
+        var retained = new bool[previous.Length];
+        List<(Renderable Node, int Before)> additions = [];
+        int before = previous.Length;
+        for (int i = next.Length - 1; i >= 0; i--)
+        {
+            if (previousIndices[i] < 0)
+            {
+                CheckDetachedCompositePart(next[i], expectedOwner: this);
+                Context.CheckReservedCompositeParts(next[i]);
+                additions.Add((next[i], before));
+            }
+            else
+            {
+                int index = previousIndices[i];
+                if (index >= before || !ReferenceEquals(previous[index], next[i]))
+                    throw new InvalidOperationException("Retained composite children must match the current native tree order.");
+                retained[before = index] = true;
+            }
+        }
+        additions.Reverse();
+        var removals = Enumerable.Range(0, previous.Length).Where(i => !retained[i]).ToArray();
+        if (additions.Count == 0 && removals.Length == 0) return static _ => { };
+
+        children.EnsureCapacity(next.Length);
+        var insertedRevisions = new long[additions.Count];
+        int added = 0, removed = removals.Length;
+        try
+        {
+            // Add before detaching so a rejected incoming move leaves every old root
+            // in its original native placement. No callbacks run during staging.
+            for (; added < additions.Count; added++)
+                additions[added].Node.MoveNative(this, additions[added].Before + added);
+            while (removed > 0)
+            {
+                previous[removals[removed - 1]].MoveNative(null, 0);
+                removed--;
+            }
+        }
+        catch (Exception primary)
+        {
+            List<Exception> failures = [primary];
+            for (int i = added - 1; i >= 0; i--)
+                RenderContext.TryCleanup(() => additions[i].Node.MoveNative(null, 0), failures);
+            for (int i = removed; i < removals.Length; i++)
+            {
+                int oldIndex = removals[i];
+                RenderContext.TryCleanup(() => previous[oldIndex].MoveNative(this, oldIndex), failures);
+            }
+            RenderContext.ThrowCleanup(failures);
+            throw;
+        }
+
+        children.Clear();
+        children.AddRange(next);
+        foreach (int index in removals)
+        {
+            var child = previous[index];
+            child.parent = null;
+            // Keep the original attachment provenance for normal Disposed delivery.
+            // The root is already ineligible, and its subtree cannot be moved out.
+            child.retiringCompositeParent = this;
+            child.attachmentRevision++;
+            child.SetScrollAncestry(false);
+        }
+        for (int i = 0; i < additions.Count; i++)
+        {
+            var child = additions[i].Node;
+            child.parent = this;
+            child.SetScrollAncestry(scrollDescendant || nativeScroll);
+            child.SetAttached(attached);
+            insertedRevisions[i] = ++child.attachmentRevision;
+        }
+        Context.MarkPlacementChanged();
+
+        return failures =>
+        {
+            Context.ReconcileFocusedAncestors();
+            foreach (var (child, _) in additions) RenderContext.TryCleanup(child.RestoreSubtree, failures);
+            RenderContext.TryCleanup(Context.Invalidate, failures);
+            // Selection observes the final tree, even if a subscriber throws or changes
+            // selection. Independent disposal and attachment notices still finish.
+            if (Context.Focused?.AncestorChain().LastOrDefault() is { } focusedBranch &&
+                ReferenceEquals(focusedBranch.retiringCompositeParent, this))
+            {
+                // Match ordinary detach: clear native focus before selection can notify,
+                // then deliver focus loss after the retiring branch's eligibility cleanup.
+                RenderContext.TryCleanup(() => Context.ReconcileIneligibleFocus(focusedBranch, settleFocus =>
+                {
+                    RenderContext.TryCleanup(Context.Selection.EligibilityChanged, failures);
+                    focusedBranch.ApplyEligibilityCore(settleFocus);
+                }), failures);
+            }
+            else RenderContext.TryCleanup(Context.Selection.EligibilityChanged, failures);
+            foreach (int index in removals) RenderContext.TryCleanup(previous[index].DisposeFromContext, failures);
+            for (int i = 0; i < additions.Count; i++)
+            {
+                var child = additions[i].Node;
+                if (child.attached && child.IsCurrentAttachment(insertedRevisions[i]))
+                    RenderContext.TryCleanup(() => child.NotifyAttachment(null, this, AttachmentReason.Inserted, child.IsEffectivelyVisibleCore), failures);
+            }
+        };
+    }
+
     public override int InsertBefore(Renderable child, Renderable? anchor = null) => Mutate(() =>
     {
         if (anchor is null) return Add(child);
@@ -920,11 +1127,14 @@ public partial class Renderable : BaseRenderable
     public override bool Remove(Renderable child) => Mutate(() =>
     {
         ArgumentNullException.ThrowIfNull(child);
+        if (Context.IsAssemblingCompositePart(this))
+            throw new InvalidOperationException("Cannot change children while a Markdown default is being assembled.");
 
         int index = ChildIndex(child);
         if (index < 0) return false;
 
         child.CheckMutable();
+        child.CheckOwnedPartMutation(placement: true);
         child.MoveNative(null, 0);
         child.Unlink(AttachmentReason.Removed);
 
@@ -953,9 +1163,9 @@ public partial class Renderable : BaseRenderable
     private void Unlink(AttachmentReason reason)
     {
         bool wasAttached = attached;
-        Renderable? previous = parent;
-        if (previous is not null) previous.children.RemoveAt(previous.ChildIndex(this));
-        parent = null;
+        if (parent is { } current) current.children.RemoveAt(current.ChildIndex(this));
+        Renderable? previous = parent ?? retiringCompositeParent;
+        parent = retiringCompositeParent = null;
         SetScrollAncestry(false);
         SetAttached(false);
         Context.MarkPlacementChanged();
@@ -1036,7 +1246,7 @@ public partial class Renderable : BaseRenderable
 
     internal FocusChangeReason DetachReason()
     {
-        if (disposing || disposed || HasDisposingAncestor()) return FocusChangeReason.Disposed;
+        if (disposing || disposed || retiringCompositeParent is not null || HasDisposingAncestor()) return FocusChangeReason.Disposed;
         if (!attached) return FocusChangeReason.Detached;
         if (!focusable) return FocusChangeReason.Unfocusable;
         return FocusChangeReason.Hidden;
@@ -1045,7 +1255,7 @@ public partial class Renderable : BaseRenderable
     private bool HasDisposingAncestor()
     {
         for (Renderable? node = parent; node is not null; node = node.parent)
-            if (node.disposing || node.disposed) return true;
+            if (node.disposing || node.disposed || node.retiringCompositeParent is not null) return true;
         return false;
     }
 
@@ -1136,7 +1346,8 @@ public partial class Renderable : BaseRenderable
         if (ReferenceEquals(this, Context.Root)) { Context.Dispose(); return; }
         Context.Mutate(() =>
         {
-            CheckOwnedPartMutation();
+            CheckOwnedPartMutation(placement: true);
+            Context.CheckReservedCompositeParts(this);
             DisposeFromContext();
         });
     }
@@ -1177,7 +1388,7 @@ public partial class Renderable : BaseRenderable
 
     internal void DiscardAfterOwnerExit()
     {
-        parent = null;
+        parent = retiringCompositeParent = null;
         children.Clear();
         ClearHandlers();
     }

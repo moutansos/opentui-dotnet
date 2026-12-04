@@ -6,6 +6,7 @@
   <Import Project="../SceneVerifier/ProductionSources.props" />
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Markdig" />
     <Compile Include="../../Bbt.OpenTui/CliRenderer.cs;../../Bbt.OpenTui/CliRendererOptions.cs;../../Bbt.OpenTui/FrameRenderedEventArgs.cs;../../Bbt.OpenTui/Runtime/*.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Animation/Timeline*.cs;../../Bbt.OpenTui/Animation/Easing.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/PostProcessing/*.cs" Link="Production/%(Filename)%(Extension)" />
@@ -35,6 +36,8 @@
     <Compile Include="../../Bbt.OpenTui/Renderables/DiffRenderable.cs;../../Bbt.OpenTui/Renderables/UnifiedPatch.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/DiffRenderableTests.cs" Link="Cases/DiffRenderableTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TextTableRenderableTests.cs" Link="Cases/TextTableRenderableTests.cs" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/Markdown*.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/MarkdownRenderableTests.cs" Link="Cases/MarkdownRenderableTests.cs" />
     <None Include="../../Bbt.OpenTui.Tests/Snapshots/unicode.json" Link="Snapshots/unicode.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TerminalControlTests.cs" Link="Cases/TerminalControlTests.cs" />
@@ -52,6 +55,7 @@
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/InputDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/LineNumberDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/DiffDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TextTableDemo.cs" Link="Sandbox/TextTableDemo.cs" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/MarkdownDemo.cs" Link="Sandbox/MarkdownDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/SliderDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/ScrollBoxDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/StickyScrollDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Menu.cs;../../Bbt.OpenTui.Sandbox/Demos/SelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TabSelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/EditorDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/BouncingBallDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />

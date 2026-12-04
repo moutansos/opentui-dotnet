@@ -521,6 +521,120 @@ context.Root.Add(table);
 See [native table behavior and adaptations](../../native/CONTEXT-TEXT-TABLE.md) and the
 `text-table` sandbox demo.
 
+### Streaming Markdown
+
+````csharp
+using Bbt.OpenTui.Renderables;
+
+var document = new MarkdownRenderable(context)
+{
+    Options = new()
+    {
+        Streaming = true,
+        TableOptions = new() { Style = MarkdownTableStyle.Columns },
+        CodeBlockRenderers = new Dictionary<string, MarkdownNodeRenderer>
+        {
+            ["status"] = (node, ctx) => new TextRenderable(ctx.Context) { Content = $"Status: {node.Text}" },
+        },
+    },
+    Content = "# Build report\n\nWaiting for **results**…",
+};
+context.Root.Add(document);
+document.Content += "\n\n```status\nready\n```";
+document.Streaming = false;
+````
+
+- Headings and prose use `TextRenderable`; lists and quotes group native children in
+  boxes, rules use native borders, fenced or indented code uses `CodeRenderable`, and
+  GFM pipe tables use `TextTableRenderable`. Text and table cells participate in normal
+  native selection. List markers are a nonselectable gutter; copy follows the shared
+  selection coordinator's tree order. Grid tables default to full width; `Columns`
+  defaults to intrinsic widths and a two-cell gap. Padding, fitting, wrap, borders,
+  border color and selection are configurable through `Options.TableOptions`. An
+  explicit outer border is visible even when inner borders are disabled. Header-only
+  tables display as tables. GFM rows may omit trailing cells or contain just one
+  cell without pipes; excess cells are ignored and `\|` inside table code spans
+  displays as `|`. A lone `|` in a table displays an empty row, as in the pin.
+  Markdown alignment marker columns currently use the text table's left alignment.
+- `Options.Conceal` defaults to `true`. It hides recognized inline delimiters and
+  heading markers; list/quote gutters and rules stay structural. With concealment off,
+  display recognized inline syntax and canonical heading markers. `Options.ConcealCode`
+  defaults to `false` and controls capture concealment inside code, independent of the
+  surrounding markup. `Options.SyntaxStyle` and `Options.Highlighter` are optional,
+  borrowed same-Context resources. Markdown styles include `default`, `markup.heading.1`
+  (and other levels), `markup.strong`, `markup.italic`, `markup.strikethrough`,
+  `markup.raw`, `markup.list`, `markup.quote`, `markup.link.label`, `markup.link.url`
+  and `conceal`; groups fall back through their intermediate scopes. After updating a
+  theme in place, call `RefreshStyles()`.
+- Supported absolute HTTP(S) and mail links are native hyperlinks. Concealed explicit
+  links include a readable destination when the terminal cannot present OSC 8 or a
+  destination cannot be attached. Images show their alt text and use the enclosing
+  link when linked, or their own supported URL when standalone. HTML blocks and
+  inline tags are recognized and displayed literally, including Markdown markers
+  or links inside them. Parsing never runs HTML, opens a link, reads a referenced file, or
+  downloads an image or grammar. Unsupported schemes remain text. Terminal control
+  characters in display text are replaced before uploading.
+- Use `Content += chunk` while `Streaming` is on. The whole source is parsed at each
+  change, so a later reference definition, Setext underline, fence continuation or
+  table row can revise an earlier interpretation. Unchanged blocks at the same source
+  position keep their native identities, resources and selection; a normal append
+  only replaces the changing tail or adds a new block. There is no irrevocable
+  scrollback stable count. Turning streaming off finalizes the streaming settings of
+  code blocks; `Content` always uses the same grammar, even for an unclosed fence.
+- `Options.RenderNode` runs for top-level blocks. Return `null` to try the language map
+  for a fenced block, then the built-in renderer. `Options.CodeBlockRenderers` also
+  applies to nested fences; map keys and fence info strings share
+  `CodeFileTypes.FromInfoString` (for example, `.TSX title=Button` → `typescriptreact`).
+  Each map assignment is snapshotted. The callback receives a parser-neutral
+  `MarkdownNode` and the requested options. `DefaultRender()` creates one default node
+  per block attempt; use it synchronously in the callback. An unused default is
+  disposed. Return a live, detached, unowned renderable from the same scene. Markdown
+  owns its placement and disposal, while custom widgets continue to manage their own
+  state and layout. The default code block's native view stays private, including
+  during the callback and when the default is wrapped in a custom widget. Wrappers
+  containing a built-in default cannot be detached, moved, or retired independently
+  of the Markdown block. During the callback a default is reserved for that render
+  attempt. You can put it in detached wrappers, but neither it nor a wrapper
+  containing it can be attached to the scene, disposed, or adopted by a different
+  composite during that attempt. A custom result transfers only after unused defaults
+  have been disposed and the result is still detached and unowned. A rejected result
+  stays with its caller or the parent that accepted it during cleanup.
+  Unrelated custom children, including a separate nested Markdown document, remain mutable. `Children`
+  exposes block identities for observation; configure built-in blocks through Markdown.
+- Updates and callbacks run on the Context owner. An invalid render result or callback
+  failure during preparation leaves the accepted document intact. Selection and
+  lifecycle notifications see only the committed tree. A rejected replacement sends
+  no staged attachment notifications; after commit, retired block disposal notifications
+  precede new block attachment notifications. Notification failures are reported with
+  the accepted document still installed. Reentrant document updates and
+  nested layout or rendering during an update are rejected. A callback retains ownership
+  of any custom nodes it does not return.
+
+**Parser decision for #119.** The pinned [OpenTUI Markdown implementation](https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/renderables/Markdown.ts)
+uses `marked` for tokenizing and Tree-sitter for many inline paint paths. OpenTUI 0.8.4's
+checked ABI has no `ot_markdown_*` parser. The core library uses **Markdig 1.6.0**
+(BSD-2-Clause) with CommonMark, pipe tables, autolinks, strikethrough and task lists.
+It builds native scene nodes directly from the AST without an HTML renderer, JavaScript,
+or an optional Tree-sitter grammar. The tradeoffs are one managed package dependency,
+an O(document) parse per edit, and Markdig's grammar and styling differences from
+`marked` and Tree-sitter. C# always exposes top-level blocks, uses native rich text
+for ordinary prose, renders task markers as `[x]`/`[ ]`, and can recursively compose
+quote contents. Built-in changed blocks are replaced synchronously, rather than
+coalescing ordinary text or mutating a changed block's old wrapper in place.
+
+A later native parser requires a matched native source/header/library bump and checked
+owner-thread wrappers for its parser resources and snapshots. Replace the Markdig AST
+adapter and its inline/block projection when the new native token model covers source
+ranges, link references, nested blocks and table cells. Keep the public hook descriptors,
+native scene composition and identity policy. Replay the pinned snapshot, append-boundary,
+ownership and AOT tests before removing the managed dependency.
+
+`MarkdownRenderableTests` compares frames, block roles and geometry with the pinned
+headless renderer, checks character-by-character appends against fresh renders,
+and counts native block replacements across a long stream. The frame verifier and
+package consumer run the core path in JIT, trimmed JIT and NativeAOT. Try the sandbox
+`markdown` demo to append chunks and toggle syntax markers.
+
 ### Text coordinates and native ownership
 
 | Unit | Conversion / contract |
@@ -1010,7 +1124,8 @@ also include future work. Neither inventory implies managed support for every ex
 | LineNumber | Native flex gutter for text, code and editors with wrapped row decoration | [Typed options, accepted layout and native row observations](#line-number-gutter). |
 | Diff | Implemented | [Unified and split diffs](#unified-and-split-diffs). |
 | TextTable | Native measured styled cells, wrapping, fitted columns, grid borders and copy | [Styled text tables](#styled-text-tables). |
-| Markdown, ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
+| Markdown | Native text, structured boxes, code and tables with retained streamed block identities | [Streaming Markdown](#streaming-markdown). |
+| ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
 | Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
 | Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
 | Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |

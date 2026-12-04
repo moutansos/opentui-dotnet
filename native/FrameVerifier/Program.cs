@@ -69,6 +69,7 @@ var text = new NativeTextRenderableTests();
 var lineNumbers = new LineNumberRenderableTests();
 var diff = new DiffRenderableTests();
 var tables = new TextTableRenderableTests();
+var markdown = new MarkdownRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var drawing = new BufferDrawingTests();
@@ -592,6 +593,45 @@ var splitFooter = new SplitFooterTests();
         using DemoHost host = DemoHost.CreateHeadless(62, 17, 1);
         new TextTableDemo().Run(host);
         StringAssert.Contains(host.Capture().ToPlainText(), "東京 and e\u0301 👩‍💻");
+    }),
+    ($"Markdown/{nameof(markdown.MatchesPinnedDocumentTreeAndCharacterFrame)}", markdown.MatchesPinnedDocumentTreeAndCharacterFrame),
+    ($"Markdown/{nameof(markdown.MatchesPinnedNestedListAndVisibleMarkersSnapshots)}", markdown.MatchesPinnedNestedListAndVisibleMarkersSnapshots),
+    ($"Markdown/{nameof(markdown.LongStreamBuildsOnlyTheChangingTailAndKeepsPresentedPrefixNodes)}", markdown.LongStreamBuildsOnlyTheChangingTailAndKeepsPresentedPrefixNodes),
+    ($"Markdown/{nameof(markdown.EveryStreamingBoundaryMatchesAFullRenderAndRepairsEarlyReferences)}", markdown.EveryStreamingBoundaryMatchesAFullRenderAndRepairsEarlyReferences),
+    ($"Markdown/{nameof(markdown.HookTransfersOnlyValidNodesAndClosesTheDefaultFactory)}", markdown.HookTransfersOnlyValidNodesAndClosesTheDefaultFactory),
+    ($"Markdown/{nameof(markdown.RecordingAndMeasurementRejectBeforeAnyMarkdownHookOrTreeChange)}", markdown.RecordingAndMeasurementRejectBeforeAnyMarkdownHookOrTreeChange),
+    ($"Markdown/{nameof(markdown.TablePresetsAndSafeLinksUseNativeCellsWithoutLoadingMarkup)}", markdown.TablePresetsAndSafeLinksUseNativeCellsWithoutLoadingMarkup),
+    ($"Markdown/{nameof(markdown.AttachmentFailureReportsAfterTheNewDocumentIsAccepted)}", markdown.AttachmentFailureReportsAfterTheNewDocumentIsAccepted),
+    ($"Markdown/{nameof(markdown.HtmlBlocksAndTagsStayLiteralWithoutSuppressingAdjacentMarkdown)}", markdown.HtmlBlocksAndTagsStayLiteralWithoutSuppressingAdjacentMarkdown),
+    ($"Markdown/{nameof(markdown.MatchesPinnedGfmRaggedRowsEscapedPipesAndLonePipes)}", markdown.MatchesPinnedGfmRaggedRowsEscapedPipesAndLonePipes),
+    ("Markdown/LonePipeBeforeIndentedCode", () => markdown.MatchesPinnedLonePipeBlockBoundaries(true)),
+    ("Markdown/LonePipeBeforeRule", () => markdown.MatchesPinnedLonePipeBlockBoundaries(false)),
+    ($"Markdown/{nameof(markdown.LinkedImageAltCellsUseEnclosingTargetWithoutPromotingBlockedLinks)}", markdown.LinkedImageAltCellsUseEnclosingTargetWithoutPromotingBlockedLinks),
+    ($"Markdown/{nameof(markdown.ReplacementPublishesSelectionAndAllNotificationsOnlyAfterCommit)}", markdown.ReplacementPublishesSelectionAndAllNotificationsOnlyAfterCommit),
+    ($"Markdown/{nameof(markdown.CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent)}", markdown.CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent),
+    ("Markdown/NestedDefaultWrappers/Dispose", () => markdown.NestedDefaultWrappersCannotLeaveOrRetireIndependently(false)),
+    ("Markdown/NestedDefaultWrappers/Recording", () => markdown.NestedDefaultWrappersCannotLeaveOrRetireIndependently(true)),
+    ("Markdown/NestedMarkdownOwnership/Direct", () => markdown.NestedMarkdownCannotOwnAnotherDocumentsDefault(false)),
+    ("Markdown/NestedMarkdownOwnership/Box", () => markdown.NestedMarkdownCannotOwnAnotherDocumentsDefault(true)),
+    .. new[] { false, true }.SelectMany(outerThrows => new[] { false, true }.Select(wrapped =>
+        ($"Markdown/AttachedMarkdownOwnership/Throws={outerThrows}/Wrapped={wrapped}",
+            (Func<Task>)(() => markdown.AttachedMarkdownCannotAdoptAnotherAttemptsDefault(outerThrows, wrapped))))),
+    ($"Markdown/{nameof(markdown.ProvisionalDefaultCanBeAssembledButNotPublishedOrDisposedOutsideItsAttempt)}",
+        markdown.ProvisionalDefaultCanBeAssembledButNotPublishedOrDisposedOutsideItsAttempt),
+    ($"Markdown/{nameof(markdown.NestedHookCannotPublishOrDisposeTheDefaultContainerWhileItIsBeingBuilt)}",
+        markdown.NestedHookCannotPublishOrDisposeTheDefaultContainerWhileItIsBeingBuilt),
+    .. new[] { false, true }.SelectMany(cleanupThrows => new[] { false, true }.Select(useComposite =>
+        ($"Markdown/CleanupCandidateOwnership/Throws={cleanupThrows}/Composite={useComposite}",
+            (Func<Task>)(() => markdown.CandidateAcceptedDuringUnusedDefaultCleanupStaysWithItsNewParent(cleanupThrows, useComposite))))),
+    ($"Markdown/{nameof(markdown.NativeStageRollbackKeepsOtherClaimedRootsPrivateDuringCleanup)}",
+        markdown.NativeStageRollbackKeepsOtherClaimedRootsPrivateDuringCleanup),
+    Test("Markdown/Sandbox", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(60, 24, 1);
+        new MarkdownDemo().Run(host);
+        var frame = host.Capture().ToPlainText();
+        StringAssert.Contains(frame, "Build report");
+        StringAssert.Contains(frame, "Console.WriteLine");
     }),
     ($"Box/{nameof(box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing)}", box.FocusRepaintsRetainedBoxAndInheritedTitleWithoutManagedDrawing),
     ($"Box/{nameof(box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides)}", box.CustomGlyphsAndClearingRepaintBandsWithoutLosingTitlesOrSides),
