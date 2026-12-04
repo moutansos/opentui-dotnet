@@ -108,12 +108,13 @@ using (LayoutTree layout = new())
     if (NativeDiagnostics.Version != "{{nativeVersion}}" || NativeDiagnostics.Sha256 != "{{nativeHash}}") throw new Exception("identity");
     using (RenderContext plainScene = new(renderer.ResourceContext, 18, 8))
     {
-        using CodeRenderable code = new(plainScene) { Content = "no parser", Filetype = "ts", DrawUnstyledText = false };
-        plainScene.Root.Add(code);
-        CellFrame? fallback = plainScene.Render().Presentation.GetAwaiter().GetResult();
-        if (fallback?.GetText(0, 0, 9) != "no parser" || code.PlainText != "no parser" || !code.HighlightingDone.IsCompletedSuccessfully)
-            throw new Exception("core-only code fallback");
-        code.Dispose();
+        using (CodeRenderable code = new(plainScene) { Content = "no parser", Filetype = "ts", DrawUnstyledText = false })
+        {
+            plainScene.Root.Add(code);
+            CellFrame? fallback = plainScene.Render().Presentation.GetAwaiter().GetResult();
+            if (fallback?.GetText(0, 0, 9) != "no parser" || code.PlainText != "no parser" || !code.HighlightingDone.IsCompletedSuccessfully)
+                throw new Exception("core-only code fallback");
+        }
         using MarkdownRenderable markdown = new(plainScene) { Streaming = true, Content = "# Ready\n\n```ts\nplain fence" };
         plainScene.Root.Add(markdown);
         var heading = markdown.Children[0];
