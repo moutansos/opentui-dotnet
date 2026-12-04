@@ -552,6 +552,27 @@ public sealed partial class RenderContext : IDisposable
         // A newly created node is detached. Invalidate when it changes or joins the tree.
     }
 
+    // The native scene owns placement. This tracks only outstanding ownership
+    // claims for defaults that a composite has lent to a renderer callback.
+    private Dictionary<Renderable, bool>? reservedCompositeParts;
+    internal bool HasReservedCompositeParts => reservedCompositeParts is { Count: > 0 };
+    internal bool IsReservedCompositePart(Renderable node) => reservedCompositeParts?.ContainsKey(node) == true;
+    internal bool IsAssemblingCompositePart(Renderable node) =>
+        reservedCompositeParts?.TryGetValue(node, out bool canWrap) == true && !canWrap;
+
+    internal void ReserveCompositePart(Renderable node, bool canWrap = false) =>
+        (reservedCompositeParts ??= new(ReferenceEqualityComparer.Instance)).Add(node, canWrap);
+
+    internal void ReleaseCompositePart(Renderable node) => reservedCompositeParts?.Remove(node);
+
+    internal void CheckReservedCompositeParts(Renderable subtree, Renderable? permitted = null, bool allowDetachedWrappers = false)
+    {
+        if (reservedCompositeParts is null) return;
+        foreach (var (part, canWrap) in reservedCompositeParts)
+            if (!(allowDetachedWrappers && canWrap) && !ReferenceEquals(part, permitted) && subtree.ContainsStructuralNode(part))
+                throw new InvalidOperationException("A provisional Markdown default belongs to its own render attempt.");
+    }
+
     internal void Unregister(Renderable renderable)
     {
         bool lastGeometry = UnregisterIdentity(renderable);
@@ -565,6 +586,7 @@ public sealed partial class RenderContext : IDisposable
 
     private bool UnregisterIdentity(Renderable renderable)
     {
+        ReleaseCompositePart(renderable);
         lifecycle.Remove(renderable); // The native node was already retired (except the Session root).
         bool lastGeometry = geometrySubscribers.Remove(renderable) && geometrySubscribers.Count == 0;
         nodes.Remove(renderable.NativeNumber);
@@ -956,6 +978,7 @@ public sealed partial class RenderContext : IDisposable
     {
         foreach (Renderable node in nodes.Values) node.DiscardAfterOwnerExit();
         nodes.Clear();
+        reservedCompositeParts?.Clear();
         Selection.DiscardAfterOwnerExit();
         live.Clear();
         lifecycle.Clear();

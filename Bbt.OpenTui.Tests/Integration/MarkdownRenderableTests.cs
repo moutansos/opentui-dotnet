@@ -834,12 +834,17 @@ public sealed class MarkdownRenderableTests
         Assert.AreSame(accepted, scene.HitTest(new(0, 0)));
 
         var rejection = Assert.ThrowsExactly<InvalidOperationException>(() => markdown.Content = replacement);
-        StringAssert.Contains(rejection.Message, "owned by another composite");
+        StringAssert.Contains(rejection.Message, "belongs to its own render attempt");
         Assert.AreEqual(initial, markdown.Content);
         Assert.AreSame(accepted, markdown.Children.Single());
         Assert.IsEmpty(announcements);
-        Assert.IsTrue(staged!.IsDisposed && nested!.IsDisposed && fallback!.IsDisposed);
-        Assert.AreEqual(wrapInInnerBlock, innerBlock?.IsDisposed == true);
+        Assert.IsTrue(staged!.IsDisposed && fallback!.IsDisposed);
+        // The detached inner document and its rejected custom result were never transferred.
+        Assert.AreEqual("", nested!.Content);
+        Assert.IsEmpty(nested.Children);
+        if (wrapInInnerBlock) Assert.IsEmpty(innerBlock!.Children);
+        innerBlock?.Dispose();
+        nested.Dispose();
         var after = (await scene.Render().Presentation)!;
         Assert.AreEqual(before.ToPlainText(), after.ToPlainText());
         Assert.AreSame(accepted, scene.HitTest(new(0, 0)));
@@ -860,6 +865,173 @@ public sealed class MarkdownRenderableTests
         Assert.AreEqual(replacement, markdown.Content);
         markdown.Content = "retired";
         Assert.IsTrue(recoveredFallback.IsDisposed && recoveredNested.IsDisposed);
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task AttachedMarkdownCannotAdoptAnotherAttemptsDefault(bool outerThrows, bool wrapped)
+    {
+        using RenderContext scene = new(38, 10);
+        var inner = new MarkdownRenderable(scene) { Streaming = true, Content = "independent" };
+        var outer = new MarkdownRenderable(scene);
+        scene.Root.Add(inner);
+        scene.Root.Add(outer);
+
+        Renderable? fallback = null;
+        BoxRenderable? wrapper = null;
+        TextRenderable? replacement = null;
+        InvalidOperationException? rejection = null;
+        var hookFailure = new InvalidOperationException("outer callback failed");
+        List<AttachmentReason> notices = [];
+        outer.Options = new()
+        {
+            RenderNode = (node, ctx) =>
+            {
+                if (node.Kind != MarkdownNodeKind.Code) return null;
+                var part = ctx.DefaultRender();
+                fallback = part;
+                part.AttachmentChanged += (_, change) => notices.Add(change.Reason);
+                if (wrapped)
+                {
+                    wrapper = new BoxRenderable(ctx.Context);
+                    wrapper.AttachmentChanged += (_, change) => notices.Add(change.Reason);
+                    wrapper.Add(part);
+                }
+
+                try { inner.Options = inner.Options with { RenderNode = (_, _) => wrapper ?? part }; }
+                catch (InvalidOperationException error) { rejection = error; }
+                if (outerThrows) throw hookFailure;
+                return replacement = new TextRenderable(ctx.Context) { Content = "custom result" };
+            },
+        };
+        outer.Content = "accepted";
+        _ = await scene.Render().Presentation;
+        var beforeInner = inner.Children.Single();
+        var beforeOuter = outer.Children.Single();
+        var beforeOptions = inner.Options;
+        const string source = "```text\nreserved source\n```";
+
+        if (outerThrows) Assert.AreSame(hookFailure,
+            Assert.ThrowsExactly<InvalidOperationException>(() => outer.Content = source));
+        else outer.Content = source;
+
+        Assert.IsNotNull(rejection);
+        StringAssert.Contains(rejection.Message, "belongs to its own render attempt");
+        Assert.IsTrue(fallback!.IsDisposed);
+        Assert.IsEmpty(notices);
+        Assert.AreSame(beforeOptions, inner.Options);
+        Assert.AreEqual("independent", inner.Content);
+        Assert.AreSame(beforeInner, inner.Children.Single());
+        Assert.AreSame(outerThrows ? beforeOuter : replacement, outer.Children.Single());
+        Assert.AreEqual(outerThrows ? "accepted" : source, outer.Content);
+        if (wrapped)
+        {
+            Assert.IsEmpty(wrapper!.Children);
+            wrapper.Dispose();
+        }
+
+        var frame = (await scene.Render().Presentation)!;
+        Assert.AreEqual("independent", frame.GetText(0, 0, 11));
+        Assert.AreSame(beforeInner, scene.HitTest(new(0, 0)));
+        Assert.IsFalse(frame.ToPlainText().Contains("reserved source", StringComparison.Ordinal));
+        inner.Content += "\n\nsecond";
+        frame = (await scene.Render().Presentation)!;
+        Assert.AreSame(beforeInner, inner.Children[0]);
+        Assert.AreEqual("second", frame.GetText(0, inner.Children[1].Bounds.Y, 6));
+    }
+
+    [TestMethod]
+    public async Task ProvisionalDefaultCanBeAssembledButNotPublishedOrDisposedOutsideItsAttempt()
+    {
+        using RenderContext scene = new(34, 10);
+        using var detached = new MarkdownRenderable(scene);
+        var owned = new BoxRenderable(scene);
+        detached.Options = new() { RenderNode = (_, _) => owned };
+        detached.Content = "detached composite";
+        var hidden = new BoxRenderable(scene) { Visible = false };
+        scene.Root.Add(hidden);
+        var markdown = new MarkdownRenderable(scene);
+        scene.Root.Add(markdown);
+        BoxRenderable? wrapper = null;
+        Renderable? fallback = null;
+        markdown.Options = new()
+        {
+            RenderNode = (_, ctx) =>
+            {
+                var part = ctx.DefaultRender();
+                fallback = part;
+                Assert.ThrowsExactly<InvalidOperationException>(() => scene.Root.Add(part));
+                Assert.ThrowsExactly<InvalidOperationException>(() => part.Dispose());
+                using var first = new BoxRenderable(ctx.Context);
+                first.Add(part);
+                Assert.IsTrue(first.Remove(part));
+                var inner = new BoxRenderable(ctx.Context);
+                inner.Add(part);
+                var result = new BoxRenderable(ctx.Context);
+                result.Add(inner);
+                Assert.ThrowsExactly<InvalidOperationException>(() => hidden.Add(result));
+                Assert.ThrowsExactly<InvalidOperationException>(() => owned.Add(result));
+                Assert.ThrowsExactly<InvalidOperationException>(() => result.Dispose());
+                Assert.AreSame(inner, part.Parent);
+                return wrapper = result;
+            },
+        };
+        markdown.Content = "```text\nowned\n```";
+        var frame = (await scene.Render().Presentation)!;
+        Assert.AreSame(wrapper, markdown.Children.Single());
+        Assert.AreEqual("owned", frame.GetText(0, fallback!.Bounds.Y, 5));
+        Assert.AreSame(fallback, scene.HitTest(new(0, fallback.Bounds.Y)));
+        Assert.IsEmpty(owned.Children);
+        Assert.IsEmpty(hidden.Children);
+        markdown.Dispose();
+        Assert.IsTrue(wrapper!.IsDisposed && fallback.IsDisposed);
+    }
+
+    [TestMethod]
+    public async Task NestedHookCannotPublishOrDisposeTheDefaultContainerWhileItIsBeingBuilt()
+    {
+        using RenderContext scene = new(34, 10);
+        var peer = new MarkdownRenderable(scene) { Content = "peer" };
+        var markdown = new MarkdownRenderable(scene);
+        scene.Root.Add(peer);
+        scene.Root.Add(markdown);
+        var stable = peer.Children.Single();
+        Renderable? first = null, second = null;
+        markdown.Options = new()
+        {
+            CodeBlockRenderers = new Dictionary<string, MarkdownNodeRenderer>
+            {
+                ["text"] = (node, ctx) =>
+                {
+                    if (node.Text == "first") return first = ctx.DefaultRender();
+                    var buildingQuote = first!.Parent!;
+                    Assert.ThrowsExactly<InvalidOperationException>(() => scene.Root.Add(buildingQuote));
+                    using var detached = new BoxRenderable(ctx.Context);
+                    Assert.ThrowsExactly<InvalidOperationException>(() => detached.Add(buildingQuote));
+                    Assert.ThrowsExactly<InvalidOperationException>(() => buildingQuote.Add(detached));
+                    Assert.ThrowsExactly<InvalidOperationException>(() => peer.Options = peer.Options with
+                    {
+                        RenderNode = (_, _) => buildingQuote,
+                    });
+                    Assert.ThrowsExactly<InvalidOperationException>(buildingQuote.Dispose);
+                    return second = ctx.DefaultRender();
+                },
+            },
+        };
+        markdown.Content = "> ```text\n> first\n> ```\n>\n> ```text\n> second\n> ```";
+        var frame = (await scene.Render().Presentation)!;
+        Assert.AreSame(stable, peer.Children.Single());
+        Assert.AreEqual("peer", frame.GetText(0, 0, 4));
+        var quote = markdown.Children.Single();
+        Assert.AreSame(quote, first!.Parent);
+        Assert.AreSame(quote, second!.Parent);
+        Assert.AreEqual("first", frame.GetText(first.Bounds.X, first.Bounds.Y, 5));
+        Assert.AreEqual("second", frame.GetText(second.Bounds.X, second.Bounds.Y, 6));
+        markdown.Dispose();
+        Assert.IsTrue(quote.IsDisposed && first.IsDisposed && second.IsDisposed);
     }
 
     private sealed class MeasurementMutation : Renderable

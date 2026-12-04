@@ -593,9 +593,11 @@ document.Streaming = false;
   state and layout. The default code block's native view stays private, including
   during the callback and when the default is wrapped in a custom widget. Wrappers
   containing a built-in default cannot be detached, moved, or retired independently
-  of the Markdown block. A default cannot live inside another composite's owned
-  block: such a hook result is rejected before publishing the replacement. Unrelated
-  custom children, including a separate nested Markdown document, remain mutable. `Children`
+  of the Markdown block. During the callback a default is reserved for that render
+  attempt. You can put it in detached wrappers, but neither it nor a wrapper
+  containing it can be attached to the scene, disposed, or adopted by a different
+  composite during that attempt. A rejected custom result still belongs to its caller.
+  Unrelated custom children, including a separate nested Markdown document, remain mutable. `Children`
   exposes block identities for observation; configure built-in blocks through Markdown.
 - Updates and callbacks run on the Context owner. An invalid render result or callback
   failure during preparation leaves the accepted document intact. Selection and

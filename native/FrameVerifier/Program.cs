@@ -613,6 +613,13 @@ var splitFooter = new SplitFooterTests();
     ("Markdown/NestedDefaultWrappers/Recording", () => markdown.NestedDefaultWrappersCannotLeaveOrRetireIndependently(true)),
     ("Markdown/NestedMarkdownOwnership/Direct", () => markdown.NestedMarkdownCannotOwnAnotherDocumentsDefault(false)),
     ("Markdown/NestedMarkdownOwnership/Box", () => markdown.NestedMarkdownCannotOwnAnotherDocumentsDefault(true)),
+    .. new[] { false, true }.SelectMany(outerThrows => new[] { false, true }.Select(wrapped =>
+        ($"Markdown/AttachedMarkdownOwnership/Throws={outerThrows}/Wrapped={wrapped}",
+            (Func<Task>)(() => markdown.AttachedMarkdownCannotAdoptAnotherAttemptsDefault(outerThrows, wrapped))))),
+    ($"Markdown/{nameof(markdown.ProvisionalDefaultCanBeAssembledButNotPublishedOrDisposedOutsideItsAttempt)}",
+        markdown.ProvisionalDefaultCanBeAssembledButNotPublishedOrDisposedOutsideItsAttempt),
+    ($"Markdown/{nameof(markdown.NestedHookCannotPublishOrDisposeTheDefaultContainerWhileItIsBeingBuilt)}",
+        markdown.NestedHookCannotPublishOrDisposeTheDefaultContainerWhileItIsBeingBuilt),
     Test("Markdown/Sandbox", () =>
     {
         using DemoHost host = DemoHost.CreateHeadless(60, 24, 1);

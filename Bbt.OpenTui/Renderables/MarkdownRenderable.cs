@@ -189,10 +189,10 @@ public sealed partial class MarkdownRenderable : Renderable
                     continue;
                 }
 
-                var (part, custom) = projection.Create(entry.Block, entry.Node, topLevel: true);
+                var (part, custom, reservedDefault) = projection.Create(entry.Block, entry.Node, topLevel: true);
                 created.Add(part);
                 if (!custom) ApplyMargin(part, margin);
-                OwnPart(part, placementOnly: custom);
+                OwnPart(part, placementOnly: custom, reservedDefault: reservedDefault);
                 oldIndices[i] = -1;
                 result[i] = new(entry, part, margin);
             }

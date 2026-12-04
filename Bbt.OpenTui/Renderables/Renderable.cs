@@ -156,10 +156,14 @@ public partial class Renderable : BaseRenderable
 
     // Owned parts still participate in the native scene and selection. Only their composite
     // can change source, configuration or placement through the ordinary renderable setters.
-    private protected void OwnPart(Renderable part, bool placementOnly = false)
+    private protected void OwnPart(Renderable part, bool placementOnly = false, Renderable? reservedDefault = null)
     {
+        Context.CheckReservedCompositeParts(part, reservedDefault);
+        if (reservedDefault is not null && !part.ContainsStructuralNode(reservedDefault))
+            throw new InvalidOperationException("The Markdown default left its wrapper during the render attempt.");
         part.partOwner = this;
         part.protectPartPlacementOnly = placementOnly;
+        if (reservedDefault is not null) Context.ReleaseCompositePart(reservedDefault);
     }
 
     private protected void OwnWrappedPart(Renderable part, Renderable wrapper)
@@ -172,7 +176,7 @@ public partial class Renderable : BaseRenderable
                 throw new InvalidOperationException("A default renderable cannot be wrapped through a part owned by another composite.");
         }
 
-        OwnPart(part);
+        part.partOwner = this;
         // A move or retirement anywhere along this path would take the owned
         // part with it. Other descendants and the wrappers' mutable state remain free.
         for (var node = part.parent; node is not null && !ReferenceEquals(node, wrapper); node = node.parent)
@@ -194,6 +198,13 @@ public partial class Renderable : BaseRenderable
         bool owned = placement ? HasPartOwner && !ReferenceEquals(partOwner, destination) : IsOwnedPart;
         if ((placement && wrapsOwnedPart) || (owned && !ownerUpdatingPart))
             throw new InvalidOperationException("Change this renderable through its owning composite.");
+    }
+
+    internal bool ContainsStructuralNode(Renderable node)
+    {
+        for (Renderable? ancestor = node; ancestor is not null; ancestor = ancestor.parent)
+            if (ReferenceEquals(ancestor, this)) return true;
+        return false;
     }
 
     private protected Renderable? StructuralChildAt(int index) => (uint)index < (uint)children.Count ? children[index] : null;
@@ -881,19 +892,37 @@ public partial class Renderable : BaseRenderable
     {
         ArgumentNullException.ThrowIfNull(child);
         if (!CanHaveChildren) throw new InvalidOperationException("This renderable is a leaf.");
+        if (Context.IsAssemblingCompositePart(this))
+            throw new InvalidOperationException("Cannot change children while a Markdown default is being assembled.");
         return AddStructuralChild(child, index);
     });
 
     // Owned pieces of a composite participate in the real scene even when its public API is a leaf.
-    private protected int AddStructuralChild(Renderable child, int? index = null)
+    private protected int AddStructuralChild(Renderable child, int? index = null) => AddStructuralChild(child, index, false, null);
+
+    private protected void AddDetachedCompositeChild(Renderable parent, Renderable child, Renderable? reservedDefault)
+    {
+        if (!ReferenceEquals(parent.Context, Context) || parent.attached || child.attached || child.parent is not null)
+            throw new InvalidOperationException("Expected detached nodes for composite assembly.");
+        parent.CheckMutable();
+        parent.AddStructuralChild(child, null, true, reservedDefault);
+    }
+
+    private int AddStructuralChild(Renderable child, int? index, bool assembling, Renderable? reservedDefault)
     {
         if (nativeLifetime.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
         child.CheckMutable(allowOwnedPart: ReferenceEquals(child.partOwner, this));
         child.CheckOwnedPartMutation(placement: true, destination: this);
         if (ReferenceEquals(child, Context.Root)) throw new InvalidOperationException("The context root cannot be reparented.");
-        for (Renderable? ancestor = this; ancestor is not null; ancestor = ancestor.parent)
-            if (ReferenceEquals(ancestor, child)) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
+        if (child.ContainsStructuralNode(this)) throw new InvalidOperationException("A renderable tree cannot contain cycles.");
+        if (assembling) Context.CheckReservedCompositeParts(child, reservedDefault);
+        else if (Context.HasReservedCompositeParts)
+        {
+            bool detachedWrapper = !attached && !AncestorChain().Any(node =>
+                node.HasPartOwner || node.wrapsOwnedPart || Context.IsReservedCompositePart(node));
+            Context.CheckReservedCompositeParts(child, allowDetachedWrappers: detachedWrapper);
+        }
 
         int target = index ?? children.Count;
         if (target < 0 || target > children.Count) throw new ArgumentOutOfRangeException(nameof(index));
@@ -920,6 +949,9 @@ public partial class Renderable : BaseRenderable
         }
         child.parent = this;
         child.SetScrollAncestry(scrollDescendant || nativeScroll);
+        // Internal detached assembly has no membership change in the input scene.
+        // Reconcile eligibility and publish notifications at the composite commit.
+        if (assembling) return inserted;
         child.SetAttached(attached);
         long revision = ++child.attachmentRevision;
         Context.ReconcileFocusedAncestors();
@@ -949,6 +981,7 @@ public partial class Renderable : BaseRenderable
             if (previousIndices[i] < 0)
             {
                 next[i].CheckMutable(allowOwnedPart: true);
+                Context.CheckReservedCompositeParts(next[i]);
                 additions.Add((next[i], before));
             }
             else retained[before = previousIndices[i]] = true;
@@ -1050,6 +1083,8 @@ public partial class Renderable : BaseRenderable
     public override bool Remove(Renderable child) => Mutate(() =>
     {
         ArgumentNullException.ThrowIfNull(child);
+        if (Context.IsAssemblingCompositePart(this))
+            throw new InvalidOperationException("Cannot change children while a Markdown default is being assembled.");
 
         int index = ChildIndex(child);
         if (index < 0) return false;
@@ -1268,6 +1303,7 @@ public partial class Renderable : BaseRenderable
         Context.Mutate(() =>
         {
             CheckOwnedPartMutation(placement: true);
+            Context.CheckReservedCompositeParts(this);
             DisposeFromContext();
         });
     }

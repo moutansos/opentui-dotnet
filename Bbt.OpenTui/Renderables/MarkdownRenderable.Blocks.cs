@@ -21,11 +21,12 @@ public sealed partial class MarkdownRenderable
         private Color Foreground => options.Foreground ?? Color.White;
         private Color Background => options.Background ?? Color.Transparent;
 
-        internal (Renderable Part, bool Custom) Create(Block block, MarkdownNode node, bool topLevel = false, TextStyle inherited = default)
+        internal (Renderable Part, bool Custom, Renderable? ReservedDefault) Create(Block block, MarkdownNode node,
+            bool topLevel = false, TextStyle inherited = default)
         {
             var renderNode = topLevel ? options.RenderNode : null;
             MarkdownNodeRenderer? renderCode = node.Language is { } language ? options.CodeBlockRenderers?.GetValueOrDefault(language) : null;
-            if (renderNode is null && renderCode is null) return (CreateDefault(block, node, inherited), false);
+            if (renderNode is null && renderCode is null) return (CreateDefault(block, node, inherited), false, null);
 
             Renderable? fallback = null, accepted = null;
             bool buildingFallback = false;
@@ -35,7 +36,12 @@ public sealed partial class MarkdownRenderable
                 if (buildingFallback) throw new InvalidOperationException("The default Markdown block is already being created.");
                 if (fallback is { } existing) return existing;
                 buildingFallback = true;
-                try { return fallback = CreateDefault(block, node, inherited); }
+                try
+                {
+                    fallback = CreateDefault(block, node, inherited);
+                    Context.ReserveCompositePart(fallback, canWrap: true);
+                    return fallback;
+                }
                 finally { buildingFallback = false; }
             }
 
@@ -52,17 +58,18 @@ public sealed partial class MarkdownRenderable
                 var custom = Invoke(renderNode) ?? Invoke(renderCode);
                 var candidate = custom ?? DefaultRender();
                 if (!ReferenceEquals(candidate.Context, Context) || candidate.IsDisposed || candidate.HasPartOwner ||
-                    candidate.StructuralParent is not null || ReferencesSubtree(candidate, owner) || ReferenceEquals(candidate, Context.Root))
+                    candidate.StructuralParent is not null || candidate.ContainsStructuralNode(owner) || ReferenceEquals(candidate, Context.Root))
                     throw new InvalidOperationException("A Markdown renderer must return a live, detached, unowned node in the same scene.");
+                Context.CheckReservedCompositeParts(candidate, fallback);
                 accepted = candidate;
                 owner.CheckMutable();
-                if (fallback is not null && !ReferencesSubtree(accepted, fallback))
+                if (fallback is not null && !accepted.ContainsStructuralNode(fallback))
                 {
                     fallback.DisposeFromContext();
                     fallback = null;
                 }
                 if (fallback is not null && !ReferenceEquals(accepted, fallback)) owner.OwnWrappedPart(fallback, accepted);
-                return (accepted, custom is not null && !ReferenceEquals(custom, fallback));
+                return (accepted, custom is not null && !ReferenceEquals(custom, fallback), fallback);
             }
             catch (Exception primary)
             {
@@ -72,13 +79,6 @@ public sealed partial class MarkdownRenderable
                 RenderContext.ThrowCleanup(failures);
                 throw;
             }
-        }
-
-        private static bool ReferencesSubtree(Renderable candidate, Renderable part)
-        {
-            for (Renderable? node = part; node is not null; node = node.StructuralParent)
-                if (ReferenceEquals(node, candidate)) return true;
-            return false;
         }
 
         private Renderable CreateDefault(Block block, MarkdownNode node, TextStyle inherited) => block switch
@@ -213,8 +213,8 @@ public sealed partial class MarkdownRenderable
             Block? previous = null;
             foreach (Block child in container.Where(MarkdownParser.IsVisible))
             {
-                var (renderable, custom) = Create(child, parser.Describe(child), inherited: inherited);
-                AddOwned(parent, renderable, custom);
+                var (renderable, custom, reservedDefault) = Create(child, parser.Describe(child), inherited: inherited);
+                AddOwned(parent, renderable, custom, reservedDefault);
                 if (!custom && previous is not null && child is not ListBlock &&
                     parser.HasBlankLine(previous, child, insideQuote: IsInsideQuote(container)))
                     owner.UpdateOwnedPart(renderable, () => ApplyMargin(renderable, 1));
@@ -229,20 +229,26 @@ public sealed partial class MarkdownRenderable
             return false;
         }
 
-        private void AddOwned(Renderable parent, Renderable part, bool custom = false)
+        private void AddOwned(Renderable parent, Renderable part, bool custom = false, Renderable? reservedDefault = null)
         {
-            try { parent.Add(part); }
+            try
+            {
+                owner.AddDetachedCompositeChild(parent, part, reservedDefault);
+                owner.OwnPart(part, placementOnly: custom, reservedDefault: reservedDefault);
+            }
             catch (Exception primary)
             {
                 List<Exception> failures = [primary];
                 RenderContext.TryCleanup(part.DisposeFromContext, failures);
                 RenderContext.ThrowCleanup(failures);
             }
-            owner.OwnPart(part, placementOnly: custom);
         }
 
-        private static T Build<T>(T part, Action<T> configure) where T : Renderable
+        private T Build<T>(T part, Action<T> configure) where T : Renderable
         {
+            // A nested code hook can obtain a partially assembled box via an
+            // earlier child's Parent. Keep that box private until setup finishes.
+            Context.ReserveCompositePart(part);
             try { configure(part); return part; }
             catch (Exception primary)
             {
@@ -251,6 +257,7 @@ public sealed partial class MarkdownRenderable
                 RenderContext.ThrowCleanup(failures);
                 throw;
             }
+            finally { Context.ReleaseCompositePart(part); }
         }
 
         private TextStyle Style(string group, TextStyle inherited = default, TextAttributes attributes = TextAttributes.None)
