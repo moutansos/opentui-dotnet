@@ -552,7 +552,9 @@ document.Streaming = false;
   defaults to intrinsic widths and a two-cell gap. Padding, fitting, wrap, borders,
   border color and selection are configurable through `Options.TableOptions`. An
   explicit outer border is visible even when inner borders are disabled. Header-only
-  tables display as tables; short data rows are padded and excess cells are ignored.
+  tables display as tables. GFM rows may omit trailing cells or contain just one
+  cell without pipes; excess cells are ignored and `\|` inside table code spans
+  displays as `|`. A lone `|` in a table displays an empty row, as in the pin.
   Markdown alignment marker columns currently use the text table's left alignment.
 - `Options.Conceal` defaults to `true`. It hides recognized inline delimiters and
   heading markers; list/quote gutters and rules stay structural. With concealment off,
@@ -566,8 +568,10 @@ document.Streaming = false;
   theme in place, call `RefreshStyles()`.
 - Supported absolute HTTP(S) and mail links are native hyperlinks. Concealed explicit
   links include a readable destination when the terminal cannot present OSC 8 or a
-  destination cannot be attached. Images show their alt text and raw HTML is plain
-  terminal text. Parsing never runs HTML, opens a link, reads a referenced file, or
+  destination cannot be attached. Images show their alt text and use the enclosing
+  link when linked, or their own supported URL when standalone. HTML blocks and
+  inline tags are recognized and displayed literally, including Markdown markers
+  or links inside them. Parsing never runs HTML, opens a link, reads a referenced file, or
   downloads an image or grammar. Unsupported schemes remain text. Terminal control
   characters in display text are replaced before uploading.
 - Use `Content += chunk` while `Streaming` is on. The whole source is parsed at each
@@ -586,12 +590,15 @@ document.Streaming = false;
   per block attempt; use it synchronously in the callback. An unused default is
   disposed. Return a live, detached, unowned renderable from the same scene. Markdown
   owns its placement and disposal, while custom widgets continue to manage their own
-  state and layout. `Children` exposes block identities for observation; configure
-  built-in blocks through Markdown.
+  state and layout. The default code block's native view stays private, including
+  during the callback and when the default is wrapped in a custom widget. `Children`
+  exposes block identities for observation; configure built-in blocks through Markdown.
 - Updates and callbacks run on the Context owner. An invalid render result or callback
-  failure during preparation leaves the accepted document intact. New attachment
-  notifications run after the replacement has been accepted; a notification failure
-  is reported with the accepted document still installed. Reentrant document updates and
+  failure during preparation leaves the accepted document intact. Selection and
+  lifecycle notifications see only the committed tree. A rejected replacement sends
+  no staged attachment notifications; after commit, retired block disposal notifications
+  precede new block attachment notifications. Notification failures are reported with
+  the accepted document still installed. Reentrant document updates and
   nested layout or rendering during an update are rejected. A callback retains ownership
   of any custom nodes it does not return.
 

@@ -61,6 +61,7 @@ public sealed partial class MarkdownRenderable
                     fallback.DisposeFromContext();
                     fallback = null;
                 }
+                if (fallback is not null && !ReferenceEquals(accepted, fallback)) owner.OwnPart(fallback);
                 return (accepted, custom is not null && !ReferenceEquals(custom, fallback));
             }
             catch (Exception primary)
@@ -82,7 +83,7 @@ public sealed partial class MarkdownRenderable
 
         private Renderable CreateDefault(Block block, MarkdownNode node, TextStyle inherited) => block switch
         {
-            CodeBlock => Build(new CodeRenderable(Context), code =>
+            CodeBlock => Build(new CodeRenderable(Context) { HideView = true }, code =>
             {
                 code.Layout = BlockLayout;
                 code.Foreground = Foreground;
@@ -109,6 +110,7 @@ public sealed partial class MarkdownRenderable
                 rule.Border = BorderSides.Top;
                 rule.BorderColor = RuleColor;
             }),
+            HtmlBlock html => CreateText(new StyledText(new StyledChunk(DisplayText(html.Lines.ToString()), inherited.Inherit(Style("default"))))),
             LeafBlock leaf => CreateText(InlineContent(leaf, inherited)),
             _ => CreateText(new StyledText(new StyledChunk(DisplayText(node.Source), inherited))),
         };
@@ -153,11 +155,14 @@ public sealed partial class MarkdownRenderable
                 var cells = new StyledText?[table.ColumnDefinitions.Count];
                 var style = row.IsHeader ? Style("markup.heading", inherited, TextAttributes.Bold) : inherited;
                 int column = 0;
-                foreach (var cell in row.OfType<TableCell>())
+                if (!parser.IsEmptyTableRow(row))
                 {
-                    if (column == cells.Length) break;
-                    if (cell.FirstOrDefault() is LeafBlock leaf) cells[column] = InlineContent(leaf, style);
-                    column++;
+                    foreach (var cell in row.OfType<TableCell>())
+                    {
+                        if (column == cells.Length) break;
+                        if (cell.FirstOrDefault() is LeafBlock leaf) cells[column] = InlineContent(leaf, style);
+                        column++;
+                    }
                 }
                 rows.Add(cells);
             }
@@ -302,6 +307,9 @@ public sealed partial class MarkdownRenderable
                 case HtmlEntityInline entity:
                     Add(chunks, options.Conceal ? entity.Transcoded.ToString() : entity.Original.ToString(), style);
                     break;
+                case HtmlInline html:
+                    Add(chunks, html.Tag, style);
+                    break;
                 case LineBreakInline:
                     Add(chunks, "\n", style);
                     break;
@@ -345,7 +353,9 @@ public sealed partial class MarkdownRenderable
         private void WriteLink(LinkInline link, List<StyledChunk> chunks, TextStyle style)
         {
             string url = link.Url ?? "";
-            var linked = LinkStyle(url, style);
+            var linked = link.IsImage && IsInsideLink(link)
+                ? Style("markup.link.label", style, TextAttributes.Underline)
+                : LinkStyle(url, style);
             string raw = parser.Slice(link.Span);
             if (!options.Conceal && (raw.StartsWith('[') || raw.StartsWith("![", StringComparison.Ordinal)))
             {
@@ -366,6 +376,13 @@ public sealed partial class MarkdownRenderable
             if ((!hyperlinks || linked.Link is null) && url.Length != 0 && !link.IsImage && raw.StartsWith('[') &&
                 !string.Equals(url, string.Concat(chunks.Skip(firstChunk).Select(chunk => chunk.Text)), StringComparison.Ordinal))
                 Add(chunks, $" ({url})", Style("markup.link.url", linked));
+        }
+
+        private static bool IsInsideLink(Inline inline)
+        {
+            for (var parent = inline.Parent; parent is not null; parent = parent.Parent)
+                if (parent is LinkInline { IsImage: false }) return true;
+            return false;
         }
 
         private TextStyle LinkStyle(string url, TextStyle inherited)

@@ -148,6 +148,7 @@ public partial class Renderable : BaseRenderable
     private Renderable? partOwner;
     private bool protectPartPlacementOnly;
     private bool ownerUpdatingPart;
+    private Renderable? retiringCompositeParent;
     internal bool IsOwnedPart => partOwner is not null && !protectPartPlacementOnly;
     internal bool HasPartOwner => partOwner is not null;
     internal bool HasPlacementOnlyOwner => partOwner is not null && protectPartPlacementOnly;
@@ -824,7 +825,8 @@ public partial class Renderable : BaseRenderable
         Check();
         Context.CheckMutable();
         if (!allowOwnedPart) CheckOwnedPartMutation();
-        if (disposing || HasDisposingAncestor()) throw new InvalidOperationException("Cannot mutate a node being disposed.");
+        if (disposing || retiringCompositeParent is not null || HasDisposingAncestor())
+            throw new InvalidOperationException("Cannot mutate a node being disposed.");
     }
 
     protected void Set<T>(ref T field, T value)
@@ -864,7 +866,7 @@ public partial class Renderable : BaseRenderable
     });
 
     // Owned pieces of a composite participate in the real scene even when its public API is a leaf.
-    private protected int AddStructuralChild(Renderable child, int? index = null, List<Action>? attachmentNotices = null)
+    private protected int AddStructuralChild(Renderable child, int? index = null)
     {
         if (nativeLifetime.Provider is not null) throw new InvalidOperationException("A measured renderable cannot have children.");
         if (!ReferenceEquals(child.Context, Context)) throw new InvalidOperationException("Reparenting requires the same render context and Session.");
@@ -906,20 +908,114 @@ public partial class Renderable : BaseRenderable
         ReconcilePreviousScrollAnchors(previousParent, failures);
         RenderContext.TryCleanup(child.ApplyEligibility, failures);
         RenderContext.TryCleanup(Context.Invalidate, failures);
-        if (childWasAttached || attached)
-        {
-            var reason = childWasAttached ? attached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway : AttachmentReason.Inserted;
-            void Notify()
-            {
-                if (child.IsCurrentAttachment(revision))
-                    child.NotifyAttachment(previousParent, this, reason, child.IsEffectivelyVisibleCore);
-            }
-            if (attachmentNotices is null) RenderContext.TryCleanup(Notify, failures);
-            else attachmentNotices.Add(Notify);
-        }
+        if (child.IsCurrentAttachment(revision) && (childWasAttached || attached))
+            RenderContext.TryCleanup(() => child.NotifyAttachment(previousParent, this, childWasAttached
+                ? attached ? AttachmentReason.Reparented : AttachmentReason.ReparentedAway
+                : AttachmentReason.Inserted, child.IsEffectivelyVisibleCore), failures);
         RenderContext.ThrowCleanup(failures);
 
         return inserted;
+    }
+
+    // A composite's new roots are detached. Its retained roots are already in the desired
+    // relative order. Only publish placement after all checked moves have succeeded.
+    private protected Action<List<Exception>> ReplaceCompositeChildren(Renderable[] next, int[] previousIndices)
+    {
+        var previous = children.ToArray();
+        var retained = new bool[previous.Length];
+        List<(Renderable Node, int Before)> additions = [];
+        int before = previous.Length;
+        for (int i = next.Length - 1; i >= 0; i--)
+        {
+            if (previousIndices[i] < 0)
+            {
+                next[i].CheckMutable(allowOwnedPart: true);
+                additions.Add((next[i], before));
+            }
+            else retained[before = previousIndices[i]] = true;
+        }
+        additions.Reverse();
+        var removals = Enumerable.Range(0, previous.Length).Where(i => !retained[i]).ToArray();
+        if (additions.Count == 0 && removals.Length == 0) return static _ => { };
+
+        children.EnsureCapacity(next.Length);
+        var insertedRevisions = new long[additions.Count];
+        int added = 0, removed = removals.Length;
+        try
+        {
+            // Add before detaching so a rejected incoming move leaves every old root
+            // in its original native placement. No callbacks run during staging.
+            for (; added < additions.Count; added++)
+                additions[added].Node.MoveNative(this, additions[added].Before + added);
+            while (removed > 0)
+            {
+                previous[removals[removed - 1]].MoveNative(null, 0);
+                removed--;
+            }
+        }
+        catch (Exception primary)
+        {
+            List<Exception> failures = [primary];
+            for (int i = added - 1; i >= 0; i--)
+                RenderContext.TryCleanup(() => additions[i].Node.MoveNative(null, 0), failures);
+            for (int i = removed; i < removals.Length; i++)
+            {
+                int oldIndex = removals[i];
+                RenderContext.TryCleanup(() => previous[oldIndex].MoveNative(this, oldIndex), failures);
+            }
+            RenderContext.ThrowCleanup(failures);
+            throw;
+        }
+
+        children.Clear();
+        children.AddRange(next);
+        foreach (int index in removals)
+        {
+            var child = previous[index];
+            child.parent = null;
+            // Keep the original attachment provenance for normal Disposed delivery.
+            // The root is already ineligible, and its subtree cannot be moved out.
+            child.retiringCompositeParent = this;
+            child.attachmentRevision++;
+            child.SetScrollAncestry(false);
+        }
+        for (int i = 0; i < additions.Count; i++)
+        {
+            var child = additions[i].Node;
+            child.parent = this;
+            child.SetScrollAncestry(scrollDescendant || nativeScroll);
+            child.SetAttached(attached);
+            insertedRevisions[i] = ++child.attachmentRevision;
+        }
+        Context.MarkPlacementChanged();
+
+        return failures =>
+        {
+            Context.ReconcileFocusedAncestors();
+            foreach (var (child, _) in additions) RenderContext.TryCleanup(child.RestoreSubtree, failures);
+            RenderContext.TryCleanup(Context.Invalidate, failures);
+            // Selection observes the final tree, even if a subscriber throws or changes
+            // selection. Independent disposal and attachment notices still finish.
+            if (Context.Focused?.AncestorChain().LastOrDefault() is { } focusedBranch &&
+                ReferenceEquals(focusedBranch.retiringCompositeParent, this))
+            {
+                // Match ordinary detach: clear native focus before selection can notify,
+                // then deliver focus loss after the retiring branch's eligibility cleanup.
+                RenderContext.TryCleanup(() => Context.ReconcileIneligibleFocus(focusedBranch, settleFocus =>
+                {
+                    RenderContext.TryCleanup(Context.Selection.EligibilityChanged, failures);
+                    focusedBranch.ApplyEligibilityCore(settleFocus);
+                }), failures);
+            }
+            else RenderContext.TryCleanup(Context.Selection.EligibilityChanged, failures);
+            foreach (int index in removals) RenderContext.TryCleanup(previous[index].DisposeFromContext, failures);
+            for (int i = 0; i < additions.Count; i++)
+            {
+                var child = additions[i].Node;
+                if (child.attached && child.IsCurrentAttachment(insertedRevisions[i]))
+                    RenderContext.TryCleanup(() => child.NotifyAttachment(null, this, AttachmentReason.Inserted, child.IsEffectivelyVisibleCore), failures);
+            }
+        };
     }
 
     public override int InsertBefore(Renderable child, Renderable? anchor = null) => Mutate(() =>
@@ -969,9 +1065,9 @@ public partial class Renderable : BaseRenderable
     private void Unlink(AttachmentReason reason)
     {
         bool wasAttached = attached;
-        Renderable? previous = parent;
-        if (previous is not null) previous.children.RemoveAt(previous.ChildIndex(this));
-        parent = null;
+        if (parent is { } current) current.children.RemoveAt(current.ChildIndex(this));
+        Renderable? previous = parent ?? retiringCompositeParent;
+        parent = retiringCompositeParent = null;
         SetScrollAncestry(false);
         SetAttached(false);
         Context.MarkPlacementChanged();
@@ -1052,7 +1148,7 @@ public partial class Renderable : BaseRenderable
 
     internal FocusChangeReason DetachReason()
     {
-        if (disposing || disposed || HasDisposingAncestor()) return FocusChangeReason.Disposed;
+        if (disposing || disposed || retiringCompositeParent is not null || HasDisposingAncestor()) return FocusChangeReason.Disposed;
         if (!attached) return FocusChangeReason.Detached;
         if (!focusable) return FocusChangeReason.Unfocusable;
         return FocusChangeReason.Hidden;
@@ -1061,7 +1157,7 @@ public partial class Renderable : BaseRenderable
     private bool HasDisposingAncestor()
     {
         for (Renderable? node = parent; node is not null; node = node.parent)
-            if (node.disposing || node.disposed) return true;
+            if (node.disposing || node.disposed || node.retiringCompositeParent is not null) return true;
         return false;
     }
 
@@ -1193,7 +1289,7 @@ public partial class Renderable : BaseRenderable
 
     internal void DiscardAfterOwnerExit()
     {
-        parent = null;
+        parent = retiringCompositeParent = null;
         children.Clear();
         ClearHandlers();
     }

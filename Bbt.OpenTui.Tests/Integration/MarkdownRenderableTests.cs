@@ -389,6 +389,255 @@ public sealed class MarkdownRenderableTests
         Assert.AreEqual("retry", Frame(new FrameSnapshot((await scene.Render().Presentation)!)));
     }
 
+    [TestMethod]
+    public async Task HtmlBlocksAndTagsStayLiteralWithoutSuppressingAdjacentMarkdown()
+    {
+        using RenderContext scene = new(85, 14);
+        const string html = "<script>\n[hello](https://example.test) **bold**\n\u001b[31m\n</script>";
+        const string tag = "<span title=\"[link](https://tag.test) **keep**\">";
+        var markdown = new MarkdownRenderable(scene)
+        {
+            Content = html + "\n\nBefore " + tag + " **outside** </span> [visit](https://real.test)",
+        };
+        scene.Root.Add(markdown);
+        var frame = (await scene.Render().Presentation)!;
+        var script = (TextRenderable)markdown.Children[0];
+        var prose = (TextRenderable)markdown.Children[1];
+        Assert.AreEqual(html.Replace('\u001b', '\uFFFD'), script.PlainText);
+        StringAssert.Contains(prose.PlainText, tag + " outside </span>");
+        int y = prose.Bounds.Y;
+        Assert.IsNull(scene.GetLinkAt(new(1, 1)));
+        Assert.IsFalse(frame[31, 1].Attributes.HasFlag(TextAttributes.Bold));
+        Assert.IsNull(scene.GetLinkAt(new(23, y)));
+        Assert.IsFalse(frame[7 + tag.IndexOf("keep", StringComparison.Ordinal), y].Attributes.HasFlag(TextAttributes.Bold));
+        int outside = prose.PlainText.IndexOf("outside", StringComparison.Ordinal);
+        Assert.IsTrue(frame[outside, y].Attributes.HasFlag(TextAttributes.Bold));
+        int visit = prose.PlainText.IndexOf("visit", StringComparison.Ordinal);
+        Assert.AreEqual("https://real.test", scene.GetLinkAt(new(visit, y)));
+    }
+
+    [TestMethod]
+    public async Task MatchesPinnedGfmRaggedRowsEscapedPipesAndLonePipes()
+    {
+        await using HostedRuntimeDriver driver = new(60, 22);
+        var scene = driver.Host.Context;
+        const string header = "| A | B |\n|---|---|";
+        var markdown = new MarkdownRenderable(scene)
+        {
+            Options = new() { Streaming = true, TableOptions = new() { WidthMode = TextTableColumnWidthMode.Content, CellPaddingX = 1 } },
+            Content = header + "\n|",
+        };
+        scene.Root.Add(markdown);
+        await driver.StartAsync();
+        var table = (TextTableRenderable)markdown.Children.Single();
+        var frame = await driver.CaptureAsync();
+        Assert.AreEqual("┌───┬───┐\n│ A │ B │\n├───┼───┤\n│   │   │\n└───┴───┘", Frame(frame));
+        Assert.AreSame(table, scene.HitTest(new(2, 3)));
+
+        await driver.DispatchAsync(() => markdown.Content = header + "\n| x | y |\nshort\n| `a\\|b` | **z** | extra |\n|\n| last | end |\n|");
+        table = (TextTableRenderable)markdown.Children.Single();
+        frame = await driver.RenderOnceAsync(HostedRuntimeDriver.DefaultMaxPasses);
+        Assert.AreEqual("""
+            ┌───────┬─────┐
+            │ A     │ B   │
+            ├───────┼─────┤
+            │ x     │ y   │
+            ├───────┼─────┤
+            │ short │     │
+            ├───────┼─────┤
+            │ a|b   │ z   │
+            ├───────┼─────┤
+            │       │     │
+            ├───────┼─────┤
+            │ last  │ end │
+            ├───────┼─────┤
+            │       │     │
+            └───────┴─────┘
+            """, Frame(frame));
+        Assert.AreEqual(15, table.Bounds.Height);
+        Assert.IsTrue(frame[10, 7].Attributes.HasFlag(TextAttributes.Bold));
+
+        await driver.DispatchAsync(() => markdown.Content += "\n\n|\n\nSeparate paragraph");
+        Assert.AreSame(table, markdown.Children[0]);
+        Assert.AreEqual("|", ((TextRenderable)markdown.Children[1]).PlainText);
+    }
+
+    [TestMethod]
+    public async Task LinkedImageAltCellsUseEnclosingTargetWithoutPromotingBlockedLinks()
+    {
+        using RenderContext scene = new(64, 10);
+        var markdown = new MarkdownRenderable(scene)
+        {
+            Content = """
+                [![cover](https://img.test)](https://article.test)
+
+                ![cover](https://img.test)
+
+                [*![cover](https://img.test)*](javascript:blocked)
+                """,
+        };
+        scene.Root.Add(markdown);
+        var cells = (await scene.Render().Presentation)!;
+        var children = markdown.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            int y = children[i].Bounds.Y;
+            Assert.AreEqual("cover", cells.GetText(0, y, 5));
+            Assert.AreSame(children[i], scene.HitTest(new(1, y)));
+            string? url = i switch { 0 => "https://article.test", 1 => "https://img.test", _ => null };
+            for (int x = 0; x < 5; x++) Assert.AreEqual(url, scene.GetLinkAt(new(x, y)));
+        }
+    }
+
+    [TestMethod]
+    public async Task ReplacementPublishesSelectionAndAllNotificationsOnlyAfterCommit()
+    {
+        using RenderContext scene = new(48, 15);
+        const string before = "first\n\nold A\n\nold B\n\nthird";
+        const string after = "first\n\nnew A\n\nnew B\n\nthird";
+        var markdown = new MarkdownRenderable(scene);
+        List<string> observed = [];
+        var failed = new InvalidOperationException("renderer failed");
+        var subscriberError = new InvalidOperationException("selection subscriber failed");
+        bool reject = true, observing = false;
+        Renderable? staged = null;
+        IReadOnlyList<Renderable> original = [];
+        markdown.Options = new()
+        {
+            RenderNode = (node, ctx) =>
+            {
+                if (node.Source == "new B" && reject)
+                {
+                    Assert.AreEqual(before, markdown.Content);
+                    CollectionAssert.AreEqual(original.ToArray(), markdown.Children.ToArray());
+                    throw failed;
+                }
+                var child = new TextRenderable(ctx.Context) { Content = node.Source, Focusable = node.Source == "old B" };
+                if (node.Source == "new A") staged = child;
+                child.LostFocus += (_, args) =>
+                {
+                    if (!observing || scene.IsOwnerTeardown) return;
+                    Assert.AreEqual(FocusChangeReason.Disposed, args.Reason);
+                    AssertCommitted();
+                    observed.Add("focus loss");
+                };
+                child.AttachmentChanged += (_, change) =>
+                {
+                    if (!observing || scene.IsOwnerTeardown) return;
+                    observed.Add($"{node.Source}:{change.Reason}");
+                    AssertCommitted();
+                };
+                return child;
+            },
+        };
+        markdown.Content = before;
+        scene.Root.Add(markdown);
+        await scene.Render().Presentation;
+        original = markdown.Children;
+        scene.Selection.Set(new(original[0], 0), new(original[^1], 5));
+        original[2].Focus();
+        Assert.AreEqual("first\nold A\nold B\nthird", scene.Selection.GetSelectedText());
+        scene.Selection.Changed += SelectionChanged;
+        observing = true;
+
+        Assert.AreSame(failed, Assert.ThrowsExactly<InvalidOperationException>(() => markdown.Content = after));
+        Assert.IsTrue(staged!.IsDisposed);
+        Assert.IsEmpty(observed);
+        Assert.AreEqual(before, markdown.Content);
+        CollectionAssert.AreEqual(original.ToArray(), markdown.Children.ToArray());
+        Assert.AreEqual("first\nold A\nold B\nthird", scene.Selection.GetSelectedText());
+        Assert.AreSame(original[2], scene.Focused);
+
+        reject = false;
+        Exception? observedFailure = null;
+        try { markdown.Content = after; }
+        catch (Exception error) { observedFailure = error; }
+        Assert.AreSame(subscriberError, observedFailure, observedFailure?.ToString());
+        CollectionAssert.AreEqual(new[] { "selection", "focus loss", "old A:Disposed", "old B:Disposed", "new A:Inserted", "new B:Inserted" }, observed);
+        AssertCommitted();
+        Assert.IsTrue(original[1].IsDisposed && original[2].IsDisposed);
+        Assert.IsNull(scene.Focused);
+        Assert.AreEqual("first\nnew A\nnew B\nthird", scene.Selection.GetSelectedText());
+        observing = false;
+        scene.Selection.Changed -= SelectionChanged;
+        markdown.Content = "retry";
+        Assert.AreEqual("retry", ((TextRenderable)markdown.Children.Single()).PlainText);
+
+        void SelectionChanged(object? sender, SelectionChangedEventArgs args)
+        {
+            observed.Add("selection");
+            AssertCommitted();
+            Assert.IsFalse(original[2].IsFocusEligible);
+            Assert.AreEqual("first\nnew A\nnew B\nthird", args.SelectedText);
+            Assert.ThrowsExactly<InvalidOperationException>(() => markdown.Content = "reentrant attempt");
+            throw subscriberError;
+        }
+
+        void AssertCommitted()
+        {
+            Assert.AreEqual(after, markdown.Content);
+            CollectionAssert.AreEqual(new[] { "first", "new A", "new B", "third" }, markdown.Children.Cast<TextRenderable>().Select(child => child.PlainText).ToArray());
+            Assert.AreSame(original[0], markdown.Children[0]);
+            Assert.AreSame(original[^1], markdown.Children[^1]);
+            Assert.IsNull(original[1].Parent);
+            Assert.IsNull(original[2].Parent);
+        }
+    }
+
+    [TestMethod]
+    public async Task CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent()
+    {
+        using RenderContext scene = new(32, 12);
+        int codeCalls = 0;
+        CodeRenderable? wrappedCode = null;
+        TextBufferView? applicationView = null;
+        var markdown = new MarkdownRenderable(scene)
+        {
+            Options = new()
+            {
+                Streaming = true,
+                RenderNode = (node, ctx) =>
+                {
+                    if (node.Kind != MarkdownNodeKind.Code) return null;
+                    codeCalls++;
+                    var code = (CodeRenderable)ctx.DefaultRender();
+                    Assert.ThrowsExactly<InvalidOperationException>(() => _ = code.View);
+                    var wrapper = new BoxRenderable(ctx.Context);
+                    wrapper.Add(code);
+                    wrappedCode = code;
+                    return wrapper;
+                },
+                CodeBlockRenderers = new Dictionary<string, MarkdownNodeRenderer>
+                {
+                    ["application"] = (_, ctx) =>
+                    {
+                        var code = new CodeRenderable(ctx.Context) { Content = "application" };
+                        applicationView = code.View;
+                        return code;
+                    },
+                },
+            },
+            Content = "    indented",
+        };
+        scene.Root.Add(markdown);
+        var indented = markdown.Children.Single();
+        Assert.AreEqual(1, codeCalls);
+        markdown.Content += "\n\ntail";
+        Assert.AreSame(indented, markdown.Children[0]);
+        Assert.AreEqual(1, codeCalls);
+        Assert.ThrowsExactly<InvalidOperationException>(() => wrappedCode!.Content = "corrupted");
+        Assert.ThrowsExactly<InvalidOperationException>(() => _ = wrappedCode!.View);
+        Assert.AreEqual("indented", (await scene.Render().Presentation)!.GetText(0, 0, 8));
+
+        // A caller's own CodeRenderable remains writable after transfer.
+        markdown.Options = markdown.Options with { RenderNode = null };
+        markdown.Content += "\n\n```application\nignored\n```";
+        var custom = (CodeRenderable)markdown.Children[^1];
+        Assert.AreSame(applicationView, custom.View);
+        applicationView!.Document.Text = "changed";
+        Assert.AreEqual("changed", custom.PlainText);
+    }
+
     private sealed class MeasurementMutation : Renderable
     {
         internal MeasurementMutation(RenderContext scene, Action action) : base(scene)

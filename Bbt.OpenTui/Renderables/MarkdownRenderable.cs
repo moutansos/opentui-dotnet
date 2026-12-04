@@ -148,11 +148,12 @@ public sealed partial class MarkdownRenderable : Renderable
     {
         var previous = blocks;
         var result = new AcceptedBlock[entries.Length];
-        var reused = new bool[previous.Length];
         var oldIndices = new int[entries.Length];
         List<Renderable> created = [];
-        List<Action> notices = [];
         List<(Renderable Part, LayoutOptions Layout)> margins = [];
+        bool previousLinkRefresh = parsed.Any(entry => entry.HasLinks);
+        bool needsLinkRefresh = entries.Any(entry => entry.HasLinks);
+        bool changedLinkRefresh = false;
         bool sameAppearance = !force && next with
         {
             Streaming = options.Streaming,
@@ -165,6 +166,7 @@ public sealed partial class MarkdownRenderable : Renderable
             ReferenceEquals(next.CodeBlockRenderers, options.CodeBlockRenderers) && ReferenceEquals(next.Highlighter, options.Highlighter);
         bool sameTableOptions = next.TableOptions == options.TableOptions;
         var projection = new Projection(this, nextParser, next, supportsLinks);
+        Action<List<Exception>> settle;
 
         try
         {
@@ -180,8 +182,7 @@ public sealed partial class MarkdownRenderable : Renderable
                     (sameTableOptions || (!usesOptionsHook && !entry.HasTable)) && (hyperlinks == supportsLinks || !entry.HasLinks) &&
                     existing is not null && existing.Entry.Start == entry.Start && entry.SameBlock(existing.Entry))
                 {
-                    oldIndices[i] = oldIndex;
-                    reused[oldIndex++] = true;
+                    oldIndices[i] = oldIndex++;
                     result[i] = new(entry, existing.Renderable, margin);
                     if (existing.Margin != margin && !existing.Renderable.HasPlacementOnlyOwner)
                         margins.Add((existing.Renderable, existing.Renderable.Layout));
@@ -197,22 +198,16 @@ public sealed partial class MarkdownRenderable : Renderable
             }
 
             CheckMutable();
-            bool needsLinkRefresh = entries.Any(entry => entry.HasLinks);
-            // Accept staged layout before moving any replacement into the visible scene.
-            Context.Session.SceneProperties.Flush();
-            int insertAt = previous.Length;
-            for (int i = result.Length - 1; i >= 0; i--)
-            {
-                if (oldIndices[i] < 0) AddStructuralChild(result[i].Renderable, insertAt, notices);
-                else insertAt = oldIndices[i];
-            }
             for (int i = 0; i < result.Length; i++)
                 if (oldIndices[i] is >= 0 and var index && previous[index].Margin != result[i].Margin &&
                     !result[i].Renderable.HasPlacementOnlyOwner)
                     UpdateOwnedPart(result[i].Renderable, () => ApplyMargin(result[i].Renderable, result[i].Margin));
 
-            if (needsLinkRefresh) RegisterLifecycle();
-            else UnregisterLifecycle();
+            // Accept style changes and hooks before staging replacement placement.
+            Context.Session.SceneProperties.Flush();
+            changedLinkRefresh = previousLinkRefresh != needsLinkRefresh;
+            if (changedLinkRefresh) SetLinkRefresh(needsLinkRefresh);
+            settle = ReplaceCompositeChildren(result.Select(block => block.Renderable).ToArray(), oldIndices);
         }
         catch (Exception primary)
         {
@@ -220,20 +215,25 @@ public sealed partial class MarkdownRenderable : Renderable
             foreach (var part in created) RenderContext.TryCleanup(part.DisposeFromContext, failures);
             foreach (var (part, layout) in margins)
                 if (!part.IsDisposed) RenderContext.TryCleanup(() => UpdateOwnedPart(part, () => part.Layout = layout), failures);
+            if (changedLinkRefresh && !IsDisposed) RenderContext.TryCleanup(() => SetLinkRefresh(previousLinkRefresh), failures);
             RenderContext.ThrowCleanup(failures);
             throw;
         }
 
         (content, parser, parsed, options, hyperlinks, blocks) = (source, nextParser, entries, next, supportsLinks, result);
         List<Exception> cleanup = [];
-        for (int i = 0; i < previous.Length; i++)
-            if (!reused[i]) RenderContext.TryCleanup(previous[i].Renderable.DisposeFromContext, cleanup);
-        for (int i = notices.Count - 1; i >= 0; i--) RenderContext.TryCleanup(notices[i], cleanup);
+        settle(cleanup);
         RenderContext.ThrowCleanup(cleanup);
 
         bool NeedsMargin(MarkdownParser.Entry left, MarkdownParser.Entry right) =>
             left.Node.Kind != MarkdownNodeKind.Paragraph || right.Node.Kind != MarkdownNodeKind.Paragraph ||
             nextParser.HasBlankLine(left.Block, right.Block);
+    }
+
+    private void SetLinkRefresh(bool enabled)
+    {
+        if (enabled) RegisterLifecycle();
+        else UnregisterLifecycle();
     }
 
     private static void ApplyMargin(Renderable part, int margin) =>

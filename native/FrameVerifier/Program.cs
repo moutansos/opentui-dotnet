@@ -602,6 +602,11 @@ var splitFooter = new SplitFooterTests();
     ($"Markdown/{nameof(markdown.RecordingAndMeasurementRejectBeforeAnyMarkdownHookOrTreeChange)}", markdown.RecordingAndMeasurementRejectBeforeAnyMarkdownHookOrTreeChange),
     ($"Markdown/{nameof(markdown.TablePresetsAndSafeLinksUseNativeCellsWithoutLoadingMarkup)}", markdown.TablePresetsAndSafeLinksUseNativeCellsWithoutLoadingMarkup),
     ($"Markdown/{nameof(markdown.AttachmentFailureReportsAfterTheNewDocumentIsAccepted)}", markdown.AttachmentFailureReportsAfterTheNewDocumentIsAccepted),
+    ($"Markdown/{nameof(markdown.HtmlBlocksAndTagsStayLiteralWithoutSuppressingAdjacentMarkdown)}", markdown.HtmlBlocksAndTagsStayLiteralWithoutSuppressingAdjacentMarkdown),
+    ($"Markdown/{nameof(markdown.MatchesPinnedGfmRaggedRowsEscapedPipesAndLonePipes)}", markdown.MatchesPinnedGfmRaggedRowsEscapedPipesAndLonePipes),
+    ($"Markdown/{nameof(markdown.LinkedImageAltCellsUseEnclosingTargetWithoutPromotingBlockedLinks)}", markdown.LinkedImageAltCellsUseEnclosingTargetWithoutPromotingBlockedLinks),
+    ($"Markdown/{nameof(markdown.ReplacementPublishesSelectionAndAllNotificationsOnlyAfterCommit)}", markdown.ReplacementPublishesSelectionAndAllNotificationsOnlyAfterCommit),
+    ($"Markdown/{nameof(markdown.CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent)}", markdown.CompletedIndentedCodeAndWrappedDefaultsKeepOwnedNativeContent),
     Test("Markdown/Sandbox", () =>
     {
         using DemoHost host = DemoHost.CreateHeadless(60, 24, 1);

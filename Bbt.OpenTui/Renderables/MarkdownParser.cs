@@ -11,8 +11,7 @@ internal sealed class MarkdownParser(string source)
 {
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
         .UsePreciseSourceLocation()
-        .DisableHtml()
-        .UsePipeTables()
+        .UsePipeTables(new() { UseGfmRules = true })
         .UseAutoLinks()
         .UseTaskLists()
         .UseEmphasisExtras(EmphasisExtraOptions.Strikethrough)
@@ -34,13 +33,63 @@ internal sealed class MarkdownParser(string source)
     // References have document-wide scope, and a final source line can retroactively
     // change its enclosing block. Always parse with full grammar context; reconcile
     // the accepted blocks separately so this never requires recreating stable nodes.
-    internal Entry[] Parse() => Markdown.Parse(Source, Pipeline).Where(IsVisible).Select(block => new Entry(
+    internal Entry[] Parse() => ParseDocument().Where(IsVisible).Select(block => new Entry(
         block, Describe(block), Descendants(block).Select(part => new SyntaxPart(part.GetType(),
             part.Span.Start - block.Span.Start, (part is Block child ? SourceEnd(child) : part.Span.End) - block.Span.Start,
             (part as LinkInline)?.Url)).ToArray())).ToArray();
 
     private static IEnumerable<MarkdownObject> Descendants(Block block) => block is LeafBlock { Inline: { } inline }
         ? inline.Descendants() : block.Descendants();
+
+    private MarkdownDocument ParseDocument()
+    {
+        var document = Markdown.Parse(Source, Pipeline);
+        List<int> emptyRows = [];
+        foreach (var parent in document.Descendants<ContainerBlock>().Prepend(document))
+        {
+            for (int i = 1; i < parent.Count; i++)
+            {
+                if (parent[i - 1] is Table table && parent[i] is ParagraphBlock paragraph &&
+                    paragraph.Line == table.Line + table.Count + 1 && IsLonePipeLine(paragraph.Span.Start))
+                    CollectLonePipeLines(paragraph, emptyRows);
+            }
+        }
+
+        if (emptyRows.Count == 0) return document;
+        // Marked keeps a lone `|` as an empty row, whereas Markdig's GFM scanner
+        // ends the table. Only normalize rows in the adjacent continuation of an
+        // already recognized table. A one-cell placeholder keeps all source offsets.
+        string normalized = string.Create(Source.Length, (Source, emptyRows), static (text, state) =>
+        {
+            state.Source.AsSpan().CopyTo(text);
+            foreach (int index in state.emptyRows) text[index] = 'x';
+        });
+        return Markdown.Parse(normalized, Pipeline);
+    }
+
+    private void CollectLonePipeLines(ParagraphBlock continuation, List<int> rows)
+    {
+        int start = continuation.Span.Start;
+        while (start <= continuation.Span.End)
+        {
+            int first = start;
+            while (first < Source.Length && Source[first] is ' ' or '\t' or '>') first++;
+            if (IsLonePipeLine(first)) rows.Add(first);
+            int end = Source.IndexOf('\n', start);
+            if (end < 0) break;
+            start = end + 1;
+        }
+    }
+
+    private bool IsLonePipeLine(int start)
+    {
+        if ((uint)start >= (uint)Source.Length || Source[start] != '|') return false;
+        int next = start + 1;
+        while (next < Source.Length && Source[next] is ' ' or '\t') next++;
+        return next == Source.Length || Source[next] == '\n';
+    }
+
+    internal bool IsEmptyTableRow(TableRow row) => !row.IsHeader && IsLonePipeLine(row.Span.Start);
 
     internal static bool IsVisible(Block block) => block is not (LinkReferenceDefinitionGroup or LinkReferenceDefinition);
 
@@ -66,25 +115,12 @@ internal sealed class MarkdownParser(string source)
 
     private int SourceEnd(Block block)
     {
-        if (block is not Table table)
-        {
-            int last = Math.Min(block.Span.End, Source.Length - 1);
-            // A list can acquire a separator LF in its span once a following block starts.
-            // That separator does not change the list or the source reported to its hook.
-            if (block is ContainerBlock)
-                while (last >= block.Span.Start && Source[last] == '\n') last--;
-            return last;
-        }
-        // Empty GFM rows can have no span in Markdig. A pipe table still consumes
-        // one physical line per row plus the delimiter line, including a lone pipe.
-        int end = table.Span.Start;
-        for (int row = 0; row <= table.Count; row++)
-        {
-            end = Source.IndexOf('\n', end);
-            if (end < 0) return Source.Length - 1;
-            end++;
-        }
-        return end - 2;
+        int last = Math.Min(block.Span.End, Source.Length - 1);
+        // Containers and indented code can acquire a separator LF when a following
+        // block starts. It does not change the content or the source given to a hook.
+        if (block is ContainerBlock or (CodeBlock and not FencedCodeBlock))
+            while (last >= block.Span.Start && Source[last] == '\n') last--;
+        return last;
     }
 
     internal bool HasBlankLine(Block previous, Block current, bool insideQuote = false)
