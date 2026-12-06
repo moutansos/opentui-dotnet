@@ -1,0 +1,31 @@
+name: Provision OpenTUI runner once
+on:
+  push:
+    branches: [ci/bootstrap-homelab]
+
+permissions: {}
+
+jobs:
+  provision:
+    runs-on: [self-hosted, Linux, X64, homelab]
+    timeout-minutes: 10
+    steps:
+      - name: Install native build prerequisites
+        shell: bash
+        run: |
+          packages=(clang build-essential binutils python3 zlib1g-dev)
+          missing=()
+          for package in "${packages[@]}"; do
+            if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true) != 'install ok installed' ]]; then
+              missing+=("$package")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            elevate=()
+            if (( EUID != 0 )); then elevate=(sudo -n); fi
+            "${elevate[@]}" apt-get update
+            "${elevate[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+          mkdir -p /tmp/opencode
+          test -w /tmp/opencode
+          command -v clang cc readelf python3
