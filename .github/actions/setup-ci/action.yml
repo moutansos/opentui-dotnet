@@ -1,0 +1,27 @@
+name: Set up the OpenTUI runner
+description: Check Linux build dependencies, install the SDK, and restore checked source downloads.
+runs:
+  using: composite
+  steps:
+    - name: Check runner prerequisites
+      shell: bash
+      run: |
+        for tool in clang cc ld strip nm readelf python3; do
+          if ! command -v "$tool" >/dev/null; then
+            echo "::error::$tool is missing. Provision clang, build-essential, binutils, python3 and zlib1g-dev on the self-hosted runner."
+            exit 1
+          fi
+        done
+        mkdir -p /tmp/opencode
+        test -w /tmp/opencode
+    - uses: actions/setup-dotnet@v4
+      env:
+        DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/opentui-dotnet
+      with:
+        global-json-file: global.json
+    - name: Restore the local tool manifest
+      shell: bash
+      run: dotnet tool restore
+    - name: Restore checked source downloads from this runner
+      shell: bash
+      run: bash .github/scripts/source-cache.sh restore

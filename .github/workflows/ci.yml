@@ -1,26 +1,69 @@
-name: native-linux-x64
+name: OpenTUI CI
 on:
   push:
-    branches: [main, native-0.8]
+    branches: [main]
   pull_request:
-    branches: [main, native-0.8]
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+  workflow_dispatch:
+    inputs:
+      upload_packages:
+        description: Upload verified packages and matching native source from main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
+  quick:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.action != 'labeled' &&
+       !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Linux, X64, homelab]
+    timeout-minutes: 15
+    concurrency:
+      group: opentui-quick-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
         with:
-          global-json-file: global.json
-      - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
-      - run: dotnet tool restore
-      - run: python3 native/AbiGenerator/toolchain.py
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+      - name: Build production code and sandbox
+        run: dotnet script --disable-isolated-load-context build.csx -- --build
+      - name: Run the complete managed and native-backed test suite
+        run: dotnet test Bbt.OpenTui.Tests -c Release --no-build
+      - name: Keep checked source downloads on this runner
+        run: bash .github/scripts/source-cache.sh save
+
+  verify:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft && github.event.action == 'labeled' &&
+       github.event.label.name == 'ci:full' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Linux, X64, homelab]
+    timeout-minutes: 35
+    concurrency:
+      group: opentui-verify-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
       # Avoid cold-cache async process-output failures: dotnet-script/dotnet-script#794.
-      - run: dotnet script --disable-isolated-load-context build.csx -- --ci
+      - name: Run full tests, terminal checks, and packaged consumers
+        run: dotnet script --disable-isolated-load-context build.csx -- --ci
+      - name: Keep checked source downloads on this runner
+        run: bash .github/scripts/source-cache.sh save
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.upload_packages
         with:
-          name: packages-and-test-results
+          name: verified-opentui-packages-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
           path: |
             .build_output/packages/*.nupkg
-            Bbt.OpenTui.Tests/TestResults/
+            .build_output/source/*-corresponding-source.tar

@@ -123,9 +123,33 @@ immutable input/source-bundle verification without changing committed outputs,
 fixture tests, read-only ELF/header/dependency/inventory checks and an isolated
 `ot_context_abi_version` load/query (2).
 
-The separate `native-generated-abi-contract` workflow runs compiler/generator
-negatives and a real source-linked production ABI consumer as JIT, trimmed JIT
-and NativeAOT (`python3 native/AbiVerifier/verify.py`). It is not a NuGet consumer.
+### GitHub Actions
+
+The workflows use the repository's `self-hosted`, `Linux`, `X64`, `homelab`
+runner. PR jobs accept only source branches in this repository. Use a dedicated
+runner account or VM; repository writers can execute code on that runner.
+Provision Linux x64/glibc with Git, Python 3.12+, `clang`, `build-essential`,
+`binutils`, and `zlib1g-dev`. The runner account must be able to write its tool
+cache and `/tmp/opencode`. The workflow restores the SDK and tools and reuses
+source downloads from the runner's tool cache. The acquisition and Tree-sitter
+scripts still checksum the cached sources. Jobs do not install system packages.
+
+| Check | When it runs | Coverage |
+| --- | --- | --- |
+| `quick` | Same-repository non-draft PR revisions and pushes to `main` | Release solution build and the complete managed/native-backed test suite |
+| `verify` | Apply `ci:full` to a non-draft PR, or dispatch **OpenTUI CI** manually | Full `--ci`: tests, sandbox, real PTYs, acquisition, reproducible packaging and JIT/trim/single-file/AOT package consumers |
+| `native-contracts` | Apply `ci:native` to a non-draft PR, dispatch **Extended native contracts**, or wait for the weekly run on `main` | Online/offline acquisition and all seven focused source-linked verifier matrices |
+
+Before merging, apply `ci:full` after review and check successful `verify` on
+the exact PR revision being merged. Reapply the label after code changes or a
+base update; keeping a label on the PR does not schedule a new full run. Use
+`ci:native` as well for changes to the ABI, native pin, or low-level wrappers.
+Superseded quick jobs on the same PR are canceled. Main does not repeat the full
+matrix on every merge. For internal download testing, manually dispatch full CI
+on `main` with `upload_packages` enabled to retain the verified packages and
+corresponding native source for seven days.
+
+### Local verification
 
 Full `dotnet script build.csx -- --ci` includes the production solution, tests,
 sandbox `--check`/`--host-check`, and `verify-host.py`. It builds a fresh NuGet

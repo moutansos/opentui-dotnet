@@ -54,10 +54,11 @@ root.SetAction(result =>
                 Run("python3", args.ToArray());
             });
         if (b || c) Stage("Build", () => Run("dotnet", "build", "Bbt.OpenTui.slnx", "-c", "Release"));
-        if (t || c) Stage("Native tests", () => Run("dotnet", "test", "Bbt.OpenTui.Tests", "-c", "Release"));
+        string[] noBuild = b || c ? ["--no-build"] : [];
+        if (t || c) Stage("Native tests", () => Run("dotnet", ["test", "Bbt.OpenTui.Tests", "-c", "Release", ..noBuild]));
         // Headless render of every demo; the interactive menu is verified by hand.
-        if (t || c) Stage("Sandbox demos", () => Run("dotnet", "run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", "--", "--check"));
-        if (t || c) Stage("Hosted tree", () => Run("dotnet", "run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", "--", "--host-check"));
+        if (t || c) Stage("Sandbox demos", () => Run("dotnet", ["run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", ..noBuild, "--", "--check"]));
+        if (t || c) Stage("Hosted tree", () => Run("dotnet", ["run", "--project", "Bbt.OpenTui.Sandbox", "-c", "Release", ..noBuild, "--", "--host-check"]));
         if (t || c) Stage("Host terminal lifecycle", () => Run("python3", "native/verify-host.py", "Bbt.OpenTui.Sandbox/bin/Release/net10.0/Bbt.OpenTui.Sandbox"));
         if (t || c) Stage("Terminal controls PTY", () => Run("python3", "native/verify-terminal-controls.py", "Bbt.OpenTui.Sandbox/bin/Release/net10.0/Bbt.OpenTui.Sandbox"));
         if (t || c) Stage("Console overlay PTY", () => Run("python3", "native/verify-console-overlay.py", "Bbt.OpenTui.Sandbox/bin/Release/net10.0/Bbt.OpenTui.Sandbox"));
