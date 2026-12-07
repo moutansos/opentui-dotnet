@@ -54,7 +54,7 @@ public sealed class SelectionCoordinator
     private long version;
     private long gestureVersion, updateVersion;
     private long mappedGeometry;
-    private (long? Anchor, long? Extent) bitmapSources;
+    private (long? Anchor, long? Extent) gestureSources;
     private (Renderable Target, CellPoint Point, long Timestamp, SelectionBehavior Behavior)? click;
     private IDisposable? autoScroll;
     private double scrollCells;
@@ -265,17 +265,30 @@ public sealed class SelectionCoordinator
         Apply(static () => { });
     }
 
-    // Record bitmap source revisions with the admitted hit, before a participant's callback
+    internal void TerminalViewportChanged(EmbeddedTerminalRenderable terminal)
+    {
+        if (touched.ContainsKey(terminal) || (gesture is { } active &&
+            (ReferenceEquals(active.AnchorTarget, terminal) || ReferenceEquals(active.ExtentTarget, terminal))))
+            Reconcile();
+    }
+
+    // Record source revisions with the admitted hit, before a participant's callback
     // can replace an endpoint that has not yet been added to touched.
-    private static long? BitmapSource(Renderable target) => (target as ASCIIFontRenderable)?.SelectionSourceRevision;
+    private static long? GestureSource(Renderable target) => target switch
+    {
+        ASCIIFontRenderable font => font.SelectionSourceRevision,
+        EmbeddedTerminalRenderable terminal => terminal.SelectionSourceRevision,
+        _ => null,
+    };
 
     private bool ProjectionInvalidated() =>
-        (gesture is { } active && (bitmapSources.Anchor != BitmapSource(active.AnchorTarget) ||
-            bitmapSources.Extent != BitmapSource(active.ExtentTarget))) || touched.Keys.Any(node => node switch
+        (gesture is { } active && (gestureSources.Anchor != GestureSource(active.AnchorTarget) ||
+            gestureSources.Extent != GestureSource(active.ExtentTarget))) || touched.Keys.Any(node => node switch
     {
         TextFlowRenderable text => text.ProjectionOverwritten || gesture is not null && text.GestureDocumentChanged,
         TextTableRenderable table => gesture is not null && table.GestureDocumentChanged,
         ASCIIFontRenderable font => gesture is not null && font.GestureDocumentChanged,
+        EmbeddedTerminalRenderable terminal => gesture is not null && terminal.GestureDocumentChanged,
         _ => false,
     });
 
@@ -378,6 +391,9 @@ public sealed class SelectionCoordinator
         foreach (Renderable node in nodes)
         {
             if (!Eligible(node) || reconcileAgain) return;
+            // Keep an existing terminal projection while a frame is pending. A new
+            // intermediate participant must wait for its own composed source to present.
+            if (node is EmbeddedTerminalRenderable { CanProjectSelection: false }) continue;
             var local = new LocalSelection(ReferenceEquals(node, first) ? new(selection.Anchor) : forward ? StartEdge : EndEdge,
                 ReferenceEquals(node, last) ? new(selection.Focus) : forward ? EndEdge : StartEdge,
                 ReferenceEquals(node, first) || ReferenceEquals(node, last) ? selection.Behavior : SelectionBehavior.Cell,
@@ -557,9 +573,9 @@ public sealed class SelectionCoordinator
                 click = null;
                 return;
             }
-            long? source = BitmapSource(target);
+            long? source = GestureSource(target);
             gesture = new(target, local, target, local, behavior ?? NextClick(target, position), true);
-            bitmapSources = (source, source);
+            gestureSources = (source, source);
             pointer = position;
             mappedGeometry = geometry;
         });
@@ -580,6 +596,7 @@ public sealed class SelectionCoordinator
         bool StartTargetCurrent() => !interrupted() && context.Session.AcceptsSceneOperations &&
             eligibility == target.SelectionEligibilityRevision && stillCurrent() && Eligible(target);
         bool StartHitCurrent() => geometry == context.SelectionGeometryRevision && context.SelectionGeometryPresented &&
+            target is not EmbeddedTerminalRenderable { SelectionContentPresented: false } &&
             ReferenceEquals(context.HitTest(position), target);
     }
 
@@ -613,7 +630,8 @@ public sealed class SelectionCoordinator
         if (ProjectionInvalidated()) { Reset(); return false; }
         if (pointer != position) click = null;
         pointer = position;
-        if (!context.SelectionGeometryPresented) return false;
+        if (!context.SelectionGeometryPresented || active.AnchorTarget is EmbeddedTerminalRenderable { SelectionContentPresented: false })
+            return false;
         Renderable? hit = context.HitTest(position);
         if (active.AnchorTarget is EditBufferRenderable editor)
         {
@@ -634,11 +652,12 @@ public sealed class SelectionCoordinator
         if (!Eligible(hit) && active.AnchorTarget is TextTableRenderable table && ReferenceEquals(active.ExtentTarget, table) &&
             (hit is null || table.AncestorChain().Contains(hit)) && context.Root.PaintBoxCore.Cells.Contains(position))
             hit = table; // The table can extend its grid/column drag through blank viewport cells.
+        if (hit is EmbeddedTerminalRenderable { SelectionContentPresented: false }) return false;
         if (Eligible(hit) && (hit is not EditBufferRenderable || ReferenceEquals(hit, active.AnchorTarget)))
         {
             var next = active with { ExtentTarget = hit!, Focus = Local(hit!, position) };
             gesture = next;
-            bitmapSources.Extent = BitmapSource(hit!);
+            gestureSources.Extent = GestureSource(hit!);
             long geometry = context.SelectionGeometryRevision;
             bool remap = mappedGeometry != geometry;
             mappedGeometry = geometry;

@@ -57,6 +57,8 @@ await host.RunAsync();
   using Kitty, Sixel or Unicode blocks, with checked Kitty transport status.
 - [Native video](native/CONTEXT-VIDEO.md): play H.264 video with optional AAC audio
   through the native scene.
+- [Embedded terminal](native/CONTEXT-EMBEDDED-TERMINAL.md): render VT output and route
+  keys, mouse, paste and replies to an application-owned PTY.
 - [Native audio](native/CONTEXT-AUDIO.md): loaded sounds, playback and device-free mixing,
   with a managed ICY stream demuxer and the pinned ABI's media limits.
 - [Clipboard guide](native/CONTEXT-CLIPBOARD.md): explicit host clipboard access,

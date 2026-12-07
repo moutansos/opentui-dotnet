@@ -365,6 +365,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         }
         if (terminalFocused == focus.IsFocused) return;
         terminalFocused = focus.IsFocused;
+        if (!focus.IsFocused) pointers?.ForgetForwardedPresses();
         NotifyInput(TerminalFocusChanged, focus);
     }
 
@@ -983,6 +984,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         if (stopping.IsCancellationRequested) return;
         Context.Session.RequireNoRetainedDraft();
         acquired = true;
+        Context.HostStopping = stopping.Token;
         Context.WidgetFocusChanged += focusChanged;
         Context.Selection.Changed += selectionChanged;
         decoder = new(Context.Session, options.Input, options.TimeProvider,
@@ -1199,6 +1201,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
             pointers = null;
             RenderContext.TryCleanup(() => Context.SetCaptured(null), errors);
             RenderContext.TryCleanup(() => Context.Selection.Finish(), errors);
+            Context.HostStopping = default;
             if (mouseEnabled && setupAlternateScreen is null)
                 RenderContext.TryCleanup(renderer.DisableMouse, errors);
             acquired = false;

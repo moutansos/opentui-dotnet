@@ -517,6 +517,7 @@ internal sealed class NativeOwnerState
             NativeResourceKind.ImageLease => Native.ot_image_pixels_release(Pointer, &handle),
             NativeResourceKind.EncodedUnicode => Native.ot_unicode_destroy(Pointer, &handle),
             NativeResourceKind.AudioEngine => Native.ot_audio_destroy(Pointer, &handle),
+            NativeResourceKind.EmbeddedTerminal => Native.ot_embedded_terminal_destroy(Pointer, &handle),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         Check(status, "release " + kind, handle);

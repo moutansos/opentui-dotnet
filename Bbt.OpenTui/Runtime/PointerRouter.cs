@@ -14,6 +14,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     private uint viewportOffset;
     private KeyModifiers modifiers;
     private object inputEpoch = new();
+    private Dictionary<MouseButton, (Renderable Target, Func<bool> IsCurrent)>? forwardedPresses;
 
     internal Renderable? Captured => context.CapturedCore;
     internal long MouseEpoch { get; private set; }
@@ -31,6 +32,35 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         bool outsideFooter = footer is { } size && ((uint)position.X >= (uint)size.Width || (uint)position.Y >= (uint)size.Height);
         hasPointer = true;
         modifiers = mouse.Modifiers;
+        if (forwardedPresses is { Count: > 0 } presses)
+        {
+            MouseButton button = mouse.Button;
+            if (mouse.Kind == MouseEventKind.Up && button == MouseButton.None)
+                button = context.CapturedButton != MouseButton.None ? context.CapturedButton :
+                    presses.Count == 1 ? presses.Keys.Single() : MouseButton.None;
+
+            if (mouse.Kind == MouseEventKind.Down) presses.Remove(button);
+            if (mouse.Kind is MouseEventKind.Drag or MouseEventKind.Up && presses.TryGetValue(button, out var press))
+            {
+                bool current = press.IsCurrent();
+                if (mouse.Kind == MouseEventKind.Up || !current) presses.Remove(button);
+                if (current && !ReferenceEquals(Captured, press.Target))
+                {
+                    if (mouse.Kind == MouseEventKind.Drag && Captured is null) context.SetCaptured(press.Target, button);
+                    else
+                    {
+                        // Keep any other button's capture. A press without a drag is owed
+                        // its Up, without manufacturing a DragEnd or Drop.
+                        var routed = new PointerEventArgs(Kind(mouse), position, button, mouse.Modifiers,
+                            ScrollDirection.None, null, mouse) { Target = press.Target };
+                        Bubble(routed, epoch);
+                        NotifyHost(publisher, hostHandlers, mouse, epoch);
+                        return;
+                    }
+                    if (Interrupted(epoch)) return;
+                }
+            }
+        }
         // A scene gesture keeps its existing capture. Otherwise the post-process overlay
         // can consume the report above the native hit list for the delivered frame.
         if (footer is not { Height: 0 } && Captured is null && console?.HandleMouse(mouse, position) == true)
@@ -73,6 +103,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
             {
                 var capturedEvent = Pointer(Kind(mouse), position, mouse, owner);
                 Bubble(capturedEvent, epoch);
+                RememberForwardedPress(capturedEvent, owner, epoch);
                 if (mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left &&
                     !capturedEvent.DefaultPrevented && !Interrupted(epoch) && context.Selection.OwnsPointer(owner))
                     context.Selection.Drag(position);
@@ -94,14 +125,20 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         Bubble(delivered, epoch);
         if (mouse.Kind == MouseEventKind.Down && mouse.Button == MouseButton.Left && !delivered.DefaultPrevented && !Interrupted(epoch))
             context.Selection.Press(hit, position, () => Interrupted(epoch));
-        // Capture starts on the first left drag, not the press: a click that never moves
-        // must not omit the node from the next hit list. Later motion stays on the owner,
-        // including outside its bounds, until the button comes up or the node leaves the tree.
+        RememberForwardedPress(delivered, hit, epoch);
         if (mouse.Kind == MouseEventKind.Drag && mouse.Button == MouseButton.Left
             && !delivered.DefaultPrevented && !Interrupted(epoch))
             context.SetCaptured(hit);
         else if (mouse.Kind == MouseEventKind.Up && epoch == MouseEpoch) context.SetCaptured(null);
         NotifyHost(publisher, hostHandlers, mouse, epoch);
+    }
+
+    private void RememberForwardedPress(PointerEventArgs pointer, Renderable target, long epoch)
+    {
+        // A terminal can forward several buttons while one shared selection or drag
+        // owns capture. Only a press actually sent to the child starts a route.
+        if (pointer.ForwardedPressIsCurrent is { } current && current() && !Interrupted(epoch))
+            (forwardedPresses ??= [])[pointer.Button] = (target, current);
     }
 
     /// <summary>Drops hover when the node under the pointer stops being effectively visible.
@@ -111,6 +148,18 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
     internal void HoverEnded(Renderable node)
     {
         if (ReferenceEquals(hovered, node)) hovered = null;
+        if (forwardedPresses is { Count: > 0 } presses)
+            foreach (var (button, press) in presses)
+                if (ReferenceEquals(press.Target, node)) presses.Remove(button);
+    }
+
+    internal void ForgetForwardedPresses()
+    {
+        if (forwardedPresses is not { Count: > 0 } presses) return;
+        bool release = Captured is { } owner && !context.Selection.OwnsPointer(owner) &&
+            presses.TryGetValue(context.CapturedButton, out var press) && ReferenceEquals(press.Target, owner);
+        presses.Clear();
+        if (release) context.SetCaptured(null);
     }
 
     internal long ResetMouse()
@@ -118,6 +167,7 @@ internal sealed class PointerRouter(RenderContext context, Func<bool> interrupte
         long epoch = ++MouseEpoch;
         inputEpoch = new();
         hovered = null;
+        forwardedPresses?.Clear();
         hasPointer = false;
         context.SetCaptured(null);
         return epoch;

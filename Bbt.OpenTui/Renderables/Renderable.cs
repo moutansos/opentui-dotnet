@@ -492,6 +492,9 @@ public partial class Renderable : BaseRenderable
     /// Not called for a key that focused this node during the same dispatch, and not called for releases.</summary>
     protected virtual void OnKeyDown(KeyEventArgs key) { }
 
+    /// <summary>Runs for a key release after this node's public handlers, unless default was prevented.</summary>
+    protected virtual void OnKeyUp(KeyEventArgs key) { }
+
     /// <summary>Runs for one paste after this node's public handlers, unless default was prevented.</summary>
     protected virtual void OnPaste(PasteEventArgs paste) { }
 
@@ -634,7 +637,8 @@ public partial class Renderable : BaseRenderable
         if (!IsCurrentTarget(input) || input.DefaultPrevented || interrupted() || pressCurrent?.Invoke() == false) return;
         switch (input)
         {
-            case KeyEventArgs key when key.Kind != KeyEventKind.Release: OnKeyDown(key); break;
+            case KeyEventArgs { Kind: KeyEventKind.Release } key: OnKeyUp(key); break;
+            case KeyEventArgs key: OnKeyDown(key); break;
             case PasteEventArgs pasted: OnPaste(pasted); break;
             case PointerEventArgs pointer:
                 pointer.LocalPosition = Local(pointer.Position);
