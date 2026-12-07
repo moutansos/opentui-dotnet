@@ -75,6 +75,7 @@ var nativeImages = new NativeImageTests();
 var nativeAudio = new NativeAudioEngineTests();
 var icy = new IcyStreamDemuxerTests();
 var imageRenderables = new ImageRenderableTests();
+var videos = new VideoRenderableTests();
 var kittyImages = new KittyImageTransportTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
@@ -639,6 +640,31 @@ var splitFooter = new SplitFooterTests();
         ($"Image/{nameof(kittyImages.FreshKittyReplyCannotSwallowCtrlCAfterCancellingTransport)}/{mode}/BeforeCleanup={beforeCleanup}",
             (Func<Task>)(() => kittyImages.FreshKittyReplyCannotSwallowCtrlCAfterCancellingTransport(mode, beforeCleanup))))),
     ($"Image/{nameof(kittyImages.ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry)}", kittyImages.ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry),
+    ($"Video/{nameof(videos.PlaysToEndWithMonotonicOwnerEventsAndDifferentPresentedFrames)}", videos.PlaysToEndWithMonotonicOwnerEventsAndDifferentPresentedFrames),
+    ($"Video/{nameof(videos.PausedSeekProducesPreviewSynchronouslyAndFailedReplacementClearsIt)}", videos.PausedSeekProducesPreviewSynchronouslyAndFailedReplacementClearsIt),
+    ($"Video/{nameof(videos.DestroyDuringPendingPlaybackKeepsTheFenceAndRetiresFrameDemand)}", videos.DestroyDuringPendingPlaybackKeepsTheFenceAndRetiresFrameDemand),
+    ($"Video/{nameof(videos.ADecodeFailureIsReportedFromPausedSeekAndCanBeRetried)}", videos.ADecodeFailureIsReportedFromPausedSeekAndCanBeRetried),
+    ($"Video/{nameof(videos.AnUnpaintedSeekCanFailLaterInNativePaintAndRaisesOneError)}", videos.AnUnpaintedSeekCanFailLaterInNativePaintAndRaisesOneError),
+    .. new[] { false, true }.SelectMany(pauseInPresented => new[] { false, true }.Select(resumeInListener =>
+        ($"Video/{nameof(videos.PausingInFrameListenersKeepsTheCompletedPaintObservation)}/{pauseInPresented}/{resumeInListener}",
+            (Func<Task>)(() => videos.PausingInFrameListenersKeepsTheCompletedPaintObservation(pauseInPresented, resumeInListener))))),
+    ($"Video/{nameof(videos.PausingInAVideoListenerKeepsTheOtherPaintObservations)}", videos.PausingInAVideoListenerKeepsTheOtherPaintObservations),
+    .. new[] { false, true }.Select(reenterOnSeeked =>
+        ($"Video/{nameof(videos.ReentrantSeekSupersedesOlderNotificationsBetweenSubscribers)}/{reenterOnSeeked}",
+            (Func<Task>)(() => videos.ReentrantSeekSupersedesOlderNotificationsBetweenSubscribers(reenterOnSeeked)))),
+    ($"Video/{nameof(videos.ReentrantSeekToTheSamePositionStillNotifiesLaterTimeSubscribersOnce)}", videos.ReentrantSeekToTheSamePositionStillNotifiesLaterTimeSubscribersOnce),
+    ($"Video/{nameof(videos.SeekedCanReturnToTheTimeBeingReportedWithoutCancelingItsRemainingListeners)}", videos.SeekedCanReturnToTheTimeBeingReportedWithoutCancelingItsRemainingListeners),
+    .. new[] { false, true }.Select(seekToEnd =>
+        ($"Video/{nameof(videos.ReentrantUnhostedRenderKeepsEndAfterAllFinalTimeListeners)}/{seekToEnd}",
+            (Func<Task>)(() => videos.ReentrantUnhostedRenderKeepsEndAfterAllFinalTimeListeners(seekToEnd)))),
+    ($"Video/{nameof(videos.ReentrantEndObservationFollowsTheTimeUpdateThatSupersededAnOlderOne)}", videos.ReentrantEndObservationFollowsTheTimeUpdateThatSupersededAnOlderOne),
+    .. new[] { "resume", "stop", "seek", "replace" }.Select(interruption =>
+        ($"Video/{nameof(videos.FinalTimeListenerCanInterruptEndDelivery)}/{interruption}",
+            (Func<Task>)(() => videos.FinalTimeListenerCanInterruptEndDelivery(interruption)))),
+    ($"Video/{nameof(videos.ReadyThatSeeksThenThrowsClearsAutoplayForThatPlayer)}", videos.ReadyThatSeeksThenThrowsClearsAutoplayForThatPlayer),
+    ($"Video/{nameof(videos.ThrowingReadyForAnOldPlayerLeavesTheReplacementPlaying)}", videos.ThrowingReadyForAnOldPlayerLeavesTheReplacementPlaying),
+    ($"Video/{nameof(videos.HiddenVideoLoopsAndReadyHandlersCanReplaceOrCancelAutoplay)}", videos.HiddenVideoLoopsAndReadyHandlersCanReplaceOrCancelAutoplay),
+    ($"Video/{nameof(videos.BorrowedSceneKeepsPlayingAcrossHostsAndSuccessfulReplacement)}", videos.BorrowedSceneKeepsPlayingAcrossHostsAndSuccessfulReplacement),
     ($"Audio/{nameof(nativeAudio.NoDeviceMixUsesNativeVoicesAndGainsAndPreservesTheCursorAcrossStop)}", nativeAudio.NoDeviceMixUsesNativeVoicesAndGainsAndPreservesTheCursorAcrossStop),
     ($"Audio/{nameof(nativeAudio.DecodeFailureAndVoiceExhaustionReportCheckedStatusesAndAllowRecovery)}", nativeAudio.DecodeFailureAndVoiceExhaustionReportCheckedStatusesAndAllowRecovery),
     ($"Audio/{nameof(nativeAudio.TokensAreEngineScopedAndOwnerCloseRetiresLiveEngines)}", nativeAudio.TokensAreEngineScopedAndOwnerCloseRetiresLiveEngines),

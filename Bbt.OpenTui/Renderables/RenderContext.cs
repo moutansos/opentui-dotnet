@@ -662,8 +662,10 @@ public sealed partial class RenderContext : IDisposable
     public FrameSubmission Render(Color? background = null, bool force = false) => Mutate(() =>
     {
         if (Session.Hosted || Session.IsDetached) throw new InvalidOperationException("The host owns frame submission for this scene.");
-        return RenderAttempt(background, force, true, static () => false,
+        FrameSubmission submission = RenderAttempt(background, force, true, static () => false,
             NativeSession.DefaultLayoutRounds, NativeSession.DefaultHostRequests)!;
+        ObserveVideos();
+        return submission;
     });
 
     internal void CopyScrollbackFrame(OptimizedBuffer destination, Color background) => Mutate(() =>
@@ -981,6 +983,8 @@ public sealed partial class RenderContext : IDisposable
         reservedCompositeParts?.Clear();
         Selection.DiscardAfterOwnerExit();
         live.Clear();
+        videos.Clear();
+        PaceVideo = null;
         lifecycle.Clear();
         registrations.Clear();
         geometrySubscribers.Clear();

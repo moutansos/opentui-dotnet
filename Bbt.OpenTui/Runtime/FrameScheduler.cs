@@ -30,6 +30,10 @@ internal sealed class FrameScheduler : IDisposable
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
     private bool splitControlBlocked;
+    private VideoRenderable[]? videosToObserve;
+    private int nextVideo;
+    private IEnumerator<object?>? videoObservation;
+    private bool videoObservationQueued;
     private (FrameRenderedEventArgs Attempt, FrameSubmission Submission, Exception? CallbackFailure, long Started, long StatsEpoch)? awaiting;
     private readonly CliRendererOptions options;
 
@@ -49,6 +53,7 @@ internal sealed class FrameScheduler : IDisposable
         this.stopping = stopping;
         this.applyPendingResize = applyPendingResize;
         context.Invalidated += UpdateSchedule;
+        context.AttachVideoClock(fps => animation.Register(fps, static (_, _, _, _) => { }));
     }
 
     private bool Live => started || context.HasLiveUpdatesFor(host);
@@ -60,10 +65,11 @@ internal sealed class FrameScheduler : IDisposable
     private bool AnimationDue => animation.NextTickMilliseconds() <= animation.Now(clock.GetTimestamp()).TotalMilliseconds;
     internal bool IsReady => ready;
     internal bool HasUnpublishedFrame => awaiting is not null;
+    internal bool HasDeferredVideoObservation => videosToObserve is not null && !Paused && context.CanObserveVideos;
     internal bool HasFutureAnimationWake => timer is not null && !scheduled && !AnimationDue;
     internal SchedulerState State => new(frameId, context.IsDirty, Live, Paused, scheduled || (wakeAt is not null && AnimationDue),
         awaiting is not null || skippedAt is not null || (ready && context.Session.RendererState.FramePending),
-        ready && !Paused && (FrameDemand || AnimationDue), rendering, publishing, HasFutureAnimationWake);
+        ready && !Paused && (FrameDemand || AnimationDue), rendering, publishing, HasFutureAnimationWake, HasDeferredVideoObservation);
 
     internal RendererStats GetStats() => statistics.Snapshot(context.Session.GetStats());
 
@@ -204,6 +210,18 @@ internal sealed class FrameScheduler : IDisposable
     internal void UpdateSchedule()
     {
         if (disposed || rendering || !ready || stopping() || host.TryStopOnTerminalCancellation()) return;
+        if (HasDeferredVideoObservation)
+        {
+            // A frame listener may interrupt after paint without leaving any demand to paint again.
+            // Finish those observations in their own owner turn before trying another frame.
+            CancelScheduled();
+            if (!publishing && !videoObservationQueued)
+            {
+                videoObservationQueued = true;
+                deliver(ResumeVideoObservation);
+            }
+            return;
+        }
         bool live = Live;
         if (!live || Paused) lastCallback = null;
         if (Paused || awaiting is not null || skippedAt is not null || context.Session.RendererState.FramePending)
@@ -277,6 +295,43 @@ internal sealed class FrameScheduler : IDisposable
         else UpdateSchedule();
     }
 
+    private bool Interrupted(int active) => interruption != active || Paused || stopping() || host.TryStopOnTerminalCancellation();
+
+    private void ObserveVideosAfterFrame(int active)
+    {
+        videosToObserve = context.SnapshotVideos();
+        nextVideo = 0;
+        ObservePendingVideos(active);
+    }
+
+    private void ObservePendingVideos(int active)
+    {
+        while (videosToObserve is { } videos && nextVideo < videos.Length && context.CanObserveVideos)
+        {
+            if (Interrupted(active)) return;
+            videoObservation ??= videos[nextVideo].ObservePlayback();
+            if (videoObservation?.MoveNext() == true) continue;
+            videoObservation?.Dispose();
+            videoObservation = null;
+            nextVideo++;
+        }
+        ClearVideoObservation();
+    }
+
+    private void ClearVideoObservation()
+    {
+        videoObservation?.Dispose();
+        videoObservation = null;
+        videosToObserve = null;
+    }
+
+    private void ResumeVideoObservation()
+    {
+        try { if (!disposed) ObservePendingVideos(interruption); }
+        finally { videoObservationQueued = false; }
+        UpdateSchedule();
+    }
+
     private void RenderFrame()
     {
         // A control write can fail after this frame was scheduled, but before the host's
@@ -289,7 +344,7 @@ internal sealed class FrameScheduler : IDisposable
         rendering = true;
         int active = interruption;
         Dictionary<Renderable, ulong>? animated = null;
-        bool Interrupted() => interruption != active || Paused || stopping() || host.TryStopOnTerminalCancellation();
+        bool WasInterrupted() => Interrupted(active);
         void ObserveAnimationNodes()
         {
             if (animated is not null || animation.HasObservedNodes) animation.ObserveNodes(animated);
@@ -298,7 +353,7 @@ internal sealed class FrameScheduler : IDisposable
         {
             // A queued tick can see a foreign presentation settle before its output pulse runs.
             applyPendingResize();
-            if (Interrupted()) return;
+            if (WasInterrupted()) return;
             bool split = host.ScreenMode == ScreenMode.SplitFooter;
             if (split && !host.PrepareSplitFrame())
             {
@@ -317,7 +372,7 @@ internal sealed class FrameScheduler : IDisposable
             TimeSpan animationTime = animation.Now(now);
             Exception? retirementError = null;
             void ReportCleanup(Exception error) => retirementError = Combine(retirementError, error);
-            FrameSubmission? submission = context.RenderAttempt(null, force, useMouse: true, Interrupted,
+            FrameSubmission? submission = context.RenderAttempt(null, force, useMouse: true, WasInterrupted,
                 options.MaxLayoutRounds, options.MaxHostRequests, RunCallbacks,
                 ReportCleanup, split ? frame => host.SubmitSplitFrame(frame, force, ReportCleanup) : null,
                 node => (animated ??= new(ReferenceEqualityComparer.Instance))[node] = node.AnimationRateVersion,
@@ -328,6 +383,7 @@ internal sealed class FrameScheduler : IDisposable
                 // The ticket has now been cancelled; apply the queued size even if paused.
                 // The host discards it if this interruption was a stop instead.
                 applyPendingResize();
+                ObserveVideosAfterFrame(active);
                 return;
             }
             ObserveAnimationNodes();
@@ -354,11 +410,12 @@ internal sealed class FrameScheduler : IDisposable
                 throw Combine(retirementError, new InvalidOperationException("Native frame commit failed; no output was accepted."));
             if (retirementError is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(retirementError).Throw();
             OutputProgress();
+            ObserveVideosAfterFrame(active);
 
             void RunCallbacks()
             {
                 long started = clock.GetTimestamp();
-                context.InvokeFrameCallbacks(host, elapsed, Interrupted, () => animation.RunFrame(animationTime, Interrupted));
+                context.InvokeFrameCallbacks(host, elapsed, WasInterrupted, () => animation.RunFrame(animationTime, WasInterrupted));
                 if (statsEpoch == statistics.Epoch) statistics.LastCallbackTime = clock.GetElapsedTime(started);
             }
 
@@ -368,10 +425,10 @@ internal sealed class FrameScheduler : IDisposable
                 {
                     TimeSpan delta = lastPostProcess is { } previousPaint ? animationTime - previousPaint : TimeSpan.Zero;
                     lastPostProcess = animationTime;
-                    host.InvokePostProcesses(draft, delta, Interrupted);
+                    host.InvokePostProcesses(draft, delta, WasInterrupted);
                 }
                 else lastPostProcess = null;
-                if (!Interrupted()) host.ConsoleOverlay?.Paint(draft.Surface, host.Width, host.Height);
+                if (!WasInterrupted()) host.ConsoleOverlay?.Paint(draft.Surface, host.Width, host.Height);
             }
         }
         catch (PostProcessCallbackException error)
@@ -385,6 +442,7 @@ internal sealed class FrameScheduler : IDisposable
             ObserveAnimationNodes();
             host.ReportPostProcessFailure(error.InnerException!);
             applyPendingResize();
+            ObserveVideosAfterFrame(active);
         }
         finally
         {
@@ -406,6 +464,8 @@ internal sealed class FrameScheduler : IDisposable
     {
         disposed = true;
         context.Invalidated -= UpdateSchedule;
+        context.DetachVideoClock();
+        ClearVideoObservation();
         Exception? failure = awaiting?.CallbackFailure;
         awaiting = null;
         CancelScheduled();

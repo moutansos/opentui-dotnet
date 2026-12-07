@@ -1186,7 +1186,9 @@ also include future work. Neither inventory implies managed support for every ex
 | Markdown | Native text, structured boxes, code and tables with retained streamed block identities | [Streaming Markdown](#streaming-markdown). |
 | ASCII fonts | Seven bundled single/multi-color faces, owned-buffer draws and selectable bitmap banners | [Single-run text and source copy](#bitmap-fonts). |
 | Images | Native image source, fit, crop, Kitty, Sixel and block fallback | [Image resources, widget and transport](../../native/CONTEXT-IMAGES.md). |
-| Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
+| Video | Local H.264/AAC playback, fit, crop, seek and UI-thread playback events | [Video controls, clock and lifetime](../../native/CONTEXT-VIDEO.md). |
+| Audio | Loaded sounds, native mixing and managed ICY demuxing | [Checked audio limits](../../native/CONTEXT-AUDIO.md); stream playback and capture remain in [#123](https://github.com/moutansos/opentui-dotnet/issues/123). |
+| Embedded terminal | Deferred | [#124](https://github.com/moutansos/opentui-dotnet/issues/124). |
 | Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
 | Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |
 

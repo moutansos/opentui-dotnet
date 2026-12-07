@@ -9,6 +9,8 @@
     <Compile Include="../../Bbt.OpenTui/Renderables/SelectionCoordinator.cs;../../Bbt.OpenTui/Renderables/EditBufferRenderable.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Renderables/TextTable*.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Renderables/ASCIIFontRenderable.cs;../../Bbt.OpenTui/Rendering/ASCIIFont.cs;../../Bbt.OpenTui/Rendering/ASCIIFontFace.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/ImageRenderable.cs;../../Bbt.OpenTui/Rendering/NativeImage.cs;../../Bbt.OpenTui/Rendering/ImagePixelLease.cs" Link="Production/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui/Renderables/VideoRenderable.cs;../../Bbt.OpenTui/Renderables/RenderContext.Video.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Renderables/BaseRenderable.cs;../../Bbt.OpenTui/Renderables/Renderable.cs;../../Bbt.OpenTui/Renderables/RenderContext.cs;../../Bbt.OpenTui/Renderables/SceneLayout.cs;../../Bbt.OpenTui/Renderables/BoxRenderable.cs;../../Bbt.OpenTui/Renderables/TextRenderable.cs;../../Bbt.OpenTui/Renderables/TextNode.cs;../../Bbt.OpenTui/Renderables/Focus.cs;../../Bbt.OpenTui/Renderables/Lifecycle.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Layout/LayoutOptions.cs;../../Bbt.OpenTui/Input/InputEventArgs.cs;../../Bbt.OpenTui/Input/PointerEventArgs.cs;../../Bbt.OpenTui/Text/*.cs" Link="Production/%(Filename)%(Extension)" />
     <PackageReference Include="MSTest.TestFramework" />

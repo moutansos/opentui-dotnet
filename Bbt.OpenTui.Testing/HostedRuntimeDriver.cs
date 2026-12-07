@@ -8,7 +8,7 @@ using Bbt.OpenTui.Runtime;
 namespace Bbt.OpenTui.Testing;
 
 /// <summary>Drives the production host, Context owner, scheduler, input decoder and native scene
-/// with a manual clock. There are no wall-clock sleeps, terminal I/O or second runtime: raw bytes, resizes and EOF
+/// with a manual clock by default. There are no wall-clock sleeps, terminal I/O or second runtime: raw bytes, resizes and EOF
 /// enter through the host's input-source seam, exactly as a terminal reader delivers them. Call operations from the
 /// test, not from UI callbacks, where they run inline and cannot wait for queued work.</summary>
 internal sealed class HostedRuntimeDriver : IAsyncDisposable
@@ -18,6 +18,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private readonly DriverInput source = new();
     private readonly bool recordHistory;
+    private readonly bool realTime;
     private Task? run;
     private bool runObserved, disposed;
     private long presentations, lastChangedPresentation;
@@ -39,22 +40,25 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// <param name="terminal">Runs native terminal setup against memory output, so startup queries and
     /// protocol negotiation follow the terminal path without touching a real terminal.</param>
     /// <param name="borrowedScene">Optional reusable memory scene; the new host supplies its own clock and input.</param>
+    /// <param name="realTime">Use system pacing for native media with its own wall clock. Await events; manual advances do not drive frames.</param>
     internal HostedRuntimeDriver(int width = 20, int height = 3, bool terminal = false, TerminalInputOptions? input = null,
         SessionOutput? output = null, SessionOptions? sessionOptions = null, CliRendererOptions? options = null, bool alternateScreen = true,
         SceneTestMode sceneMode = SceneTestMode.Verify, RenderContext? borrowedScene = null, int targetFps = 10,
-        bool headlessKittyInput = false, bool recordHistory = true)
+        bool headlessKittyInput = false, bool recordHistory = true, bool realTime = false)
     {
         if (!Enum.IsDefined(sceneMode)) throw new ArgumentOutOfRangeException(nameof(sceneMode));
         if (borrowedScene is not null && (terminal || output is not null || sessionOptions is not null))
             throw new ArgumentException("Supply a borrowed memory scene or select Session creation options.", nameof(borrowedScene));
         if (headlessKittyInput && terminal) throw new ArgumentException("A terminal test negotiates Kitty input over the wire.", nameof(headlessKittyInput));
-        options = (options ?? new()) with { TimeProvider = Clock, TargetFps = targetFps, Input = input ?? options?.Input ?? new() };
+        TimeProvider timeProvider = realTime ? TimeProvider.System : Clock;
+        options = (options ?? new()) with { TimeProvider = timeProvider, TargetFps = targetFps, Input = input ?? options?.Input ?? new() };
         this.recordHistory = recordHistory;
+        this.realTime = realTime;
         Host = borrowedScene is not null ? new(borrowedScene, null, false, options, () => source, headlessKittyInput: headlessKittyInput)
             : terminal
             ? CliRenderer.CreateTerminal(output ?? SessionOutput.MemoryOutput(), () => source, alternateScreen, options,
                 width: width, height: height, sessionOptions: sessionOptions)
-            : new(new RenderContext(new NativeSession(width, height, output, sessionOptions, timeProvider: Clock)),
+            : new(new RenderContext(new NativeSession(width, height, output, sessionOptions, timeProvider: timeProvider)),
                 null, true, options, () => source, headlessKittyInput: headlessKittyInput);
         try { sceneMode.Apply(Host.Context.Session); }
         catch (Exception primary)
@@ -317,7 +321,11 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     private async Task AwaitShutdownAsync(Task completion)
     {
         using CancellationTokenSource bound = new(Timeout);
-        try { await DriveCloseDeadlinesAsync(completion, bound.Token); }
+        try
+        {
+            if (realTime) await completion.WaitAsync(bound.Token);
+            else await DriveCloseDeadlinesAsync(completion, bound.Token);
+        }
         catch (OperationCanceledException error) when (error.CancellationToken == bound.Token)
         { throw new TimeoutException("Owner shutdown did not settle within the harness wait budget.", error); }
     }

@@ -45,8 +45,9 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TerminalControlTests.cs" Link="Cases/TerminalControlTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TerminalPaletteTests.cs" Link="Cases/TerminalPaletteTests.cs" />
-    <Compile Include="../../Bbt.OpenTui/Renderables/ImageRenderable.cs;../../Bbt.OpenTui/Rendering/NativeImage.cs;../../Bbt.OpenTui/Rendering/ImagePixelLease.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Rendering/NativeImageTests.cs;../../Bbt.OpenTui.Tests/Integration/ImageRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/KittyImageTransportTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/VideoRenderableTests.cs" Link="Cases/VideoRenderableTests.cs" />
+    <None Include="../../Bbt.OpenTui.Tests/Fixtures/*.mp4" Link="Fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../../Bbt.OpenTui/Audio/*.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/NativeAudioEngineTests.cs;../../Bbt.OpenTui.Tests/Integration/IcyStreamDemuxerTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/ClipboardTests.cs" Link="Cases/ClipboardTests.cs" />

@@ -12,5 +12,6 @@
     <Compile Include="../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
     <None Include="Snapshots/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/tree-sitter-*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/*.mp4" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
