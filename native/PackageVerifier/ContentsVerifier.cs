@@ -12,6 +12,7 @@ internal static class ContentsVerifier
     private const string RepositoryUrl = "https://github.com/moutansos/opentui-dotnet";
     private const string NuspecPath = "Bbt.OpenTui.nuspec";
     private const string AssemblyPath = "lib/net10.0/Bbt.OpenTui.dll";
+    internal const string CFontsId = "Bbt.OpenTui.Fonts.CFonts";
     private const string LibraryPath = "runtimes/linux-x64/native/libopentui.so";
     private const string RelationshipsPath = "_rels/.rels";
     private const string CorePropertiesPrefix = "package/services/metadata/core-properties/";
@@ -90,10 +91,11 @@ internal static class ContentsVerifier
         string version = PackageVersion(root);
         Require(metadata.Elements().Single(e => e.Name.LocalName == "id").Value == "Bbt.OpenTui"
             && metadata.Elements().Single(e => e.Name.LocalName == "version").Value == version, "Nuspec package identity/version mismatch");
-        Require(metadata.Elements().Single(e => e.Name.LocalName == "license").Value == "MIT AND LGPL-2.1-or-later", "Nuspec native license expression mismatch");
+        Require(metadata.Elements().Single(e => e.Name.LocalName == "license").Value == "MIT AND LGPL-2.1-or-later",
+            "Nuspec license expression mismatch");
         Require(!metadata.Descendants().Any(e => e.Name.LocalName == "dependency" &&
-            ((string?)e.Attribute("id"))?.StartsWith("Bbt.OpenTui.TreeSitter", StringComparison.OrdinalIgnoreCase) == true),
-            "The core package must not depend on Tree-sitter");
+            (string?)e.Attribute("id") is { } id && (id.StartsWith("Bbt.OpenTui.TreeSitter", StringComparison.OrdinalIgnoreCase) ||
+                id.Equals(CFontsId, StringComparison.OrdinalIgnoreCase))), "The core package must not depend on Tree-sitter or cfonts");
         XElement? repository = metadata.Elements().SingleOrDefault(e => e.Name.LocalName == "repository");
         Require((string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl,
             $"Nuspec repository URL/type mismatch: expected git {RepositoryUrl}");
@@ -109,12 +111,72 @@ internal static class ContentsVerifier
         Require(assemblyVersion == expectedVersion,
             $"Packaged DLL source revision mismatch: expected {expectedVersion}, got {assemblyVersion ?? "(missing)"}");
         Require(EmbeddedResource(pe, "opentui.lock.json").AsSpan().SequenceEqual(locked), "DLL embedded lock mismatch (stale build)");
+        Require(reader.ManifestResources.Count == 1, "The core DLL must embed only the native lock");
+        Require(!reader.AssemblyReferences.Any(handle => reader.StringComparer.Equals(reader.GetAssemblyReference(handle).Name, CFontsId)),
+            "The core DLL must not reference the cfonts companion");
         Console.WriteLine($"Package contents verified: {Path.GetFullPath(package)} (source commit {sourceCommit}; runtime checked separately)");
 
         byte[] Read(string name)
         {
             using Stream stream = archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing package entry: " + name);
             using MemoryStream memory = new(); stream.CopyTo(memory); return memory.ToArray();
+        }
+    }
+
+    internal static void VerifyCFonts(string package, string root, string sourceCommit, string version)
+    {
+        const string nuspec = CFontsId + ".nuspec";
+        const string dll = "lib/net10.0/" + CFontsId + ".dll";
+        const string notice = "Fonts/NOTICE.md";
+        string[] faces = ["tiny.json", "block.json", "shade.json", "slick.json", "huge.json", "grid.json", "pallet.json"];
+        using ZipArchive archive = ZipFile.OpenRead(package);
+        using Stream relationships = Open(RelationshipsPath);
+        XElement links = XDocument.Load(relationships).Root!;
+        string properties = RelationshipTarget(links, CorePropertiesRelationship);
+        Require(properties == DeterministicCoreProperties || HasGuidCorePropertiesName(properties), "Unexpected cfonts package core-properties path");
+        Require(RelationshipTarget(links, ManifestRelationship) == nuspec, "Wrong cfonts package manifest relationship");
+
+        string[] sourceFiles = ["README.md", notice, "Fonts/LICENSE-CFONTS.txt", .. faces.Select(face => "Fonts/" + face)];
+        HashSet<string> expected = new(sourceFiles, StringComparer.Ordinal) { nuspec, dll, "LICENSE", RelationshipsPath, "[Content_Types].xml", properties };
+        if (archive.GetEntry(".signature.p7s") is not null) expected.Add(".signature.p7s");
+        Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
+            "Unexpected cfonts package assets");
+        foreach (string name in sourceFiles)
+            Require(Read(name).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(root, CFontsId, name))), "Stale cfonts package " + name);
+        Require(Read("LICENSE").AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(root, "LICENSE"))), "Missing companion code license");
+        Require(Encoding.UTF8.GetString(Read(notice)).Contains("Copyright (c) Dominik Wilkowski.", StringComparison.Ordinal), "Missing cfonts copyright notice");
+
+        using Stream manifestStream = Open(nuspec);
+        XElement manifest = XDocument.Load(manifestStream).Root!;
+        XNamespace ns = manifest.Name.Namespace;
+        XElement metadata = manifest.Element(ns + "metadata")!;
+        XElement? repository = metadata.Element(ns + "repository");
+        Require((string?)metadata.Element(ns + "id") == CFontsId && (string?)metadata.Element(ns + "version") == version &&
+            (string?)metadata.Element(ns + "license") == "MIT AND GPL-3.0-or-later" && (string?)metadata.Element(ns + "readme") == "README.md" &&
+            (string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl &&
+            (string?)repository.Attribute("commit") == sourceCommit, "cfonts package metadata mismatch");
+        XElement group = metadata.Element(ns + "dependencies")!.Elements().Single();
+        XElement dependency = group.Elements().Single();
+        Require(group.Name == ns + "group" && (string?)group.Attribute("targetFramework") == "net10.0" && dependency.Name == ns + "dependency" &&
+            (string?)dependency.Attribute("id") == "Bbt.OpenTui" && (string?)dependency.Attribute("version") == $"[{version}]",
+            "cfonts must depend only on the exact matched core package");
+
+        using PEReader pe = new(new MemoryStream(Read(dll)));
+        MetadataReader reader = pe.GetMetadataReader();
+        Require(ReadAssemblyInformationalVersion(reader) == version + "+" + sourceCommit, "cfonts assembly source revision mismatch");
+        Require(reader.ManifestResources.Count == faces.Length, "Unexpected cfonts resources");
+        foreach (string face in faces)
+            Require(EmbeddedResource(pe, $"{CFontsId}.{face}").AsSpan().SequenceEqual(Read("Fonts/" + face)),
+                "cfonts embedded face differs from the editable JSON: " + face);
+        Console.WriteLine($"cfonts package contents verified: {package} (source commit {sourceCommit})");
+
+        Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing cfonts package entry: " + name);
+        byte[] Read(string name)
+        {
+            using Stream item = Open(name);
+            using MemoryStream copy = new();
+            item.CopyTo(copy);
+            return copy.ToArray();
         }
     }
 
@@ -334,6 +396,12 @@ internal static class ContentsVerifier
         Reject("duplicate", archive => { using var stream = archive.CreateEntry("native/opentui.h").Open(); });
         Reject("case conflict", archive => CopyEntry(archive, "native/opentui.h", "Native/opentui.h"), "case-conflicting package entry");
         Reject("extra assembly", archive => CopyEntry(archive, AssemblyPath, "ref/net10.0/Bbt.OpenTui.dll"), "Package asset set mismatch");
+        Reject("loose font", archive => { using var stream = archive.CreateEntry("Fonts/tiny.json").Open(); }, "Package asset set mismatch");
+        Reject("cfonts dependency", archive => ChangeMetadata(archive, metadata =>
+        {
+            XElement dependency = metadata.Descendants(metadata.Name.Namespace + "dependency").First();
+            dependency.SetAttributeValue("id", CFontsId);
+        }), "must not depend on Tree-sitter or cfonts");
         Reject("version", archive => ChangeMetadata(archive, m => Member(m, "version").Value = "99.0.0"), "Nuspec package identity/version mismatch");
         Reject("repository URL", archive => ChangeMetadata(archive, m => Member(m, "repository").SetAttributeValue("url", RepositoryUrl + ".git")),
             "Nuspec repository URL/type mismatch");

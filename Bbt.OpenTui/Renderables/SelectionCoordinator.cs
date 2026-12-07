@@ -54,6 +54,7 @@ public sealed class SelectionCoordinator
     private long version;
     private long gestureVersion, updateVersion;
     private long mappedGeometry;
+    private (long? Anchor, long? Extent) bitmapSources;
     private (Renderable Target, CellPoint Point, long Timestamp, SelectionBehavior Behavior)? click;
     private IDisposable? autoScroll;
     private double scrollCells;
@@ -264,10 +265,17 @@ public sealed class SelectionCoordinator
         Apply(static () => { });
     }
 
-    private bool ProjectionInvalidated() => touched.Keys.Any(node => node switch
+    // Record bitmap source revisions with the admitted hit, before a participant's callback
+    // can replace an endpoint that has not yet been added to touched.
+    private static long? BitmapSource(Renderable target) => (target as ASCIIFontRenderable)?.SelectionSourceRevision;
+
+    private bool ProjectionInvalidated() =>
+        (gesture is { } active && (bitmapSources.Anchor != BitmapSource(active.AnchorTarget) ||
+            bitmapSources.Extent != BitmapSource(active.ExtentTarget))) || touched.Keys.Any(node => node switch
     {
         TextFlowRenderable text => text.ProjectionOverwritten || gesture is not null && text.GestureDocumentChanged,
         TextTableRenderable table => gesture is not null && table.GestureDocumentChanged,
+        ASCIIFontRenderable font => gesture is not null && font.GestureDocumentChanged,
         _ => false,
     });
 
@@ -391,8 +399,11 @@ public sealed class SelectionCoordinator
                 if (!owned || remapFocus || old!.Value with { IsDragging = local.IsDragging } != local)
                     table.ApplyTableSelection(local);
             }
-            if (!owned || old != local)
-                if (Eligible(node)) node.OnSelectionChanged(local);
+            if ((!owned || old != local) && Eligible(node))
+            {
+                if (node is ASCIIFontRenderable font) font.ApplyFontSelection(local);
+                else node.OnSelectionChanged(local);
+            }
         }
     }
 
@@ -546,7 +557,9 @@ public sealed class SelectionCoordinator
                 click = null;
                 return;
             }
+            long? source = BitmapSource(target);
             gesture = new(target, local, target, local, behavior ?? NextClick(target, position), true);
+            bitmapSources = (source, source);
             pointer = position;
             mappedGeometry = geometry;
         });
@@ -625,6 +638,7 @@ public sealed class SelectionCoordinator
         {
             var next = active with { ExtentTarget = hit!, Focus = Local(hit!, position) };
             gesture = next;
+            bitmapSources.Extent = BitmapSource(hit!);
             long geometry = context.SelectionGeometryRevision;
             bool remap = mappedGeometry != geometry;
             mappedGeometry = geometry;

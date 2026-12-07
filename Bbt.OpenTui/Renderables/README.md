@@ -707,6 +707,61 @@ typed C# chunks instead of tagged template literals; manual updates replace upst
 Selectable-text pointer interaction, per-inline events and font modes are not part of the inline
 node surface.
 
+## Bitmap fonts
+
+Use `ASCIIFontRenderable` for short banners and headings. Give the label an
+immutable `ASCIIFontFace`. The optional
+[`Bbt.OpenTui.Fonts.CFonts`](../../Bbt.OpenTui.Fonts.CFonts/README.md) package
+provides `CFonts.Tiny`, `Block`, `Shade`, `Slick`, `Huge`, `Grid`, and `Pallet`
+from OpenTUI 0.8.4.
+
+```csharp
+using Bbt.OpenTui.Fonts;
+
+ASCIIFontRenderable banner = new(host.Context, CFonts.Block, "banner")
+{
+    Text = "OPEN",
+    Colors = [Color.Parse("#8be9fd"), Color.Parse("#ff79c6")],
+    SelectionBackground = Color.Parse("#264f78"),
+    SelectionForeground = Color.White,
+};
+host.Root.Add(banner);
+```
+
+`Colors` is an owned palette in band order; missing bands use the first color.
+The defaults are white ink, transparent background, and source text
+selection enabled without highlight colors. The checked measure provider supplies
+intrinsic dimensions (at least one column for empty text); normal `Layout` width,
+height, flex and positioning still apply. The native-sized `Surface` becomes
+available during preparation. Use `ASCIIFont.MeasureText` to get unclipped cell
+dimensions and `ASCIIFont.Draw` for ink-only drawing into an existing owned buffer.
+The latter defaults to a black background on ink cells, and does not fill gaps.
+
+To use your own data from core, supply glyph rows with a common height and a
+space glyph. For example:
+
+```csharp
+ASCIIFontFace face = new(height: 2, letterSpacing: 1, new Dictionary<char, string[]>
+{
+    [' '] = ["   ", "   "],
+    ['A'] = [" # ", "###"],
+});
+banner.Font = face;
+```
+
+The pinned glyph run is case-insensitive and does not wrap. Unsupported UTF-16
+units (including newline controls) advance by the face's space width without
+drawing the space glyph or adding letterspacing. Selection uses the same column
+advances but copies the original case, punctuation, whitespace and Unicode text;
+a grapheme such as an emoji sequence stays whole. Drag or use the scene's Cell,
+Word and Line gestures. `banner.Selection` reports half-open UTF-16 offsets;
+`GetSelectedText()` and the scene coordinator report the copy. Changing `Text`
+or `Font` invalidates the gesture; recoloring preserves it. See the
+[paint, selection and font provenance notes](../../native/CONTEXT-ASCII-FONTS.md).
+
+Run `dotnet run --project Bbt.OpenTui.Sandbox -- --demo ascii-font --interactive`
+to switch between faces, drag-select the banner, and toggle the Select's bitmap labels.
+
 ## Select and key bindings
 
 `SelectRenderable<TValue>` (#44) is a focusable list with one selected index. Options are immutable
@@ -749,7 +804,11 @@ options record fitted native text into the same bounds, inside native inherited 
 an optional `▶ ` gutter, the name, then the description line and `ItemSpacing` blank lines. The scroll thumb
 uses the last column; text on that row stops before the thumb. Upstream leaves the first track row free, and a
 track shorter than three rows splits every row evenly. Text and fills with signed origins are clipped by native;
-a wide glyph is drawn only if all its cells fit.
+a wide glyph is drawn only if all its cells fit. Set `Font = CFonts.Tiny`
+(or another bitmap face) to draw names in that face. The name uses the face's
+height, followed by the optional one-row description and `ItemSpacing`.
+Descriptions, gutter and thumb stay normal terminal text. Setting `Font = null`
+restores ordinary text names without changing the selected option or input policy.
 
 `KeyBindingMap<TAction>` is the shared keybinding-to-action utility for widgets. It takes explicit defaults,
 overrides and aliases (`KeyBinding<TAction>(key, modifiers, action)`). Modifiers match exactly; lock keys are
@@ -777,7 +836,7 @@ Deliberate differences from upstream [OpenTUI 0.8.4 `Select.ts`](https://github.
 - The select is a leaf with a recorded body. Its own `Layout.Padding` participates in Yoga sizing,
   but the pinned ABI supplies border-box paint bounds without computed padding. To inset a widget's paint,
   place it inside a padded `BoxRenderable`; Yoga positions the actual child.
-- No ASCII `font` option and no public `handleKeyPress`: focused dispatch calls the `OnKeyDown` default, and
+- No public `handleKeyPress`: focused dispatch calls the `OnKeyDown` default, and
   applications call `MoveUp`, `MoveDown` and `SelectCurrent` directly.
 
 ## Tab select
@@ -1119,13 +1178,13 @@ also include future work. Neither inventory implies managed support for every ex
 | Editor, Textarea, Input | Native editor view/caret/wrapping, history and local selection; typed editing keys, single-line normalization, grapheme limits and commit/submit events | Tab traversal and validation are application policy. Caret overflow limit [#156](https://github.com/moutansos/opentui-dotnet/issues/156) applies at this pin. |
 | Focus, keyboard/paste, mouse and selection | Owner-thread typed events; managed parser by default, opt-in checked native and shadow paths; presented target routing, capture, coordinated text/editor ranges | Independent propagation/default cancellation and snapshot-at-entry; legacy terminals have no reliable key release. See [runtime](../Runtime/README.md). |
 | ScrollBox, bars, sliders | Native viewport, content, geometry, bars, arrows, culling and edge follow; managed wheel/key/drag policy, anchor/into-view controls, native proportional half-cells | ScrollBox part facades are configuration/observations, not separate tree identities. See [scroll limits](../../native/CONTEXT-SCROLLBOX.md#native-scrolling-policy-and-limits). |
-| Select, TabSelect | Native recorded rendering and width-aware label fit; typed options/bindings, focus, windowing, navigation and activation | Panels are application-owned. ASCII font support is [#120](https://github.com/moutansos/opentui-dotnet/issues/120); no `baseCode` alias matching. |
+| Select, TabSelect | Native recorded rendering and width-aware label fit; optional bitmap names on Select; typed options/bindings, focus, windowing, navigation and activation | Panels are application-owned. No `baseCode` alias matching. |
 | Code | Native text view, async syntax highlighting, concealment and hooks | [Explicit parser, owner dispatch and rendered-document line info](#syntax-highlighted-code). |
 | LineNumber | Native flex gutter for text, code and editors with wrapped row decoration | [Typed options, accepted layout and native row observations](#line-number-gutter). |
 | Diff | Implemented | [Unified and split diffs](#unified-and-split-diffs). |
 | TextTable | Native measured styled cells, wrapping, fitted columns, grid borders and copy | [Styled text tables](#styled-text-tables). |
 | Markdown | Native text, structured boxes, code and tables with retained streamed block identities | [Streaming Markdown](#streaming-markdown). |
-| ASCII fonts | Deferred | [Stage I](https://github.com/moutansos/opentui-dotnet/issues/78). |
+| ASCII fonts | Seven bundled single/multi-color faces, owned-buffer draws and selectable bitmap banners | [Single-run text and source copy](#bitmap-fonts). |
 | Image, video, audio, embedded terminal | Deferred | [Stage J](https://github.com/moutansos/opentui-dotnet/issues/79). Many declarations are present in ABI2; they are not a managed playback support claim. |
 | Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
 | Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |

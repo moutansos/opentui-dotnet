@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
+    <ProjectReference Include="../Bbt.OpenTui.Fonts.CFonts/Bbt.OpenTui.Fonts.CFonts.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.TreeSitter/Bbt.OpenTui.TreeSitter.csproj" />
   </ItemGroup>
 </Project>

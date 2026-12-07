@@ -85,6 +85,13 @@ await host.RunAsync();
   config, measured leaves and floating-point edges. Hosted tree nodes have no
   standalone Yoga handle; use `LayoutOptions` and `GetLayout` for scene geometry.
 
+## Bitmap fonts
+
+`ASCIIFontRenderable` and `SelectRenderable<T>.Font` accept explicit immutable
+faces. Supply your own glyphs with `ASCIIFontFace`, or install the optional
+[Bbt.OpenTui.Fonts.CFonts](Bbt.OpenTui.Fonts.CFonts/README.md) package for the
+seven cfonts faces used by OpenTUI 0.8.4.
+
 ## Testing applications
 
 [`Bbt.OpenTui.Testing`](Bbt.OpenTui.Testing/README.md) provides a deterministic
