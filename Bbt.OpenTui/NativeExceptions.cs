@@ -29,6 +29,15 @@ public sealed class NativeThreadAccessException : NativeException
     internal NativeThreadAccessException(NativeErrorInfo error) : base(error) { }
 }
 
+public enum NativeAudioFailure { Decode, Device }
+
+/// <summary>A checked audio decoder or device failure.</summary>
+public sealed class NativeAudioException : NativeException
+{
+    public NativeAudioFailure Failure { get; }
+    internal NativeAudioException(NativeErrorInfo error, NativeAudioFailure failure) : base(error) => Failure = failure;
+}
+
 /// <summary>A known managed observation, not an invented enumeration of native internals.</summary>
 public sealed record NativeContextBlocker(string Cause, NativeResourceIdentity? Resource = null);
 

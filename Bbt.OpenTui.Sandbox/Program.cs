@@ -12,6 +12,7 @@ if (args is ["--stdout-terminal-controls-check", "baseline" or "controls"])
 if (args is ["--split-mode"]) return await SplitFooterExample.RunAsync(streaming: false);
 if (args is ["--streaming-footer"]) return await SplitFooterExample.RunAsync(streaming: true);
 if (args is ["--console-overlay"] or ["--console-overlay", "--verify"]) return await ConsoleOverlayExample.RunAsync(args.Length == 2);
+if (args is ["--audio-playback", ..] or ["--audio-stream", ..]) return await AudioExamples.RunAsync(args);
 
 IReadOnlyList<IDemo> demos = DemoCatalog.Discover();
 
@@ -145,6 +146,8 @@ static void Help() => Console.WriteLine("""
       --split-mode                styled scrollback and a main-screen footer (Space adds a line)
       --streaming-footer          stream stdout above an animated footer
       --console-overlay           capture Console.Out, Console.Error and ILogger in a terminal overlay
+      --audio-playback [--no-device]  play a native tone or mix it without hardware
+      --audio-stream <URL>         demux an HTTP/ICY stream to redirected stdout, showing metadata on stderr
       --frames <n>                headless frames to run (default 1)
       --width <n> --height <n>    headless frame size (default 80x24)
 

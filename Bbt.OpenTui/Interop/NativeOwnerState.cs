@@ -337,6 +337,8 @@ internal sealed class NativeOwnerState
             OT_WRONG_CONTEXT => new NativeHandleException(info, NativeHandleFailure.WrongContext),
             OT_WRONG_SESSION => new NativeHandleException(info, NativeHandleFailure.WrongSession),
             OT_CONTEXT_BUSY => new NativeContextBusyException(info, CheckAccess ? Blockers() : [new("Unknown native blocker")]),
+            OT_AUDIO_DECODE_FAILED => new NativeAudioException(info, NativeAudioFailure.Decode),
+            OT_AUDIO_DEVICE_FAILED => new NativeAudioException(info, NativeAudioFailure.Device),
             _ => new NativeException(info),
         };
     }
@@ -514,6 +516,7 @@ internal sealed class NativeOwnerState
             NativeResourceKind.Image => Native.ot_image_destroy(Pointer, &handle),
             NativeResourceKind.ImageLease => Native.ot_image_pixels_release(Pointer, &handle),
             NativeResourceKind.EncodedUnicode => Native.ot_unicode_destroy(Pointer, &handle),
+            NativeResourceKind.AudioEngine => Native.ot_audio_destroy(Pointer, &handle),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         Check(status, "release " + kind, handle);
