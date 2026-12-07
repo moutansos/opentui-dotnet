@@ -303,7 +303,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
             lock (gate) ending = !accepting;
             // Initial resize/capability callbacks run before the scheduler is ready to paint.
             return (acquired ? scheduler!.State : default, ending,
-                !ending && (scheduler?.IsReady != true || pendingResize is not null || transition is not null ||
+                 !ending && (scheduler?.IsReady != true || scheduler.HasDeferredVideoObservation || pendingResize is not null || transition is not null ||
                      terminalControls.Count != 0 || mouseBlockedAt is not null || splitOutput.Count != 0),
                 !ending && transition is { Resume: false } && inputTask is not null);
         }

@@ -87,16 +87,10 @@ public sealed class ImageRenderable(RenderContext context, string? id = null) : 
         GC.KeepAlive(image);
     }
 
-    private unsafe void SetCrop(ImageCrop? value)
+    private void SetCrop(ImageCrop? value)
     {
         if (value == crop) return;
-        value?.Validate();
-        ImageCrop region = value.GetValueOrDefault();
-        var owner = Context.ResourceContext.Native.State;
-        ot_handle node = NodeHandle(owner);
-        Context.Session.SceneProperties.Flush();
-        owner.Check(Native.ot_scene_set_crop(owner.Pointer, &node, (uint)region.Left, (uint)region.Top,
-            (uint)region.Width, (uint)region.Height), "ot_scene_set_crop", node);
+        SceneImage.SetCrop(this, value);
         crop = value;
         Context.Invalidate();
     }
@@ -105,5 +99,20 @@ public sealed class ImageRenderable(RenderContext context, string? id = null) : 
     {
         source?.Dispose();
         source = null;
+    }
+}
+
+internal static class SceneImage
+{
+    internal static unsafe void SetCrop(Renderable renderable, ImageCrop? value)
+    {
+        value?.Validate();
+        ImageCrop region = value.GetValueOrDefault();
+        RenderContext context = renderable.Context;
+        var owner = context.ResourceContext.Native.State;
+        ot_handle node = renderable.NodeHandle(owner);
+        context.Session.SceneProperties.Flush();
+        owner.Check(Native.ot_scene_set_crop(owner.Pointer, &node, (uint)region.Left, (uint)region.Top,
+            (uint)region.Width, (uint)region.Height), nameof(Native.ot_scene_set_crop), node);
     }
 }
