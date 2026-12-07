@@ -980,6 +980,7 @@ public sealed partial class RenderContext : IDisposable
             // Include detached nodes and any nodes detached by cleanup itself.
             foreach (Renderable node in nodes.Values.ToArray())
                 TryCleanup(node.DisposeFromContext, failures);
+            foreach (var registry in slotRegistries.Values.ToArray()) TryCleanup(registry.Close, failures);
             TryCleanup(() => ReleaseLive(live.ToArray()), failures);
         }
         finally { tearingDown = false; disposed = true; }
@@ -992,6 +993,8 @@ public sealed partial class RenderContext : IDisposable
     {
         foreach (Renderable node in nodes.Values) node.DiscardAfterOwnerExit();
         nodes.Clear();
+        foreach (var registry in slotRegistries.Values) registry.Discard();
+        slotRegistries.Clear();
         reservedCompositeParts?.Clear();
         Selection.DiscardAfterOwnerExit();
         live.Clear();

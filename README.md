@@ -70,6 +70,8 @@ await host.RunAsync();
   text-view wrapping and selection with optional packaged Tree-sitter grammars.
 - [Unified and split diffs](Bbt.OpenTui/Renderables/README.md#unified-and-split-diffs):
   aligned wrapping, patch line numbers and signs, and optional linked scrolling and highlighting.
+- [Plugin slots](Bbt.OpenTui/Renderables/README.md#plugin-slots): typed contributions,
+  ordered native scene mounts and plugin lifecycle.
 - [Imperative contract](plans/003-imperative-api-contract.md) and
   [architecture/roadmap](plans/004-native-scene-architecture.md): supported
   behavior and intended later scope.

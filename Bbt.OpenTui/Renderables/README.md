@@ -64,6 +64,118 @@ Console.WriteLine(renderer.CaptureFrame().ToPlainText(trimTrailingSpaces: true))
   compound/custom state operations. Measurement callbacks are read-only and report errors
   after the native stack has returned.
 
+## Plugin slots
+
+The application defines its Core slot names, the data each slot receives, and
+one shared host context. Create the scene's default registry with
+`CoreSlots.CreateRegistry`, or use `SlotRegistry<TContext>.Create` with a key for
+an independent registry. Reusing a live `(scene, key)` requires the same host
+context object and generic type. The scene closes its registries; a shorter-lived
+application feature can dispose its registry explicitly.
+
+```csharp
+using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Plugins;
+using Bbt.OpenTui.Renderables;
+
+using var scene = new RenderContext(40, 4);
+var status = new SlotKey<int>("status");
+var app = new AppContext("Dashboard");
+var registry = CoreSlots.CreateRegistry(scene, app);
+using var clock = registry.Register(new SlotPlugin<AppContext>("clock") { Order = -10 }
+    .Add(status, (host, count) => new TextRenderable(scene) { Content = $"{host.Name}: {count}" }));
+
+var slot = new SlotRenderable<AppContext, int>(scene, registry, status, 0,
+    fallback: () => [new TextRenderable(scene) { Content = "Ready" }],
+    failurePlaceholder: (failure, _) => [new TextRenderable(scene) { Content = $"{failure.PluginId} unavailable" }],
+    layout: new() { Height = 1, FlexDirection = FlexDirection.Row, Gap = 1, Overflow = Overflow.Hidden });
+scene.Root.Add(slot);
+slot.Data = 1;
+slot.Mode = SlotMode.Replace;
+
+record AppContext(string Name);
+```
+
+- **Append** places fallback before all output. **Replace** places all output
+  and uses fallback when there is none. **SingleWinner** evaluates only the first
+  contribution and uses fallback if it has no output. A failure placeholder is
+  output. Lower `Order` comes first; ties follow the order registration began.
+  `UpdateOrder` rearranges retained children in layout order without remounting
+  them. Overlap still follows the native scene's z-index and attachment order.
+  `Resolve` returns an ordered snapshot of plugin IDs and callbacks for manual use.
+- `Register` runs `Setup` and returns a disposal lease tied to that specific
+  registration. Live or pending duplicate IDs throw. Reusing an ID waits for the
+  removed registration's nodes to leave their mounts and for its `Dispose` to
+  finish before the new `Setup` runs. That order holds inside a batch and when
+  callbacks replace a registration reentrantly. A pending replacement is absent
+  from `Resolve`; cancelling it before setup runs needs no disposal.
+- If setup fails, the registry runs `Dispose` as rollback and releases the ID
+  before publishing the setup failure. A `PluginFailed` handler can then register
+  a replacement if the ID is free. `Clear`, `Unregister`, and registry disposal
+  release plugins after their mounts process the removals. `Batch` coalesces mount
+  updates and `Changed` events; a batched replacement does not mount an interim
+  fallback. Registry lifecycle callbacks can call `MeasureLayout` between those
+  updates under the scene's ordinary admission rules. Disposing slots, including
+  slots being retired by a composite parent, process removals without rendering
+  or activating new contributions.
+- A plain renderer transfers its returned subtree to the slot. The slot disposes
+  it on replacement, deactivation or mount destruction. A `CoreManagedSlot`
+  lends its node: `OnActivate` runs after placement, `OnDeactivate` after normal
+  detachment, and `OnDispose` when that mount's contribution is removed or the
+  mount is destroyed. A previously selected managed contribution still gets
+  `OnDispose` if removed while inactive. The plugin releases its borrowed nodes
+  and may return the same node on reactivation. Scene shutdown retires all nodes,
+  attached or detached; managed hooks run during teardown and must not depend on
+  placing or reusing nodes from the closing scene.
+- Return one synchronous, live, detached `Renderable` from the same scene for
+  each contribution and mount. A contribution may return its own retained node
+  when data changes. Registrations can share a callback across mounts; each
+  simultaneous mount needs its own node. Slot children are visible through the
+  ordinary tree API and their properties can change, but the slot controls
+  their placement and disposal while mounted. The native scene handles layout,
+  paint order, clipping and hits as for any other renderable subtree.
+- `PluginFailed` and bounded `PluginErrors` report callback exceptions with
+  phase, source, slot and plugin ID where applicable. A failing placeholder is
+  reported separately; other contributions still run. A placeholder factory can
+  return its contribution's retained placeholder when rendering fails again.
+  Fallback and placeholder factories return arrays, including `[]` for no output.
+  The slot disposes every
+  valid node it accepted from an invalid array and leaves foreign or already
+  owned nodes alone. A factory that throws before returning is responsible for
+  any nodes it allocated and did not return. A host fallback failure surfaces
+  directly during construction or a slot setter/`Refresh`, and is reported as
+  `Reconcile` during registry-driven refresh. Observer exceptions do not stop
+  dispatch or cleanup. The history capacity is set on first registry creation.
+
+The .NET API uses typed keys and host context, synchronous delegates, disposal
+leases, and scene-owned registries in place of the upstream mapped types and
+renderer-key store. A key's name and data type define its identity. Assignment
+to `Data` reevaluates selected renderers even if the same object is assigned;
+`Refresh` alone keeps cached output. Registry callbacks, automatic refresh
+and cleanup run on the Context owner. Run a callback obtained from `Resolve`
+through the application's owner dispatcher if it requires owner-only state.
+Dispose a slot (or its ancestor) outside paint recording so borrowed nodes can
+be detached and their lifecycle callbacks can run. Assembly loading is application policy.
+
+Behavior references at OpenTUI 0.8.4 (`d4a2af24`), checked ABI 2:
+[registry], [types], [Core slots], [slot guide], [Core guide], [registry tests],
+and [Core mount tests]. `PluginSlotTests` and the source-linked `FrameVerifier`
+check ownership, replacement, callback failures, native presented cells and hits.
+
+```sh
+dotnet test Bbt.OpenTui.Tests -c Release --filter FullyQualifiedName~PluginSlotTests
+dotnet run --project native/FrameVerifier -c Release -- PluginSlots --report
+dotnet run --project Bbt.OpenTui.Sandbox -c Release -- --demo plugin-slots --interactive
+```
+
+[registry]: https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/plugins/registry.ts
+[types]: https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/plugins/types.ts
+[Core slots]: https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/plugins/core-slot.ts
+[slot guide]: https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/web/src/content/docs/plugins/slots.mdx
+[Core guide]: https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/web/src/content/docs/plugins/core.mdx
+[registry tests]: https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/tests/renderer.slot-registry.test.ts
+[Core mount tests]: https://github.com/anomalyco/opentui/blob/d4a2af24ba50636da5f222367f91746a1bf89644/packages/core/src/tests/renderer.core-slot-binding.test.ts
+
 ## Layout, drawing, and invalidation
 
 `LayoutOptions` is an immutable, complete style: use `with` to change one property. Assigning
@@ -1189,7 +1301,8 @@ also include future work. Neither inventory implies managed support for every ex
 | Video | Local H.264/AAC playback, fit, crop, seek and UI-thread playback events | [Video controls, clock and lifetime](../../native/CONTEXT-VIDEO.md). |
 | Audio | Loaded sounds, native mixing and managed ICY demuxing | [Checked audio limits](../../native/CONTEXT-AUDIO.md); stream playback and capture remain in [#123](https://github.com/moutansos/opentui-dotnet/issues/123). |
 | Embedded terminal | Native VT cells and scrollback, selection, checked input encoders and owner-thread data/resize/compose events | [App-owned PTY and pinned ABI limits](../../native/CONTEXT-EMBEDDED-TERMINAL.md). |
-| Core testing, timeline, plugin slots, keymap, QR and SSH | The production test driver and [shared clock and timelines](../Runtime/README.md#shared-animation-clock) are in-repo; widget key overrides are implemented | Separate testing package, typed plugin slots and companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
+| Core plugin slots | Scene-scoped typed registry, ordered modes, retained mounts, lifecycle and failure placeholders | [Managed ownership and application-defined slots](#plugin-slots). Assembly loading is application policy. |
+| Core testing, timeline, keymap, QR and SSH | [Testing package](../../Bbt.OpenTui.Testing/README.md), [shared clock and timelines](../Runtime/README.md#shared-animation-clock), and widget key overrides | Companion ports are tracked in [H](https://github.com/moutansos/opentui-dotnet/issues/77) and [K](https://github.com/moutansos/opentui-dotnet/issues/80). |
 | Platform and JS-specific exports | linux-x64/glibc, C# imperative API | Other RIDs are [L](https://github.com/moutansos/opentui-dotnet/issues/81) work. React/Solid, JS module loading and reconciliation are excluded; 3D decision is [#131](https://github.com/moutansos/opentui-dotnet/issues/131). |
 
 Defaults follow upstream where exposed: column direction, no wrap for flex containers,

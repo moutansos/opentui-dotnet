@@ -33,20 +33,29 @@ public sealed partial class RenderContext
             node.CheckOwnedPartMutation(placement: true);
             context.CheckReservedCompositeParts(node);
             if (Contains(node)) return;
-            pendingNodes ??= new(ReferenceEqualityComparer.Instance);
-            postorder ??= [];
             // Iterative child-first traversal of managed ownership only, not paint order.
+            // Validate the whole subtree before adding it to the journal.
+            List<Renderable> additions = [];
             Stack<(Renderable Node, bool Finish)> work = new();
             work.Push((node, false));
             while (work.TryPop(out var item))
             {
-                if (item.Finish) { postorder.Add(item.Node); continue; }
-                if (!pendingNodes.Add(item.Node)) continue;
-                if (item.Node is BufferedRenderable { RetiringSurface: { } surface })
-                    (pendingNodeSurfaces ??= new(ReferenceEqualityComparer.Instance)).Add(surface);
+                if (item.Finish) { additions.Add(item.Node); continue; }
+                if (Contains(item.Node)) continue;
+                if (!item.Node.CanRetireFromRecording)
+                    throw new InvalidOperationException("Retire a subtree containing a plugin slot outside paint recording.");
                 work.Push((item.Node, true));
                 var children = item.Node.RecordingOwnedChildren;
                 for (int i = children.Count - 1; i >= 0; i--) work.Push((children[i], false));
+            }
+            pendingNodes ??= new(ReferenceEqualityComparer.Instance);
+            postorder ??= [];
+            foreach (Renderable addition in additions)
+            {
+                pendingNodes.Add(addition);
+                postorder.Add(addition);
+                if (addition is BufferedRenderable { RetiringSurface: { } surface })
+                    (pendingNodeSurfaces ??= new(ReferenceEqualityComparer.Instance)).Add(surface);
             }
         }
 

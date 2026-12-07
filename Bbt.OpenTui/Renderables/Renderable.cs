@@ -181,13 +181,13 @@ public partial class Renderable : BaseRenderable
         if (reservedDefault is not null) Context.ReleaseCompositePart(reservedDefault);
     }
 
-    private void CheckDetachedCompositePart(Renderable part, Renderable? expectedOwner)
+    private void CheckDetachedCompositePart(Renderable part, Renderable? expectedOwner, string source = "Markdown renderer")
     {
         if (!ReferenceEquals(part.Context, Context) || part.disposed || part.parent is not null || part.attached ||
             part.retiringCompositeParent is not null || !ReferenceEquals(part.partOwner, expectedOwner) || part.wrapsOwnedPart ||
             part.ContainsStructuralNode(this) || ReferenceEquals(part, Context.Root))
             throw new InvalidOperationException(expectedOwner is null
-                ? "A Markdown renderer must return a live, detached, unowned node in the same scene."
+                ? $"A {source} must return a live, detached, unowned node in the same scene."
                 : "Expected a detached root owned by this composite before native placement.");
         part.CheckMutable(allowOwnedPart: true);
     }
@@ -196,6 +196,29 @@ public partial class Renderable : BaseRenderable
     {
         if (ReferenceEquals(part.partOwner, this) && part.parent is null && !part.attached && part.retiringCompositeParent is null)
             part.DisposeFromContext();
+    }
+
+    // Slot roots retain independent widget state. Only their placement is leased to the mount.
+    private protected void ClaimSlotChild(Renderable child)
+    {
+        CheckDetachedCompositePart(child, expectedOwner: null, source: "slot contribution, fallback, or placeholder");
+        Context.CheckReservedCompositeParts(child);
+        child.partOwner = this;
+        child.protectPartPlacementOnly = true;
+    }
+
+    private protected bool OwnsSlotChild(Renderable child) => ReferenceEquals(child.partOwner, this);
+
+    private protected void DetachSlotChild(Renderable child, bool release)
+    {
+        if (!OwnsSlotChild(child)) return;
+        if (ReferenceEquals(child.parent, this) && !Context.IsOwnerTeardown)
+        {
+            child.MoveNative(null, 0);
+            if (release) child.partOwner = null;
+            child.Unlink(AttachmentReason.Removed);
+        }
+        else if (release) child.partOwner = null;
     }
 
     private void OwnWrappedPart(Renderable part, Renderable wrapper)
@@ -891,7 +914,7 @@ public partial class Renderable : BaseRenderable
         Check();
         Context.CheckMutable();
         if (!allowOwnedPart) CheckOwnedPartMutation();
-        if (disposing || retiringCompositeParent is not null || HasDisposingAncestor())
+        if (IsDisposingBranch)
             throw new InvalidOperationException("Cannot mutate a node being disposed.");
     }
 
@@ -1263,6 +1286,8 @@ public partial class Renderable : BaseRenderable
         return false;
     }
 
+    private protected bool IsDisposingBranch => disposing || retiringCompositeParent is not null || HasDisposingAncestor();
+
     private void RestoreSubtree()
     {
         if (!IsEffectivelyVisibleCore || eligibilityArmed) return;
@@ -1342,6 +1367,8 @@ public partial class Renderable : BaseRenderable
         return null;
     }
 
+    private protected virtual void BeforeDisposeChildren() { }
+    internal virtual bool CanRetireFromRecording => true;
     protected virtual void DisposeResources() { }
 
     public override void Dispose()
@@ -1363,6 +1390,7 @@ public partial class Renderable : BaseRenderable
         List<Exception> failures = [];
         try
         {
+            BeforeDisposeChildren();
             // Destruction of one native node alone would orphan its children.
             foreach (Renderable child in children.ToArray()) RenderContext.TryCleanup(child.DisposeFromContext, failures);
             if (children.Count != 0) { RenderContext.ThrowCleanup(failures); return; }
