@@ -13,6 +13,7 @@ internal static class ContentsVerifier
     private const string NuspecPath = "Bbt.OpenTui.nuspec";
     private const string AssemblyPath = "lib/net10.0/Bbt.OpenTui.dll";
     internal const string CFontsId = "Bbt.OpenTui.Fonts.CFonts";
+    internal const string KeymapId = "Bbt.OpenTui.Keymap";
     private const string LibraryPath = "runtimes/linux-x64/native/libopentui.so";
     private const string RelationshipsPath = "_rels/.rels";
     private const string CorePropertiesPrefix = "package/services/metadata/core-properties/";
@@ -95,7 +96,8 @@ internal static class ContentsVerifier
             "Nuspec license expression mismatch");
         Require(!metadata.Descendants().Any(e => e.Name.LocalName == "dependency" &&
             (string?)e.Attribute("id") is { } id && (id.StartsWith("Bbt.OpenTui.TreeSitter", StringComparison.OrdinalIgnoreCase) ||
-                id.Equals(CFontsId, StringComparison.OrdinalIgnoreCase))), "The core package must not depend on Tree-sitter or cfonts");
+                id.Equals(CFontsId, StringComparison.OrdinalIgnoreCase) || id.Equals(KeymapId, StringComparison.OrdinalIgnoreCase))),
+            "The core package must not depend on Tree-sitter, cfonts or Keymap");
         XElement? repository = metadata.Elements().SingleOrDefault(e => e.Name.LocalName == "repository");
         Require((string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl,
             $"Nuspec repository URL/type mismatch: expected git {RepositoryUrl}");
@@ -114,6 +116,8 @@ internal static class ContentsVerifier
         Require(reader.ManifestResources.Count == 1, "The core DLL must embed only the native lock");
         Require(!reader.AssemblyReferences.Any(handle => reader.StringComparer.Equals(reader.GetAssemblyReference(handle).Name, CFontsId)),
             "The core DLL must not reference the cfonts companion");
+        Require(!reader.AssemblyReferences.Any(handle => reader.StringComparer.Equals(reader.GetAssemblyReference(handle).Name, KeymapId)),
+            "The core DLL must not reference the Keymap companion");
         Console.WriteLine($"Package contents verified: {Path.GetFullPath(package)} (source commit {sourceCommit}; runtime checked separately)");
 
         byte[] Read(string name)
@@ -121,6 +125,53 @@ internal static class ContentsVerifier
             using Stream stream = archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing package entry: " + name);
             using MemoryStream memory = new(); stream.CopyTo(memory); return memory.ToArray();
         }
+    }
+
+    internal static void VerifyKeymap(string package, string root, string sourceCommit, string version)
+    {
+        const string nuspec = KeymapId + ".nuspec";
+        const string dll = "lib/net10.0/" + KeymapId + ".dll";
+        using ZipArchive archive = ZipFile.OpenRead(package);
+        using Stream relationships = Open(RelationshipsPath);
+        XElement links = XDocument.Load(relationships).Root!;
+        string properties = RelationshipTarget(links, CorePropertiesRelationship);
+        Require(properties == DeterministicCoreProperties || HasGuidCorePropertiesName(properties), "Unexpected Keymap package core-properties path");
+        Require(RelationshipTarget(links, ManifestRelationship) == nuspec, "Wrong Keymap package manifest relationship");
+        HashSet<string> expected = [nuspec, dll, "README.md", "LICENSE", RelationshipsPath, "[Content_Types].xml", properties];
+        if (archive.GetEntry(".signature.p7s") is not null) expected.Add(".signature.p7s");
+        Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
+            "Unexpected Keymap package assets; only the assembly, readme and license should ship.");
+
+        foreach ((string name, string path) in new[] { ("README.md", KeymapId + "/README.md"), ("LICENSE", "LICENSE") })
+        {
+            using Stream entry = Open(name);
+            using MemoryStream copy = new();
+            entry.CopyTo(copy);
+            Require(copy.ToArray().AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(root, path))), "Stale Keymap package " + name);
+        }
+
+        using Stream manifest = Open(nuspec);
+        XElement metadata = XDocument.Load(manifest).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
+        XNamespace ns = metadata.Name.Namespace;
+        XElement? repository = metadata.Element(ns + "repository");
+        Require((string?)metadata.Element(ns + "id") == KeymapId && (string?)metadata.Element(ns + "version") == version &&
+            (string?)metadata.Element(ns + "license") == "MIT" && (string?)metadata.Element(ns + "readme") == "README.md" &&
+            (string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl &&
+            (string?)repository.Attribute("commit") == sourceCommit, "Keymap package metadata mismatch");
+        Require(!metadata.Descendants(ns + "dependency").Any(), "Keymap should have no package dependencies");
+
+        using Stream assembly = Open(dll);
+        using MemoryStream bytes = new();
+        assembly.CopyTo(bytes);
+        bytes.Position = 0;
+        using PEReader pe = new(bytes);
+        MetadataReader reader = pe.GetMetadataReader();
+        Require(ReadAssemblyInformationalVersion(reader) == version + "+" + sourceCommit, "Keymap assembly source revision mismatch");
+        Require(!reader.AssemblyReferences.Any(handle => reader.GetString(reader.GetAssemblyReference(handle).Name).StartsWith("Bbt.OpenTui", StringComparison.Ordinal)),
+            "Keymap must not reference a rendering or companion assembly");
+        Console.WriteLine($"Keymap package contents verified: {package} (source commit {sourceCommit})");
+
+        Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing Keymap package entry: " + name);
     }
 
     internal static void VerifyCFonts(string package, string root, string sourceCommit, string version)
@@ -401,7 +452,7 @@ internal static class ContentsVerifier
         {
             XElement dependency = metadata.Descendants(metadata.Name.Namespace + "dependency").First();
             dependency.SetAttributeValue("id", CFontsId);
-        }), "must not depend on Tree-sitter or cfonts");
+        }), "must not depend on Tree-sitter, cfonts or Keymap");
         Reject("version", archive => ChangeMetadata(archive, m => Member(m, "version").Value = "99.0.0"), "Nuspec package identity/version mismatch");
         Reject("repository URL", archive => ChangeMetadata(archive, m => Member(m, "repository").SetAttributeValue("url", RepositoryUrl + ".git")),
             "Nuspec repository URL/type mismatch");
