@@ -25,9 +25,8 @@
     <Compile Include="../../Bbt.OpenTui/Rendering/SessionOptions.cs" Link="Production/SessionOptions.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/TerminalControls.cs" Link="Production/TerminalControls.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/SessionOutput.cs" Link="Production/SessionOutput.cs" />
-    <Compile Include="../../Bbt.OpenTui/Rendering/NativeSession.cs" Link="Production/NativeSession.cs" />
+    <Compile Include="../../Bbt.OpenTui/Rendering/NativeSession*.cs;../../Bbt.OpenTui/Rendering/ImageProtocol.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Rendering/RenderingStatistics.cs" Link="Production/RenderingStatistics.cs" />
-    <Compile Include="../../Bbt.OpenTui/Rendering/NativeSessionState.cs" Link="Production/NativeSessionState.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/ScenePropertyStream.cs" Link="Production/ScenePropertyStream.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/SceneRecording.cs" Link="Production/SceneRecording.cs" />
     <Compile Include="../../Bbt.OpenTui/Rendering/FrameDraft.cs" Link="Production/FrameDraft.cs" />

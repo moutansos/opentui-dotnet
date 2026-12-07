@@ -80,6 +80,16 @@ internal static class TerminalReply
     internal static bool IsPixelReplyPrefix(ReadOnlySpan<byte> body) =>
         body.IsEmpty || body.SequenceEqual("4"u8) || body.StartsWith("4;"u8) && DigitsAndSeparators(body);
 
+    internal static bool IsKittyImageReplyPrefix(ReadOnlySpan<byte> apcBody) => apcBody.IsEmpty || apcBody[0] == 'G';
+
+    // ESC remains part of ST or begins a new escape sequence. Other C0 bytes
+    // and DEL are not graphics reply payload and should reach the key decoder.
+    internal static bool InterruptsKittyImageReply(byte value) => value is < 0x20 and not 0x1b or 0x7f;
+
+    // The pin's sentinel recognizes APC G<letter>= as a reply after an already delivered Escape.
+    internal static bool HasRecoveredKittyImageHeader(ReadOnlySpan<byte> wire) =>
+        wire.Length >= 4 && wire.StartsWith("_G"u8) && char.IsAsciiLetter((char)wire[2]) && wire[3] == '=';
+
     internal static bool IsNumericOscCommand(ReadOnlySpan<byte> command)
     {
         if (command.IsEmpty) return false;

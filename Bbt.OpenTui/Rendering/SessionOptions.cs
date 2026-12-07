@@ -35,10 +35,12 @@ public sealed record SessionRendererOptions
     /// including an empty list, uses with_env: copied hints only, never process environment.</summary>
     public IReadOnlyList<KeyValuePair<string, string>>? Environment { get; init; } = [];
     public SessionRemoteMode RemoteMode { get; init; } = SessionRemoteMode.Auto;
+    public KittyImageTransport KittyImageTransport { get; init; }
 
     internal byte[]? EncodeEnvironment()
     {
         if (!Enum.IsDefined(RemoteMode)) throw new ArgumentOutOfRangeException(nameof(RemoteMode));
+        if (!Enum.IsDefined(KittyImageTransport)) throw new ArgumentOutOfRangeException(nameof(KittyImageTransport));
         if (Environment is null) return null;
         if (Environment.Count > NativeConstants.OT_SESSION_ENV_ENTRIES_MAX) throw new ArgumentOutOfRangeException(nameof(Environment));
         using MemoryStream payload = new();

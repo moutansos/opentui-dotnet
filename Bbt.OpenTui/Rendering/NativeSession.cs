@@ -9,7 +9,7 @@ namespace Bbt.OpenTui.Rendering;
 /// <summary>Checked Session/scene/renderer/output ownership. Memory construction is inert: no
 /// stdin, terminal setup, mode changes, geometry ioctls or output. Transport is fixed for life.</summary>
 /// <remarks>Terminal cursor and pointer setters validate their arguments and do nothing before terminal setup.</remarks>
-public sealed class NativeSession : IDisposable, IAsyncDisposable, IClipboardTerminal
+public sealed partial class NativeSession : IDisposable, IAsyncDisposable, IClipboardTerminal
 {
     internal const uint DefaultLayoutRounds = 8, DefaultHostRequests = 65_536;
     private readonly NativeRegistration registration;
@@ -220,12 +220,6 @@ public sealed class NativeSession : IDisposable, IAsyncDisposable, IClipboardTer
         return 0;
     });
 
-    internal unsafe void SetTerminalImageResolution(int columns, int rows, int width, int height) => WithHandle((owner, handle) =>
-    {
-        owner.Check(Native.ot_session_set_image_resolution(owner.Pointer, &handle, (uint)columns, (uint)rows,
-            (uint)width, (uint)height), "ot_session_set_image_resolution", handle);
-        return 0;
-    });
     /// <summary>Queues a title change; the checked Session requires an active terminal.</summary>
     public void SetTitle(string title)
     {

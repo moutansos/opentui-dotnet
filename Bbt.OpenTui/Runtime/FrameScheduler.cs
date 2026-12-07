@@ -21,11 +21,12 @@ internal sealed class FrameScheduler : IDisposable
     private TaskCompletionSource? idle;
     private long? lastAttempt, lastCallback;
     private TimeSpan? lastPostProcess;
-    private (long Revision, long Request)? failedPostProcess;
+    private ((long Revision, long Request) Paint, ulong Images)? failedPostProcess;
     private long frameId;
     private int generation, interruption;
     private bool scheduled, rendering, publishing, paused, terminalPaused, started, disposed, idleCheckQueued;
     private long repaintVersion, committedRepaint;
+    private ulong committedImageDemand;
     private bool ready, initial = true, retrySkipped;
     private ulong? skippedAt;
     private bool splitControlBlocked;
@@ -52,8 +53,10 @@ internal sealed class FrameScheduler : IDisposable
 
     private bool Live => started || context.HasLiveUpdatesFor(host);
     private bool Paused => paused || terminalPaused;
+    private ((long Revision, long Request) Paint, ulong Images) DemandVersion => (context.PaintDemandVersion, context.Session.ImageDemandVersion);
     private bool FrameDemand => initial || retrySkipped || Live || animation.HasFrameDemand ||
-        ((repaintVersion != committedRepaint || context.IsDirty) && failedPostProcess != context.PaintDemandVersion);
+        (failedPostProcess != DemandVersion && (repaintVersion != committedRepaint || context.IsDirty ||
+            committedImageDemand != context.Session.ImageDemandVersion || context.Session.ImageUploadsPending != 0));
     private bool AnimationDue => animation.NextTickMilliseconds() <= animation.Now(clock.GetTimestamp()).TotalMilliseconds;
     internal bool IsReady => ready;
     internal bool HasUnpublishedFrame => awaiting is not null;
@@ -162,7 +165,7 @@ internal sealed class FrameScheduler : IDisposable
     /// <summary>Re-arms still-held work when a later control changes the conditions of a failed draft.</summary>
     internal void RetryFailedPostProcess()
     {
-        if (failedPostProcess == context.PaintDemandVersion) context.RequestRender();
+        if (failedPostProcess == DemandVersion) context.RequestRender();
     }
 
     internal void Start()
@@ -309,6 +312,7 @@ internal sealed class FrameScheduler : IDisposable
             TimeSpan elapsed = lastCallback is { } previous ? clock.GetElapsedTime(previous, now) : TimeSpan.Zero;
             lastAttempt = lastCallback = now;
             long repaint = repaintVersion;
+            ulong imageDemand = context.Session.ImageDemandVersion;
             bool force = repaint != committedRepaint;
             TimeSpan animationTime = animation.Now(now);
             Exception? retirementError = null;
@@ -334,6 +338,7 @@ internal sealed class FrameScheduler : IDisposable
                     initial = retrySkipped = false;
                     failedPostProcess = null;
                     committedRepaint = repaint;
+                    committedImageDemand = imageDemand;
                     awaiting = (frame, submission, retirementError, now, statsEpoch);
                     retirementError = null; // Report at the endpoint, or at teardown if it never settles.
                     break;
@@ -374,7 +379,7 @@ internal sealed class FrameScheduler : IDisposable
             // Keep the failed scene dirty, without retrying requests made by the rejected attempt itself.
             // Later invalidate/resize/removal signals and the failure handler can still re-arm work.
             initial = retrySkipped = false;
-            failedPostProcess = context.PaintDemandVersion;
+            failedPostProcess = DemandVersion;
             // Native completed preparation and painting. Enroll the same UPDATE observations as
             // a committed attempt, while still checking each node's current rate and visibility.
             ObserveAnimationNodes();

@@ -71,6 +71,9 @@ var diff = new DiffRenderableTests();
 var tables = new TextTableRenderableTests();
 var markdown = new MarkdownRenderableTests();
 var asciiFonts = new ASCIIFontRenderableTests();
+var nativeImages = new NativeImageTests();
+var imageRenderables = new ImageRenderableTests();
+var kittyImages = new KittyImageTransportTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var drawing = new BufferDrawingTests();
@@ -608,6 +611,32 @@ var splitFooter = new SplitFooterTests();
     ($"ASCIIFont/{nameof(asciiFonts.ChangesFencePendingHitsAndRetirementReleasesTheBoundSurface)}", asciiFonts.ChangesFencePendingHitsAndRetirementReleasesTheBoundSurface),
     ($"ASCIIFont/{nameof(asciiFonts.SelectBitmapNamesMatchPinAndRetainDefaultKeyMouseAndWindowing)}", asciiFonts.SelectBitmapNamesMatchPinAndRetainDefaultKeyMouseAndWindowing),
     ($"ASCIIFont/{nameof(asciiFonts.SelectBoundsOnlyConsumeVisibleBitmapInkEvenForVeryLongLabels)}", asciiFonts.SelectBoundsOnlyConsumeVisibleBitmapInkEvenForVeryLongLabels),
+    Test($"Image/{nameof(nativeImages.InspectDecodeTransformCompositeAndExportPng)}", nativeImages.InspectDecodeTransformCompositeAndExportPng),
+    Test($"Image/{nameof(nativeImages.PaddedPixelsAndExclusiveLeaseRespectOwnership)}", nativeImages.PaddedPixelsAndExclusiveLeaseRespectOwnership),
+    .. new[] { ImageFormat.Png, ImageFormat.Gif }.Select(format =>
+        ($"Image/{nameof(imageRenderables.NativeBlocksRespectFitCropClippingAndPresentedHits)}/{format}",
+            (Func<Task>)(() => imageRenderables.NativeBlocksRespectFitCropClippingAndPresentedHits(format)))),
+    Test("Image/DetachedSourceClear", () => imageRenderables.DetachedImageReleasesSourceOnClearOrDispose(false)),
+    Test("Image/DetachedSourceDispose", () => imageRenderables.DetachedImageReleasesSourceOnClearOrDispose(true)),
+    ($"Image/{nameof(imageRenderables.GraphicsCaptureIsTheNativeFallbackProjectionAndRemainsAnOwnedSnapshot)}", imageRenderables.GraphicsCaptureIsTheNativeFallbackProjectionAndRemainsAnOwnedSnapshot),
+    ($"Image/{nameof(imageRenderables.DeferredNativeUploadsScheduleAnotherFrameWithoutApplicationInvalidation)}", imageRenderables.DeferredNativeUploadsScheduleAnotherFrameWithoutApplicationInvalidation),
+    ($"Image/{nameof(kittyImages.SelectingZlibRetransmitsAnUnchangedImageWithTheReportedEncoding)}", kittyImages.SelectingZlibRetransmitsAnUnchangedImageWithTheReportedEncoding),
+    .. Enum.GetValues<TerminalInputParserMode>().Select(mode =>
+        ($"Image/{nameof(kittyImages.TwoProbeRepliesThenUploadAckRemoveFilesAndTeardownRemovesUnansweredUpload)}/{mode}",
+            (Func<Task>)(() => kittyImages.TwoProbeRepliesThenUploadAckRemoveFilesAndTeardownRemovesUnansweredUpload(mode)))),
+    .. new[] { false, true }.Select(switchBeforePump =>
+        ($"Image/{nameof(kittyImages.FilesExpireOnSessionClockEvenWhenPresentationIsBlockedAndModeBecomesInline)}/BeforePump={switchBeforePump}",
+            (Func<Task>)(() => kittyImages.FilesExpireOnSessionClockEvenWhenPresentationIsBlockedAndModeBecomesInline(switchBeforePump)))),
+    .. Enum.GetValues<TerminalInputParserMode>().Select(mode =>
+        ($"Image/{nameof(kittyImages.PendingFileRepliesSurviveEscapeTimeoutAfterStartup)}/{mode}",
+            (Func<Task>)(() => kittyImages.PendingFileRepliesSurviveEscapeTimeoutAfterStartup(mode)))),
+    .. Enum.GetValues<TerminalInputParserMode>().Select(mode =>
+        ($"Image/{nameof(kittyImages.KittyReplyDeferralPreservesTypingAndCancellationKeys)}/{mode}",
+            (Func<Task>)(() => kittyImages.KittyReplyDeferralPreservesTypingAndCancellationKeys(mode)))),
+    .. Enum.GetValues<TerminalInputParserMode>().SelectMany(mode => new[] { false, true }.Select(beforeCleanup =>
+        ($"Image/{nameof(kittyImages.FreshKittyReplyCannotSwallowCtrlCAfterCancellingTransport)}/{mode}/BeforeCleanup={beforeCleanup}",
+            (Func<Task>)(() => kittyImages.FreshKittyReplyCannotSwallowCtrlCAfterCancellingTransport(mode, beforeCleanup))))),
+    ($"Image/{nameof(kittyImages.ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry)}", kittyImages.ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry),
     Test("ASCIIFont/Sandbox", () =>
     {
         using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);

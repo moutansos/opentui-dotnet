@@ -39,20 +39,24 @@ internal sealed class HostInputDecoder : IDisposable
             native = new(session, options, shadow is null ? emit : shadow.Native, interrupted);
     }
 
-    internal void Expect(bool startup, int cursorReports, bool kitty, bool color = false, bool pixels = false)
+    internal bool ExpectingKittyImageReply { get; private set; }
+
+    internal void Expect(bool startup, int cursorReports, bool kitty, bool color = false, bool pixels = false, bool kittyImageReply = false)
     {
-        bool expiringService = expectColor && !color || expectPixels && !pixels;
+        bool expiringService = expectColor && !color || expectPixels && !pixels || ExpectingKittyImageReply && !kittyImageReply;
         expectColor = color;
         expectPixels = pixels;
+        ExpectingKittyImageReply = kittyImageReply;
         if (managed is not null)
         {
             managed.AwaitingStartupReply = startup;
             managed.AwaitingColorReply = color;
             managed.AwaitingPixelReply = pixels;
+            managed.AwaitingKittyImageReply = kittyImageReply;
             managed.ExpectedCursorReports = cursorReports;
             managed.KittyKeyboard = kitty;
         }
-        try { if (pendingShadowFailure is null) native?.Expect(startup, cursorReports != 0, kitty, color, pixels); }
+        try { if (pendingShadowFailure is null) native?.Expect(startup, cursorReports != 0, kitty, color, pixels, kittyImageReply); }
         catch (Exception error) when (ShadowFailure(error)) { }
         if (expiringService) post(() =>
         {
@@ -69,7 +73,7 @@ internal sealed class HostInputDecoder : IDisposable
         {
             ulong now = native is null ? 0 : owner.NowNanoseconds;
             // An input turn can run ahead of the posted timer callback. Mark an already-due
-            // startup prefix before accepting a byte, without changing ordinary Escape order.
+            // reply prefix before accepting a byte, without changing ordinary Escape order.
             if (!bytes.IsEmpty) SettleDueManagedStartupPrefix();
             while (!bytes.IsEmpty && !interrupted())
             {
@@ -253,10 +257,11 @@ internal sealed class HostInputDecoder : IDisposable
     {
         managedTimer.Cancel(); nativeTimer.Cancel();
         managed?.Reset();
-        expectColor = expectPixels = false;
+        expectColor = expectPixels = ExpectingKittyImageReply = false;
         if (managed is not null)
         {
             managed.AwaitingStartupReply = managed.AwaitingColorReply = managed.AwaitingPixelReply = false;
+            managed.AwaitingKittyImageReply = false;
             managed.ExpectedCursorReports = 0;
         }
         if ((native ?? failedShadowParser) is { } parser)

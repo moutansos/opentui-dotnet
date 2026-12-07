@@ -25,7 +25,7 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     private List<byte>? paste;
     private readonly MouseDecoder mouse = new(options.SgrPixelCellSize);
     private uint baseExpectations, expectations, discarded;
-    private bool haveDiscardBaseline, awaitColor, awaitPixels, expiredEscape, numericOscEscaped;
+    private bool haveDiscardBaseline, awaitColor, awaitPixels, awaitKittyImageReply, expiredEscape, numericOscEscaped;
     private byte[]? numericOscFragment;
     private ulong nativeDeadline;
 
@@ -36,11 +36,12 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     private bool HoldingNumericOscTerminator => numericOscFragment is not null && pending.Count == 1 && pending[0] == 27 &&
         (awaitColor || AwaitingStartupReply);
 
-    internal void Expect(bool startup, bool cursor, bool kitty, bool color = false, bool pixels = false)
+    internal void Expect(bool startup, bool cursor, bool kitty, bool color = false, bool pixels = false, bool kittyImageReply = false)
     {
         KittyKeyboard = kitty;
         awaitColor = color;
         awaitPixels = pixels;
+        awaitKittyImageReply = kittyImageReply;
         baseExpectations = (startup ? OT_INPUT_EXPECT_SENTINEL : 0) | (cursor ? OT_INPUT_EXPECT_CURSOR_POSITION : 0) |
             (pixels ? OT_INPUT_EXPECT_REPLIES : 0) |
             (kitty ? OT_INPUT_EXPECT_KITTY_KEYBOARD : 0);
@@ -50,7 +51,7 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
     private void UpdateExpectations(byte recoveryIntroducer = 0)
     {
         uint flags = baseExpectations;
-        if (!AwaitingStartupReply && paste is null && (awaitColor || awaitPixels))
+        if (!AwaitingStartupReply && paste is null && (awaitColor || awaitPixels || awaitKittyImageReply))
         {
             ReadOnlySpan<byte> wire = CollectionsMarshal.AsSpan(pending)[retired..];
             if (!wire.IsEmpty && wire[0] == 27) wire = wire[1..];
@@ -60,6 +61,7 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
             {
                 (byte)']' => awaitColor && (wire.Length < 2 || TerminalReply.Digit(wire[1])),
                 (byte)'[' => awaitPixels && (wire.Length < 2 || TerminalReply.IsPixelReplyPrefix(wire[1..])),
+                (byte)'_' => awaitKittyImageReply && (wire.IsEmpty || TerminalReply.IsKittyImageReplyPrefix(wire[1..])),
                 _ => false,
             };
             if (hold) flags |= OT_INPUT_EXPECT_SENTINEL;
@@ -100,9 +102,17 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
             // The host already bounds a segment and stops before the next Escape so a reply
             // can change expectations before parsing the following protocol unit.
             bool loneEscapeDue = nativeDeadline != 0 && now >= nativeDeadline && CollectionsMarshal.AsSpan(pending).SequenceEqual("\x1b"u8);
+            int length = bytes.Length;
+            if (!bytes.IsEmpty && paste is null)
+            {
+                int control = FindKittyImageInterrupt(bytes);
+                if (control == 0) InterruptKittyImageReply();
+                else if (control > 0) length = control;
+                if (interrupted()) return;
+            }
             UpdateExpectations(!bytes.IsEmpty && (expiredEscape || loneEscapeDue) ? bytes[0] : (byte)0);
             bool sentinel = (expectations & OT_INPUT_EXPECT_SENTINEL) != 0;
-            ot_input_drain drain = FeedChecked(bytes, now);
+            ot_input_drain drain = FeedChecked(bytes[..length], now);
             Append(pending, bytes[..checked((int)drain.consumed)]);
             nativeDeadline = drain.deadline_ns;
             bool overflow = drain.discarded != discarded;
@@ -126,6 +136,35 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
                 throw new IOException("The native input parser did not consume input or report an event.");
             bytes = bytes[(int)drain.consumed..];
         } while (!bytes.IsEmpty && !interrupted());
+    }
+
+    private int FindKittyImageInterrupt(ReadOnlySpan<byte> input)
+    {
+        ReadOnlySpan<byte> wire = CollectionsMarshal.AsSpan(pending);
+        ReadOnlySpan<byte> prefix = "\x1b_G"u8;
+        if (wire.StartsWith("_"u8) || (wire.IsEmpty && expiredEscape && awaitKittyImageReply && input.StartsWith("_"u8))) prefix = prefix[1..];
+        int matched = Math.Min(wire.Length, prefix.Length);
+        if (!wire[..matched].SequenceEqual(prefix[..matched]) || !input.StartsWith(prefix[matched..])) return -1;
+
+        // Let native reject an invalid recovered prefix before G<letter>= as usual.
+        if (wire.StartsWith("_"u8) && !TerminalReply.HasRecoveredKittyImageHeader(wire) &&
+            !input.IsEmpty && TerminalReply.InterruptsKittyImageReply(input[0])) return -1;
+        for (int i = prefix.Length - matched; i < input.Length; i++)
+            if (TerminalReply.InterruptsKittyImageReply(input[i])) return i;
+        return -1;
+    }
+
+    private void InterruptKittyImageReply()
+    {
+        // ABI 2 treats C0/DEL as APC payload even after the reply expectation ends.
+        // Drop only the confirmed partial graphics unit; native then sees the unchanged control byte.
+        // Keep the adapter's mouse state, which decodes mouse records from their wire bytes.
+        ReadOnlySpan<byte> wire = CollectionsMarshal.AsSpan(pending);
+        byte[] fragment = wire[0] == '_' ? [0x1b, .. wire] : wire.ToArray();
+        ResetNativeUnit();
+        pending.Clear();
+        nativeDeadline = 0;
+        emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, fragment));
     }
 
     private ot_input_drain FeedChecked(ReadOnlySpan<byte> bytes, ulong now)
@@ -350,6 +389,17 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
                 EmitNumericOsc(numericOscFragment!, wire, TerminalReplyKind.Fragment);
                 return;
             }
+            if ((awaitKittyImageReply || AwaitingStartupReply) && wire[0] == '_' && TerminalReply.IsKittyImageReplyPrefix(wire[1..]))
+            {
+                if (TerminalReply.HasRecoveredKittyImageHeader(wire))
+                    emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, [0x1b, .. wire]));
+                else
+                {
+                    emit(LegacyKeyDecoder.Character(new Rune('_'), [(byte)'_']));
+                    if (wire.Length > 1 && !interrupted()) emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, wire[1..].ToArray()));
+                }
+                return;
+            }
             // A lone Escape can already have been delivered before native recognized an awaited
             // reply. The retained bytes then begin at its introducer, not at that retired Escape.
             if (AwaitingStartupReply && wire.Length >= 2 && TerminalReply.BeginsReply(wire[0], wire[1]) ||
@@ -365,6 +415,7 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
                 AwaitingStartupReply = AwaitingStartupReply,
                 AwaitingColorReply = awaitColor,
                 AwaitingPixelReply = awaitPixels,
+                AwaitingKittyImageReply = awaitKittyImageReply,
             };
             suffix.Feed(wire);
             suffix.Complete();
@@ -373,16 +424,18 @@ internal sealed class NativeInputDecoder(NativeSession session, TerminalInputOpt
 
     internal void ResetMouse() => mouse.Reset();
 
-    internal unsafe void Reset(bool nativeAvailable)
+    internal void Reset(bool nativeAvailable)
     {
         pending.Clear(); retired = 0; paste = null; numericOscFragment = null; nativeDeadline = 0; mouse.Reset();
-        baseExpectations = 0; awaitColor = awaitPixels = expiredEscape = numericOscEscaped = false;
+        baseExpectations = 0; awaitColor = awaitPixels = awaitKittyImageReply = expiredEscape = numericOscEscaped = false;
         if (!nativeAvailable) return;
-        session.WithHandle((owner, handle) =>
-        {
-            owner.Check(Native.ot_session_input_reset(owner.Pointer, &handle, 0), "ot_session_input_reset", handle);
-            return 0;
-        });
+        ResetNativeUnit();
         if (expectations != 0) SetExpectations(0);
     }
+
+    private unsafe void ResetNativeUnit() => session.WithHandle((owner, handle) =>
+    {
+        owner.Check(Native.ot_session_input_reset(owner.Pointer, &handle, 0), "ot_session_input_reset", handle);
+        return 0;
+    });
 }

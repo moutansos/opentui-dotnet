@@ -158,7 +158,7 @@ public sealed unsafe partial class OptimizedBuffer
     /// Uses native text fallback for images; link IDs are omitted from the base attributes.</summary>
     public IReadOnlyList<IReadOnlyList<CellSpan>> GetSpanLines()
     {
-        CellFrame frame = Use(NativeOperation.Mutation, (owner, handle) => BufferCapture.Copy(owner, handle, widthMethod, rejectImages: false));
+        CellFrame frame = Use(NativeOperation.Mutation, (owner, handle) => BufferCapture.Copy(owner, handle, widthMethod));
         IReadOnlyList<CellSpan>[] lines = new IReadOnlyList<CellSpan>[frame.Height];
         for (int y = 0; y < frame.Height; y++)
         {

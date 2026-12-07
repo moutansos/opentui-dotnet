@@ -329,15 +329,15 @@ public sealed unsafe partial class OptimizedBuffer : NativeResource
     }
 
     /// <summary>Owned immutable copy, resolved using native per-cell UTF-8 lengths. Image cells
-    /// are rejected until faithful image snapshots exist; native quadrant fallback is not an image snapshot.</summary>
-    public CellFrame Capture() => Use(NativeOperation.Mutation, (state, handle) => BufferCapture.Copy(state, handle, widthMethod, rejectImages: true));
+    /// carry <see cref="Cell.IsImage"/> and native-resolved text; the copy does not include image pixels.</summary>
+    public CellFrame Capture() => Use(NativeOperation.Mutation, (state, handle) => BufferCapture.Copy(state, handle, widthMethod));
 
     /// <summary>Native resolved text, preserving spaces and omitting continuation text. With
     /// lineBreaks, a LF follows EVERY row, including the last (unlike CellFrame.ToPlainText).
     /// Images, if present, use native text/quadrant fallback rather than faithful image capture.</summary>
     public string GetText(bool lineBreaks = false) => Use(NativeOperation.Mutation, (state, handle) =>
     {
-        CellFrame frame = BufferCapture.Copy(state, handle, widthMethod, rejectImages: false);
+        CellFrame frame = BufferCapture.Copy(state, handle, widthMethod);
         return lineBreaks ? frame.ToPlainText() + "\n" : string.Concat(frame.Cells.Select(cell => cell.Text));
     });
 

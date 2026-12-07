@@ -293,8 +293,8 @@ internal static class Program
         for (int i = 0; i < 4200; i++) _ = b.Capture();
         b.Use(NativeOperation.Mutation, (state, handle) =>
         {
-            Throws<InvalidOperationException>(() => BufferCapture.Copy(state, handle, WidthMethod.Unicode, true, BufferCaptureFault.AfterAcquire));
-            AggregateException both = Throws<AggregateException>(() => BufferCapture.Copy(state, handle, WidthMethod.Unicode, true, BufferCaptureFault.ReleaseThenFail));
+            Throws<InvalidOperationException>(() => BufferCapture.Copy(state, handle, WidthMethod.Unicode, BufferCaptureFault.AfterAcquire));
+            AggregateException both = Throws<AggregateException>(() => BufferCapture.Copy(state, handle, WidthMethod.Unicode, BufferCaptureFault.ReleaseThenFail));
             Check(both.InnerExceptions[0] is InvalidOperationException && both.InnerExceptions[1] is NativeException, "capture preserves primary and real duplicate-release error");
             Equal(OT_STALE_HANDLE, ((NativeException)both.InnerExceptions[1]).Error.Status, "duplicate release is real native stale handle");
             return 0;
@@ -306,7 +306,7 @@ internal static class Program
         using ResourceContext staleOwner = new(); using OptimizedBuffer stale = new(staleOwner, 2, 1);
         stale.Use(NativeOperation.Mutation, (state, handle) =>
         {
-            NativeException error = Throws<NativeException>(() => BufferCapture.Copy(state, handle, WidthMethod.Unicode, true, BufferCaptureFault.ResizeThenRead));
+            NativeException error = Throws<NativeException>(() => BufferCapture.Copy(state, handle, WidthMethod.Unicode, BufferCaptureFault.ResizeThenRead));
             Equal(OT_STALE_LEASE, error.Error.Status, "stale storage still released"); return 0;
         });
         staleOwner.Dispose(); // No BUSY lease remains after stale/faulted capture.
@@ -381,8 +381,10 @@ internal static class Program
             state.Check(Native.ot_buffer_draw_image(state.Pointer, &destination, null, &source, &options, &drawn), "real image fixture drawing");
             Equal(1u, drawn, "image fixture accepted"); return 0;
         }));
-        Throws<NotSupportedException>(() => b.Capture()); // Must release after discovering a real image tag.
-        Check(b.GetText().Length > 0, "GetText explicitly permits native image fallback");
+        Cell imageCell = b.Capture()[0, 0];
+        Check(imageCell.IsImage && !imageCell.IsContinuation, "capture reports the actual native image tag");
+        Equal(" ", imageCell.Text, "unencoded native image cell resolves to space");
+        Check(b.GetText().Length > 0, "GetText uses native image fallback");
         b.Dispose(); target.Dispose(); view.Dispose(); document.Dispose(); image.Dispose(); owner.Dispose();
         Equal("界", linked[0, 0].Text, "full attributed owned capture survives all resource/owner disposal");
     }

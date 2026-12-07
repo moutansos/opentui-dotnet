@@ -98,6 +98,8 @@ public sealed partial class CliRenderer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options.TimeProvider);
         ArgumentNullException.ThrowIfNull(options.Input);
         if (!Enum.IsDefined(options.SynchronizedOutput)) throw new ArgumentOutOfRangeException(nameof(options.SynchronizedOutput));
+        if (options.KittyImageTransport is { } imageTransport && !Enum.IsDefined(imageTransport))
+            throw new ArgumentOutOfRangeException(nameof(options.KittyImageTransport));
         if (options.ScreenMode is { } screen && !Enum.IsDefined(screen)) throw new ArgumentOutOfRangeException(nameof(options.ScreenMode));
         if (options.ExternalOutputMode is { } external && !Enum.IsDefined(external)) throw new ArgumentOutOfRangeException(nameof(options.ExternalOutputMode));
         if (!Enum.IsDefined(options.ConsoleMode)) throw new ArgumentOutOfRangeException(nameof(options.ConsoleMode));
@@ -198,6 +200,13 @@ public sealed partial class CliRenderer : IAsyncDisposable
          let value = Environment.GetEnvironmentVariable(key) where value is not null select KeyValuePair.Create(key, value)).ToArray();
 
     public RenderContext Context { get; }
+    public KittyImageTransport KittyImageTransport
+    {
+        get => Context.Session.KittyImageTransport;
+        set => Context.Session.KittyImageTransport = value;
+    }
+    public KittyImageTransportStatus KittyImageTransportStatus => Context.Session.KittyImageTransportStatus;
+    public void CancelKittyImageTransport() => Context.Session.CancelKittyImageTransport();
     internal Renderer Backend => renderer;
     public Renderable Root => Context.Root;
     /// <summary>The context's single focused renderable, or null. Not terminal window focus.</summary>
@@ -272,6 +281,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         VerifyAccess();
         if (!scheduler!.CanDispatchInput() || (inputPaused && transition is not { Resume: true })) return;
         InputReceived?.Invoke(bytes);
+        UpdateKittyImageReplyExpectation();
         decoder!.Feed(bytes.Span);
     }
 
@@ -361,6 +371,14 @@ public sealed partial class CliRenderer : IAsyncDisposable
     private bool ProcessReply(TerminalReplyEventArgs reply)
     {
         if (reply.Kind == TerminalReplyKind.Fragment) return true;
+        // Graphics file replies and capability-probe APCs share the introducer. Give
+        // native transport first refusal; an unrecognized ID can still be a capability reply.
+        if (reply.Bytes.Length <= CapabilityPacketLimit && reply.Bytes.AsSpan().StartsWith("\x1b_G"u8) &&
+            Context.Session.ProcessOwnedKittyImageReply(reply.Bytes) != KittyImageReply.Ignored)
+        {
+            UpdateKittyImageReplyExpectation();
+            return true;
+        }
         if (reply.Kind == TerminalReplyKind.Other) return HandleTerminalServiceReply(reply.Bytes);
         if (reply.Kind == TerminalReplyKind.CursorPosition)
         {
@@ -471,7 +489,13 @@ public sealed partial class CliRenderer : IAsyncDisposable
     }
 
     private void UpdateInputExpectations() => decoder!.Expect(awaitingStartupDa1, cursorReportsRemaining,
-        headlessKittyInput || negotiatedKitty != KittyKeyboardFlags.None, startupThemeOutstanding || themeOutstanding || paletteProbe is { IndexedSent: > 0 }, pixelOutstanding && !pixelExpired);
+        headlessKittyInput || negotiatedKitty != KittyKeyboardFlags.None, startupThemeOutstanding || themeOutstanding || paletteProbe is { IndexedSent: > 0 },
+        pixelOutstanding && !pixelExpired, Context.Session.AwaitingKittyImageReply);
+
+    private void UpdateKittyImageReplyExpectation()
+    {
+        if (decoder!.ExpectingKittyImageReply != Context.Session.AwaitingKittyImageReply) UpdateInputExpectations();
+    }
 
     private void EndStartupReplies()
     {
@@ -989,6 +1013,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         if (stopping.IsCancellationRequested) return;
         input?.EnterRawMode();
         if (stopping.IsCancellationRequested) return;
+        if (options.KittyImageTransport is { } imageTransport) KittyImageTransport = imageTransport;
         if (setupAlternateScreen is { } alternate)
         {
             TerminalSize size = terminalDimensions ? TerminalInput.GetSize() : new(TerminalWidth, TerminalHeight);
@@ -1060,6 +1085,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
         scheduler!.OutputProgress(); // Expose native output errors during setup as well.
         if (stopping.IsCancellationRequested) return;
+        UpdateKittyImageReplyExpectation();
         FlushTerminalControls();
         if (stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
         ApplyMouse();

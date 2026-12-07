@@ -484,6 +484,8 @@ PixelResolution? pixels = host.Resolution;
   distinguished from its reply. The host accepts positive `int` dimensions and
   passes the full cell and pixel sizes to the native renderer. `Resolution` is
   cleared on suspend or stop and does not alter mouse coordinate units.
+  Images use this geometry for fit and Sixel; see [image protocols and Kitty
+  transmission](../../native/CONTEXT-IMAGES.md) for the transport status and clock.
 - `AddInputHandler` appends and `PrependInputHandler` inserts first among public
   handlers; both return disposable registrations. `SubscribeOsc` observes
   unconsumed, complete OSC (including their framing) before the handler chain.
