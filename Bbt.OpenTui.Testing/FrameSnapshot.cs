@@ -44,6 +44,7 @@ public sealed class FrameSnapshot(CellFrame cells)
                 writer.WriteStartObject(); writer.WriteString("Text", cell.Text);
                 WriteColor(writer, "Foreground", cell.Foreground); WriteColor(writer, "Background", cell.Background);
                 writer.WriteNumber("Attributes", (uint)cell.Attributes); writer.WriteBoolean("IsContinuation", cell.IsContinuation);
+                if (cell.IsImage) writer.WriteBoolean("IsImage", true);
                 writer.WriteEndObject();
             }
             writer.WriteEndArray(); writer.WriteEndObject();
@@ -84,7 +85,10 @@ public sealed class FrameSnapshot(CellFrame cells)
             ColorFrom(c.GetProperty("Foreground")),
             ColorFrom(c.GetProperty("Background")),
             (TextAttributes)c.GetProperty("Attributes").GetUInt32(),
-            c.GetProperty("IsContinuation").GetBoolean())).ToArray();
+            c.GetProperty("IsContinuation").GetBoolean())
+        {
+            IsImage = c.TryGetProperty("IsImage", out JsonElement image) && image.GetBoolean(),
+        }).ToArray();
 
         if (!Enum.TryParse(root.GetProperty("WidthMethod").GetString(), out WidthMethod method) || !Enum.IsDefined(method))
             throw new InvalidDataException("Unknown snapshot width method.");

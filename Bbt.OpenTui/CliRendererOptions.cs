@@ -47,6 +47,9 @@ public sealed record CliRendererOptions
     /// <summary>Terminal frame synchronization policy. Auto uses native detection and remote transport policy.</summary>
     public SynchronizedOutputPolicy SynchronizedOutput { get; init; }
 
+    /// <summary>Initial Kitty transmission mode. Null preserves the Session's selection (raw on a new Session).</summary>
+    public KittyImageTransport? KittyImageTransport { get; init; }
+
     /// <summary>True/false forces remote/local detection; null lets the Session infer it from its environment hints.</summary>
     public bool? Remote { get; init; }
 

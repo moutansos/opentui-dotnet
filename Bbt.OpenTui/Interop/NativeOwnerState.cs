@@ -544,6 +544,13 @@ internal sealed class NativeOwnerState
         record.Completion.TrySetResult();
     }
 
+    internal void RetireTransferredImage(ot_handle handle)
+    {
+        VerifyOwner();
+        // Only after ot_image_take_pixels succeeds; the old handle no longer exists in native.
+        Retire(ledger[IdentityOf(handle)]);
+    }
+
     private void RetireSessionNodes(NativeResourceIdentity session)
     {
         // Successful native Session destruction owns ALL its scene nodes, detached nodes included.

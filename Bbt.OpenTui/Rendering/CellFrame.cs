@@ -6,6 +6,10 @@ public readonly record struct Cell(string Text, Color Foreground, Color Backgrou
 {
     /// <summary>Context-local link ID, or zero. A copied cell does not retain the URL's native lifetime.</summary>
     public uint LinkId => (uint)Attributes >> 8;
+
+    /// <summary>The captured native buffer marks this cell as an image placement. Text is its native
+    /// resolved glyph (often a space before encoding). No pixel data or terminal upload state is captured.</summary>
+    public bool IsImage { get; init; }
 }
 
 /// <summary>Immutable managed copy, independent of native lifetime.</summary>

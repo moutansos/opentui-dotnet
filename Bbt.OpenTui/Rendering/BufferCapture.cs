@@ -11,7 +11,7 @@ internal enum BufferCaptureFault { None, AfterAcquire, ReleaseThenFail, ResizeTh
 internal static unsafe class BufferCapture
 {
     internal static CellFrame Copy(NativeOwnerState state, ot_handle buffer, WidthMethod method,
-        bool rejectImages, BufferCaptureFault fault = BufferCaptureFault.None,
+        BufferCaptureFault fault = BufferCaptureFault.None,
         ot_scene_frame_request? frame = null, uint which = NativeConstants.OT_SESSION_BUFFER_NEXT)
     {
         state.VerifyOperation(NativeOperation.Mutation); // Acquiring a lease is NOT a measurement-safe read.
@@ -56,13 +56,11 @@ internal static unsafe class BufferCapture
             {
                 // Tags only: no private pool ID, extent or grapheme layout is decoded here.
                 uint tag = chars[i] & 0xc0000000;
-                if (rejectImages && tag == 0x40000000)
-                    throw new NotSupportedException("Image-cell snapshots are not yet supported.");
                 int length = lengths[i];
                 int end = checked(offset + length);
                 if (end > bytes.Length) throw new InvalidDataException("Native cell lengths exceed resolved bytes.");
                 cells[i] = new(Encoding.UTF8.GetString(bytes, offset, length), foreground[i], background[i],
-                    (TextAttributes)attributes[i], tag == 0xc0000000);
+                    (TextAttributes)attributes[i], tag == 0xc0000000) { IsImage = tag == 0x40000000 };
                 offset = end;
             }
             if (offset != bytes.Length) throw new InvalidDataException("Native cell lengths do not sum to resolved bytes.");

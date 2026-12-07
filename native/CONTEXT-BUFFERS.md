@@ -104,12 +104,12 @@ A lease pins storage, not immutable contents. Drawing may mutate it without
 generation change; resize/destroy can stale it while its storage still needs
 release. Capture never yields, awaits or runs an application callback with the
 lease held. Acquisition is a mutation and rejects measurement callback reentry.
-All failures release, including checked/allocation/image rejection and stale
+All failures release, including checked/allocation failures and stale
 storage; primary and cleanup failures are both retained.
 
-`Capture` continues rejecting real image-tagged cells: native quadrant/text
-fallback is not a faithful image snapshot (#121). `GetText` explicitly permits
-that native fallback. Both use the same capture core. `GetText(false)` preserves
+`Capture` reports checked native placement tags through `Cell.IsImage` (#121).
+Both capture and `GetText` use the native resolved glyph, which may be a space
+before encoding; see [image capture](CONTEXT-IMAGES.md#scene-and-capture). `GetText(false)` preserves
 spaces without separators; `GetText(true)` appends **LF after every row, including
 the last**, preserving the old public contract. `CellFrame.ToPlainText()` instead
 joins rows with no final LF.
@@ -271,7 +271,7 @@ and now construct buffers with an explicit canonical owner. It checks the
 structured golden, metadata, reviewed Unicode, same/foreign/self/disposed source
 composition, 64 KiB limits for text and each title, intent/alpha, signed/whole-wide
 clipping, empty/deep/nested stacks, exception-safe scopes, resize acceptance,
-real linked attributes, real image rejection, exact text separators, atomic
+real linked attributes, real image-tag capture, exact text separators, atomic
 harness capture, 4,200 repeated captures and post-disposal owned data.
 
 The internal deterministic failure seam injects a **managed** exception after

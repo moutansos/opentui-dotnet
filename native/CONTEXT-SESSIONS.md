@@ -67,7 +67,7 @@ changing dimensions away and back cannot resurrect an old draft.
 
 Capture uses #86's **same** `BufferCapture`: native resolved UTF-8/cell lengths,
 four packed ushort color words, complete u32 attributes, continuation metadata,
-width method/version/asset RID and image rejection. No local grapheme/color
+width method/version/asset RID and [image placement tags](CONTEXT-IMAGES.md#scene-and-capture). No local grapheme/color
 conversion is duplicated. The candidate is copied from qualified **NEXT before
 commit** into a same-Context scratch buffer with `ot_scene_frame_copy_buffer`.
 Only that offscreen copy is leased; both the lease and buffer are released before

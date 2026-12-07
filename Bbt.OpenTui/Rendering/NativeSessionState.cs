@@ -10,7 +10,7 @@ internal enum SplitCommand : uint { Reset = 0, Synchronize = 1, OutputOffset = 2
 
 // The owner and timer may retain this independent state, NEVER a public facade, registration,
 // ResourceContext, Stream or application writer. Only accepted in-flight I/O retains its transport.
-internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTerminalPath
+internal sealed partial class NativeSessionState : INativeSessionDriver, IClipboardTerminalPath
 {
     private readonly NativeOwnerState owner;
     private readonly ot_handle handle;
@@ -112,6 +112,7 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
         root = rootValue;
         owner.Register(root, NativeResourceKind.SceneNode, owningSession: session);
         WidthMethod = (WidthMethod)Capabilities().UnicodeWidthMethod;
+        if (renderer.KittyImageTransport != KittyImageTransport.Raw) SetKittyImageTransport(renderer.KittyImageTransport);
         owner.RegisterSession(shutdown);
         OutputIdle = true; // Fresh attachment admits no output or lifecycle work.
     }
@@ -298,6 +299,7 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
         Verify(); ot_handle value = handle;
         owner.Check(resume ? Native.ot_session_resume(owner.Pointer, &value) : Native.ot_session_suspend(owner.Pointer, &value),
             resume ? "ot_session_resume" : "ot_session_suspend", value);
+        if (!resume) StopKittyPoll(); // Suspend revokes file transport in native.
         shutdown.TerminalNeedsRestoration = true;
         ScheduleOutputWork();
     }
@@ -590,7 +592,9 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
     {
         if (candidate is null) return;
         if (State() is SessionState.Failed or SessionState.Cancelled) return;
-        if (RendererState().PresentedFrames < candidateEndpoint) return;
+        RendererState renderer = RendererState();
+        if (renderer.PresentedFrames < candidateEndpoint) return;
+        ImageUploadsPending = renderer.ImageUploadsPending;
         // Native frame_count is the actual frame endpoint, even if later controls are still queued.
         presented = candidate; candidate = null;
         presentation!.TrySetResult(presented); presentation = null;
@@ -706,6 +710,7 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
         lifecyclePumpDeadline = null;
         if (Volatile.Read(ref abandoned) != 0) { closing = true; activeFrame = 0; }
         if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        if (closing) StopKittyPoll();
         ot_handle value = handle;
         uint postedBytes = 0;
         if (postedStdout)
@@ -713,7 +718,12 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
             uint posted = 0;
             int status = Native.ot_session_post_stdout(owner.Pointer, &value, 0, 0, &posted, &postedBytes);
             SetPostedStdout(status == OT_OK && posted == OT_STDOUT_IN_FLIGHT);
-            if (postedStdout) { ArmPostedPoll(); return LastPump; }
+            if (postedStdout)
+            {
+                if (!closing && kittyMode == KittyImageTransport.File) WatchKittyFiles();
+                ArmPostedPoll();
+                return LastPump;
+            }
             if (cancelAfterPost) { cancelAfterPost = false; Cancel(); }
             else owner.Check(status, "ot_session_post_stdout collect", value);
             if (postedBytes != 0) { DeliveryVersion++; owner.WakeClose(); }
@@ -727,6 +737,7 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
         }
         if (closing && state == SessionState.Open)
             owner.Check(Native.ot_session_close(owner.Pointer, &value), "ot_session_close", value);
+        else if (state == SessionState.Open && kittyMode == KittyImageTransport.File) WatchKittyFiles();
         ot_session_pump_result pump = ot_session_pump_result.Init();
         owner.Check(Native.ot_session_pump(owner.Pointer, &value, owner.NowNanoseconds, options.WorkBudget, &pump), "ot_session_pump", value);
         if (pump.status > OT_PUMP_CLOSED) throw new InvalidDataException("Unknown native pump status " + pump.status);
@@ -734,7 +745,6 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
         shutdown.ObservePump(pump.status);
         LastPump = new((SessionPumpStatus)pump.status, pump.deadline_ns);
         OutputIdle = pump.status == OT_PUMP_IDLE && !inFlight;
-        if (OutputIdle) { outputIdleCompletion?.TrySetResult(); outputIdleCompletion = null; }
         if (pump.status == OT_PUMP_CLOSED)
         {
             if (closing && !inFlight) Destroy();
@@ -744,9 +754,13 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
         ObservePresentation();
         switch (Terminal())
         {
-            case TerminalState.Active: terminalReady.TrySetResult(); break;
+            case TerminalState.Active:
+                if (!closing && OutputIdle && kittyProbeDeferred) StartDeferredKittyProbe();
+                terminalReady.TrySetResult();
+                break;
             case TerminalState.Suspended: shutdown.TerminalNeedsRestoration = false; break;
         }
+        if (OutputIdle) { outputIdleCompletion?.TrySetResult(); outputIdleCompletion = null; }
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         if (postedStdout) ArmPostedPoll();
         else if (written != 0 || pump.status == OT_PUMP_AGAIN) Schedule();
@@ -755,7 +769,7 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
             lifecyclePumpDeadline = pump.deadline_ns;
             ArmPump(UntilPumpDeadline(pump.deadline_ns));
         }
-        // IDLE has no polling; OUTPUT_PENDING waits for actual write completion / NotifyWritable.
+        // The output pump does not poll IDLE or OUTPUT_PENDING; Kitty files have a separate clock alarm.
         if (written != 0) owner.WakeClose();
         if (written != 0) DeliveryVersion++;
         OutputChanged();
@@ -947,6 +961,7 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
         outputIdleCompletion?.TrySetException(error); outputIdleCompletion = null;
         closeCompletion?.TrySetException(error);
         timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        StopKittyPoll();
         lifecyclePumpDeadline = null;
         owner.ReportCloseFailure(error);
         OutputChanged();
@@ -969,6 +984,7 @@ internal sealed class NativeSessionState : INativeSessionDriver, IClipboardTermi
         outputIdleCompletion?.TrySetCanceled(); outputIdleCompletion = null;
         presentation?.TrySetResult(null); presentation = null;
         timer?.Dispose(); timer = null;
+        StopKittyPoll();
         lifecyclePumpDeadline = null;
         closeCompletion?.TrySetResult();
         closeCompletion = null; failure = null;

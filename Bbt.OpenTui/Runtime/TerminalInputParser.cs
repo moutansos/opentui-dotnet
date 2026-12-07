@@ -25,14 +25,19 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     internal bool AwaitingStartupReply { get; set; }
     internal bool AwaitingColorReply { get; set; }
     internal bool AwaitingPixelReply { get; set; }
+    internal bool AwaitingKittyImageReply { get; set; }
 
     /// <summary>Pending bytes can begin a startup reply (including a bare introducer).</summary>
     private bool PendingReply => state is State.ControlString or State.Csi &&
         (sequence.Count == 2 && sequence[1] != '^' ||
          sequence.Count >= 3 && TerminalReply.BeginsReply(sequence[1], sequence[2]));
     private bool PendingServiceReply => sequence.Count >= 2 &&
-        (state == State.Csi && AwaitingPixelReply && TerminalReply.IsPixelReplyPrefix(CollectionsMarshal.AsSpan(sequence)[2..]) ||
-         state == State.ControlString && AwaitingColorReply && sequence[1] == ']' && PendingColorOrOscTerminator(CollectionsMarshal.AsSpan(sequence)[2..]));
+         (state == State.Csi && AwaitingPixelReply && TerminalReply.IsPixelReplyPrefix(CollectionsMarshal.AsSpan(sequence)[2..]) ||
+          state == State.ControlString && AwaitingColorReply && sequence[1] == ']' && PendingColorOrOscTerminator(CollectionsMarshal.AsSpan(sequence)[2..]) ||
+          PendingKittyImageReply);
+    private bool InApc => state == State.ControlString && sequence[1] == '_';
+    private bool InKittyImageApc => InApc && sequence.Count >= 3 && sequence[2] == 'G';
+    private bool PendingKittyImageReply => AwaitingKittyImageReply && (InKittyImageApc || InApc && sequence.Count == 2);
     private static bool PendingColorOrOscTerminator(ReadOnlySpan<byte> body) => TerminalReply.IsColorReplyPrefix(body) ||
         body.Length >= 2 && body[^1] == 27 && TerminalReply.IsNumericOscCommand(body[..^1]);
     private bool DeferrableReply => AwaitingStartupReply && PendingReply || PendingServiceReply;
@@ -60,7 +65,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         {
             recoverReply = false;
             if (AwaitingStartupReply && value is (byte)'[' or (byte)']' or (byte)'P' or (byte)'_' ||
-                AwaitingColorReply && value == ']' || AwaitingPixelReply && value == '[')
+                AwaitingColorReply && value == ']' || AwaitingPixelReply && value == '[' || AwaitingKittyImageReply && value == '_')
             {
                 sequence.Add(27);
                 sequence.Add(value);
@@ -77,7 +82,10 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
             FeedByte(value);
             return;
         }
-        if (deferredReply && !TerminalReply.ContinuesStartupReply(CollectionsMarshal.AsSpan(sequence), value, ExpectedCursorReports > 0))
+        // Even after the expectation ends, a fresh APC can remain buffered until a byte or timeout arrives.
+        if (deferredReply && (sequence[1] == '_' && !DeferrableReply ||
+            !TerminalReply.ContinuesStartupReply(CollectionsMarshal.AsSpan(sequence), value, ExpectedCursorReports > 0)) ||
+            InKittyImageApc && TerminalReply.InterruptsKittyImageReply(value))
         {
             DiscardReply();
             FeedByte(value);
@@ -284,7 +292,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         }
         byte[] tail = sequence.Skip(1).ToArray();
         EmitEscape();
-        if (tail.Length == 0 && (AwaitingStartupReply || AwaitingColorReply || AwaitingPixelReply) && !Interrupted) recoverReply = true;
+        if (tail.Length == 0 && (AwaitingStartupReply || AwaitingColorReply || AwaitingPixelReply || AwaitingKittyImageReply) && !Interrupted) recoverReply = true;
         Feed(tail); // Deterministic recovery: Escape followed by the unfinished literal suffix.
     }
 
@@ -308,7 +316,23 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
 
     private void DiscardReply()
     {
-        emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, CollectionsMarshal.AsSpan(sequence)[(recoveredReply ? 1 : 0)..].ToArray()));
+        ReadOnlySpan<byte> wire = CollectionsMarshal.AsSpan(sequence);
+        if (recoveredReply && wire[1] == '_')
+        {
+            if (!TerminalReply.HasRecoveredKittyImageHeader(wire[1..]))
+            {
+                // An already delivered Escape cannot turn a typed '_' into a fragment
+                // unless the following bytes matched the graphics reply header.
+                byte[] suffix = wire[2..].ToArray();
+                ResetSequence();
+                FeedByte((byte)'_');
+                if (suffix.Length != 0 && !Interrupted) emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, suffix));
+                return;
+            }
+            // Native includes the reinstated Escape in fragments of a recognized APC.
+        }
+        else if (recoveredReply) wire = wire[1..];
+        emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, wire.ToArray()));
         ResetSequence();
     }
 

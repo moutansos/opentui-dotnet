@@ -30,7 +30,7 @@ public sealed class FrameDraft : IDisposable
         return core.CaptureDraft(ResourceContext, request, epoch);
     });
     public CellFrame CaptureEncoderComparison() => Use((owner, handle, ticket) =>
-        BufferCapture.Copy(owner, handle, session.WidthMethod, true, frame: ticket, which: OT_SESSION_BUFFER_CURRENT));
+        BufferCapture.Copy(owner, handle, session.WidthMethod, frame: ticket, which: OT_SESSION_BUFFER_CURRENT));
     /// <summary>Copy this exact candidate into owned same-sized, same-Context storage without presenting it.</summary>
     public unsafe void CopyTo(OptimizedBuffer target)
     {

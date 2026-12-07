@@ -119,7 +119,7 @@ still affect the whole frame. Distortion shift/flip leaves a row with pooled or
 linked glyphs intact, honors the destination clip, and moves all packed colors
 and styles together on a plain ASCII row. Chromatic aberration and rainbow use
 the lead cell's position for wide continuations. Vignette uses a single weight
-for adjacent pooled text, as in the pin. Image-cell snapshots stay unsupported.
+for adjacent pooled text, as in the pin. [Image-cell capture](CONTEXT-IMAGES.md#scene-and-capture) records the native tag and resolved glyph.
 Raw color effects skip image cells. The checked native matrix validates image
 placement ownership; it transforms selected RGBA samples even for valid
 image-tagged cells, without changing image placements, tags, or image pixels.
