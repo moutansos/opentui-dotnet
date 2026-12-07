@@ -67,7 +67,9 @@ def compile_native(compiler, pins, work, offline):
     flags = ['-std=c11', '-D_DEFAULT_SOURCE', '-D_POSIX_C_SOURCE=200112L', '-O2', '-fPIC', '-fvisibility=hidden',
              f'-ffile-prefix-map={work}=/usr/src/bbt-opentui-tree-sitter', '-Werror=date-time']
     obj = work / 'core.o'
-    subprocess.run([compiler, *flags, '-I', core / 'include', '-c', core / 'src/lib.c', '-o', obj], check=True)
+    # Match the upstream include paths so Unicode headers come from the pinned source.
+    subprocess.run([compiler, *flags, '-I', core / 'src', '-I', core / 'include',
+                    '-c', core / 'src/lib.c', '-o', obj], check=True)
     objects = [obj]
     for grammar in grammars:
         src = grammar / 'src'
