@@ -55,6 +55,8 @@ await host.RunAsync();
   terminal colors, theme changes, pixel resolution and raw input subscriptions.
 - [Native images](native/CONTEXT-IMAGES.md): decode, transform and display images
   using Kitty, Sixel or Unicode blocks, with checked Kitty transport status.
+- [Native audio](native/CONTEXT-AUDIO.md): loaded sounds, playback and device-free mixing,
+  with a managed ICY stream demuxer and the pinned ABI's media limits.
 - [Clipboard guide](native/CONTEXT-CLIPBOARD.md): explicit host clipboard access,
   OSC 52 writes and clears, and selection and textarea examples.
 - [Renderable guide and upstream parity](Bbt.OpenTui/Renderables/README.md#upstream-parity):
@@ -71,7 +73,7 @@ await host.RunAsync();
 ## Low-level resources and frames
 
 - Use one explicit `ResourceContext` for composable buffers, documents, views,
-  syntax styles, images and Session groups. Dispose borrowers before the owner. Views
+  syntax styles, images, audio engines, and Session groups. Dispose borrowers before the owner. Views
   inherit their document's owner. Native calls, including finalizer-requested
   releases, run on the owning OS thread. Captured `CellFrame` values own their data.
 - `RenderContext.Render()` and `Renderer.RenderOnce(draw)` return a

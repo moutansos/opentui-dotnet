@@ -72,6 +72,8 @@ var tables = new TextTableRenderableTests();
 var markdown = new MarkdownRenderableTests();
 var asciiFonts = new ASCIIFontRenderableTests();
 var nativeImages = new NativeImageTests();
+var nativeAudio = new NativeAudioEngineTests();
+var icy = new IcyStreamDemuxerTests();
 var imageRenderables = new ImageRenderableTests();
 var kittyImages = new KittyImageTransportTests();
 var lifecycle = new LifecycleTests();
@@ -637,6 +639,15 @@ var splitFooter = new SplitFooterTests();
         ($"Image/{nameof(kittyImages.FreshKittyReplyCannotSwallowCtrlCAfterCancellingTransport)}/{mode}/BeforeCleanup={beforeCleanup}",
             (Func<Task>)(() => kittyImages.FreshKittyReplyCannotSwallowCtrlCAfterCancellingTransport(mode, beforeCleanup))))),
     ($"Image/{nameof(kittyImages.ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry)}", kittyImages.ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry),
+    ($"Audio/{nameof(nativeAudio.NoDeviceMixUsesNativeVoicesAndGainsAndPreservesTheCursorAcrossStop)}", nativeAudio.NoDeviceMixUsesNativeVoicesAndGainsAndPreservesTheCursorAcrossStop),
+    ($"Audio/{nameof(nativeAudio.DecodeFailureAndVoiceExhaustionReportCheckedStatusesAndAllowRecovery)}", nativeAudio.DecodeFailureAndVoiceExhaustionReportCheckedStatusesAndAllowRecovery),
+    ($"Audio/{nameof(nativeAudio.TokensAreEngineScopedAndOwnerCloseRetiresLiveEngines)}", nativeAudio.TokensAreEngineScopedAndOwnerCloseRetiresLiveEngines),
+    Test($"Audio/{nameof(icy.IcyFramingPreservesAudioAndMetadataOrderAtEverySplit)}", icy.IcyFramingPreservesAudioAndMetadataOrderAtEverySplit),
+    Test($"Audio/{nameof(icy.IcyResponseHeadersAreCopiedAndOnlyExplicitIntervalsEnableFraming)}", icy.IcyResponseHeadersAreCopiedAndOnlyExplicitIntervalsEnableFraming),
+    Test($"Audio/{nameof(icy.IcyIntervalUsesEcmaScriptTrimCharacters)}", icy.IcyIntervalUsesEcmaScriptTrimCharacters),
+    Test($"Audio/{nameof(icy.IcyUtf8MetadataSurvivesSingleByteReadsWithReusedMemoryAndMaximumPadding)}", icy.IcyUtf8MetadataSurvivesSingleByteReadsWithReusedMemoryAndMaximumPadding),
+    Test($"Audio/{nameof(icy.IcyStripsOneMatchingUnicodeBomPerMetadataBlock)}", icy.IcyStripsOneMatchingUnicodeBomPerMetadataBlock),
+    Test($"Audio/{nameof(icy.IcyFlushReportsTruncatedMetadataAndAcceptsPartialAudioInterval)}", icy.IcyFlushReportsTruncatedMetadataAndAcceptsPartialAudioInterval),
     Test("ASCIIFont/Sandbox", () =>
     {
         using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
