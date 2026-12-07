@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.2.0</Version>
+    <Description>Optional cfonts bitmap faces pinned to OpenTUI 0.8.4 for Bbt.OpenTui.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageLicenseExpression>MIT AND GPL-3.0-or-later</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/moutansos/opentui-dotnet</RepositoryUrl>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
+    <EmbeddedResource Include="Fonts/*.json" LogicalName="Bbt.OpenTui.Fonts.CFonts.%(Filename).json" WithCulture="false" />
+    <None Update="Fonts/*.json;Fonts/LICENSE-CFONTS.txt;Fonts/NOTICE.md" Pack="true" PackagePath="Fonts/%(Filename)%(Extension)" />
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+  <Target Name="PinOpenTuiPackageDependency" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions Update="@(_ProjectReferencesWithVersions)">
+        <ProjectVersion>[%(_ProjectReferencesWithVersions.ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
+</Project>

@@ -90,4 +90,4 @@ Full `dotnet build Bbt.OpenTui.Tests` and `dotnet build Bbt.OpenTui.Sandbox`
 still stop in `Layout/LayoutTree.cs` (`YogaDimension`, CS0246), after checking
 270 imports and 94 records. The full test assembly, full sandbox `--check`,
 package/consumer and #104 cutover gate are separate from the results above.
-The Select `font` option remains #120.
+The Select `font` option landed in [#120](CONTEXT-ASCII-FONTS.md#select).

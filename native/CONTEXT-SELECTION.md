@@ -99,6 +99,8 @@ callbacks on the published `Selection` event retain their usual admission.
 Hiding, detaching, disposing, or disabling an endpoint cancels its gesture even
 if it is restored in the same callback.
 Custom contributors provide copied text without a native document range.
+[`ASCIIFontRenderable`](CONTEXT-ASCII-FONTS.md#source-selection) maps occupied
+bitmap columns to the original text elements, with local UTF-16 copy offsets.
 [`TextTableRenderable`](CONTEXT-TEXT-TABLE.md) contributes one tab/newline-delimited
 block and reports its native cell ranges through `GetCellSelections()`. A drag
 anchored in the table can continue through blank viewport cells while it stays

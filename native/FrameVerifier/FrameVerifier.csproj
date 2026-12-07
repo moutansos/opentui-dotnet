@@ -27,6 +27,9 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/ScrollBoxRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/ScrollLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui/Renderables/OptionLabel.cs;../../Bbt.OpenTui/Renderables/OptionSelection.cs;../../Bbt.OpenTui/Renderables/SelectRenderable.cs;../../Bbt.OpenTui/Renderables/TabSelectRenderable.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/SelectRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/TabSelectRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Tests/Integration/ASCIIFontRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Fonts.CFonts/CFonts.cs" Link="Fonts/CFonts.cs" />
+    <EmbeddedResource Include="../../Bbt.OpenTui.Fonts.CFonts/Fonts/*.json" LogicalName="Bbt.OpenTui.Fonts.CFonts.%(Filename).json" WithCulture="false" />
     <Compile Include="../../Bbt.OpenTui/Renderables/TextareaRenderable.cs;../../Bbt.OpenTui/Renderables/InputRenderable.cs;../../Bbt.OpenTui/Input/KeyBindings.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/EditBufferRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/InputRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/GoldenTests.cs;../../Bbt.OpenTui.Tests/Integration/NativeBoxTests.cs;../../Bbt.OpenTui.Tests/Integration/StyledTextRenderableTests.cs;../../Bbt.OpenTui.Tests/Integration/NativeTextRenderableTests.cs" Link="Cases/%(Filename)%(Extension)" />
@@ -38,7 +41,7 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TextTableRenderableTests.cs" Link="Cases/TextTableRenderableTests.cs" />
     <Compile Include="../../Bbt.OpenTui/Renderables/Markdown*.cs" Link="Production/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/MarkdownRenderableTests.cs" Link="Cases/MarkdownRenderableTests.cs" />
-    <None Include="../../Bbt.OpenTui.Tests/Snapshots/unicode.json" Link="Snapshots/unicode.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../Bbt.OpenTui.Tests/Snapshots/unicode.json;../../Bbt.OpenTui.Tests/Snapshots/ascii-font-0.8.4.json" Link="Snapshots/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/HostedProtocolTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedInputTests.cs;../../Bbt.OpenTui.Tests/Integration/HostedTerminalLifecycleTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TerminalControlTests.cs" Link="Cases/TerminalControlTests.cs" />
     <Compile Include="../../Bbt.OpenTui.Tests/Integration/TerminalPaletteTests.cs" Link="Cases/TerminalPaletteTests.cs" />
@@ -56,6 +59,7 @@
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/LineNumberDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/DiffDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TextTableDemo.cs" Link="Sandbox/TextTableDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/MarkdownDemo.cs" Link="Sandbox/MarkdownDemo.cs" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/ASCIIFontDemo.cs" Link="Sandbox/ASCIIFontDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/SliderDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/ScrollBoxDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/StickyScrollDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Menu.cs;../../Bbt.OpenTui.Sandbox/Demos/SelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TabSelectDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/EditorDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/BouncingBallDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />

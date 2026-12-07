@@ -35,6 +35,7 @@ if (contentsOnly) return;
 string feed = Path.Combine(root, ".build_output/packages");
 ContentsVerifier.VerifyTesting(Path.Combine(feed, $"Bbt.OpenTui.Testing.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 ContentsVerifier.VerifyTreeSitter(Path.Combine(feed, $"Bbt.OpenTui.TreeSitter.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
+ContentsVerifier.VerifyCFonts(Path.Combine(feed, $"{ContentsVerifier.CFontsId}.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 string workspace = Path.Combine("/tmp/opencode", "opentui-package-consumer-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(workspace);
 Console.WriteLine("Package consumer workspace: " + workspace);
@@ -124,6 +125,29 @@ using (LayoutTree layout = new())
         if (formatted?.GetText(0, 0, 5) != "Ready" || formatted.GetText(0, 2, 11) != "plain fence" ||
             !ReferenceEquals(heading, markdown.Children[0]) || markdown.Children[1] is not CodeRenderable { Filetype: "typescript" })
             throw new Exception("core-only Markdown after streaming");
+    }
+    using (RenderContext bitmapScene = new(renderer.ResourceContext, 10, 6))
+    {
+        var glyphs = new Dictionary<char, string[]> { [' '] = [" ", " "], ['A'] = ["<c2>#</c2>#", " #"] };
+        ASCIIFontFace face = new(2, 1, glyphs);
+        glyphs['A'][0] = "??";
+        glyphs.Clear();
+        Color bitmapInk = Color.Rgb(50, 200, 150);
+        using ASCIIFontRenderable banner = new(bitmapScene, face) { Text = "aA", Colors = [Color.White, bitmapInk] };
+        using SelectRenderable<int> options = new(bitmapScene)
+        {
+            Options = [new("A", "info", 1)], Font = face, ShowSelectionIndicator = false,
+            Layout = new() { Width = 10, Height = 3 },
+        };
+        bitmapScene.Root.Add(banner);
+        bitmapScene.Root.Add(options);
+        CellFrame bitmapFrame = await bitmapScene.Render().Presentation ?? throw new Exception("core-only bitmap presentation");
+        if (ASCIIFont.MeasureText(banner.Text, face) != (5, 2) || bitmapFrame.GetText(0, 0, 5) != "## ##" ||
+            bitmapFrame[0, 0].Foreground != bitmapInk || bitmapFrame.GetText(1, 2, 2) != "##" || bitmapFrame.GetText(1, 4, 4) != "info")
+            throw new Exception("core-only bitmap rendering with an owned custom face");
+        if (!bitmapScene.Selection.Start(banner, new(0, 0))) throw new Exception("core-only bitmap selection admission");
+        bitmapScene.Selection.Update(new(3, 0), finishDragging: true);
+        if (bitmapScene.Selection.GetSelectedText() != "aA") throw new Exception("core-only bitmap selection copy");
     }
     using RenderContext context = new(renderer.ResourceContext, 8, 6);
     using Renderer scene = new(context.Session);
@@ -281,6 +305,10 @@ File.WriteAllText(Path.Combine(workspace, "NuGet.Config"), $"""
 """);
 
 await Run("dotnet", ["build", "-c", "Release"]);
+using (JsonDocument dependencies = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(workspace, "obj/project.assets.json"))))
+    if (dependencies.RootElement.GetProperty("libraries").EnumerateObject().Any(library =>
+        library.Name.StartsWith(ContentsVerifier.CFontsId + "/", StringComparison.OrdinalIgnoreCase)))
+        throw new Exception("Core-only restore pulled in the cfonts companion");
 await Smoke("dotnet", [Path.Combine(workspace, "bin/Release/net10.0/Consumer.dll")]);
 
 foreach (string mode in new[] { "self-contained", "single-file", "aot" })
@@ -346,6 +374,23 @@ string corruptTreeSitter = await Run(treeSitterExe, ["--expect-load-failure"], q
 RequireTreeSitterFailure(corruptTreeSitter, "checksum mismatch");
 File.Move(treeSitterLibrary + ".original", treeSitterLibrary, overwrite: true);
 Console.WriteLine("Tree-sitter package verification passed: " + treeSitterWorkspace);
+
+string cfontsWorkspace = workspace + "-cfonts";
+Directory.CreateDirectory(cfontsWorkspace);
+CFontsConsumer.Prepare(cfontsWorkspace, packageVersion, File.ReadAllText(Path.Combine(workspace, "NuGet.Config")), root);
+Console.WriteLine("cfonts package consumer workspace: " + cfontsWorkspace);
+await Run("dotnet", ["build", "-c", "Release"], directory: cfontsWorkspace);
+await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], cfontsWorkspace);
+foreach (string mode in new[] { "trimmed", "single-file", "aot" })
+{
+    Console.WriteLine($"[cfonts package {mode}]");
+    List<string> publish = ["publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", mode];
+    publish.Add(mode == "aot" ? "-p:PublishAot=true" : "-p:PublishTrimmed=true");
+    if (mode == "single-file") publish.AddRange(["-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true"]);
+    await Run("dotnet", publish, directory: cfontsWorkspace);
+    await Smoke(Path.Combine(cfontsWorkspace, mode, "Consumer"), [], cfontsWorkspace);
+}
+Console.WriteLine("cfonts package verification passed: " + cfontsWorkspace);
 
 static void RequireTreeSitterFailure(string output, string expected)
 {

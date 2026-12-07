@@ -70,6 +70,7 @@ var lineNumbers = new LineNumberRenderableTests();
 var diff = new DiffRenderableTests();
 var tables = new TextTableRenderableTests();
 var markdown = new MarkdownRenderableTests();
+var asciiFonts = new ASCIIFontRenderableTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
 var drawing = new BufferDrawingTests();
@@ -593,6 +594,27 @@ var splitFooter = new SplitFooterTests();
         using DemoHost host = DemoHost.CreateHeadless(62, 17, 1);
         new TextTableDemo().Run(host);
         StringAssert.Contains(host.Capture().ToPlainText(), "東京 and e\u0301 👩‍💻");
+    }),
+    .. ASCIIFontRenderableTests.PinnedFaces.Keys.Select(face => ($"ASCIIFont/Reference/{face}", (Func<Task>)(() => asciiFonts.MatchesPinnedReferenceCellsAndBands(face)))),
+    Test($"ASCIIFont/{nameof(asciiFonts.BufferDrawClipsSignedOriginsAndFallsBackToFirstBand)}", asciiFonts.BufferDrawClipsSignedOriginsAndFallsBackToFirstBand),
+    Test($"ASCIIFont/{nameof(asciiFonts.BufferDrawClipsByInkExtentWithoutChangingAdvance)}", asciiFonts.BufferDrawClipsByInkExtentWithoutChangingAdvance),
+    ($"ASCIIFont/{nameof(asciiFonts.NativePointerCopiesSourceAndPaintsWholeGraphemesInBothDirections)}", asciiFonts.NativePointerCopiesSourceAndPaintsWholeGraphemesInBothDirections),
+    ($"ASCIIFont/{nameof(asciiFonts.SelectsWordsAndLogicalLinesAndContributesToStructuralCopy)}", asciiFonts.SelectsWordsAndLogicalLinesAndContributesToStructuralCopy),
+    .. new[] { false, true }.Select(mouse =>
+        ($"ASCIIFont/{nameof(asciiFonts.FinishedBitmapSelectionReprojectsStructuralEdgesWhileNewHitsArePending)}/{mouse}",
+            (Func<Task>)(() => asciiFonts.FinishedBitmapSelectionReprojectsStructuralEdgesWhileNewHitsArePending(mouse)))),
+    Test("ASCIIFont/EditingNewBitmapExtent/text", () => asciiFonts.EditingNewBitmapExtentBeforeItsFirstProjectionCancelsOnlyThatGesture(false)),
+    Test("ASCIIFont/EditingNewBitmapExtent/face", () => asciiFonts.EditingNewBitmapExtentBeforeItsFirstProjectionCancelsOnlyThatGesture(true)),
+    ($"ASCIIFont/{nameof(asciiFonts.ChangesFencePendingHitsAndRetirementReleasesTheBoundSurface)}", asciiFonts.ChangesFencePendingHitsAndRetirementReleasesTheBoundSurface),
+    ($"ASCIIFont/{nameof(asciiFonts.SelectBitmapNamesMatchPinAndRetainDefaultKeyMouseAndWindowing)}", asciiFonts.SelectBitmapNamesMatchPinAndRetainDefaultKeyMouseAndWindowing),
+    ($"ASCIIFont/{nameof(asciiFonts.SelectBoundsOnlyConsumeVisibleBitmapInkEvenForVeryLongLabels)}", asciiFonts.SelectBoundsOnlyConsumeVisibleBitmapInkEvenForVeryLongLabels),
+    Test("ASCIIFont/Sandbox", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new ASCIIFontDemo().Run(host);
+        string frame = host.Capture().ToPlainText();
+        StringAssert.Contains(frame, "Bitmap fonts: Block");
+        StringAssert.Contains(frame, "██████╗  ██████╗  ███████╗");
     }),
     ($"Markdown/{nameof(markdown.MatchesPinnedDocumentTreeAndCharacterFrame)}", markdown.MatchesPinnedDocumentTreeAndCharacterFrame),
     ($"Markdown/{nameof(markdown.MatchesPinnedNestedListAndVisibleMarkersSnapshots)}", markdown.MatchesPinnedNestedListAndVisibleMarkersSnapshots),

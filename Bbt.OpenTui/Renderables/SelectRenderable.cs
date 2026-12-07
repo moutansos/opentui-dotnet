@@ -73,7 +73,7 @@ public sealed class ItemSelectedEventArgs<TValue> : EventArgs
 
 /// <summary>A focusable list of options with one selected index, a keyboard-driven default and typed events.
 /// Navigation raises <see cref="SelectionChanged"/>; activation raises <see cref="ItemSelected"/>. Options are drawn
-/// with native text into its paint bounds. The select has no intrinsic size: give it a height, as upstream does.</summary>
+/// with native text or bitmap ink into its paint bounds. The select has no intrinsic size: give it a height, as upstream does.</summary>
 public class SelectRenderable<TValue> : Renderable
 {
     private static readonly Color ScrollIndicatorColor = Color.Rgb(0x66, 0x66, 0x66);
@@ -89,6 +89,7 @@ public class SelectRenderable<TValue> : Renderable
     private bool showScrollIndicator, wrapSelection;
     private bool showDescription = true, showSelectionIndicator = true;
     private int itemSpacing, fastScrollStep = 5;
+    private ASCIIFontFace? font;
     private ReadOnlyCollection<KeyBinding<SelectAction>> keyBindings = ReadOnlyCollection<KeyBinding<SelectAction>>.Empty;
     private IReadOnlyDictionary<string, string> keyAliasMap = ReadOnlyDictionary<string, string>.Empty;
     private KeyBindingMap<SelectAction> keyMap = SelectRenderable.DefaultKeyMap;
@@ -149,6 +150,13 @@ public class SelectRenderable<TValue> : Renderable
     public Color SelectedTextColor { get => Read(() => selectedTextColor); set => Mutate(() => Set(ref selectedTextColor, value)); }
     public Color DescriptionColor { get => Read(() => descriptionColor); set => Mutate(() => Set(ref descriptionColor, value)); }
     public Color SelectedDescriptionColor { get => Read(() => selectedDescriptionColor); set => Mutate(() => Set(ref selectedDescriptionColor, value)); }
+
+    /// <summary>Optional bitmap font for option names. Null uses native text. Descriptions and indicators stay normal text.</summary>
+    public ASCIIFontFace? Font
+    {
+        get => Read(() => font);
+        set => Mutate(() => Set(ref font, value));
+    }
 
     /// <summary>Draws a one-cell thumb in the last column when the options do not all fit. Defaults to false.</summary>
     public bool ShowScrollIndicator { get => Read(() => showScrollIndicator); set => Mutate(() => Set(ref showScrollIndicator, value)); }
@@ -275,7 +283,9 @@ public class SelectRenderable<TValue> : Renderable
         if (top >= bottom || !surface.TextIntersectsClip(x, (int)top, width)) return;
         bool focused = Focused;
         Color background = focused ? focusedBackgroundColor : backgroundColor;
-        int optionRows = showDescription ? 2 : 1;
+        ASCIIFontFace? face = font;
+        int nameRows = face?.Height ?? 1;
+        int optionRows = nameRows + (showDescription ? 1 : 0);
         long itemRows = (long)optionRows + itemSpacing;
         int visible = Math.Max(1, (int)(height / itemRows));
         int offset = selection.WindowOffset(visible);
@@ -303,6 +313,7 @@ public class SelectRenderable<TValue> : Renderable
         }
 
         int gutter = showSelectionIndicator ? 2 : 0;
+        CellPoint? reserved = thumb >= 0 ? new(x + width - 1, y + thumb) : null;
         Color baseText = focused ? focusedTextColor : textColor;
         // The native viewport limits recording work, not the logical selection window.
         int firstRow = (int)((top - y) / itemRows);
@@ -317,12 +328,24 @@ public class SelectRenderable<TValue> : Renderable
             if (selected) surface.FillRect(x, y + line, width, highlightedRows, selectedBackgroundColor);
             string indicator = gutter == 0 ? "" : selected ? "▶ " : "  ";
             int nameWidth = width - 1 - (line == thumb ? 1 : 0);
-            OptionLabel.Draw(surface, option.Name, x + 1, y + line, nameWidth,
-                selected ? selectedTextColor : baseText, prefix: indicator);
-            if (showDescription && line + 1 < height)
+            Color nameColor = selected ? selectedTextColor : baseText;
+            if (face is null)
+                OptionLabel.Draw(surface, option.Name, x + 1, y + line, nameWidth, nameColor, prefix: indicator);
+            else
             {
-                int descriptionWidth = width - 1 - gutter - (line + 1 == thumb ? 1 : 0);
-                OptionLabel.Draw(surface, option.Description, x + 1 + gutter, y + line + 1, descriptionWidth,
+                surface.DrawLabelFit(indicator, x + 1, y + line, Math.Min(gutter, nameWidth), nameColor);
+                int nameX = x + 1 + gutter;
+                int left = Math.Max(nameX, clip.X);
+                long right = Math.Min((long)x + width, (long)clip.X + clip.Width);
+                var inkClip = new CellRect(left, (int)top, (int)Math.Max(0, right - left), (int)(bottom - top));
+                face.Draw(option.Name, nameX, y + line, inkClip, [nameColor], Color.Transparent,
+                    (column, rowY, scalar, fg, bg) => surface.SetCellWithAlphaBlending(column, rowY, scalar, fg, bg), reserved: reserved);
+            }
+            if (showDescription && (long)line + nameRows < height)
+            {
+                int descriptionLine = line + nameRows;
+                int descriptionWidth = width - 1 - gutter - (descriptionLine == thumb ? 1 : 0);
+                OptionLabel.Draw(surface, option.Description, x + 1 + gutter, y + descriptionLine, descriptionWidth,
                     selected ? selectedDescriptionColor : descriptionColor);
             }
         }
