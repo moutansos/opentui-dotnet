@@ -29,6 +29,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo scrollbox --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo sticky-streaming-log --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo terminal-controls --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo embedded-terminal --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo plugin-slots --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --palette-check    # palette, live theme, pixels and OSC
 dotnet run --project Bbt.OpenTui.Sandbox -- --split-mode        # styled scrollback, Space appends stdout
 dotnet run --project Bbt.OpenTui.Sandbox -- --streaming-footer  # 16 stdout lines over an animated footer
@@ -58,6 +59,11 @@ would send to a child. Type, paste, or click to inspect input; F2 changes the
 grid width to demonstrate reflow. Escape exits. The headless run shows a native
 reply to the scripted status query. See the [PTY contract](../native/CONTEXT-EMBEDDED-TERMINAL.md)
 for the test that drives a real child.
+
+`plugin-slots` puts a host fallback and ordered contributions in a native status row.
+Press M to cycle Append, Replace and SingleWinner; S toggles Sync, E toggles a
+failed contribution with a placeholder, and + changes the typed data. The
+headless frame shows the fallback, both healthy contributions and the placeholder.
 
 `--palette-check` displays four reported indexed colors, the current theme and
 terminal window pixels. Escape, `q`, or Ctrl+C exits. In `--verify` mode,

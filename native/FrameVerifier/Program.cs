@@ -77,6 +77,7 @@ var icy = new IcyStreamDemuxerTests();
 var imageRenderables = new ImageRenderableTests();
 var videos = new VideoRenderableTests();
 var embeddedTerminal = new EmbeddedTerminalTests();
+var pluginSlots = new PluginSlotTests();
 var kittyImages = new KittyImageTransportTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
@@ -103,6 +104,28 @@ var selection = new SelectionTests();
 var splitFooter = new SplitFooterTests();
 (string Name, Func<Task> Run)[] cases =
 [
+    ($"PluginSlots/{nameof(pluginSlots.ModesAndReorderingUseNativePlacementAndKeepRetainedIdentity)}", pluginSlots.ModesAndReorderingUseNativePlacementAndKeepRetainedIdentity),
+    ($"PluginSlots/{nameof(pluginSlots.SetupRollbackBatchReplacementAndDisposeFailuresAreObservable)}", pluginSlots.SetupRollbackBatchReplacementAndDisposeFailuresAreObservable),
+    ($"PluginSlots/{nameof(pluginSlots.BatchedSameIdReplacementSetsUpAfterBorrowedNodesDetachAndOldPluginDisposes)}", pluginSlots.BatchedSameIdReplacementSetsUpAfterBorrowedNodesDetachAndOldPluginDisposes),
+    ($"PluginSlots/{nameof(pluginSlots.PluginLifecycleCanMeasureDuringBatchedReplacement)}", pluginSlots.PluginLifecycleCanMeasureDuringBatchedReplacement),
+    Test($"PluginSlots/{nameof(pluginSlots.SameIdRegistrationsFromSetupAndDisposeRespectTheRetiringRegistration)}", pluginSlots.SameIdRegistrationsFromSetupAndDisposeRespectTheRetiringRegistration),
+    ($"PluginSlots/{nameof(pluginSlots.SetupFailureObserverCanRegisterSameIdAfterRollback)}", pluginSlots.SetupFailureObserverCanRegisterSameIdAfterRollback),
+    ($"PluginSlots/{nameof(pluginSlots.BrokenWinnerUsesPlaceholderOrFallbackWithoutTryingTheRunnerUp)}", pluginSlots.BrokenWinnerUsesPlaceholderOrFallbackWithoutTryingTheRunnerUp),
+    ($"PluginSlots/{nameof(pluginSlots.RepeatedRenderFailureRetainsTheMountedPlaceholder)}", pluginSlots.RepeatedRenderFailureRetainsTheMountedPlaceholder),
+    ($"PluginSlots/{nameof(pluginSlots.BorrowedNodesDetachBeforeCleanupAndCanReturnAsWinner)}", pluginSlots.BorrowedNodesDetachBeforeCleanupAndCanReturnAsWinner),
+    ($"PluginSlots/{nameof(pluginSlots.ReentrantRegistrationAndRenderDoNotPublishSupersededNodes)}", pluginSlots.ReentrantRegistrationAndRenderDoNotPublishSupersededNodes),
+    ($"PluginSlots/{nameof(pluginSlots.RemovingDuringActivationCleansBothMountsBeforePluginDisposal)}", pluginSlots.RemovingDuringActivationCleansBothMountsBeforePluginDisposal),
+    ($"PluginSlots/{nameof(pluginSlots.DisposingAncestorProcessesSiblingRemovalsWithoutMountingNewContributions)}", pluginSlots.DisposingAncestorProcessesSiblingRemovalsWithoutMountingNewContributions),
+    ($"PluginSlots/{nameof(pluginSlots.MarkdownRetiringSlotProcessesFocusLossRemovalsWithoutRenderingReplacement)}", pluginSlots.MarkdownRetiringSlotProcessesFocusLossRemovalsWithoutRenderingReplacement),
+    Test($"PluginSlots/{nameof(pluginSlots.RejectsWrongSourcesAndReleasesEveryAcceptedNodeAfterPartialFailure)}", pluginSlots.RejectsWrongSourcesAndReleasesEveryAcceptedNodeAfterPartialFailure),
+    ($"PluginSlots/{nameof(pluginSlots.SceneCloseDisposesUnusedRegistriesAndMountHooksOnTheOwner)}", pluginSlots.SceneCloseDisposesUnusedRegistriesAndMountHooksOnTheOwner),
+    ($"PluginSlots/{nameof(pluginSlots.RejectedRecordingRetirementDoesNotLeavePartialIntents)}", pluginSlots.RejectedRecordingRetirementDoesNotLeavePartialIntents),
+    Test("PluginSlots/Sandbox/plugin-slots", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new PluginSlotsDemo().Run(host);
+        StringAssert.Contains(host.Capture().ToPlainText(), "Host ready  Sync on  Count 1  [alerts unavailable]");
+    }),
     ($"Console/{nameof(consoleOverlay.TerminalCapturesBothWritersWhileHiddenAndRestoresTheOriginals)}", consoleOverlay.TerminalCapturesBothWritersWhileHiddenAndRestoresTheOriginals),
     ($"Console/{nameof(consoleOverlay.NativeOverlayFollowsPostProcessingAndOwnsOnlyItsPresentedInput)}", consoleOverlay.NativeOverlayFollowsPostProcessingAndOwnsOnlyItsPresentedInput),
     ($"Console/{nameof(consoleOverlay.ScrollAndResizeUseBoundedCapturedHistory)}", consoleOverlay.ScrollAndResizeUseBoundedCapturedHistory),
