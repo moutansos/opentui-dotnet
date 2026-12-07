@@ -76,6 +76,7 @@ var nativeAudio = new NativeAudioEngineTests();
 var icy = new IcyStreamDemuxerTests();
 var imageRenderables = new ImageRenderableTests();
 var videos = new VideoRenderableTests();
+var embeddedTerminal = new EmbeddedTerminalTests();
 var kittyImages = new KittyImageTransportTests();
 var lifecycle = new LifecycleTests();
 var recorded = new RecordedPaintTests();
@@ -641,6 +642,29 @@ var splitFooter = new SplitFooterTests();
             (Func<Task>)(() => kittyImages.FreshKittyReplyCannotSwallowCtrlCAfterCancellingTransport(mode, beforeCleanup))))),
     ($"Image/{nameof(kittyImages.ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry)}", kittyImages.ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry),
     ($"Video/{nameof(videos.PlaysToEndWithMonotonicOwnerEventsAndDifferentPresentedFrames)}", videos.PlaysToEndWithMonotonicOwnerEventsAndDifferentPresentedFrames),
+    ($"EmbeddedTerminal/{nameof(embeddedTerminal.LocalPtyChildReceivesInputAndResizeAndItsOutputReflows)}", embeddedTerminal.LocalPtyChildReceivesInputAndResizeAndItsOutputReflows),
+    Test($"EmbeddedTerminal/{nameof(embeddedTerminal.CheckedResourceComposesClippedCellsAndCopiesNativeState)}", embeddedTerminal.CheckedResourceComposesClippedCellsAndCopiesNativeState),
+    ($"EmbeddedTerminal/{nameof(embeddedTerminal.NativeHitsAndSelectionAndFocusedKeyboardFollowSharedRouting)}", embeddedTerminal.NativeHitsAndSelectionAndFocusedKeyboardFollowSharedRouting),
+    Test($"EmbeddedTerminal/{nameof(embeddedTerminal.ScrollbackAndModeAwareEncoderPreserveNativeViewportAndReplyBounds)}", embeddedTerminal.ScrollbackAndModeAwareEncoderPreserveNativeViewportAndReplyBounds),
+    Test($"EmbeddedTerminal/{nameof(embeddedTerminal.ResizeAndComposeCallbacksCanWriteAndDisposeOnOwner)}", embeddedTerminal.ResizeAndComposeCallbacksCanWriteAndDisposeOnOwner),
+    Test($"EmbeddedTerminal/{nameof(embeddedTerminal.WriteAndScrollInvalidateActiveAndNewSelectionsUntilPresentation)}", embeddedTerminal.WriteAndScrollInvalidateActiveAndNewSelectionsUntilPresentation),
+    Test($"EmbeddedTerminal/{nameof(embeddedTerminal.WriteAfterComposeCannotBorrowTheFrameThatIsAboutToPresent)}", embeddedTerminal.WriteAfterComposeCannotBorrowTheFrameThatIsAboutToPresent),
+    .. new[] { false, true }.Select(remove => ($"EmbeddedTerminal/{nameof(embeddedTerminal.PendingPresentationCannotAuthorizeALaterViewport)}/{remove}",
+        (Func<Task>)(() => embeddedTerminal.PendingPresentationCannotAuthorizeALaterViewport(remove)))),
+    ($"EmbeddedTerminal/{nameof(embeddedTerminal.PendingRepaintKeepsExistingSelectionCopyableThroughPointerRelease)}", embeddedTerminal.PendingRepaintKeepsExistingSelectionCopyableThroughPointerRelease),
+    .. new[] { (false, false), (false, true), (true, true) }.Select(pair => ($"EmbeddedTerminal/{nameof(embeddedTerminal.ForwardedPressKeepsFirstDragAndReleaseOutsideTheTerminal)}/{pair.Item1}/{pair.Item2}",
+        (Func<Task>)(() => embeddedTerminal.ForwardedPressKeepsFirstDragAndReleaseOutsideTheTerminal(pair.Item1, pair.Item2)))),
+    .. new[] { false, true }.Select(capture => ($"EmbeddedTerminal/{nameof(embeddedTerminal.ChordedPressesRetainBothButtonsIndependently)}/{capture}",
+        (Func<Task>)(() => embeddedTerminal.ChordedPressesRetainBothButtonsIndependently(capture)))),
+    Test($"EmbeddedTerminal/{nameof(embeddedTerminal.ReentrantDataDeliversEachBatchInOrderAndStopsOnDisposal)}", embeddedTerminal.ReentrantDataDeliversEachBatchInOrderAndStopsOnDisposal),
+    ($"EmbeddedTerminal/{nameof(embeddedTerminal.StoppingInResizeCallbackInterruptsRemainingResizeAndComposeNotifications)}", embeddedTerminal.StoppingInResizeCallbackInterruptsRemainingResizeAndComposeNotifications),
+    Test($"EmbeddedTerminal/{nameof(embeddedTerminal.AcceptedResizeStillNotifiesWhenSelectionCleanupHidesTheNode)}", embeddedTerminal.AcceptedResizeStillNotifiesWhenSelectionCleanupHidesTheNode),
+    ($"EmbeddedTerminal/{nameof(embeddedTerminal.AcceptedResizeSurvivesPauseFromSelectionCleanup)}", embeddedTerminal.AcceptedResizeSurvivesPauseFromSelectionCleanup),
+    .. new[] { false, true }.Select(childQuery => ($"EmbeddedTerminal/{nameof(embeddedTerminal.StoppingInDataCallbackDropsReentrantOutputAndRemainingListeners)}/{childQuery}",
+        (Func<Task>)(() => embeddedTerminal.StoppingInDataCallbackDropsReentrantOutputAndRemainingListeners(childQuery)))),
+    ($"EmbeddedTerminal/{nameof(embeddedTerminal.LegacyChildDoesNotReceiveTextSynthesizedForKittySuperShortcut)}", embeddedTerminal.LegacyChildDoesNotReceiveTextSynthesizedForKittySuperShortcut),
+    ($"EmbeddedTerminal/{nameof(embeddedTerminal.LegacyControlCaretAndUnderscoreReachTheChild)}", embeddedTerminal.LegacyControlCaretAndUnderscoreReachTheChild),
+    Test("EmbeddedTerminal/ScriptedDemo", () => ScrollDemo(new EmbeddedTerminalDemo(), "Response: 1B5B306E", "Wide cells: 界")),
     ($"Video/{nameof(videos.PausedSeekProducesPreviewSynchronouslyAndFailedReplacementClearsIt)}", videos.PausedSeekProducesPreviewSynchronouslyAndFailedReplacementClearsIt),
     ($"Video/{nameof(videos.DestroyDuringPendingPlaybackKeepsTheFenceAndRetiresFrameDemand)}", videos.DestroyDuringPendingPlaybackKeepsTheFenceAndRetiresFrameDemand),
     ($"Video/{nameof(videos.ADecodeFailureIsReportedFromPausedSeekAndCanBeRetried)}", videos.ADecodeFailureIsReportedFromPausedSeekAndCanBeRetried),

@@ -13,5 +13,6 @@
     <None Include="Snapshots/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/tree-sitter-*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/*.mp4" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/embedded-terminal-pty.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

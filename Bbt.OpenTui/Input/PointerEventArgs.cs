@@ -37,6 +37,7 @@ public sealed class PointerEventArgs : InputEventArgs
     // Only the production router supplies hit parts and the host's input/timer lifetime.
     internal Renderable? HitPart { get; init; }
     internal Func<bool>? Interrupted { get; set; }
+    internal Func<bool>? ForwardedPressIsCurrent { get; set; }
     internal Func<TimeSpan, Action, ITimer>? ScheduleHold { get; set; }
     internal bool ScrollConsumed { get; set; }
     internal object? MouseEpoch { get; set; }

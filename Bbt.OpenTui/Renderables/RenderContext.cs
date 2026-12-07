@@ -26,9 +26,10 @@ public sealed partial class RenderContext : IDisposable
     private long paintedRevision;
     private long requestedRevision, paintedRequest;
     private long placementRevision;
-    private (Task<CellFrame?> Endpoint, long Revision, long Request, long SelectionGeometry,
+    private (Task<CellFrame?> Endpoint, long Attempt, long Revision, long Request, long SelectionGeometry,
         (ulong LayoutEpoch, uint StorageEpoch) GeometryStamp)? pendingPaint;
     private long selectionGeometry, presentedSelectionGeometry = -1;
+    private long presentedFrameAttempt;
     private (ulong LayoutEpoch, uint StorageEpoch) presentedGeometryStamp;
     private readonly List<LiveRegistration> live = [];
     private readonly LinkedList<FocusRequest> focusQueue = [];
@@ -36,6 +37,7 @@ public sealed partial class RenderContext : IDisposable
     private Renderable? focused;
     private Renderable? captured;
     private int focusDepth;
+    internal CancellationToken HostStopping { get; set; }
 
     internal event Action? Invalidated;
     internal event EventHandler<FocusChangedEventArgs>? WidgetFocusChanged;
@@ -165,6 +167,15 @@ public sealed partial class RenderContext : IDisposable
         get { SettlePaint(); return presentedSelectionGeometry == selectionGeometry && pendingPaint is null && !Session.PreparingScene; }
     }
     internal long SelectionGeometryRevision => selectionGeometry;
+
+    // A native node surface can be composed before user callbacks and before DONE. Only
+    // the attempt that presented that compose authorizes selection of its live source.
+    internal bool IsPresentedAttempt(long attempt)
+    {
+        SettlePaint();
+        return attempt != 0 && attempt == presentedFrameAttempt && presentedGeometryStamp.StorageEpoch == Session.StorageEpoch;
+    }
+
     public bool IsDirty => Read(() =>
     {
         var owner = ResourceContext.Native.State;
@@ -734,7 +745,7 @@ public sealed partial class RenderContext : IDisposable
                     });
                 if (frame is not null && result?.Status is FrameStatus.Rendered or FrameStatus.Pending)
                 {
-                    pendingPaint = (result.Presentation, revisionAtDone, requestAtStart, selectionGeometryAtDone, frame.GeometryStamp);
+                    pendingPaint = (result.Presentation, FrameAttempt, revisionAtDone, requestAtStart, selectionGeometryAtDone, frame.GeometryStamp);
                     SettlePaint();
                 }
                 else if (result is not null) revision++; // A consumed but unpresented draft is not clean.
@@ -780,7 +791,7 @@ public sealed partial class RenderContext : IDisposable
                     if (node.AnimationFpsCore is not null) observeAnimationNode?.Invoke(node);
                     if (node is BufferedRenderable buffered)
                         buffered.PrepareSurface((geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
-                            ? new ScenePaintBox(geometry.paint).Cells : node.ObservePaintBox().Cells, sizeChangedOnly: false);
+                            ? new ScenePaintBox(geometry.paint).Cells : node.ObservePaintBox().Cells, sizeChangedOnly: false, interrupted);
                     if (interrupted() || node.IsDisposed) break;
                     if (lifecycle.Contains(node)) node.RunLifecyclePass();
                     break;
@@ -792,7 +803,7 @@ public sealed partial class RenderContext : IDisposable
                     Func<bool> stopDelivery = GeometryDeliveryGuard(interrupted);
                     ScenePaintBox next = (geometry.flags & OT_SCENE_GEOMETRY_PAINT) != 0
                         ? new(geometry.paint) : node.ObservePaintBox();
-                    if (node is BufferedRenderable resized) resized.PrepareSurface(next.Cells, sizeChangedOnly: true);
+                    if (node is BufferedRenderable resized) resized.PrepareSurface(next.Cells, sizeChangedOnly: true, interrupted);
                     if (!stopDelivery() && !node.IsDisposed) PublishGeometry(node, next, stopDelivery);
                     break;
                 case OT_SCENE_FRAME_SCROLL:
@@ -879,6 +890,7 @@ public sealed partial class RenderContext : IDisposable
         pendingPaint = null;
         if (paint.Endpoint.IsCompletedSuccessfully && paint.Endpoint.Result is not null)
         {
+            presentedFrameAttempt = paint.Attempt;
             presentedSelectionGeometry = paint.SelectionGeometry;
             presentedGeometryStamp = paint.GeometryStamp;
             paintedRevision = paint.Revision;
@@ -997,6 +1009,7 @@ public sealed partial class RenderContext : IDisposable
         Invalidated = null;
         WidgetFocusChanged = null;
         HoverReleased = null;
+        HostStopping = default;
         disposed = true;
     }
 

@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Interop;
+using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
 using static Bbt.OpenTui.Interop.NativeConstants;
 
@@ -10,12 +11,23 @@ namespace Bbt.OpenTui.Renderables;
 public class BufferedRenderable : Renderable
 {
     private readonly bool respectAlpha;
+    private readonly int maxSurfaceDimension;
     private OptimizedBuffer? surface;
     private bool bound;
     private bool needsDrawing;
 
     public BufferedRenderable(RenderContext context, string? id = null, bool respectAlpha = true)
-        : base(context, id, OT_SCENE_CUSTOM, OT_SCENE_HOOK_UPDATE | OT_SCENE_HOOK_RESIZE) => this.respectAlpha = respectAlpha;
+        : this(context, id, respectAlpha, int.MaxValue) { }
+
+    internal BufferedRenderable(RenderContext context, string? id, bool respectAlpha, int maxSurfaceDimension,
+        LayoutOptions? layout = null, bool focusable = false, Action<Renderable, NativeRegistration>? initialize = null,
+        Action<Renderable>? abortInitialization = null)
+        : base(context, id, OT_SCENE_CUSTOM, OT_SCENE_HOOK_UPDATE | OT_SCENE_HOOK_RESIZE, initialize, abortInitialization,
+            layout, initiallyFocusable: focusable)
+    {
+        this.respectAlpha = respectAlpha;
+        this.maxSurfaceDimension = maxSurfaceDimension;
+    }
 
     /// <summary>The node-owned surface, or null until it first has a positive layout size.
     /// Borrow it for synchronous drawing/capture on the owner; do not resize or dispose it yourself.</summary>
@@ -25,25 +37,28 @@ public class BufferedRenderable : Renderable
     /// and may run again if a later native round changes the size. Pixels persist across same-size frames.</summary>
     protected virtual void DrawSurface(OptimizedBuffer buffer) { }
 
-    internal void PrepareSurface(CellRect bounds, bool sizeChangedOnly)
+    private protected virtual void DrawSurface(OptimizedBuffer buffer, Func<bool> interrupted) => DrawSurface(buffer);
+
+    internal void PrepareSurface(CellRect bounds, bool sizeChangedOnly, Func<bool> interrupted)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0)
         {
             if (bound) Bind(null); // Do not compose old cells at a zero-area node.
             return;
         }
+        int width = Math.Min(bounds.Width, maxSurfaceDimension), height = Math.Min(bounds.Height, maxSurfaceDimension);
         if (surface is null || !surface.IsLive)
-            CreateSurface(bounds.Width, bounds.Height);
-        else if (surface.Width != bounds.Width || surface.Height != bounds.Height)
+            CreateSurface(width, height);
+        else if (surface.Width != width || surface.Height != height)
         {
-            surface.Resize(bounds.Width, bounds.Height);
+            surface.Resize(width, height);
             needsDrawing = true;
         }
         if (!bound) { Bind(surface); needsDrawing = true; }
         if (!sizeChangedOnly || needsDrawing)
         {
             needsDrawing = true;
-            DrawSurface(surface!);
+            DrawSurface(surface!, interrupted);
             needsDrawing = false;
         }
     }
