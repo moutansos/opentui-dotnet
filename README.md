@@ -109,6 +109,12 @@ test renderer, manual clock, keyboard and mouse input, frame snapshots and a
 recorder. The guide includes a runnable application test that needs no terminal
 or assertion framework. Use the same version of Testing and `Bbt.OpenTui`.
 
+## Layered keyboard shortcuts
+
+The optional [`Bbt.OpenTui.Keymap`](Bbt.OpenTui.Keymap/README.md) package adds
+focus-scoped application bindings, key sequences, and a command catalog. The
+guide shows how to connect it to host input and compose it with widget key maps.
+
 ## Build and verify
 
 Use SDK **10.0.114** (see `global.json`), Python 3.11+, binutils, a C11 compiler

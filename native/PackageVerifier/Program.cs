@@ -14,11 +14,21 @@ if (args is ["--snapshot-tree-sitter", string assembly, string snapshot])
 }
 
 bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--contents-tests";
-if (args.Length != 1 && !contentsOnly) throw new ArgumentException("Usage: PackageVerifier <root> | --contents-only <exact.nupkg> <root> | --contents-tests <exact.nupkg> <root>");
-string root = Path.GetFullPath(contentsOnly ? args[2] : args.Single());
+bool keymapOnly = args is ["--keymap-only", _, _];
+if (args.Length != 1 && !contentsOnly && !keymapOnly)
+    throw new ArgumentException("Usage: PackageVerifier <root> | (--contents-only | --contents-tests | --keymap-only) <exact.nupkg> <root>");
+string root = Path.GetFullPath(contentsOnly || keymapOnly ? args[2] : args.Single());
 string sourceCommit = ContentsVerifier.SourceCommit(root);
 string packageVersion = ContentsVerifier.PackageVersion(root);
-string package = contentsOnly ? Path.GetFullPath(args[1]) : Path.Combine(root, $".build_output/packages/Bbt.OpenTui.{packageVersion}.nupkg");
+string feed = Path.Combine(root, ".build_output/packages");
+string workspace = Path.Combine("/tmp/opencode", "opentui-package-consumer-" + Guid.NewGuid().ToString("N"));
+string cache = Path.Combine(workspace, "nuget-cache");
+if (keymapOnly)
+{
+    await VerifyKeymapConsumer(Path.GetFullPath(args[1]));
+    return;
+}
+string package = contentsOnly ? Path.GetFullPath(args[1]) : Path.Combine(feed, $"Bbt.OpenTui.{packageVersion}.nupkg");
 ContentsVerifier.Verify(package, root, sourceCommit);
 if (!contentsOnly || args[0] == "--contents-tests")
 {
@@ -32,11 +42,10 @@ if (!contentsOnly || args[0] == "--contents-tests")
     }
 }
 if (contentsOnly) return;
-string feed = Path.Combine(root, ".build_output/packages");
 ContentsVerifier.VerifyTesting(Path.Combine(feed, $"Bbt.OpenTui.Testing.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 ContentsVerifier.VerifyTreeSitter(Path.Combine(feed, $"Bbt.OpenTui.TreeSitter.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 ContentsVerifier.VerifyCFonts(Path.Combine(feed, $"{ContentsVerifier.CFontsId}.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
-string workspace = Path.Combine("/tmp/opencode", "opentui-package-consumer-" + Guid.NewGuid().ToString("N"));
+await VerifyKeymapConsumer(Path.Combine(feed, $"{ContentsVerifier.KeymapId}.{packageVersion}.nupkg"));
 Directory.CreateDirectory(workspace);
 Console.WriteLine("Package consumer workspace: " + workspace);
 using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/opentui.lock.json")));
@@ -289,7 +298,6 @@ Console.WriteLine("OK");
 return 0;
 """);
 
-string cache = Path.Combine(workspace, "nuget-cache");
 File.WriteAllText(Path.Combine(workspace, "NuGet.Config"), $"""
 <configuration>
   <packageSources>
@@ -391,6 +399,32 @@ foreach (string mode in new[] { "trimmed", "single-file", "aot" })
     await Smoke(Path.Combine(cfontsWorkspace, mode, "Consumer"), [], cfontsWorkspace);
 }
 Console.WriteLine("cfonts package verification passed: " + cfontsWorkspace);
+
+async Task VerifyKeymapConsumer(string exactPackage)
+{
+    ContentsVerifier.VerifyKeymap(exactPackage, root, sourceCommit, packageVersion);
+    string directory = workspace + "-keymap";
+    string standaloneFeed = Path.Combine(directory, "feed");
+    Directory.CreateDirectory(standaloneFeed);
+    File.Copy(exactPackage, Path.Combine(standaloneFeed, Path.GetFileName(exactPackage)));
+    File.WriteAllText(Path.Combine(directory, "NuGet.Config"), """
+<configuration>
+  <packageSources><clear /><add key="local" value="feed" /></packageSources>
+</configuration>
+""");
+    File.WriteAllText(Path.Combine(directory, "Consumer.csproj"), $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+  <ItemGroup><PackageReference Include="{{ContentsVerifier.KeymapId}}" Version="[{{packageVersion}}]" /></ItemGroup>
+</Project>
+""");
+    string guide = File.ReadAllText(Path.Combine(root, ContentsVerifier.KeymapId, "README.md"));
+    (string imports, string body) = ReadmeSample.Extract(guide);
+    File.WriteAllText(Path.Combine(directory, "Program.cs"), imports + "\n" + body);
+    await Run("dotnet", ["build", "-c", "Release"], directory: directory);
+    await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], directory);
+    Console.WriteLine("Standalone Keymap package consumer passed: " + directory);
+}
 
 static void RequireTreeSitterFailure(string output, string expected)
 {

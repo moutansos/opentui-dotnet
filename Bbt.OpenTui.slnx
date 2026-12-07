@@ -3,6 +3,7 @@
   <Project Path="Bbt.OpenTui.Fonts.CFonts/Bbt.OpenTui.Fonts.CFonts.csproj" />
   <Project Path="Bbt.OpenTui.TreeSitter/Bbt.OpenTui.TreeSitter.csproj" />
   <Project Path="Bbt.OpenTui.Testing/Bbt.OpenTui.Testing.csproj" />
+  <Project Path="Bbt.OpenTui.Keymap/Bbt.OpenTui.Keymap.csproj" />
   <Project Path="Bbt.OpenTui.Tests/Bbt.OpenTui.Tests.csproj" />
   <Project Path="Bbt.OpenTui.Sandbox/Bbt.OpenTui.Sandbox.csproj" />
 </Solution>
