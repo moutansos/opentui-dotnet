@@ -182,7 +182,7 @@ public sealed class HostedInputTests
     private sealed class EofInput(byte[] bytes) : IHostInput
     {
         internal bool Disposed;
-        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken token) => input(bytes);
+        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken token) => input(bytes);
         public void Dispose() => Disposed = true;
     }
 
@@ -190,7 +190,7 @@ public sealed class HostedInputTests
     {
         internal Func<ReadOnlyMemory<byte>, Task>? Send;
         internal bool Finished, Disposed;
-        public async Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken token)
+        public async Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken token)
         {
             Send = input;
             try { await Task.Delay(System.Threading.Timeout.Infinite, token); }

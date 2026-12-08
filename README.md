@@ -122,6 +122,12 @@ focus-scoped bindings, key sequences, a command catalog, and opt-in keyboard
 addons. [`Bbt.OpenTui.Keymap.Hosting`](Bbt.OpenTui.Keymap.Hosting/README.md)
 connects it to `CliRenderer` and lets keymap layers drive textarea shortcuts.
 
+## Serve an application over SSH
+
+[`Bbt.OpenTui.Ssh`](Bbt.OpenTui.Ssh/README.md) is an optional .NET 10 host for
+interactive SSH clients. It gives each authenticated connection its own native
+renderer and Context, with PTY resize and checked terminal input.
+
 ## Build and verify
 
 Use SDK **10.0.114** (see `global.json`), Python 3.11+, binutils, a C11 compiler

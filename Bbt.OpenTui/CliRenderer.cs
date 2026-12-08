@@ -636,7 +636,9 @@ public sealed partial class CliRenderer : IAsyncDisposable
 
     /// <summary>Runs until Stop or cancellation. Cancellation is a normal stop. Startup, Post,
     /// input and rendering failures fault the returned task after shutdown has completed.</summary>
-    public Task RunAsync(CancellationToken cancellationToken = default)
+    public Task RunAsync(CancellationToken cancellationToken = default) => RunHostedAsync(null, cancellationToken);
+
+    internal Task RunHostedAsync(Action? mount, CancellationToken cancellationToken)
     {
         VerifyCallbackAdmission();
         lock (gate)
@@ -648,7 +650,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
             activeAdmission = admissionIdentity;
             completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
             accepting = true;
-            PostInternal(() => Initialize(cancellationToken));
+            PostInternal(() => Initialize(cancellationToken, mount));
             return completion.Task;
         }
     }
@@ -769,6 +771,12 @@ public sealed partial class CliRenderer : IAsyncDisposable
     public void Stop()
     {
         VerifyCallbackAdmission();
+        RequestStop();
+    }
+
+    internal void NotifyTransportLost()
+    {
+        transportLost = true;
         RequestStop();
     }
 
@@ -992,7 +1000,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
     /// <summary>Native backend capability snapshot. Requires UI access during a run.</summary>
     public TerminalCapabilities Capabilities { get { VerifyAccess(); return renderer!.Capabilities; } }
 
-    private void Initialize(CancellationToken cancellationToken)
+    private void Initialize(CancellationToken cancellationToken, Action? mount)
     {
         cancellationRegistration = cancellationToken.UnsafeRegister(static self => ((CliRenderer)self!).RequestStop(), this);
         if (stopping.IsCancellationRequested) return;
@@ -1052,6 +1060,8 @@ public sealed partial class CliRenderer : IAsyncDisposable
             ExpectStartupReplies();
         }
         else if (ScreenMode == ScreenMode.SplitFooter) SetInitialViewport(new(TerminalWidth, TerminalHeight), alternate: false);
+        mount?.Invoke();
+        if (stopping.IsCancellationRequested) return;
         StartReader(); // The native query pump is already queued, and raw mode precedes all terminal output.
         OnOutputProgress();
     }
@@ -1085,7 +1095,18 @@ public sealed partial class CliRenderer : IAsyncDisposable
                 Interlocked.Exchange(ref received, 1);
                 return PostInternal(() => { if (generation == readerGeneration) InjectInput(copy); });
             }
-        }, size => Deliver(() => { if (generation == readerGeneration) Resize(size.Width, size.Height); }), token);
+        }, (size, admitted) =>
+        {
+            lock (gate)
+                return accepting && !token.IsCancellationRequested
+                    ? PostInternal(() =>
+                    {
+                        if (generation != readerGeneration) return;
+                        Resize(size.Width, size.Height);
+                        admitted?.Invoke();
+                    })
+                    : Task.CompletedTask;
+        }, token);
         inputTask = ObserveInputAsync(reading, generation, token, () => Volatile.Read(ref received) != 0);
     }
 

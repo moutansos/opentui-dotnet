@@ -17,8 +17,9 @@ bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--conte
 bool keymapOnly = args is ["--keymap-only", _, _];
 bool keymapHostingOnly = args is ["--keymap-hosting-only", _, _];
 bool qrCodeOnly = args is ["--qrcode-only", _, _];
-if (args.Length != 1 && !contentsOnly && !keymapOnly && !keymapHostingOnly && !qrCodeOnly)
-    throw new ArgumentException("Usage: PackageVerifier <root> | (--contents-only | --contents-tests | --keymap-only | --keymap-hosting-only | --qrcode-only) <exact.nupkg> <root>");
+bool sshOnly = args is ["--ssh-only", _, _];
+if (args.Length != 1 && !contentsOnly && !keymapOnly && !keymapHostingOnly && !qrCodeOnly && !sshOnly)
+    throw new ArgumentException("Usage: PackageVerifier <root> | (--contents-only | --contents-tests | --keymap-only | --keymap-hosting-only | --qrcode-only | --ssh-only) <exact.nupkg> <root>");
 string root = Path.GetFullPath(args[^1]);
 string sourceCommit = ContentsVerifier.SourceCommit(root);
 string packageVersion = ContentsVerifier.PackageVersion(root);
@@ -38,6 +39,11 @@ if (keymapHostingOnly)
 if (qrCodeOnly)
 {
     await VerifyQrCodeConsumer(Path.GetFullPath(args[1]));
+    return;
+}
+if (sshOnly)
+{
+    await VerifySshConsumer(Path.GetFullPath(args[1]));
     return;
 }
 string package = contentsOnly ? Path.GetFullPath(args[1]) : Path.Combine(feed, $"Bbt.OpenTui.{packageVersion}.nupkg");
@@ -60,6 +66,7 @@ ContentsVerifier.VerifyCFonts(Path.Combine(feed, $"{ContentsVerifier.CFontsId}.{
 await VerifyKeymapConsumer(Path.Combine(feed, $"{ContentsVerifier.KeymapId}.{packageVersion}.nupkg"));
 await VerifyKeymapHostingConsumer(Path.Combine(feed, $"{ContentsVerifier.KeymapHostingId}.{packageVersion}.nupkg"));
 await VerifyQrCodeConsumer(Path.Combine(feed, $"{ContentsVerifier.QrCodeId}.{packageVersion}.nupkg"));
+await VerifySshConsumer(Path.Combine(feed, $"{ContentsVerifier.SshId}.{packageVersion}.nupkg"));
 Directory.CreateDirectory(workspace);
 Console.WriteLine("Package consumer workspace: " + workspace);
 using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/opentui.lock.json")));
@@ -414,6 +421,86 @@ foreach (string mode in new[] { "trimmed", "single-file", "aot" })
     await Smoke(Path.Combine(cfontsWorkspace, mode, "Consumer"), [], cfontsWorkspace);
 }
 Console.WriteLine("cfonts package verification passed: " + cfontsWorkspace);
+
+async Task VerifySshConsumer(string exactPackage)
+{
+    ContentsVerifier.VerifySsh(exactPackage, root, sourceCommit, packageVersion);
+    string directory = workspace + "-ssh";
+    string localFeed = Path.Combine(directory, "feed");
+    Directory.CreateDirectory(localFeed);
+    File.Copy(exactPackage, Path.Combine(localFeed, Path.GetFileName(exactPackage)));
+    string core = $"Bbt.OpenTui.{packageVersion}.nupkg";
+    File.Copy(Path.Combine(Path.GetDirectoryName(exactPackage)!, core), Path.Combine(localFeed, core));
+    File.WriteAllText(Path.Combine(directory, "NuGet.Config"), $$"""
+<configuration>
+  <packageSources><clear /><add key="local" value="feed" /><add key="nuget" value="https://api.nuget.org/v3/index.json" /></packageSources>
+  <packageSourceMapping>
+    <packageSource key="local"><package pattern="Bbt.OpenTui" /><package pattern="{{ContentsVerifier.SshId}}" /></packageSource>
+    <packageSource key="nuget"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+""");
+    File.WriteAllText(Path.Combine(directory, "Consumer.csproj"), $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+  <ItemGroup><PackageReference Include="{{ContentsVerifier.SshId}}" Version="[{{packageVersion}}]" /></ItemGroup>
+</Project>
+""");
+    File.WriteAllText(Path.Combine(directory, "Program.cs"), """
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using Bbt.OpenTui.Renderables;
+using Bbt.OpenTui.Ssh;
+using Microsoft.DevTunnels.Ssh;
+using Microsoft.DevTunnels.Ssh.Messages;
+
+using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+CancellationToken token = deadline.Token;
+using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+using var peerPin = new Microsoft.DevTunnels.Ssh.Algorithms.ECDsa.KeyPair();
+peerPin.ImportParameters(key.ExportParameters(false));
+byte[] expected = peerPin.GetPublicKeyBytes().ToArray();
+var closed = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+await using var server = SshApplicationServer.Listen(new()
+{
+    EndPoint = new(IPAddress.Loopback, 0), HostKeyPem = key.ExportECPrivateKeyPem(),
+    AuthenticatePassword = (user, password) => user == "smoke" && password == "ephemeral",
+}, session =>
+{
+    var renderer = session.Renderer;
+    renderer.Root.Add(new TextRenderable(renderer.Context) { Content = "Packed OpenTUI SSH" });
+    closed.TrySetResult(session.Completion);
+});
+using var tcp = new TcpClient();
+await tcp.ConnectAsync(server.LocalEndPoint, token);
+using var client = new SshClientSession(SshSessionConfiguration.Default, new TraceSource("Package SSH client", SourceLevels.Off));
+client.Authenticating += (_, args) => args.AuthenticationTask = Task.FromResult<ClaimsPrincipal?>(
+    args.PublicKey!.GetPublicKeyBytes().ToArray().AsSpan().SequenceEqual(expected) ? new ClaimsPrincipal() : null);
+await client.ConnectAsync(tcp.GetStream(), token);
+if (!await client.AuthenticateAsync(new("smoke", "ephemeral"), token)) throw new Exception("SSH authentication");
+using var channel = await client.OpenChannelAsync(token);
+var output = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var text = new StringBuilder();
+channel.DataReceived += (_, data) =>
+{
+    text.Append(Encoding.UTF8.GetString(data.ToArray()));
+    if (text.ToString().Contains("Packed OpenTUI SSH", StringComparison.Ordinal)) output.TrySetResult();
+    if (data.Count > 0) channel.AdjustWindow((uint)data.Count);
+};
+if (!await channel.RequestAsync(new ShellRequestMessage { WantReply = true }, token)) throw new Exception("SSH application channel");
+await output.Task.WaitAsync(token);
+await channel.SendAsync(Microsoft.DevTunnels.Ssh.Buffer.Empty, token);
+await (await closed.Task.WaitAsync(token)).WaitAsync(token);
+Console.WriteLine("OK");
+""");
+    await Run("dotnet", ["build", "-c", "Release"], directory: directory);
+    await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], directory);
+    Console.WriteLine("OpenTUI SSH package consumer passed (JIT): " + directory);
+}
 
 async Task VerifyQrCodeConsumer(string exactPackage)
 {

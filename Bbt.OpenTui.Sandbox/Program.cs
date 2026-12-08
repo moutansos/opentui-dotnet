@@ -13,6 +13,7 @@ if (args is ["--split-mode"]) return await SplitFooterExample.RunAsync(streaming
 if (args is ["--streaming-footer"]) return await SplitFooterExample.RunAsync(streaming: true);
 if (args is ["--console-overlay"] or ["--console-overlay", "--verify"]) return await ConsoleOverlayExample.RunAsync(args.Length == 2);
 if (args is ["--audio-playback", ..] or ["--audio-stream", ..]) return await AudioExamples.RunAsync(args);
+if (args is ["--ssh", string hostKey, string authorizedKeys]) return await SshExample.RunAsync(hostKey, authorizedKeys);
 
 IReadOnlyList<IDemo> demos = DemoCatalog.Discover();
 

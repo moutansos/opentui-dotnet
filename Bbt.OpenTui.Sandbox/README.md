@@ -36,6 +36,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --palette-check    # palette, live t
 dotnet run --project Bbt.OpenTui.Sandbox -- --split-mode        # styled scrollback, Space appends stdout
 dotnet run --project Bbt.OpenTui.Sandbox -- --streaming-footer  # 16 stdout lines over an animated footer
 dotnet run --project Bbt.OpenTui.Sandbox -- --console-overlay   # capture Console.Out, Console.Error and ILogger
+dotnet run --project Bbt.OpenTui.Sandbox -- --ssh host.pem client.pub # loopback application server
 dotnet run --project Bbt.OpenTui.Sandbox -- --check            # render every demo headlessly
 ```
 
@@ -88,6 +89,13 @@ Backtick toggles the overlay; `l` logs another entry, `f` demonstrates a final
 error frame and `q` exits. Escape blurs the console. Select text with the mouse
 and use Ctrl+Shift+C or `[Copy]` to preview it in the scene. The example does not
 access the clipboard. See the [console guide](../native/CONTEXT-CONSOLE.md).
+
+`--ssh` opens an application on `127.0.0.1:2222`. Supply an explicit PEM host
+private key and an authorized-key file (a single OpenSSH `.pub` file works).
+The program prints a `known_hosts` entry to use with the client. The terminal
+shows the client dimensions and a per-session keystroke count; `q` ends that
+session and Ctrl+C in the sandbox terminal stops the server. See the
+[SSH guide](../Bbt.OpenTui.Ssh/README.md#run-the-sandbox-with-openssh).
 
 ## Add a demo
 
