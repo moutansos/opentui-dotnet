@@ -12,6 +12,7 @@
     <ProjectReference Include="../Bbt.OpenTui.Keymap.Hosting/Bbt.OpenTui.Keymap.Hosting.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.Fonts.CFonts/Bbt.OpenTui.Fonts.CFonts.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.TreeSitter/Bbt.OpenTui.TreeSitter.csproj" />
+    <ProjectReference Include="../Bbt.OpenTui.QrCode/Bbt.OpenTui.QrCode.csproj" />
     <None Include="../Bbt.OpenTui.Tests/Fixtures/testsrc-160x90-24fps-2s.mp4" Link="Fixtures/testsrc-160x90-24fps-2s.mp4"
       CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

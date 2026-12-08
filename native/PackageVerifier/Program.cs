@@ -16,9 +16,10 @@ if (args is ["--snapshot-tree-sitter", string assembly, string snapshot])
 bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--contents-tests";
 bool keymapOnly = args is ["--keymap-only", _, _];
 bool keymapHostingOnly = args is ["--keymap-hosting-only", _, _];
-if (args.Length != 1 && !contentsOnly && !keymapOnly && !keymapHostingOnly)
-    throw new ArgumentException("Usage: PackageVerifier <root> | (--contents-only | --contents-tests | --keymap-only | --keymap-hosting-only) <exact.nupkg> <root>");
-string root = Path.GetFullPath(contentsOnly || keymapOnly || keymapHostingOnly ? args[2] : args.Single());
+bool qrCodeOnly = args is ["--qrcode-only", _, _];
+if (args.Length != 1 && !contentsOnly && !keymapOnly && !keymapHostingOnly && !qrCodeOnly)
+    throw new ArgumentException("Usage: PackageVerifier <root> | (--contents-only | --contents-tests | --keymap-only | --keymap-hosting-only | --qrcode-only) <exact.nupkg> <root>");
+string root = Path.GetFullPath(args[^1]);
 string sourceCommit = ContentsVerifier.SourceCommit(root);
 string packageVersion = ContentsVerifier.PackageVersion(root);
 string feed = Path.Combine(root, ".build_output/packages");
@@ -32,6 +33,11 @@ if (keymapOnly)
 if (keymapHostingOnly)
 {
     await VerifyKeymapHostingConsumer(Path.GetFullPath(args[1]));
+    return;
+}
+if (qrCodeOnly)
+{
+    await VerifyQrCodeConsumer(Path.GetFullPath(args[1]));
     return;
 }
 string package = contentsOnly ? Path.GetFullPath(args[1]) : Path.Combine(feed, $"Bbt.OpenTui.{packageVersion}.nupkg");
@@ -53,6 +59,7 @@ ContentsVerifier.VerifyTreeSitter(Path.Combine(feed, $"Bbt.OpenTui.TreeSitter.{p
 ContentsVerifier.VerifyCFonts(Path.Combine(feed, $"{ContentsVerifier.CFontsId}.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 await VerifyKeymapConsumer(Path.Combine(feed, $"{ContentsVerifier.KeymapId}.{packageVersion}.nupkg"));
 await VerifyKeymapHostingConsumer(Path.Combine(feed, $"{ContentsVerifier.KeymapHostingId}.{packageVersion}.nupkg"));
+await VerifyQrCodeConsumer(Path.Combine(feed, $"{ContentsVerifier.QrCodeId}.{packageVersion}.nupkg"));
 Directory.CreateDirectory(workspace);
 Console.WriteLine("Package consumer workspace: " + workspace);
 using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/opentui.lock.json")));
@@ -322,8 +329,9 @@ File.WriteAllText(Path.Combine(workspace, "NuGet.Config"), $"""
 await Run("dotnet", ["build", "-c", "Release"]);
 using (JsonDocument dependencies = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(workspace, "obj/project.assets.json"))))
     if (dependencies.RootElement.GetProperty("libraries").EnumerateObject().Any(library =>
-        library.Name.StartsWith(ContentsVerifier.CFontsId + "/", StringComparison.OrdinalIgnoreCase)))
-        throw new Exception("Core-only restore pulled in the cfonts companion");
+        library.Name.StartsWith(ContentsVerifier.CFontsId + "/", StringComparison.OrdinalIgnoreCase) ||
+        library.Name.StartsWith(ContentsVerifier.QrCodeId + "/", StringComparison.OrdinalIgnoreCase)))
+        throw new Exception("Core-only restore pulled in an optional cfonts or QR Code companion");
 await Smoke("dotnet", [Path.Combine(workspace, "bin/Release/net10.0/Consumer.dll")]);
 
 foreach (string mode in new[] { "self-contained", "single-file", "aot" })
@@ -406,6 +414,46 @@ foreach (string mode in new[] { "trimmed", "single-file", "aot" })
     await Smoke(Path.Combine(cfontsWorkspace, mode, "Consumer"), [], cfontsWorkspace);
 }
 Console.WriteLine("cfonts package verification passed: " + cfontsWorkspace);
+
+async Task VerifyQrCodeConsumer(string exactPackage)
+{
+    ContentsVerifier.VerifyQrCode(exactPackage, root, sourceCommit, packageVersion);
+    string directory = workspace + "-qrcode";
+    string localFeed = Path.Combine(directory, "feed");
+    Directory.CreateDirectory(localFeed);
+    File.Copy(exactPackage, Path.Combine(localFeed, Path.GetFileName(exactPackage)));
+    string core = $"Bbt.OpenTui.{packageVersion}.nupkg";
+    File.Copy(Path.Combine(Path.GetDirectoryName(exactPackage)!, core), Path.Combine(localFeed, core));
+    File.WriteAllText(Path.Combine(directory, "NuGet.Config"), $$"""
+<configuration>
+  <packageSources><clear /><add key="local" value="feed" /><add key="nuget" value="https://api.nuget.org/v3/index.json" /></packageSources>
+  <packageSourceMapping>
+    <packageSource key="local"><package pattern="Bbt.OpenTui" /><package pattern="{{ContentsVerifier.QrCodeId}}" /></packageSource>
+    <packageSource key="nuget"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+""");
+    File.WriteAllText(Path.Combine(directory, "Consumer.csproj"), $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+  <ItemGroup><PackageReference Include="{{ContentsVerifier.QrCodeId}}" Version="[{{packageVersion}}]" /></ItemGroup>
+</Project>
+""");
+    string guide = File.ReadAllText(Path.Combine(root, ContentsVerifier.QrCodeId, "README.md"));
+    (string imports, string body) = ReadmeSample.Extract(guide);
+    File.WriteAllText(Path.Combine(directory, "Program.cs"), imports + "\n" + body);
+    await Run("dotnet", ["build", "-c", "Release"], directory: directory);
+    await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], directory);
+    foreach (string mode in new[] { "trimmed", "single-file", "aot" })
+    {
+        List<string> publish = ["publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", mode];
+        publish.Add(mode == "aot" ? "-p:PublishAot=true" : "-p:PublishTrimmed=true");
+        if (mode == "single-file") publish.AddRange(["-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true"]);
+        await Run("dotnet", publish, directory: directory);
+        await Smoke(Path.Combine(directory, mode, "Consumer"), [], directory);
+    }
+    Console.WriteLine("QR Code package consumer passed (JIT, trimmed, single-file, NativeAOT): " + directory);
+}
 
 async Task VerifyKeymapConsumer(string exactPackage)
 {

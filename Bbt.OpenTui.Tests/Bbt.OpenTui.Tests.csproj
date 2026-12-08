@@ -4,16 +4,19 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="MSTest.TestAdapter" />
     <PackageReference Include="MSTest.TestFramework" />
+    <PackageReference Include="ZXing.Net" PrivateAssets="all" />
     <ProjectReference Include="../Bbt.OpenTui.Testing/Bbt.OpenTui.Testing.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.Keymap/Bbt.OpenTui.Keymap.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.Keymap.Hosting/Bbt.OpenTui.Keymap.Hosting.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.Fonts.CFonts/Bbt.OpenTui.Fonts.CFonts.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.TreeSitter/Bbt.OpenTui.TreeSitter.csproj" />
+    <ProjectReference Include="../Bbt.OpenTui.QrCode/Bbt.OpenTui.QrCode.csproj" />
     <Using Include="Bbt.OpenTui.Testing" />
     <Compile Include="../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs" Link="Sandbox/DemoPaintSurface.cs" />
     <Compile Include="../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
     <None Include="Snapshots/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/tree-sitter-*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/qrcode-opentui-0.8.4.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/*.mp4" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/embedded-terminal-pty.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
