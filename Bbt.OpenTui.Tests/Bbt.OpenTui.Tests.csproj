@@ -6,6 +6,7 @@
     <PackageReference Include="MSTest.TestFramework" />
     <ProjectReference Include="../Bbt.OpenTui.Testing/Bbt.OpenTui.Testing.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.Keymap/Bbt.OpenTui.Keymap.csproj" />
+    <ProjectReference Include="../Bbt.OpenTui.Keymap.Hosting/Bbt.OpenTui.Keymap.Hosting.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.Fonts.CFonts/Bbt.OpenTui.Fonts.CFonts.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.TreeSitter/Bbt.OpenTui.TreeSitter.csproj" />
     <Using Include="Bbt.OpenTui.Testing" />

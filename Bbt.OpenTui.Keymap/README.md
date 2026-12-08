@@ -82,18 +82,10 @@ Only `TryPost` and `CheckAccess` need to be safe from producer threads. Schedule
 timer and reactive work via `TryPost` in a normal owner mutation turn; an
 implementation must not invoke the action on the producer thread.
 
-With `CliRenderer`, create the engine inside `InvokeAsync` while the host is
-running. Bridge `KeyDown` (presses and repeats), `KeyUp`, and `FocusChanged`;
-use `Focused`, `Root`, `Renderable.Parent`, `Renderable.IsDisposed`, and
-`CheckAccess` on the owning thread. Implement `TryPost` via `CliRenderer.Post`
-while the renderer accepts work. Choose how your app handles modal input, such
-as whether to forward keys while the console overlay owns them. Dispose the
-engine on the owner before ending the host or at an application-owned screen
-lifetime boundary. `AttachmentChanged` with reason `Disposed` is useful for an
-attached screen; it is not a general destruction signal for detached nodes.
-The sandbox's `keymap-core` example uses only its screen's press stream and
-lifetime. The test bridge uses real press and release reports from the shared
-`Bbt.OpenTui.Testing` driver.
+For `CliRenderer`, use [`Bbt.OpenTui.Keymap.Hosting`](../Bbt.OpenTui.Keymap.Hosting/README.md).
+The `keymap-core` sandbox demo uses its production host for scoped commands,
+textarea editing, and a visible pending sequence. Other hosts can implement
+`IKeymapHost` using the example above.
 
 Widgets continue to use `Bbt.OpenTui.Input.KeyBindingMap<TAction>` for their
 own one-chord defaults and overrides. Put an application shortcut in a layer
@@ -182,17 +174,60 @@ for a continuation, clear the prefix, or use the configured timeout. For
 deterministic tests, set `TimeProvider = test.Clock` and drive
 `test.AdvanceAsync(...)` on the shared test renderer; no sleep is needed.
 
+## Addons
+
+Install parser and field addons before registering the layers that use them.
+They affect subsequent compilation; disposing them preserves already compiled
+bindings and fields. Each of these registrations returns an `IDisposable`.
+
+| API | Behavior |
+| --- | --- |
+| `RegisterDefaultKeys()` | Use `KeymapBinding<TTarget,TEvent>.FromText(...)` for named keys, modifiers (`ctrl+shift+s`), compact sequences (`gg`, `f2left`), and `<leader>` tokens. Use `space`, `lt`, `gt`, `plus`, or `comma` to make literal symbols explicit. `Sequence` is present for bindings constructed from a typed `KeySequence`; `Expression` is present for text bindings. `BindingInfo` always exposes a compiled sequence, plus its optional source `Display`. |
+| `RegisterEmacsBindings()` | Parse whitespace-delimited chords such as `ctrl+x ctrl+s`. |
+| `RegisterCommaBindings()` | Expand `f1, f2` into alternatives; empty entries are invalid. Use `comma` for a literal comma. |
+| `RegisterModBindings()` | Use the host's primary Control or Super modifier unless unsupported. Fallback is Control, or Super when the host explicitly reports Control unsupported. |
+| `RegisterLeader(trigger, name)` | Register an angle-bracket token backed by a `KeyStroke`; the name defaults to `leader`. Layers with unresolved tokens are retained and recompiled when the token is added or removed. |
+| `RegisterTimedLeader(...)` | Add a leader whose pending sequence expires after 1500 ms by default. Its timer restarts as the pending sequence advances. `onArm` and `onDisarm` run on the owner, including on cleanup of an armed leader. |
+| `RegisterAliasesField()` | A layer's `aliases` dictionary maps a single stroke's key name to an additional key name. Alias destinations use the default parser's canonical names. The original binding and modifiers remain; longer sequences aren't expanded. |
+| `RegisterEnabledFields()` | The `enabled` field applies to layers and commands. Accepts `bool`, `Func<bool>`, or `IReactiveKeymapMatcher`. |
+| `RegisterMetadataFields()` | Compile trimmed non-empty `desc` and `group` for bindings, and `title`, `desc`, and `category` for commands. Normalized values are in `Attributes`; command `Fields` retain the original values. |
+| `RegisterExCommands()` | Register `:name` commands or commands in namespace `excommands`. Optional command fields are `aliases` (a list of names) and `nargs` (`"0"`, `"1"`, `"?"`, `"*"` or `"+"`). Invoke with `DispatchCommand(":name args")`, `RunCommand`, or a named binding. Arguments split on whitespace; `ExCommandPayload` carries `Raw`, `Args`, and the caller's `Payload`. Invalid arity returns `InvalidArguments`. |
+| `RegisterNeovimDisambiguation()` | Use the owner's timer to wait for an ambiguous exact binding's continuation (300 ms by default). Removing the addon cancels its deferred match and restores the configured ambiguity policy. |
+| `RegisterDeadBindingWarnings()`, `RegisterUnresolvedCommandWarnings()` | Emit compile-time diagnostics for bindings without an action/continuation or with a command unknown to the catalog and its resolvers. These are advisory and are not emitted to the console. |
+
+`GetGraphSnapshot()` captures ordered layers, command candidates, press/release
+tries, compiled and unresolved bindings, active next keys, and the captured
+pending path. Bindings and commands distinguish inactive conditions, missing or
+unavailable commands, and static shadowing (including a non-fallthrough exact
+binding that blocks a lower layer's continuation). The snapshot treats visible
+commands as handled and shows both paths of an ambiguous match without calling
+application policy. An explicit `KeymapFocus<TTarget>` projects another focus
+without changing the host. It retains the pending path when it names the current
+focus. `includeTargets: false` omits the focus and layer target references.
+`Diagnostic` reports problems, with binding and layer information on the
+optional binding warnings.
+
+If both a leader and an ambiguity timeout apply to one pending sequence, the
+earlier deadline takes effect (the leader clears the sequence on a tie).
+
 ## Deliberate differences from the pin
 
-- The core consumes typed, canonical strokes. Text parsers and their extension
-  pipeline, aliases/tokens (including leader), variable-length pattern captures,
-  and platform-specific key/layout policies aren't provided. Use typed
-  sequences and the host's ordered fallback hook. A production OpenTUI adapter,
-  editor integrations, graph snapshots, and keymap addons are separate work.
+- The bare core takes typed canonical strokes and uses the host's event
+  normalization. The text parser is opt-in and uses Unicode scalars, canonical
+  managed `enter`/`escape` and punctuation names, and distinct `Alt` and `Meta`
+  modifiers. Uppercase spellings normalize to lowercase; specify `shift+` when
+  required. Leader triggers are typed single strokes, not key lookup arrays.
+  Emacs support is spaced chords only, not the full Emacs grammar.
+- Dynamic `{pattern}` captures, custom parser/expander/transformer registrations,
+  arbitrary layer analyzers, and the upstream `bindingOverrides` field are not
+  included. Use typed bindings or order overrides first in the layer. Escape
+  and Backspace pending edits can be implemented with `InterceptBefore`,
+  `ClearPendingSequence`, and `PopPendingSequence`. Snapshots are typed .NET
+  projections, without the upstream graph schema or formatting helpers.
 - The timing primitive is `TimeProvider` with an optional synchronous decision
   callback and one-shot timeout, rather than upstream's async resolver/sleep
-  protocol. Only normalized key interceptors are provided. Host-specific raw
-  input and platform metadata can be handled in the application/adapter.
+  protocol. Interceptors work with normalized key events. Hosts supply platform
+  metadata and can supply ordered fallbacks for normalized strokes.
 - The .NET API uses immutable projections, typed statuses and `IDisposable`.
   It doesn't preserve mutable JavaScript command objects or support layer
   slot replacement, framework bindings, resource acquisition, or async command

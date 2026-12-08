@@ -25,8 +25,7 @@ public sealed partial class Keymap<TTarget, TEvent> : IDisposable
         this.host = host ?? throw new ArgumentNullException(nameof(host));
         this.options = options ?? new();
         ArgumentNullException.ThrowIfNull(this.options.TimeProvider);
-        if (this.options.AmbiguityTimeout is { } timeout && (timeout <= TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1))
-            throw new ArgumentOutOfRangeException(nameof(options), "The ambiguity timeout must be a positive timer interval.");
+        if (this.options.AmbiguityTimeout is { } timeout) ValidateTimerInterval(timeout, nameof(options));
         VerifyAlive();
 
         try
@@ -104,6 +103,9 @@ public sealed partial class Keymap<TTarget, TEvent> : IDisposable
         layerFields.Clear();
         bindingFields.Clear();
         commandFields.Clear();
+        addons.Clear();
+        leaders.Clear();
+        leaderTimers.Clear();
         foreach (IDisposable subscription in hostSubscriptions) Release(subscription);
         hostSubscriptions.Clear();
         StateChanged = null;
@@ -152,10 +154,11 @@ public sealed partial class Keymap<TTarget, TEvent> : IDisposable
         catch (Exception error) { Report("subscription-release", "A keymap subscription failed to release.", error); }
     }
 
-    private void Report(string code, string message, Exception? error = null, bool isError = true)
+    private void Report(string code, string message, Exception? error = null, bool isError = true,
+        long? layerOrder = null, BindingInfo? binding = null)
     {
         if (Diagnostic is not { } listeners) return;
-        KeymapDiagnostic diagnostic = new(code, message, isError, error);
+        KeymapDiagnostic diagnostic = new(code, message, isError, error) { LayerOrder = layerOrder, Binding = binding };
         foreach (Action<KeymapDiagnostic> listener in listeners.GetInvocationList())
         {
             try { listener(diagnostic); }
@@ -163,11 +166,12 @@ public sealed partial class Keymap<TTarget, TEvent> : IDisposable
         }
     }
 
-    private void Notify<T>(Action<T>? listeners, T value, string code)
+    private void Notify<T>(Action<T>? listeners, T value, string code, Func<bool>? stillCurrent = null)
     {
         if (listeners is null) return;
         foreach (Action<T> listener in listeners.GetInvocationList())
         {
+            if (stillCurrent?.Invoke() == false) break;
             try { listener(value); }
             catch (Exception error) { Report(code, "A keymap listener failed.", error); }
         }

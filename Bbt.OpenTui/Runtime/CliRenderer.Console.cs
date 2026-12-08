@@ -20,7 +20,6 @@ public sealed partial class CliRenderer
             throw new InvalidOperationException("Console UI operations require an active, unpaused run outside frame preparation.");
     }
 
-    internal bool ConsoleInputInterrupted => stopping.IsCancellationRequested || TryStopOnTerminalCancellation();
 
     internal void QueueConsoleUpdate(Action callback)
     {

@@ -8,6 +8,7 @@
     <RepositoryUrl>https://github.com/moutansos/opentui-dotnet</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Bbt.OpenTui.Keymap.Hosting" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <None Include="../LICENSE" Pack="true" PackagePath="/" />
   </ItemGroup>

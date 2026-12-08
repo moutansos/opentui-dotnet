@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Keymap.Hosting;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
@@ -452,12 +453,15 @@ public sealed class SelectionTests
     }
 
     [TestMethod]
-    public async Task ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText(bool keymapDriven)
     {
         await using HostedRuntimeDriver driver = new(12, 4);
         TextareaRenderable editor = new(driver.Host.Context) { Text = "abc", Layout = new() { Width = 10, Height = 2 } };
         driver.Host.Root.Add(editor);
         await driver.StartAsync();
+        if (keymapDriven) await driver.DispatchAsync(() => new OpenTuiKeymap(driver.Host).RegisterTextarea(editor));
         await driver.InputAsync(Mouse(MouseEventKind.Down, 1, 0));
         await driver.InputAsync(Mouse(MouseEventKind.Up, 1, 0));
         await driver.InputAsync("X");

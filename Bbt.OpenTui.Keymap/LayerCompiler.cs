@@ -31,7 +31,9 @@ public sealed partial class Keymap<TTarget, TEvent>
     }
 
     /// <summary>Compiles a snapshot of the layer. Higher priority and then newer registrations win.</summary>
-    public IDisposable RegisterLayer(KeymapLayer<TTarget, TEvent> layer)
+    public IDisposable RegisterLayer(KeymapLayer<TTarget, TEvent> layer) => RegisterLayer(layer, null);
+
+    internal IDisposable RegisterLayer(KeymapLayer<TTarget, TEvent> layer, IDisposable? lifetime)
     {
         VerifyStructure();
         ArgumentNullException.ThrowIfNull(layer);
@@ -47,39 +49,49 @@ public sealed partial class Keymap<TTarget, TEvent>
         dispatchDepth++;
         try
         {
-            try { compiled = new(layer, ++nextLayerOrder, CompileFields(layer.Fields, layerFields, "layer")); }
+            try
+            {
+                compiled = new(layer, ++nextLayerOrder, CompileFields(layer.Fields, layerFields, FieldKind.Layer), CompileAliases(layer.Fields));
+            }
             catch (Exception error)
             {
                 Report("invalid-layer", "A keymap layer could not be compiled.", error);
+                if (lifetime is not null) Release(lifetime);
                 return new Subscription(static () => { });
             }
             foreach (KeymapCommand<TTarget, TEvent> command in layer.Commands.ToArray())
             {
                 try
                 {
-                    CompiledCommand entry = CompileCommand(command, compiled);
-                    if (!compiled.Commands.TryAdd(entry.Info.Name, entry))
-                        Report("duplicate-command", $"The layer already defines command '{entry.Info.Name}'.");
+                    foreach (KeymapCommand<TTarget, TEvent> definition in ExpandExCommand(command))
+                    {
+                        CompiledCommand entry = CompileCommand(definition, compiled);
+                        if (!compiled.Commands.TryAdd(entry.Info.Name, entry))
+                            Report("duplicate-command", $"The layer already defines command '{entry.Info.Name}'.");
+                    }
                 }
                 catch (Exception error) { Report("invalid-command", "A command could not be compiled.", error); }
             }
 
             foreach (KeymapBinding<TTarget, TEvent> binding in layer.Bindings.ToArray())
             {
-                try { CompileBinding(compiled, binding); }
+                try { PrepareBinding(compiled, binding); }
                 catch (Exception error) { Report("invalid-binding", "A key binding could not be compiled.", error); }
             }
 
             // A host or diagnostic listener can terminate while compilation is running.
             VerifyAlive();
-            if (compiled.Bindings.Count == 0 && compiled.Commands.Count == 0)
+            if (compiled.Definitions.Count == 0 && compiled.Commands.Count == 0)
             {
                 compiled.Registered = false;
+                if (lifetime is not null) Release(lifetime);
                 return new Subscription(static () => { });
             }
             registeredLayers.Add(compiled);
+            if (lifetime is not null) AddSubscription(compiled, lifetime);
             RebuildCatalog();
             SubscribeLayer(compiled);
+            AnalyzeBindings(compiled);
             RevalidatePending();
             stateChanged = true;
         }
@@ -93,27 +105,87 @@ public sealed partial class Keymap<TTarget, TEvent>
         });
     }
 
-    private void CompileBinding(CompiledLayer layer, KeymapBinding<TTarget, TEvent> binding)
+    private void PrepareBinding(CompiledLayer layer, KeymapBinding<TTarget, TEvent> binding)
     {
         ArgumentNullException.ThrowIfNull(binding);
-        ArgumentNullException.ThrowIfNull(binding.Sequence);
-        if (!Enum.IsDefined(binding.Kind) || binding.Kind == KeymapEventKind.Release && binding.Sequence.Count != 1)
+        KeySyntax.Parsed[] parsed = binding.Expression is { } text ? ParseBinding(text) :
+            [new((binding.Sequence ?? throw new ArgumentException("A binding requires a sequence.")).Select(stroke => new KeySyntax.Part(stroke)).ToArray())];
+        if (!Enum.IsDefined(binding.Kind) || binding.Kind == KeymapEventKind.Release && parsed.Any(sequence => sequence.Parts.Length != 1))
             throw new ArgumentException("Release bindings require exactly one stroke and a valid event kind.", nameof(binding));
 
-        string? command = binding.Command is { } name ? NormalizeName(name) : null;
-        bool executable = command is not null || binding.Handler is not null;
-        SequenceNode root = binding.Kind == KeymapEventKind.Press ? layer.Press : layer.Release;
-        if (options.AmbiguityTimeout is null && options.ResolveAmbiguity is null && executable && root.Conflicts(binding.Sequence))
+        string? command = binding.Command is { } name ? ParseCommandInput(name).Raw : null;
+        KeymapFieldContext conditions = CompileFields(binding.Fields, bindingFields, FieldKind.Binding);
+        HashSet<string> warnings = new(StringComparer.Ordinal);
+        foreach (KeySyntax.Parsed sequence in parsed)
         {
-            Report("ambiguous-binding", $"'{binding.Sequence}' conflicts with an earlier exact binding or prefix; configure ambiguity resolution to allow both.");
-            return;
+            BindingDefinition definition = new(sequence, binding, command, conditions, warnings);
+            layer.Definitions.Add(definition);
+            CompileDefinition(layer, definition);
+        }
+    }
+
+    private void BuildBindings(CompiledLayer layer)
+    {
+        layer.Bindings.Clear();
+        layer.Press = new();
+        layer.Release = new();
+        layer.HasAmbiguity = false;
+        foreach (BindingDefinition definition in layer.Definitions) CompileDefinition(layer, definition);
+    }
+
+    private void CompileDefinition(CompiledLayer layer, BindingDefinition definition)
+    {
+        KeyStroke[] strokes = new KeyStroke[definition.Parsed.Parts.Length];
+        for (int index = 0; index < strokes.Length; index++)
+        {
+            KeySyntax.Part part = definition.Parsed.Parts[index];
+            if (part.Token is not { } token) strokes[index] = part.Stroke;
+            else if (!leaders.TryGetValue(token, out strokes[index]) && definition.MissingTokens.Add(token))
+                Report("unknown-token", $"Unknown binding token '<{token}>' in '{definition.Parsed.Display}'.", isError: false, layerOrder: layer.Order);
+        }
+        if (strokes.Any(stroke => stroke.Name is null)) return;
+
+        AddBinding(layer, definition, new(strokes), definition.Parsed.Display);
+        if (strokes.Length == 1 && layer.Aliases?.TryGetValue(strokes[0].Name, out string? alias) == true && alias != strokes[0].Name)
+            AddBinding(layer, definition, new(new KeyStroke(alias, strokes[0].Modifiers)), definition.Parsed.Display ?? strokes[0].ToString());
+    }
+
+    private void AddBinding(CompiledLayer layer, BindingDefinition definition, KeySequence sequence, string? display)
+    {
+        KeymapBinding<TTarget, TEvent> binding = definition.Binding;
+        SequenceNode root = binding.Kind == KeymapEventKind.Press ? layer.Press : layer.Release;
+        if ((definition.Command is not null || binding.Handler is not null) && root.Conflicts(sequence))
+        {
+            layer.HasAmbiguity = true;
+            if (!SupportsAmbiguity)
+            {
+                Report("ambiguous-binding", $"'{sequence}' conflicts with an earlier exact binding or prefix; configure ambiguity resolution to allow both.");
+                return;
+            }
         }
 
-        KeymapFieldContext conditions = CompileFields(binding.Fields, bindingFields, "binding");
-        CompiledBinding compiled = new(new(binding.Sequence, command, binding.Handler is not null, binding.Kind,
-            binding.PreventDefault, binding.Fallthrough, conditions.Attributes.AsReadOnly()), binding.Handler, conditions);
+        CompiledBinding compiled = new(new(sequence, definition.Command, binding.Handler is not null, binding.Kind,
+            binding.PreventDefault, binding.Fallthrough, definition.Conditions.Attributes.AsReadOnly()) { Display = display }, definition);
         layer.Bindings.Add(compiled);
         root.Add(compiled);
+    }
+
+    private void RefreshBindings(Func<CompiledLayer, bool> affected)
+    {
+        using Batch batch = BeginBatch();
+        using CallbackScope callbacks = GuardCallbacks();
+        CompiledLayer[] changed = registeredLayers.Where(affected).ToArray();
+        if (changed.Length == 0) return;
+        foreach (CompiledLayer layer in changed)
+        {
+            if (disposed || host.IsDestroyed) return;
+            if (!layer.Registered) continue;
+            BuildBindings(layer);
+            AnalyzeBindings(layer);
+        }
+        if (pending?.Cursors.Any(cursor => changed.Contains(cursor.Layer)) == true ||
+            deferred?.ExactCandidates.Any(cursor => changed.Contains(cursor.Layer)) == true) ChangePending(null, trace: true);
+        stateChanged = true;
     }
 
     private CompiledCommand CompileCommand(KeymapCommand<TTarget, TEvent> command, CompiledLayer? layer)
@@ -123,7 +195,7 @@ public sealed partial class Keymap<TTarget, TEvent>
         string name = NormalizeName(command.Name);
         IReadOnlyDictionary<string, object?> fields = command.Fields is null ? EmptyData :
             new Dictionary<string, object?>(command.Fields, StringComparer.Ordinal).AsReadOnly();
-        KeymapFieldContext conditions = CompileFields(fields, commandFields, null);
+        KeymapFieldContext conditions = CompileFields(fields, commandFields, FieldKind.Command);
         if (layer is null && conditions.ReactiveMatchers.Count != 0)
             throw new InvalidOperationException($"Resolver command '{name}' cannot use reactive matchers; register it in a layer instead.");
         return new(new(name, command.Namespace, fields, conditions.Attributes.AsReadOnly()), command.Handler, conditions, layer);
@@ -139,19 +211,20 @@ public sealed partial class Keymap<TTarget, TEvent>
     }
 
     private KeymapFieldContext CompileFields(IReadOnlyDictionary<string, object?>? source,
-        Dictionary<string, Action<object?, KeymapFieldContext>> schema, string? warnUnknown)
+        Dictionary<string, Action<object?, KeymapFieldContext>> schema, FieldKind kind)
     {
         KeymapFieldContext context = new();
         try
         {
             foreach ((string name, object? value) in source ?? EmptyData)
             {
-                if (schema.TryGetValue(name, out Action<object?, KeymapFieldContext>? compile))
+                try
                 {
-                    try { compile(value, context); }
-                    catch (Exception error) { throw new InvalidOperationException($"Field '{name}': {error.Message}", error); }
+                    if (schema.TryGetValue(name, out Action<object?, KeymapFieldContext>? compile)) compile(value, context);
+                    else if (!CompileAddonField(kind, name, value, context) && kind != FieldKind.Command)
+                        Report("unknown-field", $"Unknown {kind.ToString().ToLowerInvariant()} field '{name}'.", isError: false);
                 }
-                else if (warnUnknown is not null) Report("unknown-field", $"Unknown {warnUnknown} field '{name}'.", isError: false);
+                catch (Exception error) { throw new InvalidOperationException($"Field '{name}': {error.Message}", error); }
             }
             return context;
         }
@@ -171,7 +244,7 @@ public sealed partial class Keymap<TTarget, TEvent>
         }
 
         IEnumerable<IReactiveKeymapMatcher> matchers = layer.Commands.Values.SelectMany(command => command.Conditions.ReactiveMatchers)
-            .Concat(layer.Bindings.SelectMany(binding => binding.Conditions.ReactiveMatchers)).Concat(layer.Conditions.ReactiveMatchers);
+            .Concat(layer.Definitions.SelectMany(binding => binding.Conditions.ReactiveMatchers)).Concat(layer.Conditions.ReactiveMatchers);
         foreach (IReactiveKeymapMatcher matcher in matchers.Distinct<IReactiveKeymapMatcher>(ReferenceEqualityComparer.Instance))
         {
             if (!layer.Registered) break;
@@ -242,30 +315,52 @@ public sealed partial class Keymap<TTarget, TEvent>
     private bool InScope(CompiledLayer layer, TTarget? focused, HashSet<TTarget> path) => IsLayerLive(layer) &&
         (layer.Target is not { } target || (layer.TargetMode == KeymapTargetMode.Focus ? ReferenceEquals(focused, target) : path.Contains(target)));
 
-    private sealed class CompiledLayer(KeymapLayer<TTarget, TEvent> layer, long order, KeymapFieldContext conditions)
+    private sealed class CompiledLayer(KeymapLayer<TTarget, TEvent> layer, long order, KeymapFieldContext conditions,
+        IReadOnlyDictionary<string, string>? aliases)
     {
         internal KeymapLayerInfo<TTarget> Info { get; } = new(layer.Target, layer.TargetMode, layer.Priority, order, conditions.Attributes.AsReadOnly());
+        internal IReadOnlyDictionary<string, object?> Fields { get; } = layer.Fields is null ? EmptyData :
+            new Dictionary<string, object?>(layer.Fields, StringComparer.Ordinal).AsReadOnly();
         internal TTarget? Target => Info.Target;
         internal KeymapTargetMode TargetMode => Info.TargetMode;
         internal int Priority => Info.Priority;
         internal long Order => Info.Order;
         internal KeymapFieldContext Conditions { get; } = conditions;
+        internal IReadOnlyDictionary<string, string>? Aliases { get; } = aliases;
         internal bool Registered { get; set; } = true;
+        internal bool HasAmbiguity { get; set; }
         internal Dictionary<string, CompiledCommand> Commands { get; } = new(StringComparer.Ordinal);
+        internal List<BindingDefinition> Definitions { get; } = [];
         internal List<CompiledBinding> Bindings { get; } = [];
         internal List<IDisposable> Subscriptions { get; } = [];
-        internal SequenceNode Press { get; } = new();
-        internal SequenceNode Release { get; } = new();
+        internal SequenceNode Press { get; set; } = new();
+        internal SequenceNode Release { get; set; } = new();
+
+        internal bool UsesToken(string name) => Definitions.Any(definition => definition.Parsed.Parts.Any(part => part.Token == name));
+
+        internal SequenceNode GetNode(BindingInfo binding)
+        {
+            SequenceNode node = binding.Kind == KeymapEventKind.Press ? Press : Release;
+            foreach (KeyStroke stroke in binding.Sequence) node = node.Children[stroke];
+            return node;
+        }
     }
 
     private sealed record CompiledCommand(CommandInfo Info, KeymapCommandHandler<TTarget, TEvent> Handler,
         KeymapFieldContext Conditions, CompiledLayer? Layer);
 
-    private sealed class CompiledBinding(BindingInfo info, KeymapCommandHandler<TTarget, TEvent>? handler, KeymapFieldContext conditions)
+    private sealed record BindingDefinition(KeySyntax.Parsed Parsed, KeymapBinding<TTarget, TEvent> Binding,
+        string? Command, KeymapFieldContext Conditions, HashSet<string> Warnings)
+    {
+        internal HashSet<string> MissingTokens { get; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class CompiledBinding(BindingInfo info, BindingDefinition definition)
     {
         internal BindingInfo Info { get; } = info;
-        internal KeymapCommandHandler<TTarget, TEvent>? Handler { get; } = handler;
-        internal KeymapFieldContext Conditions { get; } = conditions;
+        internal BindingDefinition Definition { get; } = definition;
+        internal KeymapCommandHandler<TTarget, TEvent>? Handler => Definition.Binding.Handler;
+        internal KeymapFieldContext Conditions => Definition.Conditions;
         internal bool Executable => Handler is not null || Info.Command is not null;
     }
 

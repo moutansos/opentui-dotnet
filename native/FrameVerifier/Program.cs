@@ -96,6 +96,7 @@ var protocolParser = new TerminalProtocolParserTests();
 var parserHost = new HostedInputParserModeTests();
 var editor = new EditBufferRenderableTests();
 var field = new InputRenderableTests();
+var keymap = new OpenTuiKeymapTests();
 var slider = new SliderRenderableTests();
 var bar = new ScrollBarRenderableTests();
 var scroll = new ScrollBoxRenderableTests();
@@ -301,7 +302,9 @@ var splitFooter = new SplitFooterTests();
     Test($"Selection/{nameof(selection.CollapsedEditorSelectionResetsToTheCaretAfterTypingWithOrWithoutAPaint)}", selection.CollapsedEditorSelectionResetsToTheCaretAfterTypingWithOrWithoutAPaint),
     ($"Selection/{nameof(selection.StationaryClicksAndDragsKeepTheTopmostTextTargetAcrossCaptureFrames)}", selection.StationaryClicksAndDragsKeepTheTopmostTextTargetAcrossCaptureFrames),
     Test($"Selection/{nameof(selection.ScrollboxContentAndSiblingWidgetsParticipateInSelectionTreeOrder)}", selection.ScrollboxContentAndSiblingWidgetsParticipateInSelectionTreeOrder),
-    ($"Selection/{nameof(selection.ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText)}", selection.ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText),
+    .. new[] { false, true }.Select(keymapDriven =>
+        ($"Selection/{nameof(selection.ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText)}/Keymap={keymapDriven}",
+            (Func<Task>)(() => selection.ClickThenTypeThenShiftSelectionStartsAfterTheInsertedText(keymapDriven)))),
     Test($"Selection/{nameof(selection.UnchangedEditorProjectionsDoNotReplayNativeSelectionCallbacks)}", selection.UnchangedEditorProjectionsDoNotReplayNativeSelectionCallbacks),
     Test($"Selection/{nameof(selection.TextRebuildsReapplyProjectionsWithoutChangingDocumentEndpoints)}", selection.TextRebuildsReapplyProjectionsWithoutChangingDocumentEndpoints),
     ($"Selection/{nameof(selection.NativeClickRepeatSelectsThePaintedWordAndLogicalLine)}", selection.NativeClickRepeatSelectsThePaintedWordAndLogicalLine),
@@ -501,7 +504,9 @@ var splitFooter = new SplitFooterTests();
     ($"Editor/{nameof(editor.PlaceholderSelectionCannotSurviveTheFirstAcceptedEdit)}", editor.PlaceholderSelectionCannotSurviveTheFirstAcceptedEdit),
     ($"Editor/{nameof(editor.NativeScrollCullingHidesTheFocusedEditorWithoutMovingFocus)}", editor.NativeScrollCullingHidesTheFocusedEditorWithoutMovingFocus),
     ($"Editor/{nameof(editor.TenThousandLinesTypeThroughNativeEditorWithoutManagedPreparation)}", editor.TenThousandLinesTypeThroughNativeEditorWithoutManagedPreparation),
-    ($"Editor/{nameof(editor.OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells)}", editor.OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells),
+    .. new[] { false, true }.Select(keymapDriven =>
+        ($"Editor/{nameof(editor.OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells)}/Keymap={keymapDriven}",
+            (Func<Task>)(() => editor.OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells(keymapDriven)))),
     Test($"Editor/{nameof(editor.RejectedConstructorReleasesNativeSlotsWithoutCallingSubclassCleanup)}", editor.RejectedConstructorReleasesNativeSlotsWithoutCallingSubclassCleanup),
     Test("Editor/Sandbox/input", () =>
     {
@@ -527,7 +532,31 @@ var splitFooter = new SplitFooterTests();
     Test($"Editor/Input/{nameof(field.BlurCommitUsesTheContextLifecycleAndDoesNotValidateOrRepeat)}", field.BlurCommitUsesTheContextLifecycleAndDoesNotValidateOrRepeat),
     Test($"Editor/Input/{nameof(field.ReentrantHandlersReceiveSnapshotsAndDisposalStopsFurtherNotifications)}", field.ReentrantHandlersReceiveSnapshotsAndDisposalStopsFurtherNotifications),
     ($"Editor/Input/{nameof(field.OneRowRenderingScrollsResizesAndShowsPlaceholderAndFocusColors)}", field.OneRowRenderingScrollsResizesAndShowsPlaceholderAndFocusColors),
-    ($"Editor/Input/{nameof(field.TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit)}", field.TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit),
+    .. new[] { false, true }.Select(keymapDriven =>
+        ($"Editor/Input/{nameof(field.TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit)}/Keymap={keymapDriven}",
+            (Func<Task>)(() => field.TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit(keymapDriven)))),
+    ($"Keymap/{nameof(keymap.NormalizedPressRepeatReleaseAndCancellationReachTheOriginalRendererEvent)}", keymap.NormalizedPressRepeatReleaseAndCancellationReachTheOriginalRendererEvent),
+    .. new[] { false, true }.Select(enabled =>
+        ($"Keymap/{nameof(keymap.BaseLayoutFallbackPreservesDirectPriorityAndThePinnedDigitAndUnicodeRules)}/{enabled}",
+            (Func<Task>)(() => keymap.BaseLayoutFallbackPreservesDirectPriorityAndThePinnedDigitAndUnicodeRules(enabled)))),
+    ($"Keymap/{nameof(keymap.ParserAddonsComposeAndFreezeWhenLayersAreCompiled)}", keymap.ParserAddonsComposeAndFreezeWhenLayersAreCompiled),
+    ($"Keymap/{nameof(keymap.TypedAliasDestinationsUseTheDefaultParsersCanonicalNames)}", keymap.TypedAliasDestinationsUseTheDefaultParsersCanonicalNames),
+    ($"Keymap/{nameof(keymap.ExAliasesArgumentValidationAndEnabledMetadataUseTheCommandCatalog)}", keymap.ExAliasesArgumentValidationAndEnabledMetadataUseTheCommandCatalog),
+    ($"Keymap/{nameof(keymap.LastExRegistrationInvalidatesPendingInputAndNotifiesStateObservers)}", keymap.LastExRegistrationInvalidatesPendingInputAndNotifiesStateObservers),
+    ($"Keymap/{nameof(keymap.TimedLeaderResolvesLateTokensAndClearsOnOwnerAfterAdvanceFocusDisposalAndShutdown)}", keymap.TimedLeaderResolvesLateTokensAndClearsOnOwnerAfterAdvanceFocusDisposalAndShutdown),
+    ($"Keymap/{nameof(keymap.TimedLeaderCanClearFromOnArmWithoutReorderingCoreNotifications)}", keymap.TimedLeaderCanClearFromOnArmWithoutReorderingCoreNotifications),
+    ($"Keymap/{nameof(keymap.NeovimTimeoutSelectsTheExactOrContinuationAndIsRetiredWithItsRegistration)}", keymap.NeovimTimeoutSelectsTheExactOrContinuationAndIsRetiredWithItsRegistration),
+    ("Keymap/LeaderDeadlineFirst", () => keymap.OverdueLeaderAndAmbiguityTimersUseTheEarlierDeadline(100, 200, 0)),
+    ("Keymap/AmbiguityDeadlineFirst", () => keymap.OverdueLeaderAndAmbiguityTimersUseTheEarlierDeadline(200, 100, 1)),
+    ($"Keymap/{nameof(keymap.GraphExplainsFocusConditionsResolutionShadowingAndCapturedPath)}", keymap.GraphExplainsFocusConditionsResolutionShadowingAndCapturedPath),
+    .. new[] { false, true }.Select(fallthrough =>
+        ($"Keymap/{nameof(keymap.GraphReachabilityAgreesWithDispatchWhenAnEarlierExactCanBlockALowerPrefix)}/{fallthrough}",
+            (Func<Task>)(() => keymap.GraphReachabilityAgreesWithDispatchWhenAnEarlierExactCanBlockALowerPrefix(fallthrough)))),
+    ($"Keymap/{nameof(keymap.AdvisoryWarningsAreDeduplicatedWhenALeaderChangesItsStroke)}", keymap.AdvisoryWarningsAreDeduplicatedWhenALeaderChangesItsStroke),
+    ($"Keymap/{nameof(keymap.RendererStopInterruptsFallthroughWithinTheSameLayerAndLaterDelivery)}", keymap.RendererStopInterruptsFallthroughWithinTheSameLayerAndLaterDelivery),
+    ($"Keymap/{nameof(keymap.PhysicalFallthroughCannotRetargetAnEditorCommandButProgrammaticDispatchUsesLiveFocus)}", keymap.PhysicalFallthroughCannotRetargetAnEditorCommandButProgrammaticDispatchUsesLiveFocus),
+    ($"Keymap/{nameof(keymap.ManagedTextareaOverridesSuspendOnlyItsMappingsAndRestoreDefaultsOnDisposal)}", keymap.ManagedTextareaOverridesSuspendOnlyItsMappingsAndRestoreDefaultsOnDisposal),
+    ($"Keymap/{nameof(keymap.EditingCommandsWorkForBareEditBufferAndRejectUnsupportedSubmit)}", keymap.EditingCommandsWorkForBareEditBufferAndRejectUnsupportedSubmit),
     Test($"Editor/Input/{nameof(field.HundredsOfReplacementsReuseNativeStorageAndKeepTheEditorAndViewAlive)}", field.HundredsOfReplacementsReuseNativeStorageAndKeepTheEditorAndViewAlive),
     Test($"Editor/Input/{nameof(field.ZeroColumnCharactersAreIncludedInLengthChecksWithoutBeingLost)}", field.ZeroColumnCharactersAreIncludedInLengthChecksWithoutBeingLost),
     Test($"Editor/Input/{nameof(field.SegmentationChangingDeletesAndHistoryCannotExceedMaximum)}", field.SegmentationChangingDeletesAndHistoryCannotExceedMaximum),

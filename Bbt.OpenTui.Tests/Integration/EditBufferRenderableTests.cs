@@ -1,6 +1,7 @@
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Keymap.Hosting;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
@@ -325,7 +326,9 @@ public sealed class EditBufferRenderableTests
     }
 
     [TestMethod]
-    public async Task OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OptionsEditingHelpersStyledPlaceholderWheelAndKeyPolicyUseNativeCells(bool keymapDriven)
     {
         await using HostedRuntimeDriver driver = new(14, 5);
         var scene = driver.Host.Context;
@@ -338,6 +341,7 @@ public sealed class EditBufferRenderableTests
         }) { Layout = new() { Width = 12, Height = 2 }, SyntaxStyle = syntax };
         scene.Root.Add(editor);
         await driver.StartAsync();
+        if (keymapDriven) await driver.DispatchAsync(() => new OpenTuiKeymap(driver.Host).RegisterTextarea(editor));
         FrameSnapshot frame = await driver.CaptureAsync();
         Assert.AreEqual("Tip", frame.GetText(0, 0, 3));
         Assert.AreEqual(marker, frame[0, 0].Foreground);

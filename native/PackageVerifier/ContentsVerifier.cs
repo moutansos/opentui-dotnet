@@ -14,6 +14,7 @@ internal static class ContentsVerifier
     private const string AssemblyPath = "lib/net10.0/Bbt.OpenTui.dll";
     internal const string CFontsId = "Bbt.OpenTui.Fonts.CFonts";
     internal const string KeymapId = "Bbt.OpenTui.Keymap";
+    internal const string KeymapHostingId = "Bbt.OpenTui.Keymap.Hosting";
     private const string LibraryPath = "runtimes/linux-x64/native/libopentui.so";
     private const string RelationshipsPath = "_rels/.rels";
     private const string CorePropertiesPrefix = "package/services/metadata/core-properties/";
@@ -96,7 +97,8 @@ internal static class ContentsVerifier
             "Nuspec license expression mismatch");
         Require(!metadata.Descendants().Any(e => e.Name.LocalName == "dependency" &&
             (string?)e.Attribute("id") is { } id && (id.StartsWith("Bbt.OpenTui.TreeSitter", StringComparison.OrdinalIgnoreCase) ||
-                id.Equals(CFontsId, StringComparison.OrdinalIgnoreCase) || id.Equals(KeymapId, StringComparison.OrdinalIgnoreCase))),
+                id.Equals(CFontsId, StringComparison.OrdinalIgnoreCase) || id.Equals(KeymapId, StringComparison.OrdinalIgnoreCase) ||
+                id.Equals(KeymapHostingId, StringComparison.OrdinalIgnoreCase))),
             "The core package must not depend on Tree-sitter, cfonts or Keymap");
         XElement? repository = metadata.Elements().SingleOrDefault(e => e.Name.LocalName == "repository");
         Require((string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl,
@@ -116,7 +118,7 @@ internal static class ContentsVerifier
         Require(reader.ManifestResources.Count == 1, "The core DLL must embed only the native lock");
         Require(!reader.AssemblyReferences.Any(handle => reader.StringComparer.Equals(reader.GetAssemblyReference(handle).Name, CFontsId)),
             "The core DLL must not reference the cfonts companion");
-        Require(!reader.AssemblyReferences.Any(handle => reader.StringComparer.Equals(reader.GetAssemblyReference(handle).Name, KeymapId)),
+        Require(!reader.AssemblyReferences.Any(handle => reader.GetString(reader.GetAssemblyReference(handle).Name).StartsWith(KeymapId, StringComparison.Ordinal)),
             "The core DLL must not reference the Keymap companion");
         Console.WriteLine($"Package contents verified: {Path.GetFullPath(package)} (source commit {sourceCommit}; runtime checked separately)");
 
@@ -127,10 +129,11 @@ internal static class ContentsVerifier
         }
     }
 
-    internal static void VerifyKeymap(string package, string root, string sourceCommit, string version)
+    internal static void VerifyKeymap(string package, string root, string sourceCommit, string version, bool hosting = false)
     {
-        const string nuspec = KeymapId + ".nuspec";
-        const string dll = "lib/net10.0/" + KeymapId + ".dll";
+        string id = hosting ? KeymapHostingId : KeymapId;
+        string nuspec = id + ".nuspec";
+        string dll = "lib/net10.0/" + id + ".dll";
         using ZipArchive archive = ZipFile.OpenRead(package);
         using Stream relationships = Open(RelationshipsPath);
         XElement links = XDocument.Load(relationships).Root!;
@@ -142,7 +145,7 @@ internal static class ContentsVerifier
         Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
             "Unexpected Keymap package assets; only the assembly, readme and license should ship.");
 
-        foreach ((string name, string path) in new[] { ("README.md", KeymapId + "/README.md"), ("LICENSE", "LICENSE") })
+        foreach ((string name, string path) in new[] { ("README.md", id + "/README.md"), ("LICENSE", "LICENSE") })
         {
             using Stream entry = Open(name);
             using MemoryStream copy = new();
@@ -154,11 +157,15 @@ internal static class ContentsVerifier
         XElement metadata = XDocument.Load(manifest).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
         XNamespace ns = metadata.Name.Namespace;
         XElement? repository = metadata.Element(ns + "repository");
-        Require((string?)metadata.Element(ns + "id") == KeymapId && (string?)metadata.Element(ns + "version") == version &&
+        Require((string?)metadata.Element(ns + "id") == id && (string?)metadata.Element(ns + "version") == version &&
             (string?)metadata.Element(ns + "license") == "MIT" && (string?)metadata.Element(ns + "readme") == "README.md" &&
             (string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl &&
             (string?)repository.Attribute("commit") == sourceCommit, "Keymap package metadata mismatch");
-        Require(!metadata.Descendants(ns + "dependency").Any(), "Keymap should have no package dependencies");
+        XElement[] dependencies = metadata.Descendants(ns + "dependency").ToArray();
+        HashSet<string> expectedReferences = hosting ? ["Bbt.OpenTui", KeymapId] : [];
+        Require(dependencies.Length == expectedReferences.Count && expectedReferences.SetEquals(dependencies.Select(dependency => (string?)dependency.Attribute("id") ?? "")) &&
+            dependencies.All(dependency => (string?)dependency.Attribute("version") == $"[{version}]"),
+            $"Wrong package dependencies for {id}");
 
         using Stream assembly = Open(dll);
         using MemoryStream bytes = new();
@@ -167,9 +174,9 @@ internal static class ContentsVerifier
         using PEReader pe = new(bytes);
         MetadataReader reader = pe.GetMetadataReader();
         Require(ReadAssemblyInformationalVersion(reader) == version + "+" + sourceCommit, "Keymap assembly source revision mismatch");
-        Require(!reader.AssemblyReferences.Any(handle => reader.GetString(reader.GetAssemblyReference(handle).Name).StartsWith("Bbt.OpenTui", StringComparison.Ordinal)),
-            "Keymap must not reference a rendering or companion assembly");
-        Console.WriteLine($"Keymap package contents verified: {package} (source commit {sourceCommit})");
+        Require(expectedReferences.SetEquals(reader.AssemblyReferences.Select(handle => reader.GetString(reader.GetAssemblyReference(handle).Name))
+            .Where(name => name.StartsWith("Bbt.OpenTui", StringComparison.Ordinal))), $"Wrong OpenTUI assembly references for {id}");
+        Console.WriteLine($"{id} package contents verified: {package} (source commit {sourceCommit})");
 
         Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing Keymap package entry: " + name);
     }

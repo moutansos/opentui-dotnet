@@ -112,8 +112,9 @@ or assertion framework. Use the same version of Testing and `Bbt.OpenTui`.
 ## Layered keyboard shortcuts
 
 The optional [`Bbt.OpenTui.Keymap`](Bbt.OpenTui.Keymap/README.md) package adds
-focus-scoped application bindings, key sequences, and a command catalog. The
-guide shows how to connect it to host input and compose it with widget key maps.
+focus-scoped bindings, key sequences, a command catalog, and opt-in keyboard
+addons. [`Bbt.OpenTui.Keymap.Hosting`](Bbt.OpenTui.Keymap.Hosting/README.md)
+connects it to `CliRenderer` and lets keymap layers drive textarea shortcuts.
 
 ## Build and verify
 
