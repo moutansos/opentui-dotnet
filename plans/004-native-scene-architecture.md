@@ -494,8 +494,8 @@ with the same JavaScript import name.
 | QRCode `./react`, `./solid` | Excluded | Framework adapters only. |
 | `@opentui/ssh` `.` (errors, logging, server/builder/config, authentication/policy/middleware/handoff/session types) | Adapted | Idiomatic .NET SSH transport/authentication/cancellation and backpressure, native Session output completion and per-connection ownership. `ssh2`/Node streams are not dependencies. |
 | `@opentui/react`, `@opentui/solid` and their JSX/reconciler/framework-specific exports | Excluded | No React/Solid runtime or package parity. Future frontends use the same managed scene primitives, never another layout/hit/paint authority. |
-| `@opentui/three` `.` | Deferred [#131](https://github.com/moutansos/opentui-dotnet/issues/131) | 3D/WebGPU/physics integration is not decided or silently included by this ADR. |
-| Three `./runtime-modules` | Excluded | JS runtime module loading regardless of the later 3D decision. |
+| `@opentui/three` `.` | Full companion excluded; pixel adapter deferred | [#131 decision](006-3d-rendering.md): applications can submit completed pixels through existing buffer and image APIs. |
+| Three `./runtime-modules` | Excluded | JS runtime module loading. |
 | `packages/web` site and web UI; `packages/examples` app runners/build/publish scripts | Excluded | No site or JS application distribution port; examples remain behavioral references and managed sandbox scenarios, not a second frontend. |
 | `@opentui/native` private build package; Core per-platform optional binary packages | Adapted | Exact native artifact/source/provenance/license acquisition and supported-RID packaging, not a Bun/Node distribution dependency or implicit eight-platform support. |
 
