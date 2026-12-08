@@ -66,10 +66,11 @@ Press M to cycle Append, Replace and SingleWinner; S toggles Sync, E toggles a
 failed contribution with a placeholder, and + changes the typed data. The
 headless frame shows the fallback, both healthy contributions and the placeholder.
 
-`keymap-core` wires a screen's input to `Bbt.OpenTui.Keymap`. Tap `g` once to run
-the single-stroke command after 400 ms, or tap `gg` to run the two-stroke command.
-Ctrl+U clears the focused input using its public API; other keys edit the widget
-normally. Escape leaves the screen. The headless run displays the instructions.
+`keymap-core` uses the production keymap host and a keymap-driven textarea.
+Tap F2 for a single-stroke command after 400 ms, or twice for the two-stroke
+command. F3 arms a timed leader; `s` selects all in the textarea. The `Pending:`
+line shows the current prefix. Escape clears a pending sequence or leaves the
+screen when none is pending. Unmatched typing and paste still edit the textarea.
 
 `--palette-check` displays four reported indexed colors, the current theme and
 terminal window pixels. Escape, `q`, or Ctrl+C exits. In `--verify` mode,

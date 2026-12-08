@@ -264,6 +264,7 @@ public partial class Renderable : BaseRenderable
 
     private protected Renderable? StructuralChildAt(int index) => (uint)index < (uint)children.Count ? children[index] : null;
     public override bool IsDisposed => disposed || Context.IsDisposed;
+    internal event Action? Retired;
     /// <summary>Whether the owning context has changes pending since its last successful paint.</summary>
     public override bool IsDirty => Context.IsDirty;
     /// <summary>Absolute native paint cells; this never runs layout. Unsubscribed scroll descendants
@@ -1414,6 +1415,8 @@ public partial class Renderable : BaseRenderable
             RenderContext.TryCleanup(() => Context.Unregister(this), failures);
         }
         finally { disposing = false; }
+        if (Retired is { } retired)
+            foreach (Action listener in retired.GetInvocationList()) RenderContext.TryCleanup(listener, failures);
         ClearHandlers();
         RenderContext.ThrowCleanup(failures);
     }
@@ -1428,6 +1431,7 @@ public partial class Renderable : BaseRenderable
     private void ClearHandlers()
     {
         partOwner = null;
+        Retired = null;
         attachmentChanged = null;
         geometryChanged = null;
         beforeRender = afterRender = null;

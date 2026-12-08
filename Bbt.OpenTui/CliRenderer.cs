@@ -230,6 +230,12 @@ public sealed partial class CliRenderer : IAsyncDisposable
     public event EventHandler<KeyEventArgs>? KeyDown;
     /// <summary>Normalized releases: kitty keyboard with EventTypes negotiated, or injected events. Legacy bytes cannot report releases.</summary>
     public event EventHandler<KeyEventArgs>? KeyUp;
+    internal event Action<KeyEventArgs>? PreviewKey;
+    internal event Action? OwnerRunEnded;
+    internal TimeProvider OwnerClock => options.TimeProvider;
+    internal bool IsRunEnded => finished || Context.IsDisposed;
+    internal bool InputDispatchInterrupted => stopping.IsCancellationRequested || TryStopOnTerminalCancellation();
+    internal bool HasKittyInput => headlessKittyInput || capabilities?.KittyKeyboard == true;
     /// <summary>One logical bracketed paste, including complete Unicode text.</summary>
     public event EventHandler<PasteEventArgs>? Paste;
     /// <summary>Terminal mouse reports, on the UI thread, while <see cref="UseMouse"/> is true.</summary>
@@ -594,19 +600,27 @@ public sealed partial class CliRenderer : IAsyncDisposable
         input.Target = target;
         try
         {
+            if (!consoleFocused && input is KeyEventArgs preview && PreviewKey is { } previews)
+            {
+                foreach (Action<KeyEventArgs> listener in previews.GetInvocationList())
+                {
+                    listener(preview);
+                    if (input.PropagationStopped || InputDispatchInterrupted) return;
+                }
+            }
             if (handlers is not null)
             {
                 foreach (EventHandler<T> handler in handlers.GetInvocationList())
                 {
                     handler(this, input);
-                    if (input.PropagationStopped || stopping.IsCancellationRequested || TryStopOnTerminalCancellation()) return;
+                    if (input.PropagationStopped || InputDispatchInterrupted) return;
                 }
             }
             if (consoleFocused && ConsoleOverlay!.HasFocus && !input.DefaultPrevented &&
                 input is KeyEventArgs { Kind: not KeyEventKind.Release } key)
                 ConsoleOverlay.HandleKey(key);
             if (target is not null && ConsoleOverlay?.HasFocus != true && ReferenceEquals(Context.Focused, target) && target.IsFocusEligible)
-                target.DeliverInput(input, widgetHandlers, () => stopping.IsCancellationRequested || TryStopOnTerminalCancellation());
+                target.DeliverInput(input, widgetHandlers, () => InputDispatchInterrupted);
         }
         finally
         {
@@ -614,7 +628,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         }
     }
 
-    private Renderable? EligibleFocus()
+    internal Renderable? EligibleFocus()
     {
         Renderable? target = Context.Focused;
         return target is not null && target.IsFocusEligible ? target : null;
@@ -1216,6 +1230,11 @@ public sealed partial class CliRenderer : IAsyncDisposable
     private void FinishManagedRun(List<Exception> errors, ObjectDisposedException? ownerError = null)
     {
         RenderContext.TryCleanup(stopping.Cancel, errors);
+        var ended = OwnerRunEnded;
+        OwnerRunEnded = null;
+        PreviewKey = null;
+        if (ownerError is null && ended is not null)
+            foreach (Action listener in ended.GetInvocationList()) RenderContext.TryCleanup(listener, errors);
         cancellationRegistration.Unregister();
         if (ownerError is null) transition?.Completion.TrySetCanceled(stopping.Token);
         else transition?.Completion.TrySetException(ownerError);

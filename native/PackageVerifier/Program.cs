@@ -15,9 +15,10 @@ if (args is ["--snapshot-tree-sitter", string assembly, string snapshot])
 
 bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--contents-tests";
 bool keymapOnly = args is ["--keymap-only", _, _];
-if (args.Length != 1 && !contentsOnly && !keymapOnly)
-    throw new ArgumentException("Usage: PackageVerifier <root> | (--contents-only | --contents-tests | --keymap-only) <exact.nupkg> <root>");
-string root = Path.GetFullPath(contentsOnly || keymapOnly ? args[2] : args.Single());
+bool keymapHostingOnly = args is ["--keymap-hosting-only", _, _];
+if (args.Length != 1 && !contentsOnly && !keymapOnly && !keymapHostingOnly)
+    throw new ArgumentException("Usage: PackageVerifier <root> | (--contents-only | --contents-tests | --keymap-only | --keymap-hosting-only) <exact.nupkg> <root>");
+string root = Path.GetFullPath(contentsOnly || keymapOnly || keymapHostingOnly ? args[2] : args.Single());
 string sourceCommit = ContentsVerifier.SourceCommit(root);
 string packageVersion = ContentsVerifier.PackageVersion(root);
 string feed = Path.Combine(root, ".build_output/packages");
@@ -26,6 +27,11 @@ string cache = Path.Combine(workspace, "nuget-cache");
 if (keymapOnly)
 {
     await VerifyKeymapConsumer(Path.GetFullPath(args[1]));
+    return;
+}
+if (keymapHostingOnly)
+{
+    await VerifyKeymapHostingConsumer(Path.GetFullPath(args[1]));
     return;
 }
 string package = contentsOnly ? Path.GetFullPath(args[1]) : Path.Combine(feed, $"Bbt.OpenTui.{packageVersion}.nupkg");
@@ -46,6 +52,7 @@ ContentsVerifier.VerifyTesting(Path.Combine(feed, $"Bbt.OpenTui.Testing.{package
 ContentsVerifier.VerifyTreeSitter(Path.Combine(feed, $"Bbt.OpenTui.TreeSitter.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 ContentsVerifier.VerifyCFonts(Path.Combine(feed, $"{ContentsVerifier.CFontsId}.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 await VerifyKeymapConsumer(Path.Combine(feed, $"{ContentsVerifier.KeymapId}.{packageVersion}.nupkg"));
+await VerifyKeymapHostingConsumer(Path.Combine(feed, $"{ContentsVerifier.KeymapHostingId}.{packageVersion}.nupkg"));
 Directory.CreateDirectory(workspace);
 Console.WriteLine("Package consumer workspace: " + workspace);
 using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/opentui.lock.json")));
@@ -424,6 +431,52 @@ async Task VerifyKeymapConsumer(string exactPackage)
     await Run("dotnet", ["build", "-c", "Release"], directory: directory);
     await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], directory);
     Console.WriteLine("Standalone Keymap package consumer passed: " + directory);
+}
+
+async Task VerifyKeymapHostingConsumer(string exactPackage)
+{
+    ContentsVerifier.VerifyKeymap(exactPackage, root, sourceCommit, packageVersion, hosting: true);
+    string directory = workspace + "-keymap-hosting";
+    string localFeed = Path.Combine(directory, "feed");
+    Directory.CreateDirectory(localFeed);
+    File.Copy(exactPackage, Path.Combine(localFeed, Path.GetFileName(exactPackage)));
+    foreach (string id in new[] { "Bbt.OpenTui", "Bbt.OpenTui.Testing", ContentsVerifier.KeymapId })
+    {
+        string name = $"{id}.{packageVersion}.nupkg";
+        File.Copy(Path.Combine(Path.GetDirectoryName(exactPackage)!, name), Path.Combine(localFeed, name));
+    }
+    File.WriteAllText(Path.Combine(directory, "NuGet.Config"), """
+<configuration>
+  <packageSources>
+    <clear /><add key="local" value="feed" /><add key="nuget" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="local"><package pattern="Bbt.OpenTui" /><package pattern="Bbt.OpenTui.*" /></packageSource>
+    <packageSource key="nuget"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+""");
+    File.WriteAllText(Path.Combine(directory, "Consumer.csproj"), $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="{{ContentsVerifier.KeymapHostingId}}" Version="[{{packageVersion}}]" />
+    <PackageReference Include="Bbt.OpenTui.Testing" Version="[{{packageVersion}}]" />
+  </ItemGroup>
+</Project>
+""");
+    string guide = File.ReadAllText(Path.Combine(root, ContentsVerifier.KeymapHostingId, "README.md"));
+    (string imports, string body) = ReadmeSample.Extract(guide);
+    File.WriteAllText(Path.Combine(directory, "Program.cs"), imports + "\n" + body);
+    await Run("dotnet", ["build", "-c", "Release"], directory: directory);
+    await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], directory);
+    foreach (string mode in new[] { "trimmed", "aot" })
+    {
+        string property = mode == "aot" ? "-p:PublishAot=true" : "-p:PublishTrimmed=true";
+        await Run("dotnet", ["publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", mode, property], directory: directory);
+        await Smoke(Path.Combine(directory, mode, "Consumer"), [], directory);
+    }
+    Console.WriteLine("OpenTUI Keymap package consumer passed (JIT, trimmed, NativeAOT): " + directory);
 }
 
 static void RequireTreeSitterFailure(string output, string expected)

@@ -31,7 +31,6 @@ public sealed partial class Keymap<TTarget, TEvent>
         VerifyStructure();
         ArgumentNullException.ThrowIfNull(resolve);
         Resolver resolver = new(resolve);
-        using Batch batch = BeginBatch();
         if (prepend) commandResolvers.Insert(0, resolver);
         else commandResolvers.Add(resolver);
         InvalidateCommands();
@@ -39,7 +38,6 @@ public sealed partial class Keymap<TTarget, TEvent>
         {
             if (disposed) return;
             VerifyStructure();
-            using Batch removal = BeginBatch();
             commandResolvers.Remove(resolver);
             InvalidateCommands();
         });
@@ -47,6 +45,7 @@ public sealed partial class Keymap<TTarget, TEvent>
 
     private void InvalidateCommands()
     {
+        using Batch batch = BeginBatch();
         using CallbackScope callbacks = GuardCallbacks();
         RevalidatePending();
         stateChanged = true;
@@ -63,20 +62,24 @@ public sealed partial class Keymap<TTarget, TEvent>
     private CommandResult InvokeCommand(string name, CommandOptions<TTarget, TEvent>? invocation, CommandVisibility visibility)
     {
         VerifyAlive();
-        try { name = NormalizeName(name); }
-        catch (ArgumentException) { return new(CommandStatus.InvalidArguments); }
         using Batch batch = BeginBatch();
         using CallbackScope callbacks = GuardCallbacks();
         FocusScope scope = GetScope(invocation?.Focus);
-        return ExecuteNamed(name, invocation?.Event ?? host.CreateCommandEvent(), scope, visibility,
+        return ExecuteNamed(name, invocation?.Event, scope, visibility,
             invocation?.Target, null, invocation?.Payload, out _, out _);
     }
 
-    private CommandResult ExecuteNamed(string name, TEvent input, FocusScope scope, CommandVisibility visibility,
-        TTarget? targetOverride, TTarget? bindingTarget, object? payload, out bool invoked, out bool resolutionFailed)
+    private CommandResult ExecuteNamed(string name, TEvent? input, FocusScope scope, CommandVisibility visibility,
+        TTarget? targetOverride, TTarget? bindingTarget, object? payload, out bool invoked, out bool resolutionFailed, bool fromInput = false)
     {
         invoked = false;
         resolutionFailed = false;
+        CommandInput commandInput;
+        try { commandInput = ParseCommandInput(name); }
+        catch (ArgumentException) { return new(CommandStatus.InvalidArguments); }
+        input ??= host.CreateCommandEvent();
+        name = commandInput.Name;
+        payload = commandInput.WrapPayload(payload);
         IReadOnlyDictionary<string, object?> snapshot = data;
         List<CompiledCommand> candidates = [];
         CommandResult? inactive = null, disabled = null, rejected = null;
@@ -84,7 +87,7 @@ public sealed partial class Keymap<TTarget, TEvent>
         {
             foreach (CompiledCommand command in chain)
             {
-                if (disposed || host.IsDestroyed) break;
+                if (DispatchInterrupted(fromInput)) break;
                 CompiledLayer layer = command.Layer!;
                 if (visibility != CommandVisibility.Registered)
                 {
@@ -105,10 +108,10 @@ public sealed partial class Keymap<TTarget, TEvent>
         }
 
         // Resolve now so a rejected handler cannot change eligibility; report fallback errors only if reached.
-        ResolvedCommand? resolved = ResolveFallback(name, scope, visibility, snapshot, payload, out List<Exception>? errors);
+        ResolvedCommand? resolved = ResolveFallback(name, scope, visibility, snapshot, payload, out List<Exception>? errors, fromInput);
         foreach (CompiledCommand command in candidates)
         {
-            if (disposed || host.IsDestroyed) break;
+            if (DispatchInterrupted(fromInput)) break;
             CompiledLayer layer = command.Layer!;
             // Conditions and focus are frozen, but the original registration and its target must still be live.
             if (!IsLayerLive(layer))
@@ -118,18 +121,18 @@ public sealed partial class Keymap<TTarget, TEvent>
             }
             invoked = true;
             CommandResult result = Execute(command.Handler, input, scope.Focused, targetOverride ?? layer.Target ?? bindingTarget,
-                snapshot, command.Info, name, payload);
+                snapshot, command.Info, commandInput.Raw, payload, fromInput);
             if (result.Status is CommandStatus.Handled or CommandStatus.Error) return result;
             rejected = result;
         }
 
-        if (disposed || host.IsDestroyed) return rejected ?? new(CommandStatus.Inactive);
+        if (DispatchInterrupted(fromInput)) return rejected ?? new(CommandStatus.Inactive);
         resolutionFailed = ReportResolverErrors(name, errors);
         if (resolved is not null)
         {
             invoked = true;
             CommandResult result = Execute(resolved.Command.Handler, input, scope.Focused, targetOverride ?? resolved.Target ?? bindingTarget,
-                snapshot, resolved.Command.Info, resolved.Input ?? name, resolved.Payload ?? payload);
+                snapshot, resolved.Command.Info, resolved.Input ?? commandInput.Raw, resolved.Payload ?? payload, fromInput);
             if (result.Status is CommandStatus.Handled or CommandStatus.Error)
             {
                 resolutionFailed = false;
@@ -142,9 +145,10 @@ public sealed partial class Keymap<TTarget, TEvent>
     }
 
     private CommandResult Execute(KeymapCommandHandler<TTarget, TEvent> handler, TEvent input, TTarget? focused,
-        TTarget? target, IReadOnlyDictionary<string, object?> snapshot, CommandInfo? command, object? invocationInput, object? payload)
+        TTarget? target, IReadOnlyDictionary<string, object?> snapshot, CommandInfo? command, object? invocationInput, object? payload,
+        bool fromInput = false)
     {
-        if (disposed || host.IsDestroyed) return new(CommandStatus.Inactive, command);
+        if (DispatchInterrupted(fromInput)) return new(CommandStatus.Inactive, command);
         try
         {
             CommandStatus status = handler(new(this, input, focused, target, snapshot, command, invocationInput, payload));
@@ -159,13 +163,13 @@ public sealed partial class Keymap<TTarget, TEvent>
     }
 
     private ResolvedCommand? ResolveFallback(string name, FocusScope scope, CommandVisibility visibility,
-        IReadOnlyDictionary<string, object?> snapshot, object? payload, out List<Exception>? errors)
+        IReadOnlyDictionary<string, object?> snapshot, object? payload, out List<Exception>? errors, bool fromInput = false)
     {
         errors = null;
-        if (disposed || host.IsDestroyed) return null;
         CommandResolutionContext<TTarget> context = new(name, scope.Focused, visibility, snapshot, payload);
         foreach (Resolver resolver in commandResolvers.ToArray())
         {
+            if (DispatchInterrupted(fromInput)) break;
             try
             {
                 if (resolver.Resolve(context) is not { } result) continue;
@@ -190,12 +194,20 @@ public sealed partial class Keymap<TTarget, TEvent>
 
     private CommandInfo? FindCommand(string name, FocusScope scope, CommandVisibility visibility)
     {
+        return FindCommand(name, scope, visibility, out _);
+    }
+
+    private CommandInfo? FindCommand(string name, FocusScope scope, CommandVisibility visibility, out CommandInput input)
+    {
+        try { input = ParseCommandInput(name); }
+        catch (ArgumentException) { input = default; return null; }
+        name = input.Name;
         if (commandChains.TryGetValue(name, out List<CompiledCommand>? chain))
         {
             foreach (CompiledCommand command in chain)
                 if (visibility == CommandVisibility.Registered || IsCommandActive(command, scope)) return command.Info;
         }
-        ResolvedCommand? resolved = ResolveFallback(name, scope, visibility, data, null, out List<Exception>? errors);
+        ResolvedCommand? resolved = ResolveFallback(name, scope, visibility, data, input.WrapPayload(null), out List<Exception>? errors);
         ReportResolverErrors(name, errors);
         return resolved?.Command.Info;
     }
@@ -323,7 +335,11 @@ public sealed partial class Keymap<TTarget, TEvent>
             if (visibility != CommandVisibility.Registered && !IsLayerActive(layer, scope)) continue;
             foreach (CompiledBinding binding in layer.Bindings)
             {
-                if (binding.Info.Command is not { } name || !groups.TryGetValue(name, out List<BindingInfo>? group)) continue;
+                if (binding.Info.Command is not { } name) continue;
+                CommandInput input;
+                try { input = ParseCommandInput(name); }
+                catch (ArgumentException) { continue; }
+                if (!groups.TryGetValue(input.Name, out List<BindingInfo>? group)) continue;
                 CommandInfo? command = FindCommand(name, scope, visibility);
                 if (visibility != CommandVisibility.Registered && (command is null || !Matches(binding.Conditions))) continue;
                 group.Add(binding.Info with { CommandInfo = command });

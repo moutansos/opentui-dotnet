@@ -10,7 +10,11 @@ public sealed record KeymapDispatch<TTarget, TEvent>(KeymapDispatchPhase Phase, 
     KeySequence Sequence, KeymapLayerInfo<TTarget> Layer, BindingInfo? Binding = null)
     where TTarget : class where TEvent : class, IKeymapEvent;
 
-public sealed record KeymapDiagnostic(string Code, string Message, bool IsError, Exception? Exception = null);
+public sealed record KeymapDiagnostic(string Code, string Message, bool IsError, Exception? Exception = null)
+{
+    public long? LayerOrder { get; init; }
+    public BindingInfo? Binding { get; init; }
+}
 
 public class KeyInputContext<TTarget, TEvent>
     where TTarget : class where TEvent : class, IKeymapEvent

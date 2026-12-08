@@ -6,8 +6,11 @@ public sealed partial class Keymap<TTarget, TEvent>
     private readonly List<Interceptor<KeyAfterInputContext<TTarget, TEvent>>> afterInput = [];
     private Pending? pending;
     private Deferred? deferred;
+    private long pendingRevision;
     private long focusRevision;
     private bool revalidatingPending;
+
+    private bool DispatchInterrupted(bool fromInput) => disposed || host.IsDestroyed || fromInput && host.IsInputInterrupted;
 
     public IDisposable InterceptBefore(Action<KeyInputContext<TTarget, TEvent>> listener, int priority = 0,
         KeymapEventKind kind = KeymapEventKind.Press) => Intercept(beforeInput, listener, priority, kind);
@@ -68,14 +71,14 @@ public sealed partial class Keymap<TTarget, TEvent>
     private void HandleInput(TEvent input)
     {
         VerifyAccess();
-        if (disposed || host.IsDestroyed) return;
+        if (DispatchInterrupted(fromInput: true)) return;
         using Batch batch = BeginBatch();
         using CallbackScope callbacks = GuardCallbacks();
         if (input.Kind == KeymapEventKind.Press)
         {
-            if (deferred is { } work && options.TimeProvider.GetElapsedTime(work.Started) >= work.Timeout) CompleteTimeout(work);
+            ExpireDuePending();
             CancelTimeout();
-            if (disposed || host.IsDestroyed) return;
+            if (DispatchInterrupted(fromInput: true)) return;
         }
 
         TTarget? initialFocus = host.Focused;
@@ -83,15 +86,19 @@ public sealed partial class Keymap<TTarget, TEvent>
         KeyInputContext<TTarget, TEvent> context = new(this, input);
         foreach (Interceptor<KeyInputContext<TTarget, TEvent>> intercept in beforeInput.ToArray())
         {
-            if (disposed || input.PropagationStopped) break;
+            if (DispatchInterrupted(fromInput: true) || input.PropagationStopped) break;
             if (intercept.Kind == input.Kind) InvokeIntercept(intercept, context);
         }
 
-        if (disposed || host.IsDestroyed) return;
+        if (DispatchInterrupted(fromInput: true)) return;
         Outcome outcome = input.PropagationStopped ? new(KeymapDispatchReason.InterceptConsumed) : DispatchInput(input);
-        if (disposed || host.IsDestroyed) return;
+        if (DispatchInterrupted(fromInput: true)) return;
         KeyAfterInputContext<TTarget, TEvent> result = new(this, input, initialFocus, outcome.Reason, outcome.Sequence, pending?.Sequence);
-        foreach (Interceptor<KeyAfterInputContext<TTarget, TEvent>> intercept in after) InvokeIntercept(intercept, result);
+        foreach (Interceptor<KeyAfterInputContext<TTarget, TEvent>> intercept in after)
+        {
+            if (DispatchInterrupted(fromInput: true)) break;
+            InvokeIntercept(intercept, result);
+        }
     }
 
     private void InvokeIntercept<TContext>(Interceptor<TContext> intercept, TContext context)
@@ -104,7 +111,7 @@ public sealed partial class Keymap<TTarget, TEvent>
     {
         bool press = input.Kind == KeymapEventKind.Press;
         if (press) RevalidatePending();
-        if (disposed || host.IsDestroyed) return default;
+        if (DispatchInterrupted(fromInput: true)) return default;
         FocusScope scope = GetScope();
         Pending? current = press ? pending : null;
         long revision = focusRevision;
@@ -119,7 +126,7 @@ public sealed partial class Keymap<TTarget, TEvent>
             KeySequence sequence = current is null ? new(stroke) : new([.. current.Sequence, stroke]);
             Outcome match = DispatchMatches(cursors, sequence, input, scope, current, revision);
             outcome = Prefer(outcome, match);
-            if ((press ? match.Handled : match.Stop) || current is not null) return outcome;
+            if ((press ? match.Handled : match.Stop) || current is not null || DispatchInterrupted(fromInput: true)) return outcome;
         }
 
         if (current is null) return outcome;
@@ -164,7 +171,7 @@ public sealed partial class Keymap<TTarget, TEvent>
         Outcome outcome = default;
         KeySequence? expectedPending = current?.Sequence;
         bool continuing = sequence.Count > 1;
-        for (int index = 0; index < cursors.Length && !disposed && !host.IsDestroyed; index++)
+        for (int index = 0; index < cursors.Length && !DispatchInterrupted(fromInput: true); index++)
         {
             Cursor cursor = cursors[index];
             if (!IsLayerActive(cursor.Layer, scope)) continue;
@@ -173,7 +180,7 @@ public sealed partial class Keymap<TTarget, TEvent>
             {
                 bool ambiguous = cursor.Node.Exact.Any(binding => binding.Executable && cursor.Allows(binding) && IsBindingVisible(binding, scope));
                 AmbiguityDecision decision = ambiguous ? DecideAmbiguity(sequence) : AmbiguityDecision.Continue;
-                if (disposed || host.IsDestroyed || revision != focusRevision || !ReferenceEquals(pending?.Sequence, expectedPending)) return outcome;
+                if (DispatchInterrupted(fromInput: true) || revision != focusRevision || !ReferenceEquals(pending?.Sequence, expectedPending)) return outcome;
                 if (decision == AmbiguityDecision.Clear)
                 {
                     Consume(input);
@@ -188,11 +195,11 @@ public sealed partial class Keymap<TTarget, TEvent>
                         if (IsLayerActive(cursors[next].Layer, scope) && Capture(cursors[next], scope) is { } continuation)
                             continuations.Add(continuation);
 
-                    if (disposed || host.IsDestroyed || revision != focusRevision || !ReferenceEquals(pending?.Sequence, expectedPending)) return outcome;
+                    if (DispatchInterrupted(fromInput: true) || revision != focusRevision || !ReferenceEquals(pending?.Sequence, expectedPending)) return outcome;
                     Pending held = new(sequence, [.. continuations], scope.Focused);
                     Consume(input);
                     ChangePending(held, input, trace: true);
-                    if (decision == AmbiguityDecision.WaitForTimeout && ReferenceEquals(pending, held))
+                    if (decision == AmbiguityDecision.WaitForTimeout && ReferenceEquals(pending, held) && !DispatchInterrupted(fromInput: true))
                         StartTimeout(held, cursors[index..], input, revision);
                     return new(KeymapDispatchReason.SequencePending, sequence);
                 }
@@ -204,12 +211,13 @@ public sealed partial class Keymap<TTarget, TEvent>
 
             foreach (CompiledBinding binding in cursor.Node.Exact)
             {
+                if (DispatchInterrupted(fromInput: true)) break;
                 if (!cursor.Allows(binding) || !binding.Executable || !IsLayerActive(cursor.Layer, scope) || !Matches(binding.Conditions)) continue;
                 bool invoked = true, resolutionFailed = false;
                 CommandResult result = binding.Handler is { } inline
-                    ? Execute(inline, input, scope.Focused, cursor.Layer.Target, data, null, null, null)
+                    ? Execute(inline, input, scope.Focused, cursor.Layer.Target, data, null, null, null, fromInput: true)
                     : ExecuteNamed(binding.Info.Command!, input, scope, CommandVisibility.Active, null, cursor.Layer.Target, null,
-                        out invoked, out resolutionFailed);
+                        out invoked, out resolutionFailed, fromInput: true);
                 if (!invoked) continue;
                 bool handled = !resolutionFailed && result.Status is CommandStatus.Handled or CommandStatus.Error;
                 outcome = Prefer(outcome, new(handled ? KeymapDispatchReason.BindingHandled : KeymapDispatchReason.BindingRejected, sequence));
@@ -267,14 +275,23 @@ public sealed partial class Keymap<TTarget, TEvent>
         Pending? previous = pending;
         if (ReferenceEquals(previous, next)) return;
         pending = next;
+        long revision = ++pendingRevision;
         CancelTimeout();
         stateChanged = true;
+        bool IsCurrent() => pendingRevision == revision;
+        if (!IsCurrent()) return;
         if (trace && next is not null)
             Trace(previous is null ? KeymapDispatchPhase.SequenceStart : KeymapDispatchPhase.SequenceAdvance,
-                input, next.Focused, next.Sequence, next.Cursors[0].Layer);
+                input, next.Focused, next.Sequence, next.Cursors[0].Layer, stillCurrent: IsCurrent);
         else if (trace && previous is not null)
-            Trace(KeymapDispatchPhase.SequenceClear, input, previous.Focused, completed ?? previous.Sequence, previous.Cursors[0].Layer);
-        if (ReferenceEquals(pending, next)) Notify(PendingSequenceChanged, next?.Sequence, "pending-listener");
+            Trace(KeymapDispatchPhase.SequenceClear, input, previous.Focused, completed ?? previous.Sequence, previous.Cursors[0].Layer,
+                stillCurrent: IsCurrent);
+        Notify(PendingSequenceChanged, next?.Sequence, "pending-listener", IsCurrent);
+        foreach (LeaderTimer timer in leaderTimers.ToArray())
+        {
+            if (!IsCurrent()) break;
+            timer.Sync(next?.Sequence);
+        }
     }
 
     private AmbiguityDecision DecideAmbiguity(KeySequence sequence)
@@ -283,7 +300,7 @@ public sealed partial class Keymap<TTarget, TEvent>
         {
             AmbiguityDecision decision = options.ResolveAmbiguity?.Invoke(sequence) ?? AmbiguityDecision.WaitForTimeout;
             if (!Enum.IsDefined(decision)) throw new InvalidOperationException("Invalid ambiguity decision.");
-            return decision == AmbiguityDecision.WaitForTimeout && options.AmbiguityTimeout is null ? AmbiguityDecision.Continue : decision;
+            return decision == AmbiguityDecision.WaitForTimeout && AmbiguityTimeout is null ? AmbiguityDecision.Continue : decision;
         }
         catch (Exception error)
         {
@@ -294,11 +311,11 @@ public sealed partial class Keymap<TTarget, TEvent>
 
     private void StartTimeout(Pending held, Cursor[] exactCandidates, TEvent input, long revision)
     {
-        Deferred work = new(held, exactCandidates, input, revision, options.TimeProvider.GetTimestamp(), options.AmbiguityTimeout!.Value);
+        Deferred work = new(held, exactCandidates, input, revision, options.TimeProvider.GetTimestamp(), AmbiguityTimeout!.Value);
         deferred = work;
         try
         {
-            ITimer timer = options.TimeProvider.CreateTimer(_ => OnOwner(() => CompleteTimeout(work)), null, work.Timeout, Timeout.InfiniteTimeSpan);
+            ITimer timer = options.TimeProvider.CreateTimer(_ => OnOwner(() => OnAmbiguityTimer(work)), null, work.Timeout, Timeout.InfiniteTimeSpan);
             if (ReferenceEquals(deferred, work)) work.Timer = timer;
             else Release(timer);
         }
@@ -309,27 +326,50 @@ public sealed partial class Keymap<TTarget, TEvent>
         }
     }
 
+    private void ExpireDuePending()
+    {
+        if (pending is not { } current || (deferred is null && leaderTimers.Count == 0) || DispatchInterrupted(fromInput: true)) return;
+        long now = options.TimeProvider.GetTimestamp();
+        Deferred? ambiguity = deferred;
+        TimeSpan? ambiguityRemaining = ambiguity is null ? null : ambiguity.Timeout - options.TimeProvider.GetElapsedTime(ambiguity.Started, now);
+        // When both timers are overdue (e.g. a busy owner), honor their deadlines,
+        // independent of which producer managed to post a turn first.
+        foreach (LeaderTimer leader in leaderTimers)
+        {
+            if (leader.Remaining(current.Sequence, now) is { } remaining && remaining <= TimeSpan.Zero &&
+                (ambiguityRemaining is null || remaining <= ambiguityRemaining))
+            {
+                ClearPendingSequence();
+                return;
+            }
+        }
+        if (ambiguity is not null && ambiguityRemaining <= TimeSpan.Zero) CompleteTimeout(ambiguity);
+    }
+
+    private void OnAmbiguityTimer(Deferred work)
+    {
+        if (DispatchInterrupted(fromInput: true) || !ReferenceEquals(deferred, work)) return;
+        ExpireDuePending();
+        if (!ReferenceEquals(deferred, work)) return;
+        TimeSpan remaining = work.Timeout - options.TimeProvider.GetElapsedTime(work.Started);
+        try { work.Timer?.Change(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, Timeout.InfiniteTimeSpan); }
+        catch (Exception error)
+        {
+            CancelTimeout();
+            Report("ambiguity-timer", "The ambiguity timer could not be rearmed.", error);
+        }
+    }
+
     private void CompleteTimeout(Deferred work)
     {
         VerifyAccess();
-        if (disposed || host.IsDestroyed || !ReferenceEquals(deferred, work)) return;
+        if (DispatchInterrupted(fromInput: true) || !ReferenceEquals(deferred, work)) return;
         using Batch batch = BeginBatch();
         using CallbackScope callbacks = GuardCallbacks();
         RevalidatePending();
         if (!ReferenceEquals(deferred, work)) return;
-        TimeSpan remaining = work.Timeout - options.TimeProvider.GetElapsedTime(work.Started);
-        if (remaining > TimeSpan.Zero)
-        {
-            try { work.Timer?.Change(remaining, Timeout.InfiniteTimeSpan); }
-            catch (Exception error)
-            {
-                CancelTimeout();
-                Report("ambiguity-timer", "The ambiguity timer could not be rearmed.", error);
-            }
-            return;
-        }
         ChangePending(null, work.Input, trace: true);
-        if (disposed || host.IsDestroyed || focusRevision != work.FocusRevision || pending is not null) return;
+        if (DispatchInterrupted(fromInput: true) || focusRevision != work.FocusRevision || pending is not null) return;
         DispatchMatches(work.ExactCandidates, work.Pending.Sequence, work.Input, GetScope(), null, work.FocusRevision, firstExactOnly: true);
     }
 
@@ -347,8 +387,12 @@ public sealed partial class Keymap<TTarget, TEvent>
         using Batch batch = BeginBatch();
         using CallbackScope callbacks = GuardCallbacks();
         RevalidatePending();
-        FocusScope scope = GetScope();
-        IEnumerable<Cursor> cursors = pending?.Cursors ?? sortedLayers.Select(layer => new Cursor(layer, layer.Press)).ToArray();
+        return GetActiveKeys(GetScope(), pending);
+    }
+
+    private IReadOnlyList<ActiveKey> GetActiveKeys(FocusScope scope, Pending? projectedPending)
+    {
+        IEnumerable<Cursor> cursors = projectedPending?.Cursors ?? sortedLayers.Select(layer => new Cursor(layer, layer.Press)).ToArray();
         Dictionary<KeyStroke, (bool Continues, List<BindingInfo> Bindings)> keys = [];
         HashSet<KeyStroke> stopped = [];
         foreach (Cursor cursor in cursors)
@@ -392,8 +436,9 @@ public sealed partial class Keymap<TTarget, TEvent>
         input.StopPropagation();
     }
 
-    private void Trace(KeymapDispatchPhase phase, TEvent? input, TTarget? focused, KeySequence sequence, CompiledLayer layer, BindingInfo? binding = null) =>
-        Notify(Dispatched, new(phase, input, focused, sequence, layer.Info, binding), "dispatch-listener");
+    private void Trace(KeymapDispatchPhase phase, TEvent? input, TTarget? focused, KeySequence sequence, CompiledLayer layer,
+        BindingInfo? binding = null, Func<bool>? stillCurrent = null) =>
+        Notify(Dispatched, new(phase, input, focused, sequence, layer.Info, binding), "dispatch-listener", stillCurrent);
 
     private sealed record Cursor(CompiledLayer Layer, SequenceNode Node, HashSet<CompiledBinding>? Allowed = null, Cursor? Previous = null)
     {

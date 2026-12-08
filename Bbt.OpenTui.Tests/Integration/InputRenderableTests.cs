@@ -1,6 +1,7 @@
 using System.Text;
 using System.Globalization;
 using Bbt.OpenTui.Input;
+using Bbt.OpenTui.Keymap.Hosting;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
@@ -424,7 +425,9 @@ public sealed class InputRenderableTests
 
 
     [TestMethod]
-    public async Task TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TextareaStillSupportsMultilineEditingSelectionPasteUndoAndSubmit(bool keymapDriven)
     {
         await using HostedRuntimeDriver driver = new(width: 12, height: 6);
         TextareaRenderable textarea = new(driver.Host.Context, new TextareaRenderable.TextareaOptions
@@ -438,16 +441,20 @@ public sealed class InputRenderableTests
         FrameSnapshot initial = await driver.CaptureAsync();
         Assert.AreEqual("Write   ", initial.GetText(0, 0, 8), "The native placeholder shares the editor's word wrap");
         Assert.AreEqual("here    ", initial.GetText(0, 1, 8));
-        await driver.DispatchAsync(textarea.Focus);
+        await driver.DispatchAsync(() =>
+        {
+            if (keymapDriven) new OpenTuiKeymap(driver.Host).RegisterTextarea(textarea);
+            textarea.Focus();
+        });
         await driver.InputAsync("one\rtwo");
         Assert.AreEqual("one\ntwo", await driver.ReadAsync(() => textarea.Text));
         Assert.AreEqual(0, submits);
-        await driver.DispatchAsync(() => textarea.SelectAll());
+        await driver.InputAsync(new KeyEventArgs("a", KeyModifiers.Super));
         await driver.InputAsync("\x1b[200~界\n👩‍💻\x1b[201~");
         Assert.AreEqual("界\n👩‍💻", await driver.ReadAsync(() => textarea.Text));
-        await driver.DispatchAsync(() => textarea.Undo());
+        await driver.InputAsync(new KeyEventArgs("-", KeyModifiers.Control));
         Assert.AreEqual("", await driver.ReadAsync(() => textarea.Text));
-        await driver.DispatchAsync(() => textarea.Redo());
+        await driver.InputAsync(new KeyEventArgs(".", KeyModifiers.Control));
         Assert.AreEqual("界\n👩‍💻", await driver.ReadAsync(() => textarea.Text));
         await driver.InputAsync(new KeyEventArgs("enter", KeyModifiers.Meta));
         Assert.AreEqual(1, submits);

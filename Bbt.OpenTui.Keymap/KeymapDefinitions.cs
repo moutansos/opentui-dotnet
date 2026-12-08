@@ -16,11 +16,28 @@ public delegate CommandStatus KeymapCommandHandler<TTarget, TEvent>(CommandConte
     where TTarget : class where TEvent : class, IKeymapEvent;
 
 /// <summary>A press/release binding. A binding without a handler or command can describe a prefix.</summary>
-public sealed record KeymapBinding<TTarget, TEvent>(KeySequence Sequence)
+public sealed record KeymapBinding<TTarget, TEvent>
     where TTarget : class where TEvent : class, IKeymapEvent
 {
+    public KeymapBinding(KeySequence Sequence) => this.Sequence = Sequence;
     public KeymapBinding(KeySequence sequence, string command) : this(sequence) => Command = command;
     public KeymapBinding(KeySequence sequence, KeymapCommandHandler<TTarget, TEvent> handler) : this(sequence) => Handler = handler;
+
+    private KeymapBinding(string expression, string? command, KeymapCommandHandler<TTarget, TEvent>? handler)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(expression);
+        Expression = expression;
+        Command = command;
+        Handler = handler;
+    }
+
+    /// <summary>Creates a binding using the parser addons installed on the keymap at registration.</summary>
+    public static KeymapBinding<TTarget, TEvent> FromText(string expression, string? command = null) => new(expression, command, null);
+    public static KeymapBinding<TTarget, TEvent> FromText(string expression, KeymapCommandHandler<TTarget, TEvent> handler) => new(expression, null, handler);
+
+    public KeySequence? Sequence { get; init; }
+    public string? Expression { get; }
+    public void Deconstruct(out KeySequence? Sequence) => Sequence = this.Sequence;
 
     public string? Command { get; }
     public KeymapCommandHandler<TTarget, TEvent>? Handler { get; }
@@ -85,7 +102,10 @@ public sealed record CommandInfo(string Name, string? Namespace, IReadOnlyDictio
 }
 
 public sealed record BindingInfo(KeySequence Sequence, string? Command, bool IsInline, KeymapEventKind Kind,
-    bool PreventDefault, bool Fallthrough, IReadOnlyDictionary<string, object?> Attributes, CommandInfo? CommandInfo = null);
+    bool PreventDefault, bool Fallthrough, IReadOnlyDictionary<string, object?> Attributes, CommandInfo? CommandInfo = null)
+{
+    public string? Display { get; init; }
+}
 
 public sealed record CommandEntry(CommandInfo Command, IReadOnlyList<BindingInfo> Bindings);
 

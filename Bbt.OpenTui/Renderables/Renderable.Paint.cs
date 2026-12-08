@@ -87,6 +87,7 @@ public partial class Renderable
     {
         var focusHandlers = hadFocus ? lostFocus : null;
         var attachmentHandlers = attached ? attachmentChanged : null;
+        var retired = Retired;
         var previousParent = parent;
         return () =>
         {
@@ -104,6 +105,8 @@ public partial class Renderable
                 foreach (EventHandler<AttachmentChangedEventArgs> handler in attachmentHandlers.GetInvocationList())
                     RenderContext.TryCleanup(() => handler(this, change), failures);
             }
+            if (retired is not null)
+                foreach (Action listener in retired.GetInvocationList()) RenderContext.TryCleanup(listener, failures);
             RenderContext.ThrowCleanup(failures);
         };
     }

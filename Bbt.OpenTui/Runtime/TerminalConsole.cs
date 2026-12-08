@@ -47,6 +47,7 @@ public sealed class TerminalConsole
 
     internal ConsoleHistory History { get; } = new();
     internal bool HasFocus => focused;
+    internal event Action? InputFocusChanged;
     internal void Start() => History.Start(HistoryChanged);
     public bool IsVisible { get { host.VerifyConsoleAccess(); return visible; } }
     public bool IsFocused { get { host.VerifyConsoleAccess(); return focused; } }
@@ -104,6 +105,7 @@ public sealed class TerminalConsole
         host.VerifyConsoleAccess();
         if (focused) return;
         visible = focused = true;
+        InputFocusChanged?.Invoke();
         host.RequestRender();
     }
 
@@ -111,10 +113,12 @@ public sealed class TerminalConsole
     {
         host.VerifyConsoleAccess();
         if (!visible) return;
+        bool lostFocus = focused;
         visible = focused = false;
         followTail = true;
         top = maxTop;
         ClearSelection();
+        if (lostFocus) InputFocusChanged?.Invoke();
         host.RequestRender();
     }
 
@@ -124,6 +128,7 @@ public sealed class TerminalConsole
         if (!focused) return;
         focused = false;
         CancelDrag();
+        InputFocusChanged?.Invoke();
         host.RequestRender();
     }
 
@@ -217,7 +222,7 @@ public sealed class TerminalConsole
         var selection = presentedSelection;
         foreach (EventHandler<string> handler in handlers.GetInvocationList())
         {
-            if (!visible || !focused || host.ConsoleInputInterrupted || presentedSelection != selection) break;
+            if (!visible || !focused || host.InputDispatchInterrupted || presentedSelection != selection) break;
             handler(this, text);
         }
     }

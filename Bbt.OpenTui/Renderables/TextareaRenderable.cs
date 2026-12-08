@@ -151,7 +151,7 @@ public class TextareaRenderable : EditBufferRenderable
     private EventHandler<TextareaSubmitEventArgs>? submitHandlers;
     private StyledText? styledPlaceholder;
 
-    private Dictionary<TextareaAction, Func<bool>> actionHandlers = null!;
+    private int mappingSuspensions;
     private IReadOnlyList<KeyBinding<TextareaAction>> keyBindings = Array.Empty<KeyBinding<TextareaAction>>();
     private IReadOnlyDictionary<string, string> keyAliasMap = new Dictionary<string, string>();
     private KeyBindingMap<TextareaAction> keyMap = null!;
@@ -194,46 +194,6 @@ public class TextareaRenderable : EditBufferRenderable
         keyAliasMap = new Dictionary<string, string>(options?.KeyAliasMap ?? new Dictionary<string, string>(), StringComparer.Ordinal).AsReadOnly();
         keyBindings = options?.KeyBindings is null ? Array.Empty<KeyBinding<TextareaAction>>() : Array.AsReadOnly(options.KeyBindings.ToArray());
         keyMap = BuildKeyMap(defaults, keyBindings, keyAliasMap);
-
-        actionHandlers = new Dictionary<TextareaAction, Func<bool>>
-        {
-            [TextareaAction.MoveLeft] = () => MoveLeft(),
-            [TextareaAction.MoveRight] = () => MoveRight(),
-            [TextareaAction.MoveUp] = () => MoveUp(false),
-            [TextareaAction.MoveDown] = () => MoveDown(false),
-            [TextareaAction.SelectLeft] = () => MoveLeft(true),
-            [TextareaAction.SelectRight] = () => MoveRight(true),
-            [TextareaAction.SelectUp] = () => MoveUp(true),
-            [TextareaAction.SelectDown] = () => MoveDown(true),
-            [TextareaAction.LineHome] = () => GotoLineHome(false),
-            [TextareaAction.LineEnd] = () => GotoLineEnd(false),
-            [TextareaAction.SelectLineHome] = () => GotoLineHome(true),
-            [TextareaAction.SelectLineEnd] = () => GotoLineEnd(true),
-            [TextareaAction.VisualLineHome] = () => GotoVisualLineHome(false),
-            [TextareaAction.VisualLineEnd] = () => GotoVisualLineEnd(false),
-            [TextareaAction.SelectVisualLineHome] = () => GotoVisualLineHome(true),
-            [TextareaAction.SelectVisualLineEnd] = () => GotoVisualLineEnd(true),
-            [TextareaAction.BufferHome] = () => GotoBufferHome(false),
-            [TextareaAction.BufferEnd] = () => GotoBufferEnd(false),
-            [TextareaAction.SelectBufferHome] = () => GotoBufferHome(true),
-            [TextareaAction.SelectBufferEnd] = () => GotoBufferEnd(true),
-            [TextareaAction.DeleteLine] = () => DeleteLine(),
-            [TextareaAction.DeleteToLineEnd] = () => DeleteToLineEnd(),
-            [TextareaAction.DeleteToLineStart] = () => DeleteToLineStart(),
-            [TextareaAction.Backspace] = () => Backspace(),
-            [TextareaAction.Delete] = () => Delete(),
-            [TextareaAction.Newline] = NewLine,
-            [TextareaAction.Undo] = () => Undo(),
-            [TextareaAction.Redo] = () => Redo(),
-            [TextareaAction.WordForward] = () => MoveWordForward(false),
-            [TextareaAction.WordBackward] = () => MoveWordBackward(false),
-            [TextareaAction.SelectWordForward] = () => MoveWordForward(true),
-            [TextareaAction.SelectWordBackward] = () => MoveWordBackward(true),
-            [TextareaAction.DeleteWordForward] = () => DeleteWordForward(),
-            [TextareaAction.DeleteWordBackward] = () => DeleteWordBackward(),
-            [TextareaAction.SelectAll] = () => SelectAll(),
-            [TextareaAction.Submit] = () => Submit(),
-        };
 
         if (options?.OnSubmit is { } handler)
         {
@@ -429,221 +389,33 @@ public class TextareaRenderable : EditBufferRenderable
         remove => Mutate(() => submitHandlers -= value);
     }
 
-    // ---------- editing helpers ----------
-
-    private bool CollapseSelection(bool toStart)
-    {
-        (uint Start, uint End)? sel = View.Selection;
-        if (sel is { } selection && selection.End > selection.Start)
-        {
-            Buffer.SetCursorByOffset(toStart ? selection.Start : selection.End, respectVirtual: false);
-            ClearEditorSelection();
-            return true;
-        }
-        return false;
-    }
-
-    private void UpdateSelection(uint anchor, uint current, bool selecting)
-    {
-        if (!selecting) return;
-        ExtendEditorSelection(anchor, current);
-    }
-
-    private bool PublishCursor() { Publish(EditorChangeKind.Cursor); return true; }
-    private bool PublishContent() { Publish(EditorChangeKind.Content); return true; }
-
     // ---------- movements ----------
-    public bool MoveLeft(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(true)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        Buffer.MoveHorizontal(right: false, respectVirtual: !select);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
+    public bool MoveLeft(bool select = false) => MoveEditorHorizontal(false, select);
     public void MoveCursorLeft(bool select = false) => MoveLeft(select);
-
-    public bool MoveRight(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(false)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        Buffer.MoveHorizontal(right: true, respectVirtual: !select);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
+    public bool MoveRight(bool select = false) => MoveEditorHorizontal(true, select);
     public void MoveCursorRight(bool select = false) => MoveRight(select);
-
-    public bool MoveUp(bool select = false) => Edit(() =>
-    {
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        View.MoveVertical(down: false, respectVirtual: !select);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
+    public bool MoveUp(bool select = false) => MoveEditorVertical(false, select);
     public void MoveCursorUp(bool select = false) => MoveUp(select);
-
-    public bool MoveDown(bool select = false) => Edit(() =>
-    {
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        View.MoveVertical(down: true, respectVirtual: !select);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
+    public bool MoveDown(bool select = false) => MoveEditorVertical(true, select);
     public void MoveCursorDown(bool select = false) => MoveDown(select);
-
-    public bool MoveWordForward(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(false)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        LogicalCursor next = Buffer.NextWordBoundary();
-        Buffer.SetCursorByOffset(next.Offset, respectVirtual: !select);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
-    public bool MoveWordBackward(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(true)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        LogicalCursor previous = Buffer.PrevWordBoundary();
-        Buffer.SetCursorByOffset(previous.Offset, respectVirtual: !select);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
-    public bool GotoLineHome(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(true)) return PublishCursor();
-        LogicalCursor caret = LogicalCursor;
-        uint anchor = caret.Offset;
-        if (caret.Column == 0 && caret.Row > 0)
-        {
-            Buffer.Cursor = (caret.Row - 1, 0);
-            LogicalCursor eol = Buffer.EndOfLine;
-            Buffer.Cursor = (eol.Row, eol.Column);
-        }
-        else
-        {
-            Buffer.Cursor = (caret.Row, 0);
-        }
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
-    public bool GotoLineEnd(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(false)) return PublishCursor();
-        LogicalCursor caret = LogicalCursor;
-        uint anchor = caret.Offset;
-        LogicalCursor eol = Buffer.EndOfLine;
-        if (caret.Column == eol.Column && caret.Row + 1 < LineCount)
-        {
-            Buffer.Cursor = (caret.Row + 1, 0);
-            eol = Buffer.EndOfLine;
-        }
-        Buffer.Cursor = (eol.Row, eol.Column);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
-    public bool GotoVisualLineHome(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(true)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        VisualCursor sol = View.VisualLineStart;
-        Buffer.Cursor = (sol.LogicalRow, sol.LogicalColumn);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
-    public bool GotoVisualLineEnd(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(false)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        View.GotoVisualLineEnd();
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
-    public bool GotoBufferHome(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(true)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        Buffer.Cursor = (0, 0);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
-    public bool GotoBufferEnd(bool select = false) => Edit(() =>
-    {
-        if (!select && CollapseSelection(false)) return PublishCursor();
-        uint anchor = (uint)Buffer.CursorPosition.Offset;
-        Buffer.GotoLine(uint.MaxValue);
-        if (select) UpdateSelection(anchor, (uint)Buffer.CursorPosition.Offset, true);
-        else ClearEditorSelection();
-        return PublishCursor();
-    });
-
-    public bool SelectAll() => Edit(() =>
-    {
-        ClearEditorSelection();
-        Buffer.Cursor = (0, 0);
-        return GotoBufferEnd(true);
-    });
+    public bool MoveWordForward(bool select = false) => MoveEditorWord(true, select);
+    public bool MoveWordBackward(bool select = false) => MoveEditorWord(false, select);
+    public bool GotoLineHome(bool select = false) => MoveEditorLineBoundary(false, select);
+    public bool GotoLineEnd(bool select = false) => MoveEditorLineBoundary(true, select);
+    public bool GotoVisualLineHome(bool select = false) => MoveEditorVisualLineBoundary(false, select);
+    public bool GotoVisualLineEnd(bool select = false) => MoveEditorVisualLineBoundary(true, select);
+    public bool GotoBufferHome(bool select = false) => MoveEditorBufferBoundary(false, select);
+    public bool GotoBufferEnd(bool select = false) => MoveEditorBufferBoundary(true, select);
+    public bool SelectAll() => SelectWholeEditor();
 
     // move cursor helpers used by action map names
     public new bool MoveToLineStart() { base.MoveToLineStart(); return true; }
     public new bool MoveToLineEnd() { base.MoveToLineEnd(); return true; }
 
     // ---------- deletions ----------
-    public bool DeleteLine() => Edit(() =>
-    {
-        ClearEditorSelection();
-        Buffer.DeleteLine();
-        return PublishContent();
-    });
-
-    public bool DeleteToLineEnd() => Edit(() =>
-    {
-        LogicalCursor cursor = Buffer.CursorPosition;
-        LogicalCursor eol = Buffer.EndOfLine;
-        if (eol.Column > cursor.Column || eol.Row > cursor.Row)
-        {
-            DeleteDocumentRange(cursor, eol);
-        }
-        ClearEditorSelection();
-        return PublishContent();
-    });
-
-    public bool DeleteToLineStart() => Edit(() =>
-    {
-        LogicalCursor cursor = Buffer.CursorPosition;
-        if (cursor.Column > 0)
-        {
-            DeleteDocumentRange(new(cursor.Row, 0, Buffer.GetLineStartOffset(cursor.Row)), cursor);
-        }
-        else if (cursor.Row > 0)
-        {
-            Buffer.Backspace();
-        }
-        ClearEditorSelection();
-        return PublishContent();
-    });
+    public bool DeleteLine() => DeleteEditorLine();
+    public bool DeleteToLineEnd() => DeleteToEditorLineBoundary(true);
+    public bool DeleteToLineStart() => DeleteToEditorLineBoundary(false);
 
     public new bool Backspace() { base.Backspace(); return true; }
     public new bool Delete() { base.Delete(); return true; }
@@ -654,52 +426,11 @@ public class TextareaRenderable : EditBufferRenderable
         return true;
     }
 
-    public new bool NewLine() => Edit(() =>
-    {
-        if (!AllowsNewLine) return false;
-        base.NewLine();
-        return true;
-    });
-
-    public bool DeleteWordForward() => Edit(() =>
-    {
-        if (DeleteEditorSelection()) return PublishContent();
-        LogicalCursor current = Buffer.CursorPosition;
-        LogicalCursor next = Buffer.NextWordBoundary();
-        if (next.Offset > current.Offset)
-        {
-            DeleteDocumentRange(current, next);
-        }
-        ClearEditorSelection();
-        return PublishContent();
-    });
-
-    public bool DeleteWordBackward() => Edit(() =>
-    {
-        if (DeleteEditorSelection()) return PublishContent();
-        LogicalCursor current = Buffer.CursorPosition;
-        LogicalCursor previous = Buffer.PrevWordBoundary();
-        if (previous.Offset < current.Offset)
-        {
-            DeleteDocumentRange(previous, current);
-        }
-        ClearEditorSelection();
-        return PublishContent();
-    });
-
-    public virtual bool Undo() => Edit(() =>
-    {
-        ClearEditorSelection();
-        Buffer.Undo();
-        return PublishContent();
-    });
-
-    public virtual bool Redo() => Edit(() =>
-    {
-        ClearEditorSelection();
-        Buffer.Redo();
-        return PublishContent();
-    });
+    public new bool NewLine() => InsertEditorNewLine();
+    public bool DeleteWordForward() => DeleteEditorWord(true);
+    public bool DeleteWordBackward() => DeleteEditorWord(false);
+    public virtual bool Undo() => UndoEditor();
+    public virtual bool Redo() => RedoEditor();
 
     public virtual bool Submit() => Mutate(() =>
     {
@@ -716,13 +447,18 @@ public class TextareaRenderable : EditBufferRenderable
     });
 
     // ---------- input ----------
+    internal Action SuspendKeyMappings()
+    {
+        mappingSuspensions++;
+        return () => mappingSuspensions--;
+    }
+
     protected override void OnKeyDown(KeyEventArgs key)
     {
         if (key.Kind == KeyEventKind.Release || Traits.Suspend) return;
-        if (keyMap.TryGetAction(key, out TextareaAction action))
+        if (mappingSuspensions == 0 && keyMap.TryGetAction(key, out TextareaAction action))
         {
-            Func<bool> handler = actionHandlers[action];
-            handler();
+            PerformEditingAction(action);
             return;
         }
 

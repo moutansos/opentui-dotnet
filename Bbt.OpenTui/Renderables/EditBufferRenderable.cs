@@ -30,7 +30,7 @@ public readonly record struct EditorTraits(EditorCapture Capture = EditorCapture
 
 /// <summary>A focusable native editor leaf owning one document and view. The scene owns measurement,
 /// viewport size, paint and terminal cursor placement. Keyboard defaults are supplied by subclasses.</summary>
-public class EditBufferRenderable : Renderable, ILineInfoProvider
+public partial class EditBufferRenderable : Renderable, ILineInfoProvider
 {
     private EditBuffer edit = null!;
     private EditorView view = null!;

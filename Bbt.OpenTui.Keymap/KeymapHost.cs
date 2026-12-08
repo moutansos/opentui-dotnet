@@ -11,7 +11,11 @@ public interface IKeymapHost<TTarget, TEvent>
     TTarget? GetParent(TTarget target);
     bool IsTargetDestroyed(TTarget target);
     bool IsDestroyed => false;
+    /// <summary>Stops the current keyboard dispatch without ending the keymap's lifetime.</summary>
+    bool IsInputInterrupted => false;
     bool CheckAccess();
+
+    KeymapHostMetadata Metadata => new();
 
     /// <summary>Queues work on the owner. Return false once the host is no longer accepting work.</summary>
     bool TryPost(Action action);
@@ -41,3 +45,15 @@ public interface IKeymapEvent
 
 /// <summary>Repeat events are delivered as presses by the host.</summary>
 public enum KeymapEventKind { Press, Release }
+
+public enum KeymapPlatform { Unknown, Linux, MacOS, Windows }
+public enum KeymapCapability { Unknown, Supported, Unsupported }
+
+public sealed record KeymapHostMetadata
+{
+    public KeymapPlatform Platform { get; init; }
+    public KeymapModifiers PrimaryModifier { get; init; }
+    public IReadOnlyDictionary<KeymapModifiers, KeymapCapability>? Modifiers { get; init; }
+
+    public KeymapCapability GetCapability(KeymapModifiers modifier) => Modifiers?.GetValueOrDefault(modifier) ?? KeymapCapability.Unknown;
+}
