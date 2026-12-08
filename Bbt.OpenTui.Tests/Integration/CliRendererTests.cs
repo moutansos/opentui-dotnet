@@ -438,6 +438,7 @@ public sealed class CliRendererTests
         await using CliRenderer host = MemoryHost(() => input);
         List<TerminalSize> sizes = [];
         List<byte> received = [];
+        bool resizeAcknowledged = false;
         TaskCompletionSource resizedFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
         host.Resized += (_, size) => { Assert.IsTrue(host.CheckAccess()); sizes.Add(size); };
         host.InputReceived += bytes => { Assert.IsTrue(host.CheckAccess()); received.AddRange(bytes.ToArray()); };
@@ -447,12 +448,18 @@ public sealed class CliRendererTests
         byte[] bytes = [1, 2, 3];
         await input.Input!(bytes);
         bytes[0] = 99; // Producers can reuse their read buffer immediately.
-        input.Resize!(new(14, 4));
+        await input.Resize!(new(14, 4), () =>
+        {
+            Assert.IsTrue(host.CheckAccess(), "The acknowledgment must run in the owner turn, before the reader resumes.");
+            Assert.AreEqual(new TerminalSize(14, 4), sizes[^1]);
+            resizeAcknowledged = true;
+        });
         await resizedFrame.Task.WaitAsync(Timeout);
         await host.InvokeAsync(() =>
         {
             CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, received);
             CollectionAssert.AreEqual(new[] { new TerminalSize(10, 2), new TerminalSize(14, 4) }, sizes);
+            Assert.IsTrue(resizeAcknowledged);
             Assert.AreEqual(14, host.CaptureFrame().Width);
             Assert.AreEqual(4, host.CaptureFrame().Height);
         }).WaitAsync(Timeout);
@@ -499,7 +506,7 @@ public sealed class CliRendererTests
     {
         public TaskCompletionSource End { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Func<ReadOnlyMemory<byte>, Task>? Input;
-        public Action<TerminalSize>? Resize;
+        public Func<TerminalSize, Action?, Task>? Resize;
         public bool Finished, Disposed;
         public bool FailReservation;
         public Action? OnDispose;
@@ -509,7 +516,7 @@ public sealed class CliRendererTests
             if (FailReservation) throw new IOException("reserve");
         }
 
-        public async Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
+        public async Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken cancellationToken)
         {
             Input = input;
             Resize = resize;
@@ -528,7 +535,7 @@ public sealed class CliRendererTests
     private sealed class FailingInput : IHostInput
     {
         public bool Disposed;
-        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken) =>
+        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken cancellationToken) =>
             throw new IOException("input startup");
         public void Dispose() => Disposed = true;
     }

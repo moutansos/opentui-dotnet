@@ -16,6 +16,8 @@ internal static class ContentsVerifier
     internal const string KeymapId = "Bbt.OpenTui.Keymap";
     internal const string KeymapHostingId = "Bbt.OpenTui.Keymap.Hosting";
     internal const string QrCodeId = "Bbt.OpenTui.QrCode";
+    internal const string SshId = "Bbt.OpenTui.Ssh";
+    private const string SshDependencyId = "Microsoft.DevTunnels.Ssh";
     private const string LibraryPath = "runtimes/linux-x64/native/libopentui.so";
     private const string RelationshipsPath = "_rels/.rels";
     private const string CorePropertiesPrefix = "package/services/metadata/core-properties/";
@@ -99,8 +101,9 @@ internal static class ContentsVerifier
         Require(!metadata.Descendants().Any(e => e.Name.LocalName == "dependency" &&
             (string?)e.Attribute("id") is { } id && (id.StartsWith("Bbt.OpenTui.TreeSitter", StringComparison.OrdinalIgnoreCase) ||
                 id.Equals(CFontsId, StringComparison.OrdinalIgnoreCase) || id.Equals(KeymapId, StringComparison.OrdinalIgnoreCase) ||
-                 id.Equals(KeymapHostingId, StringComparison.OrdinalIgnoreCase) || id.Equals(QrCodeId, StringComparison.OrdinalIgnoreCase))),
-            "The core package must not depend on the Tree-sitter, cfonts, Keymap or QR Code companions");
+                 id.Equals(KeymapHostingId, StringComparison.OrdinalIgnoreCase) || id.Equals(QrCodeId, StringComparison.OrdinalIgnoreCase) ||
+                 id.Equals(SshId, StringComparison.OrdinalIgnoreCase) || id.Equals(SshDependencyId, StringComparison.OrdinalIgnoreCase))),
+            "The core package must not depend on the Tree-sitter, cfonts, Keymap, QR Code or SSH companions");
         XElement? repository = metadata.Elements().SingleOrDefault(e => e.Name.LocalName == "repository");
         Require((string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl,
             $"Nuspec repository URL/type mismatch: expected git {RepositoryUrl}");
@@ -123,6 +126,8 @@ internal static class ContentsVerifier
             "The core DLL must not reference the Keymap companion");
         Require(!reader.AssemblyReferences.Any(handle => reader.StringComparer.Equals(reader.GetAssemblyReference(handle).Name, QrCodeId)),
             "The core DLL must not reference the QR Code companion");
+        Require(!reader.AssemblyReferences.Any(handle => reader.GetString(reader.GetAssemblyReference(handle).Name) is SshId or SshDependencyId),
+            "The core DLL must not reference the SSH companion or server library");
         Console.WriteLine($"Package contents verified: {Path.GetFullPath(package)} (source commit {sourceCommit}; runtime checked separately)");
 
         byte[] Read(string name)
@@ -130,6 +135,57 @@ internal static class ContentsVerifier
             using Stream stream = archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing package entry: " + name);
             using MemoryStream memory = new(); stream.CopyTo(memory); return memory.ToArray();
         }
+    }
+
+    internal static void VerifySsh(string package, string root, string sourceCommit, string version)
+    {
+        string nuspec = SshId + ".nuspec";
+        string dll = "lib/net10.0/" + SshId + ".dll";
+        using ZipArchive archive = ZipFile.OpenRead(package);
+        using Stream relationships = Open(RelationshipsPath);
+        XElement links = XDocument.Load(relationships).Root!;
+        string properties = RelationshipTarget(links, CorePropertiesRelationship);
+        Require(properties == DeterministicCoreProperties || HasGuidCorePropertiesName(properties), "Unexpected SSH package core-properties path");
+        Require(RelationshipTarget(links, ManifestRelationship) == nuspec, "Wrong SSH package manifest relationship");
+        HashSet<string> expected = [nuspec, dll, "README.md", "LICENSE", RelationshipsPath, "[Content_Types].xml", properties];
+        if (archive.GetEntry(".signature.p7s") is not null) expected.Add(".signature.p7s");
+        Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
+            "Unexpected SSH package assets; only the assembly, readme and license should ship.");
+
+        foreach ((string name, string path) in new[] { ("README.md", SshId + "/README.md"), ("LICENSE", "LICENSE") })
+        {
+            using Stream entry = Open(name);
+            using MemoryStream copy = new();
+            entry.CopyTo(copy);
+            Require(copy.ToArray().AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(root, path))), "Stale SSH package " + name);
+        }
+
+        using Stream manifest = Open(nuspec);
+        XElement metadata = XDocument.Load(manifest).Root!.Elements().Single(element => element.Name.LocalName == "metadata");
+        XNamespace ns = metadata.Name.Namespace;
+        XElement? repository = metadata.Element(ns + "repository");
+        Require((string?)metadata.Element(ns + "id") == SshId && (string?)metadata.Element(ns + "version") == version &&
+            (string?)metadata.Element(ns + "license") == "MIT" && (string?)metadata.Element(ns + "readme") == "README.md" &&
+            (string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl &&
+            (string?)repository.Attribute("commit") == sourceCommit, "SSH package metadata mismatch");
+        XElement group = metadata.Element(ns + "dependencies")!.Elements(ns + "group").Single();
+        Require((string?)group.Attribute("targetFramework") == "net10.0", "SSH package target framework mismatch");
+        Dictionary<string, string> dependencies = group.Elements(ns + "dependency").ToDictionary(
+            dependency => (string)dependency.Attribute("id")!, dependency => (string)dependency.Attribute("version")!);
+        var pinned = XDocument.Load(Path.Combine(root, "Directory.Packages.props")).Descendants("PackageVersion");
+        Require(dependencies.Count == 3 && dependencies.GetValueOrDefault("Bbt.OpenTui") == $"[{version}]" &&
+            new[] { SshDependencyId, "Microsoft.Extensions.Logging.Abstractions" }.All(id =>
+                dependencies.GetValueOrDefault(id) == (string?)pinned.Single(entry => (string?)entry.Attribute("Include") == id).Attribute("Version")),
+            "SSH package dependencies do not match the project pins");
+
+        using Stream assembly = Open(dll);
+        using MemoryStream bytes = new();
+        assembly.CopyTo(bytes);
+        bytes.Position = 0;
+        using PEReader pe = new(bytes);
+        Require(ReadAssemblyInformationalVersion(pe.GetMetadataReader()) == version + "+" + sourceCommit, "SSH assembly source revision mismatch");
+
+        Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing SSH package entry: " + name);
     }
 
     internal static void VerifyKeymap(string package, string root, string sourceCommit, string version, bool hosting = false)
@@ -518,12 +574,12 @@ internal static class ContentsVerifier
         Reject("case conflict", archive => CopyEntry(archive, "native/opentui.h", "Native/opentui.h"), "case-conflicting package entry");
         Reject("extra assembly", archive => CopyEntry(archive, AssemblyPath, "ref/net10.0/Bbt.OpenTui.dll"), "Package asset set mismatch");
         Reject("loose font", archive => { using var stream = archive.CreateEntry("Fonts/tiny.json").Open(); }, "Package asset set mismatch");
-        foreach (string companion in new[] { CFontsId, QrCodeId })
+        foreach (string companion in new[] { CFontsId, QrCodeId, SshId })
             Reject(companion + " dependency", archive => ChangeMetadata(archive, metadata =>
-        {
-            XElement dependency = metadata.Descendants(metadata.Name.Namespace + "dependency").First();
-            dependency.SetAttributeValue("id", companion);
-        }), "must not depend on the Tree-sitter, cfonts, Keymap or QR Code companions");
+            {
+                XElement dependency = metadata.Descendants(metadata.Name.Namespace + "dependency").First();
+                dependency.SetAttributeValue("id", companion);
+            }), "The core package must not depend on");
         Reject("version", archive => ChangeMetadata(archive, m => Member(m, "version").Value = "99.0.0"), "Nuspec package identity/version mismatch");
         Reject("repository URL", archive => ChangeMetadata(archive, m => Member(m, "repository").SetAttributeValue("url", RepositoryUrl + ".git")),
             "Nuspec repository URL/type mismatch");

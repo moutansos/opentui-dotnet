@@ -493,7 +493,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     {
         private readonly TaskCompletionSource eof = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Func<ReadOnlyMemory<byte>, Task>? input;
-        private Action<TerminalSize>? resize;
+        private Func<TerminalSize, Action?, Task>? resize;
         internal Task? ExitGate { get; set; }
         internal Action? OnInputCancellation { get; set; }
         internal Action? OnDisconnectCancellation { get; set; }
@@ -503,7 +503,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         public void EnterRawMode() => Raw = true;
         public void LeaveRawMode() => Raw = false;
 
-        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Action<TerminalSize> resize, CancellationToken cancellationToken)
+        public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken cancellationToken)
         {
             this.input = input;
             this.resize = resize;
@@ -532,7 +532,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         }
 
         internal Task Send(ReadOnlyMemory<byte> bytes) => input!(bytes);
-        internal void Resize(TerminalSize size) => resize!(size);
+        internal void Resize(TerminalSize size) => _ = resize!(size, null);
         internal void End() => eof.TrySetResult();
         public void Dispose() { LeaveRawMode(); Disposed = true; }
     }
