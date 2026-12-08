@@ -1,4 +1,5 @@
 using Bbt.OpenTui.Layout;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Bbt.OpenTui.Tests.Harness;
@@ -19,7 +20,9 @@ public sealed class GoldenTests
             b.DrawText("A", 0, 0, Color.White, attributes: TextAttributes.Bold);
             b.DrawText("界", 1, 0, Color.White);
         });
-        FrameSnapshot expected = FrameSnapshot.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Snapshots/unicode.json")));
+        FrameSnapshot reference = FrameSnapshot.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Snapshots/unicode.json")));
+        string rid = NativeRuntime.HostRid;
+        FrameSnapshot expected = new(new CellFrame(reference.Width, reference.Height, reference.Cells.ToArray(), reference.NativeVersion, rid, reference.WidthMethod));
         IReadOnlyList<string> differences = expected.Diff(actual);
 
         if (differences.Count != 0)
@@ -31,10 +34,11 @@ public sealed class GoldenTests
         Assert.AreEqual(0, differences.Count, string.Join("\n", differences));
         Assert.AreEqual(0, actual.Diff(FrameSnapshot.Deserialize(actual.Serialize())).Count);
         Assert.AreEqual("0.8.4", actual.NativeVersion);
-        Assert.AreEqual("linux-x64", actual.Rid);
+        Assert.AreEqual(rid, actual.Rid);
         Assert.AreEqual(WidthMethod.Unicode, actual.WidthMethod);
         // Metadata is part of the oracle, not supplied from the current runtime at serialization.
         Assert.AreEqual(1, actual.Diff(FrameSnapshot.Deserialize(actual.Serialize().Replace("0.8.4", "0.5.11", StringComparison.Ordinal))).Count);
+        Assert.AreEqual(1, actual.Diff(FrameSnapshot.Deserialize(actual.Serialize().Replace(rid, "other-rid", StringComparison.Ordinal))).Count);
     }
 
     [TestMethod]

@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Bbt.OpenTui.Interop;
 
-internal sealed record NativeLoad(nint Module, string Version, string AssetPath, string Sha256, uint AbiVersion);
+internal sealed record NativeLoad(nint Module, string Version, string Rid, string AssetPath, string Sha256, uint AbiVersion);
 
 internal static unsafe class NativeRuntime
 {
@@ -25,6 +25,10 @@ internal static unsafe class NativeRuntime
     // Resource operations and destruction must run on the creating OS thread.
     private static readonly object initializationGate = new();
     private static NativeLoad? loaded;
+    internal static string HostRid => OperatingSystem.IsLinux()
+        ? (RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "linux-musl-" : "linux-")
+            + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+        : RuntimeInformation.RuntimeIdentifier;
 
     internal static NativeLoad EnsureLoaded()
     {
@@ -32,15 +36,14 @@ internal static unsafe class NativeRuntime
         {
             if (loaded is not null) return loaded;
 
-            string rid = OperatingSystem.IsLinux() ?
-                "linux" + (RuntimeInformation.RuntimeIdentifier.Contains("musl") ? "-musl" : "") + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() :
-                RuntimeInformation.RuntimeIdentifier;
+            string rid = HostRid;
 
             using Stream stream = typeof(NativeRuntime).Assembly.GetManifestResourceStream("opentui.lock.json")!;
             using JsonDocument manifest = JsonDocument.Parse(stream);
 
-            if (!manifest.RootElement.GetProperty("artifacts").TryGetProperty(rid, out JsonElement asset))
-                throw new PlatformNotSupportedException($"OpenTUI package does not support {rid}. Verified RID: linux-x64.");
+            JsonElement assets = manifest.RootElement.GetProperty("artifacts");
+            if (!assets.TryGetProperty(rid, out JsonElement asset))
+                throw new PlatformNotSupportedException($"OpenTUI has no locked native asset for {rid}. Package asset RIDs: {string.Join(", ", assets.EnumerateObject().Select(entry => entry.Name))}.");
 
             string version = manifest.RootElement.GetProperty("version").GetString()!;
             string sha256 = asset.GetProperty("sha256").GetString()!;
@@ -57,7 +60,7 @@ internal static unsafe class NativeRuntime
             using FileStream file = File.OpenRead(selected);
             string actual = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
 
-            if (actual != sha256) throw new InvalidDataException($"OpenTUI checksum mismatch at {selected}: expected {sha256}, got {actual}.");
+            if (actual != sha256) throw new InvalidDataException($"OpenTUI checksum mismatch for {rid} at {selected}: expected {sha256}, got {actual}.");
             nint module = NativeLibrary.Load(selected);
 
             try
@@ -74,7 +77,7 @@ internal static unsafe class NativeRuntime
                     if (!NativeLibrary.TryGetExport(module, export.GetString()!, out _))
                         throw new EntryPointNotFoundException($"Pinned native asset lacks {export.GetString()}.");
 
-                NativeLoad result = new(module, version, selected, sha256, abi);
+                NativeLoad result = new(module, version, rid, selected, sha256, abi);
                 // Prepare all state before registering the resolver, then publish exactly once.
                 NativeLibrary.SetDllImportResolver(typeof(NativeRuntime).Assembly, Resolve);
                 loaded = result; // Intentionally process-lifetime: global pools and resource finalizers depend on it.

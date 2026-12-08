@@ -17,14 +17,14 @@ lists the implemented subset. See the focused contracts for [ownership](CONTEXT-
 
 - Core and platform package identity, exact version and identical source commit;
   archive URLs/SHA-512 and immutable metadata-receipt hash.
-- Library: **8,524,432 bytes**,
+- Baseline `linux-x64` library: **8,524,432 bytes**,
   `11236ed3b21d3e7ea3d3f41d84ffdfc6b1082c41f8cb413438b15b9ed8af683f`.
 - Header: **186,273 bytes**,
   `fc4890b313b4dc16a964e48688f60582fd74ddb74c760bcbba88b8c070132edb`.
   The package header must equal the exact source header byte-for-byte.
 - Complete source archive, nested Zig dependency archive, all 15 notices and
   their exact source member hashes/lengths (including derived miniaudio text).
-- All **1,939** actual ELF exports, **270** checked header functions with their
+- The baseline's **1,939** actual ELF exports, **270** checked header functions with their
   individual return types, and **344** real legacy/standalone symbols (including
   upstream Yoga C exports), separately from transitive implementation symbols.
 - Corresponding-source bundle, member manifest, build inputs and relink guide.
@@ -39,12 +39,12 @@ ledger and config-local callbacks. Clipboard domain codes and ABI-version
 queries are not `ot_status`. The [export inventory](api-coverage.md) records
 binary and declaration provenance; managed coverage is tracked separately.
 
-The reviewed platform is **linux-x64/glibc** only. ELF inspection finds highest
-import requirement GLIBC_2.17 and NEEDED `libm.so.6`, `libc.so.6`,
-`ld-linux-x86-64.so.2`, `libpthread.so.0`, `libdl.so.2`. No companion shared
-libraries are bundled; FFmpeg, zlib, Yoga, image/terminal and audio code are
-included statically. ELF inspection is not runtime validation on the oldest
-glibc or a claim of support for upstream's other seven target packages.
+The lock and core package contain the pinned `linux-x64`, `linux-arm64`,
+`linux-musl-x64`, and `linux-musl-arm64` binaries. The ELF records check machine,
+libc dependencies and export inventory. Both glibc binaries have a highest
+import requirement of GLIBC_2.17; that is not proof of runtime compatibility on
+the oldest glibc. No companion shared libraries are bundled with core; FFmpeg,
+zlib, Yoga, image/terminal and audio code are linked into OpenTUI.
 
 ## Restore, explicit pin and offline replay
 
@@ -64,6 +64,8 @@ compiler. `build.csx` installs the pinned libclang frontend for those commands;
 see the [toolchain decision and commands](GENERATED-ABI.md). Direct generator
 and verifier runs still need `python3 native/AbiGenerator/toolchain.py` first.
 Ordinary restore needs no compiler, **never regenerates** and **never requests metadata**.
+It stages the host or requested `--rid` and the canonical `linux-x64` header.
+`--all-rids` stages every locked binary.
 It validates the whole staged library/header and notice/guide/manifest set, not
 just the .so. Missing staged/header/notice files are reconstructed from locked
 archives; corrupt existing files fail without silent repair. Missing committed
@@ -99,6 +101,40 @@ review diagnostics are never included in generated lock/inventory/bundle files.
 `NativeVersion.props` is generated from the root lock version, avoiding ambiguous
 regex matches on nested package versions.
 
+## Qualify a Linux package
+
+Keep checked ABI generation and managed source builds on the x64/glibc build
+host. Build the test assembly with the chosen Tree-sitter payloads, and run it
+using the target .NET runtime with a matching C compiler for the local-grammar
+fixture. Run the sandbox and the terminal PTY checks there as well. For
+emulated ARM64 runs, run one guest at a time so competing guests do not cause
+false PTY timeouts. An ELF inspection or a successful NuGet restore cannot
+substitute for those runtime checks.
+
+Core packs all locked RIDs. The optional [Tree-sitter build](../Bbt.OpenTui.TreeSitter/README.md)
+selects its RIDs via `TreeSitterRids`; set the same value for the build, pack and
+package verification. Each selected target needs a matching C compiler. To
+verify the exact published core asset for every RID from a single host, run:
+
+```sh
+dotnet run --project native/PackageVerifier -- --publish-routes .build_output/packages/Bbt.OpenTui.0.2.0.nupkg .
+```
+
+The full verifier executes the consumers for the runtime on which it runs. To
+cross-publish and verify under emulation from the build host, use:
+
+```sh
+dotnet run --project native/PackageVerifier -- --emulate linux-arm64 /path/to/launcher .
+```
+
+The launcher takes the consumer path followed by its arguments. For a `.dll`,
+it invokes the target .NET muxer; for an apphost it executes the target binary
+with its target libc and runtime dependencies. NativeAOT cross-publish also
+needs a target linker and any target development libraries required by the SDK.
+The verifier checks the actual runtime RID and locked bytes, and tests rejection
+of missing and wrong-RID artifacts. The self-hosted default CI lane remains
+x64/glibc.
+
 ## Licensing and corresponding source
 
 The package carries exactly 15 notice files under `native/notices/`, explicitly
@@ -111,7 +147,7 @@ Read [SOURCE-RELINK.md](SOURCE-RELINK.md) for the LGPL distribution decision,
 complete source-bundle contents, exact configuration/toolchain references and
 how to rebuild/repackage a modified binary under strict managed hash checking.
 
-Pin, native CI, `--pack` and full CI produce or verify the **51,118,592-byte**
+Pin, native CI, `--pack` and full CI produce or verify the **51,119,104-byte**
 corresponding-source bundle in `.build_output/source`, outside git and NuGet.
 `SOURCE-BUNDLE.json` records each bundled archive and critical source input.
 Acquisition checks the exact materials; it does not build FFmpeg or test playback.
@@ -232,7 +268,7 @@ Observed on the development linux-x64 runner: real cold discovery acquired all
 materials with **8 HTTP requests**; warm offline restore/repin made **zero further
 requests**, with byte-identical lock/inventory/manifest/version props. Offline
 fixtures use a throwing HTTP handler even for cache-first non-offline calls.
-The generated source bundle is **51,118,592 bytes**. Package contents/tampering
+The original x64 source bundle was **51,118,592 bytes**. Package contents/tampering
 checks passed, including the actual selected DLL's embedded lock. The independent
 scene prototype passed **100 cell assertions / 368 memory-output bytes / 34
 owner-thread checked ABI calls** against the newly staged library.

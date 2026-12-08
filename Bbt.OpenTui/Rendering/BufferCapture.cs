@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using Bbt.OpenTui.Interop;
@@ -64,12 +63,8 @@ internal static unsafe class BufferCapture
                 offset = end;
             }
             if (offset != bytes.Length) throw new InvalidDataException("Native cell lengths do not sum to resolved bytes.");
-            // Record the native asset RID (same normalization as the strict loader), not e.g. arch-x64.
-            string rid = OperatingSystem.IsLinux()
-                ? "linux" + (RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "-musl" : "")
-                    + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
-                : RuntimeInformation.RuntimeIdentifier;
-            result = new(width, height, cells, NativeDiagnostics.Version, rid, method);
+            NativeLoad native = NativeRuntime.EnsureLoaded();
+            result = new(width, height, cells, native.Version, native.Rid, method);
         }
         catch (Exception error) { primary = error; }
         finally

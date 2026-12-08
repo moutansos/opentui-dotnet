@@ -1,4 +1,4 @@
-"""Prepare the optional native Tree-sitter package on linux-x64/glibc."""
+"""Prepare checksum-pinned Tree-sitter assets for selected Linux RIDs."""
 
 import argparse
 import fcntl
@@ -7,6 +7,7 @@ import json
 import os
 import platform
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -18,6 +19,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 OUTPUT = ROOT / '.build_output/tree-sitter'
 BINARY = 'libbbt-opentui-tree-sitter.so'
+TARGETS = {
+    'linux-x64': ('Advanced Micro Devices X86-64', {'libc.so.6'}),
+    'linux-musl-x64': ('Advanced Micro Devices X86-64', {'libc.so', 'libc.musl-x86_64.so.1'}),
+    'linux-arm64': ('AArch64', {'libc.so.6'}),
+    'linux-musl-arm64': ('AArch64', {'libc.so', 'libc.musl-aarch64.so.1'}),
+}
 
 
 def digest(path):
@@ -91,67 +98,115 @@ def compile_native(compiler, pins, work, offline):
     return image
 
 
-def build(offline, rebuild, pack_snapshot):
-    if platform.system() != 'Linux' or platform.machine() != 'x86_64' or platform.libc_ver()[0] != 'glibc':
-        raise RuntimeError('Tree-sitter package build requires linux-x64/glibc')
+def check_target(image, rid):
+    machine, allowed = TARGETS[rid]
+    elf = subprocess.check_output(['readelf', '-h', '-d', '--version-info', image],
+                                  text=True, env={**os.environ, 'LC_ALL': 'C'})
+    needed = re.findall(r'\(NEEDED\).*\[([^\]]+)\]', elf)
+    glibc = 'Name: GLIBC_' in elf
+    if (not re.search(r'^\s*Class:\s+ELF64$', elf, re.M)
+            or not re.search(r'^\s*Data:.*little endian$', elf, re.M)
+            or not re.search(r'^\s*Type:\s+DYN\b', elf, re.M)
+            or not re.search(r'^\s*Machine:\s+' + re.escape(machine) + r'$', elf, re.M)
+            or len(needed) != 1 or needed[0] not in allowed or glibc != ('-musl-' not in rid)):
+        raise ValueError(f'Tree-sitter ELF does not match {rid}: {image} (NEEDED: {needed}). '
+                         'Select a C compiler and sysroot for that RID.')
 
-    lock = HERE / 'sources.lock.json'
-    manifest = json.loads(lock.read_bytes())
+
+def select_compiler(rid):
+    target_variable = 'TREE_SITTER_CC_' + rid.upper().replace('-', '_')
+    command = os.environ.get(target_variable) or os.environ.get('TREE_SITTER_CC') or os.environ.get('CC') or 'cc'
+    compiler = shutil.which(command)
+    if compiler is None:
+        raise FileNotFoundError(f'Tree-sitter compiler not found for {rid}: {command} ({target_variable})')
+    # Retain the invocation name: the same executable can act as different compiler drivers.
+    return os.path.abspath(compiler)
+
+
+def prepare(rid, pins, inputs, work, offline, rebuild, snapshot):
+    compiler = select_compiler(rid)
+    compiler_version = subprocess.check_output([compiler, '--version'], env={**os.environ, 'LC_ALL': 'C'})
+    build_id = hashlib.sha256(b'\0'.join([rid.encode(), os.fsencode(compiler), digest(Path(compiler)).encode(),
+                                         compiler_version, *inputs])).hexdigest()
+    destination = OUTPUT / rid
+    image = destination / BINARY
+    sha = image.with_name(BINARY + '.sha256')
+    fingerprint = destination / 'build-id'
+
+    def cached_identity(expected):
+        return f'{build_id}\n{expected}\n'
+
+    if not rebuild and snapshot is None and image.is_file() and sha.is_file() and fingerprint.is_file():
+        expected = sha.read_text()
+        if fingerprint.read_text() == cached_identity(expected):
+            check(image, expected)
+            check_target(image, rid)
+            print(f'Using cached Tree-sitter {rid} for local build: {image.stat().st_size:,} bytes')
+            return
+
+    work.mkdir()
+    built = compile_native(compiler, pins, work, offline or snapshot is not None)
+    check_target(built, rid)
+    expected = digest(built)
+    print(f'Clean Tree-sitter {rid} build: {built.stat().st_size:,} bytes, SHA-256 {expected}', flush=True)
+    if snapshot is not None:
+        # Packaging trusts the clean rebuild, not the editable cache and its checksum.
+        if built.read_bytes() != image.read_bytes() or sha.read_text() != expected:
+            raise ValueError(f'Tree-sitter package asset does not match the clean rebuild: {image}. '
+                             f'Run python3 native/tree-sitter/build.py --rid {rid} --rebuild before packing.')
+        destination = snapshot / rid
+    else:
+        (work / fingerprint.name).write_text(cached_identity(expected))
+
+    destination.mkdir(parents=True, exist_ok=True)
+    (work / sha.name).write_text(expected)
+    for name in (BINARY, sha.name):
+        os.replace(work / name, destination / name)
+    if snapshot is None:
+        os.replace(work / fingerprint.name, destination / fingerprint.name)
+
+
+def build(rids, offline, rebuild, snapshot):
+    if platform.system() != 'Linux':
+        raise RuntimeError('Tree-sitter package build requires Linux')
+
+    lock = (HERE / 'sources.lock.json').read_bytes()
+    manifest = json.loads(lock)
     for file, expected in manifest['queries'].items():
         check(ROOT / 'Bbt.OpenTui.TreeSitter' / 'Queries' / file, expected)
 
-    compiler = os.environ.get('CC', 'cc')
-    compiler_version = subprocess.check_output([compiler, '--version'])
-    build_id = hashlib.sha256(compiler_version + lock.read_bytes() + Path(__file__).read_bytes()).hexdigest()
-    destination = OUTPUT / 'linux-x64'
-    destination.mkdir(parents=True, exist_ok=True)
-    (OUTPUT / 'sources').mkdir(exist_ok=True)
-    sha = destination / (BINARY + '.sha256')
-    image = destination / BINARY
-    fingerprint = destination / 'build-id'
+    (OUTPUT / 'sources').mkdir(parents=True, exist_ok=True)
+    inputs = [lock, Path(__file__).read_bytes()]
+    temporary_root = OUTPUT if snapshot is None else snapshot.parent
+    temporary_root.mkdir(parents=True, exist_ok=True)
 
     with (OUTPUT / 'build.lock').open('w') as gate:
         fcntl.flock(gate, fcntl.LOCK_EX)
-        if not rebuild and pack_snapshot is None and image.is_file() and sha.is_file() and fingerprint.is_file() and fingerprint.read_text() == build_id:
-            check(image, sha.read_text())
-            print(f'Using cached Tree-sitter linux-x64 for local build: {image.stat().st_size:,} bytes')
-            return
-
-        # Keep the temporary build on the output filesystem for atomic publication.
-        prefix = 'pack-rebuild-' if pack_snapshot is not None else 'build-'
-        with tempfile.TemporaryDirectory(prefix=prefix, dir=OUTPUT) as temp:
+        # Keep temporary files on the destination filesystem for atomic publication.
+        with tempfile.TemporaryDirectory(prefix='tree-sitter-build-', dir=temporary_root) as temp:
             work = Path(temp)
-            built = compile_native(compiler, manifest['sources'], work, offline or pack_snapshot is not None)
-            expected = digest(built)
-            print(f'Clean Tree-sitter linux-x64 build in {work}: {built.stat().st_size:,} bytes, SHA-256 {expected}', flush=True)
-            if pack_snapshot is not None:
-                candidate, snapshot = pack_snapshot
-                # The cached image, its sidecar and its build ID are all editable.
-                # Packaging trusts only the independent rebuild from locked sources.
-                sidecar = candidate.with_name(candidate.name + '.sha256')
-                if built.read_bytes() != candidate.read_bytes() or sidecar.read_text() != expected:
-                    raise ValueError(f'Tree-sitter package asset does not match the clean rebuild: {candidate}. '
-                                     'Run python3 native/tree-sitter/build.py --rebuild before packing.')
-                # Never let NuGet read the shared cache after this comparison. It
-                # uses this invocation's clean rebuild and a checksum made from it.
-                snapshot.mkdir(mode=0o700, parents=True)
-                shutil.copyfile(built, snapshot / BINARY)
-                (snapshot / sha.name).write_text(expected)
-                print(f'Tree-sitter package asset is byte-identical to the clean rebuild; snapshot: {snapshot}', flush=True)
-                return
-
-            (work / sha.name).write_text(expected)
-            (work / fingerprint.name).write_text(build_id)
-            for name in (BINARY, sha.name, fingerprint.name):
-                os.replace(work / name, destination / name)
+            staged = None if snapshot is None else work / 'snapshot'
+            if staged is not None:
+                staged.mkdir(mode=0o700)
+            for rid in rids:
+                prepare(rid, manifest['sources'], inputs, work / rid, offline, rebuild, staged)
+            if staged is not None:
+                if snapshot.exists():
+                    raise FileExistsError(snapshot)
+                staged.rename(snapshot)
+                print(f'Tree-sitter package assets are byte-identical to the clean rebuilds; snapshot: {snapshot}', flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rid', action='append', choices=TARGETS, help='Target RID; repeat for multiple assets (default: linux-x64)')
     parser.add_argument('--offline', action='store_true', help='Use only checksum-pinned cached source archives')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--rebuild', action='store_true', help='Ignore cached native output and build from locked sources')
-    mode.add_argument('--pack-snapshot', type=Path, nargs=2, metavar=('LIBRARY', 'DIRECTORY'),
-                      help='Verify the package input against a fresh offline build and stage that build in a new directory')
+    mode.add_argument('--pack-snapshot', type=Path, metavar='DIRECTORY',
+                      help='Verify all selected assets against fresh offline builds and stage them in a new directory')
     args = parser.parse_args()
-    build(args.offline, args.rebuild, args.pack_snapshot)
+    rids = args.rid or ['linux-x64']
+    if len(rids) != len(set(rids)):
+        parser.error('each --rid must be specified only once')
+    build(rids, args.offline, args.rebuild, args.pack_snapshot)

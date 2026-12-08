@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 if (args is ["--snapshot-tree-sitter", string assembly, string snapshot])
@@ -14,15 +16,22 @@ if (args is ["--snapshot-tree-sitter", string assembly, string snapshot])
 }
 
 bool contentsOnly = args.Length == 3 && args[0] is "--contents-only" or "--contents-tests";
+bool publishRoutesOnly = args is ["--publish-routes", _, _];
 bool keymapOnly = args is ["--keymap-only", _, _];
 bool keymapHostingOnly = args is ["--keymap-hosting-only", _, _];
 bool qrCodeOnly = args is ["--qrcode-only", _, _];
 bool sshOnly = args is ["--ssh-only", _, _];
-if (args.Length != 1 && !contentsOnly && !keymapOnly && !keymapHostingOnly && !qrCodeOnly && !sshOnly)
-    throw new ArgumentException("Usage: PackageVerifier <root> | (--contents-only | --contents-tests | --keymap-only | --keymap-hosting-only | --qrcode-only | --ssh-only) <exact.nupkg> <root>");
+bool emulated = args is ["--emulate", _, _, _];
+if (args.Length != 1 && !contentsOnly && !publishRoutesOnly && !keymapOnly && !keymapHostingOnly && !qrCodeOnly && !sshOnly && !emulated)
+    throw new ArgumentException("Usage: PackageVerifier <root> | --emulate <rid> <launcher> <root> | (--contents-only | --contents-tests | --publish-routes | --keymap-only | --keymap-hosting-only | --qrcode-only | --ssh-only) <exact.nupkg> <root>");
 string root = Path.GetFullPath(args[^1]);
 string sourceCommit = ContentsVerifier.SourceCommit(root);
 string packageVersion = ContentsVerifier.PackageVersion(root);
+string runtimeRid = emulated ? args[1] : OperatingSystem.IsLinux()
+    ? (RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "linux-musl-" : "linux-") +
+        RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+    : RuntimeInformation.RuntimeIdentifier;
+string? runtimeLauncher = emulated ? Path.GetFullPath(args[2]) : null;
 string feed = Path.Combine(root, ".build_output/packages");
 string workspace = Path.Combine("/tmp/opencode", "opentui-package-consumer-" + Guid.NewGuid().ToString("N"));
 string cache = Path.Combine(workspace, "nuget-cache");
@@ -46,8 +55,13 @@ if (sshOnly)
     await VerifySshConsumer(Path.GetFullPath(args[1]));
     return;
 }
-string package = contentsOnly ? Path.GetFullPath(args[1]) : Path.Combine(feed, $"Bbt.OpenTui.{packageVersion}.nupkg");
+string package = contentsOnly || publishRoutesOnly ? Path.GetFullPath(args[1]) : Path.Combine(feed, $"Bbt.OpenTui.{packageVersion}.nupkg");
 ContentsVerifier.Verify(package, root, sourceCommit);
+if (publishRoutesOnly)
+{
+    await VerifyPublishRoutes(package);
+    return;
+}
 if (!contentsOnly || args[0] == "--contents-tests")
 {
     string scratch = Path.Combine("/tmp/opencode", "opentui-package-content-tests-" + Guid.NewGuid().ToString("N"));
@@ -60,6 +74,7 @@ if (!contentsOnly || args[0] == "--contents-tests")
     }
 }
 if (contentsOnly) return;
+await VerifyPublishRoutes(package);
 ContentsVerifier.VerifyTesting(Path.Combine(feed, $"Bbt.OpenTui.Testing.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 ContentsVerifier.VerifyTreeSitter(Path.Combine(feed, $"Bbt.OpenTui.TreeSitter.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
 ContentsVerifier.VerifyCFonts(Path.Combine(feed, $"{ContentsVerifier.CFontsId}.{packageVersion}.nupkg"), root, sourceCommit, packageVersion);
@@ -71,7 +86,7 @@ Directory.CreateDirectory(workspace);
 Console.WriteLine("Package consumer workspace: " + workspace);
 using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "native/opentui.lock.json")));
 string nativeVersion = manifest.RootElement.GetProperty("version").GetString()!;
-string nativeHash = manifest.RootElement.GetProperty("artifacts").GetProperty("linux-x64").GetProperty("sha256").GetString()!;
+string nativeHash = manifest.RootElement.GetProperty("artifacts").GetProperty(runtimeRid).GetProperty("sha256").GetString()!;
 
 File.WriteAllText(Path.Combine(workspace, "Directory.Build.props"), "<Project />");
 File.WriteAllText(Path.Combine(workspace, "Directory.Packages.props"), "<Project />");
@@ -345,7 +360,7 @@ foreach (string mode in new[] { "self-contained", "single-file", "aot" })
 {
     Console.WriteLine($"[Package {mode}]");
     string destination = Path.Combine(workspace, mode);
-    List<string> publish = new() { "publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", destination };
+    List<string> publish = new() { "publish", "-c", "Release", "-r", runtimeRid, "--self-contained", "true", "-o", destination };
 
     if (mode == "aot") publish.Add("-p:PublishAot=true");
     else publish.Add("-p:PublishTrimmed=true");
@@ -360,17 +375,18 @@ foreach (string mode in new[] { "self-contained", "single-file", "aot" })
     await Smoke(Path.Combine(destination, "Consumer"), []);
 
     if (mode == "aot")
-        await Run("python3", [Path.Combine(root, "native/verify-headless.py"), Path.Combine(destination, "Consumer")]);
+        await Run("python3", [Path.Combine(root, "native/verify-headless.py"), Path.Combine(destination, "Consumer"),
+            ..(runtimeLauncher is null ? Array.Empty<string>() : new[] { runtimeLauncher })]);
 
     if (mode == "self-contained")
     {
         string library = Path.Combine(destination, "libopentui.so");
         byte[] original = await File.ReadAllBytesAsync(library);
         await File.WriteAllBytesAsync(library, [0, 1, 2]);
-        string corrupt = await Run(Path.Combine(destination, "Consumer"), ["--expect-load-failure"], quiet: true);
+        string corrupt = await RunConsumer(Path.Combine(destination, "Consumer"), ["--expect-load-failure"]);
         if (!corrupt.Contains("checksum mismatch")) throw new Exception("Corrupt asset was not diagnosed: " + corrupt);
         File.Delete(library);
-        string missing = await Run(Path.Combine(destination, "Consumer"), ["--expect-load-failure"], quiet: true);
+        string missing = await RunConsumer(Path.Combine(destination, "Consumer"), ["--expect-load-failure"]);
         if (!missing.Contains("missing")) throw new Exception("Missing asset was not diagnosed: " + missing);
         await File.WriteAllBytesAsync(library, original);
     }
@@ -382,12 +398,11 @@ string treeSitterWorkspace = workspace + "-tree-sitter";
 Directory.CreateDirectory(treeSitterWorkspace);
 TreeSitterConsumer.Prepare(treeSitterWorkspace, packageVersion, File.ReadAllText(Path.Combine(workspace, "NuGet.Config")));
 Console.WriteLine("Tree-sitter package consumer workspace: " + treeSitterWorkspace);
-await Run("dotnet", ["build", "-c", "Release"], directory: treeSitterWorkspace);
-await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], treeSitterWorkspace);
+await VerifyTreeSitterPublishRoutes(treeSitterWorkspace);
 foreach (string mode in new[] { "trimmed", "single-file", "aot" })
 {
     Console.WriteLine($"[Tree-sitter package {mode}]");
-    List<string> publish = ["publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", mode];
+    List<string> publish = ["publish", "-c", "Release", "-r", runtimeRid, "--self-contained", "true", "-o", mode];
     publish.Add(mode == "aot" ? "-p:PublishAot=true" : "-p:PublishTrimmed=true");
     if (mode == "single-file") publish.AddRange(["-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true"]);
     await Run("dotnet", publish, directory: treeSitterWorkspace);
@@ -397,10 +412,10 @@ foreach (string mode in new[] { "trimmed", "single-file", "aot" })
 string treeSitterLibrary = Path.Combine(treeSitterWorkspace, "trimmed", "libbbt-opentui-tree-sitter.so");
 File.Move(treeSitterLibrary, treeSitterLibrary + ".original");
 string treeSitterExe = Path.Combine(treeSitterWorkspace, "trimmed", "Consumer");
-string missingTreeSitter = await Run(treeSitterExe, ["--expect-load-failure"], quiet: true, directory: treeSitterWorkspace);
+string missingTreeSitter = await RunConsumer(treeSitterExe, ["--expect-load-failure"], treeSitterWorkspace);
 RequireTreeSitterFailure(missingTreeSitter, "missing");
 await File.WriteAllBytesAsync(treeSitterLibrary, [0, 1, 2]);
-string corruptTreeSitter = await Run(treeSitterExe, ["--expect-load-failure"], quiet: true, directory: treeSitterWorkspace);
+string corruptTreeSitter = await RunConsumer(treeSitterExe, ["--expect-load-failure"], treeSitterWorkspace);
 RequireTreeSitterFailure(corruptTreeSitter, "checksum mismatch");
 File.Move(treeSitterLibrary + ".original", treeSitterLibrary, overwrite: true);
 Console.WriteLine("Tree-sitter package verification passed: " + treeSitterWorkspace);
@@ -414,13 +429,140 @@ await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], cfontsWorkspace);
 foreach (string mode in new[] { "trimmed", "single-file", "aot" })
 {
     Console.WriteLine($"[cfonts package {mode}]");
-    List<string> publish = ["publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", mode];
+    List<string> publish = ["publish", "-c", "Release", "-r", runtimeRid, "--self-contained", "true", "-o", mode];
     publish.Add(mode == "aot" ? "-p:PublishAot=true" : "-p:PublishTrimmed=true");
     if (mode == "single-file") publish.AddRange(["-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true"]);
     await Run("dotnet", publish, directory: cfontsWorkspace);
     await Smoke(Path.Combine(cfontsWorkspace, mode, "Consumer"), [], cfontsWorkspace);
 }
 Console.WriteLine("cfonts package verification passed: " + cfontsWorkspace);
+
+async Task VerifyPublishRoutes(string exactPackage)
+{
+    string directory = workspace + "-publish-routes";
+    string localFeed = Path.Combine(directory, "feed");
+    Directory.CreateDirectory(localFeed);
+    File.Copy(exactPackage, Path.Combine(localFeed, $"Bbt.OpenTui.{packageVersion}.nupkg"));
+    Console.WriteLine("Native publish-route workspace: " + directory);
+    File.WriteAllText(Path.Combine(directory, "NuGet.Config"), """
+<configuration>
+  <packageSources><clear /><add key="local" value="feed" /><add key="nuget" value="https://api.nuget.org/v3/index.json" /></packageSources>
+  <packageSourceMapping>
+    <packageSource key="local"><package pattern="Bbt.OpenTui" /></packageSource>
+    <packageSource key="nuget"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+""");
+    File.WriteAllText(Path.Combine(directory, "Consumer.csproj"), $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><UseAppHost>false</UseAppHost><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+  <ItemGroup><PackageReference Include="Bbt.OpenTui" Version="[{{packageVersion}}]" /></ItemGroup>
+</Project>
+""");
+    using JsonDocument locked = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "native/opentui.lock.json")));
+    string version = locked.RootElement.GetProperty("version").GetString()!;
+    uint abi = locked.RootElement.GetProperty("abiVersion").GetUInt32();
+    JsonProperty[] assets = locked.RootElement.GetProperty("artifacts").EnumerateObject().ToArray();
+    using ZipArchive archive = ZipFile.OpenRead(exactPackage);
+    foreach (JsonProperty asset in assets)
+    {
+        string rid = asset.Name;
+        string filename = asset.Value.GetProperty("filename").GetString()!;
+        string hash = asset.Value.GetProperty("sha256").GetString()!;
+        File.WriteAllText(Path.Combine(directory, "Program.cs"), $$"""
+using Bbt.OpenTui;
+using Bbt.OpenTui.Rendering;
+
+const string rid = "{{rid}}";
+try
+{
+    if (NativeDiagnostics.Version != "{{version}}" || NativeDiagnostics.AbiVersion != {{abi}} || NativeDiagnostics.Sha256 != "{{hash}}" ||
+        NativeDiagnostics.AssetPath != Path.Combine(AppContext.BaseDirectory, "{{filename}}"))
+        throw new Exception("Wrong published native asset.");
+}
+catch (DllNotFoundException ex) when (args is ["--expect-missing"] && ex.Message.Contains($"({rid}) missing", StringComparison.Ordinal))
+{
+    Console.WriteLine("OK");
+    return;
+}
+catch (InvalidDataException ex) when (args is ["--expect-checksum-mismatch"] && ex.Message.Contains($"checksum mismatch for {rid}", StringComparison.Ordinal))
+{
+    Console.WriteLine("OK");
+    return;
+}
+if (args.Length != 0) throw new Exception("The strict loader accepted a missing or substituted asset.");
+using Renderer renderer = new(8, 1);
+renderer.RenderOnce(next => next.DrawText("hi界", 0, 0, Color.White)).Presentation.GetAwaiter().GetResult();
+CellFrame frame = renderer.CaptureFrame();
+if (frame.Rid != rid || frame.GetText(0, 0, 4) != "hi界" || !frame[3, 0].IsContinuation)
+    throw new Exception("Published native asset did not submit the expected frame.");
+Console.WriteLine("OK");
+""");
+        string output = Path.Combine(directory, rid);
+        await Run("dotnet", ["publish", "-c", "Release", "-r", rid, "--self-contained", "false", "-o", output], directory: directory);
+
+        using JsonDocument restored = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "obj/project.assets.json")));
+        JsonElement nativeAssets = restored.RootElement.GetProperty("targets").GetProperty($"net10.0/{rid}")
+            .GetProperty($"Bbt.OpenTui/{packageVersion}").GetProperty("native");
+        string expected = ContentsVerifier.NativeAssetPath(rid, asset.Value);
+        if (!nativeAssets.EnumerateObject().Select(entry => entry.Name).SequenceEqual(new[] { expected }))
+            throw new InvalidDataException($"NuGet did not select exactly {expected} for {rid}.");
+
+        string library = Path.Combine(output, filename);
+        using (FileStream payload = File.OpenRead(library))
+            if (payload.Length != asset.Value.GetProperty("bytes").GetInt64() || Convert.ToHexStringLower(SHA256.HashData(payload)) != hash)
+                throw new InvalidDataException($"Publish selected the wrong native bytes for {rid}.");
+
+        string consumer = Path.Combine(output, "Consumer.dll");
+        if (rid == runtimeRid)
+        {
+            await Smoke("dotnet", [consumer], directory);
+            string original = library + ".verified";
+            File.Move(library, original);
+            try
+            {
+                await Smoke("dotnet", [consumer, "--expect-missing"], directory);
+                if (assets.FirstOrDefault(candidate => candidate.Name != rid) is { Value.ValueKind: JsonValueKind.Object } different)
+                {
+                    archive.GetEntry(ContentsVerifier.NativeAssetPath(different.Name, different.Value))!.ExtractToFile(library);
+                    await Smoke("dotnet", [consumer, "--expect-checksum-mismatch"], directory);
+                }
+            }
+            finally { File.Move(original, library, overwrite: true); }
+        }
+        Console.WriteLine($"Exact NuGet publish route verified: {rid} -> {expected}; runtime probe: {consumer}");
+    }
+}
+
+async Task VerifyTreeSitterPublishRoutes(string directory)
+{
+    const string packageId = "Bbt.OpenTui.TreeSitter";
+    const string libraryName = "libbbt-opentui-tree-sitter.so";
+    string[] rids = ContentsVerifier.TreeSitterPackageRids();
+    if (!rids.Contains(runtimeRid, StringComparer.Ordinal))
+        throw new InvalidDataException($"TreeSitterRids must include the consumer runtime {runtimeRid}.");
+
+    using ZipArchive archive = ZipFile.OpenRead(Path.Combine(feed, $"{packageId}.{packageVersion}.nupkg"));
+    foreach (string rid in rids)
+    {
+        string output = Path.Combine(directory, rid);
+        await Run("dotnet", ["publish", "-c", "Release", "-r", rid, "--self-contained", "false", "-p:UseAppHost=false", "-o", output],
+            directory: directory);
+        using JsonDocument restored = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "obj/project.assets.json")));
+        JsonElement nativeAssets = restored.RootElement.GetProperty("targets").GetProperty($"net10.0/{rid}")
+            .GetProperty($"{packageId}/{packageVersion}").GetProperty("native");
+        string expected = $"runtimes/{rid}/native/{libraryName}";
+        if (!nativeAssets.EnumerateObject().Select(entry => entry.Name).SequenceEqual(new[] { expected }))
+            throw new InvalidDataException($"NuGet did not select exactly {expected} for {rid}.");
+
+        using Stream library = archive.GetEntry(expected)!.Open();
+        using FileStream published = File.OpenRead(Path.Combine(output, libraryName));
+        if (!SHA256.HashData(library).AsSpan().SequenceEqual(SHA256.HashData(published)))
+            throw new InvalidDataException($"Publish selected the wrong Tree-sitter native bytes for {rid}.");
+        if (rid == runtimeRid) await Smoke("dotnet", [Path.Combine(output, "Consumer.dll")], directory);
+        Console.WriteLine($"Exact Tree-sitter publish route verified: {rid} -> {expected}");
+    }
+}
 
 async Task VerifySshConsumer(string exactPackage)
 {
@@ -533,7 +675,7 @@ async Task VerifyQrCodeConsumer(string exactPackage)
     await Smoke("dotnet", ["bin/Release/net10.0/Consumer.dll"], directory);
     foreach (string mode in new[] { "trimmed", "single-file", "aot" })
     {
-        List<string> publish = ["publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", mode];
+        List<string> publish = ["publish", "-c", "Release", "-r", runtimeRid, "--self-contained", "true", "-o", mode];
         publish.Add(mode == "aot" ? "-p:PublishAot=true" : "-p:PublishTrimmed=true");
         if (mode == "single-file") publish.AddRange(["-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true"]);
         await Run("dotnet", publish, directory: directory);
@@ -608,7 +750,7 @@ async Task VerifyKeymapHostingConsumer(string exactPackage)
     foreach (string mode in new[] { "trimmed", "aot" })
     {
         string property = mode == "aot" ? "-p:PublishAot=true" : "-p:PublishTrimmed=true";
-        await Run("dotnet", ["publish", "-c", "Release", "-r", "linux-x64", "--self-contained", "true", "-o", mode, property], directory: directory);
+        await Run("dotnet", ["publish", "-c", "Release", "-r", runtimeRid, "--self-contained", "true", "-o", mode, property], directory: directory);
         await Smoke(Path.Combine(directory, mode, "Consumer"), [], directory);
     }
     Console.WriteLine("OpenTUI Keymap package consumer passed (JIT, trimmed, NativeAOT): " + directory);
@@ -622,10 +764,14 @@ static void RequireTreeSitterFailure(string output, string expected)
 
 async Task Smoke(string file, IEnumerable<string> arguments, string? directory = null)
 {
-    string output = await Run(file, arguments, quiet: true, directory: directory);
+    string output = await RunConsumer(file, arguments, directory);
     if (output.Replace("\r\n", "\n") != "OK\n")
         throw new Exception("Consumer leaked native output or failed: " + output);
 }
+
+Task<string> RunConsumer(string file, IEnumerable<string> arguments, string? directory = null) => runtimeLauncher is null
+    ? Run(file, arguments, quiet: true, directory: directory)
+    : Run(runtimeLauncher, file == "dotnet" ? arguments : new[] { file }.Concat(arguments), quiet: true, directory: directory);
 
 async Task<string> Run(string file, IEnumerable<string> arguments, bool quiet = false, string? directory = null)
 {

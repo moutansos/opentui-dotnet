@@ -2,9 +2,8 @@
 
 Use this optional package to connect `Bbt.OpenTui.Keymap` to a running
 `CliRenderer`. It brings the matching `Bbt.OpenTui` renderer and standalone
-keymap packages. Runtime support follows `Bbt.OpenTui` (Linux x64/glibc for
-0.2.0). The renderer and the standalone engine have no dependency on this
-package.
+keymap packages. Runtime support follows `Bbt.OpenTui`. The renderer and the
+standalone engine have no dependency on this package.
 
 Create `OpenTuiKeymap` on the renderer owner (for example in `InvokeAsync`).
 Its `Keymap` has the default parser and enabled/metadata fields. Other addons

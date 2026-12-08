@@ -6,12 +6,13 @@ import sys
 import termios
 
 executable = os.path.abspath(sys.argv[1])
+command = [sys.argv[2], executable] if len(sys.argv) == 3 else [executable]
 master, slave = pty.openpty()
 try:
     before = termios.tcgetattr(slave)
     for term in ("dumb", "xterm-256color"):
         result = subprocess.run(
-            [executable], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            command, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env={**os.environ, "TERM": term, "COLUMNS": "1", "LINES": "1"}, timeout=30,
         )
         assert result.returncode == 0, result.stderr

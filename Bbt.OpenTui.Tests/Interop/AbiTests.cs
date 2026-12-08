@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Bbt.OpenTui.Rendering;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using System.Text.Json;
 using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Text;
@@ -57,7 +56,15 @@ public sealed class AbiTests
     public void PinnedIdentityAndNativeColorRoundTrip()
     {
         Assert.AreEqual("0.8.4", NativeDiagnostics.Version);
-        Assert.AreEqual("11236ed3b21d3e7ea3d3f41d84ffdfc6b1082c41f8cb413438b15b9ed8af683f", NativeDiagnostics.Sha256);
+        string expectedHash = NativeRuntime.HostRid switch
+        {
+            "linux-x64" => "11236ed3b21d3e7ea3d3f41d84ffdfc6b1082c41f8cb413438b15b9ed8af683f",
+            "linux-arm64" => "faeb3b8e15faabda765e4bb69545220e7446e15513bbab0cc36e708208f6f785",
+            "linux-musl-x64" => "5e945171c6a139f135eef7312b8994e7a04a1a72fcf516224b78a718960479cc",
+            "linux-musl-arm64" => "f0c510a7028ac3204f4c0c6158d1c73724325921645fac4f63ff7b1355d7d687",
+            _ => throw new PlatformNotSupportedException("No reviewed test hash for " + NativeRuntime.HostRid)
+        };
+        Assert.AreEqual(expectedHash, NativeDiagnostics.Sha256);
         Assert.AreEqual(8, Marshal.SizeOf<Color>()); // native ansi.zig: [4]u16
 
         using ResourceContext owner = new();

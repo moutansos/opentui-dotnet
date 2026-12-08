@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 
 string ScriptRoot([CallerFilePath] string file = "") => Path.GetDirectoryName(file)!;
 string rootPath = ScriptRoot();
+string? treeSitterRids = null;
 RootCommand root = new("Build and verify Bbt.OpenTui");
 Option<bool> restore = new("--native-restore");
 Option<string> pin = new("--native-pin");
@@ -46,13 +47,18 @@ root.SetAction(result =>
         if (p || c)
             Stage("Matched native source bundle", () => Acquisition.Pin(rootPath, Acquisition.Version, "linux-x64", off, verifyOnly: true).GetAwaiter().GetResult());
         if (b || t || p || c)
+        {
+            treeSitterRids = Environment.GetEnvironmentVariable("TreeSitterRids");
+            if (string.IsNullOrEmpty(treeSitterRids)) treeSitterRids = Acquisition.HostRid();
             Stage("Pinned Tree-sitter grammars", () =>
             {
                 List<string> args = ["native/tree-sitter/build.py"];
+                foreach (string treeSitterRid in treeSitterRids.Split(';')) args.AddRange(["--rid", treeSitterRid]);
                 if (p || c) args.Add("--rebuild");
                 if (off) args.Add("--offline");
                 Run("python3", args.ToArray());
             });
+        }
         if (b || c) Stage("Build", () => Run("dotnet", "build", "Bbt.OpenTui.slnx", "-c", "Release"));
         string[] noBuild = b || c ? ["--no-build"] : [];
         if (t || c) Stage("Native tests", () => Run("dotnet", ["test", "Bbt.OpenTui.Tests", "-c", "Release", ..noBuild]));
@@ -95,6 +101,7 @@ void EnsurePinnedLibclang(bool offline)
 void Run(string file, params string[] args)
 {
     ProcessStartInfo info = new(file) { WorkingDirectory = rootPath, RedirectStandardOutput = true, RedirectStandardError = true };
+    if (treeSitterRids is not null) info.Environment["TreeSitterRids"] = treeSitterRids;
     foreach (string arg in args) info.ArgumentList.Add(arg);
     using Process process = Process.Start(info) ?? throw new Exception($"Could not start {file}");
     Task stdout = Task.Run(async () => { while (await process.StandardOutput.ReadLineAsync() is string line) Console.WriteLine(line); });

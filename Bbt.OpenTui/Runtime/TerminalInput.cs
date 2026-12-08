@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace Bbt.OpenTui.Runtime;
 
-// The supported native RID is linux-x64. Poll avoids an uncancellable blocked stdin ReadAsync.
+// Poll avoids an uncancellable blocked stdin ReadAsync.
 // Raw bytes go to the host's single input pipeline; protocol decoding is implemented separately.
 internal sealed partial class TerminalInput : IHostInput
 {
@@ -13,8 +13,8 @@ internal sealed partial class TerminalInput : IHostInput
 
     public void Reserve()
     {
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            throw new PlatformNotSupportedException("Terminal input currently supports Linux x64.");
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+            throw new PlatformNotSupportedException("Terminal input requires Linux x64 or arm64.");
         if (reserved) return;
         if (Interlocked.CompareExchange(ref active, 1, 0) != 0)
             throw new InvalidOperationException("A terminal input reader is already running.");

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Text;
 using Bbt.OpenTui.TreeSitter;
@@ -313,7 +314,8 @@ public sealed class TreeSitterTests
         Assert.AreEqual("local.ts5", (await client.HighlightAsync("type Example = string;", "test-lang")).Captures.Single().Group);
     }
 
-    private static string BundledLibrary => Path.Combine(AppContext.BaseDirectory, "libbbt-opentui-tree-sitter.so");
+    private static string BundledLibrary => Path.Combine(AppContext.BaseDirectory, "runtimes", NativeRuntime.HostRid,
+        "native", "libbbt-opentui-tree-sitter.so");
 
     private static string CreateScratch()
     {

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Bbt.OpenTui.Interop;
 
 namespace Bbt.OpenTui.TreeSitter;
 
@@ -29,20 +30,17 @@ internal static unsafe partial class Native
 
     private static nint Load()
     {
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
-            RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.Ordinal))
-            throw new PlatformNotSupportedException("The packaged Tree-sitter runtime supports linux-x64/glibc.");
-
+        string rid = NativeRuntime.HostRid;
         const string fileName = "libbbt-opentui-tree-sitter.so";
         Assembly assembly = typeof(Native).Assembly;
-        using StreamReader resource = new(assembly.GetManifestResourceStream("tree-sitter-native.sha256")
-            ?? throw new InvalidDataException("Tree-sitter runtime checksum is missing from the managed package."));
+        using StreamReader resource = new(assembly.GetManifestResourceStream($"tree-sitter-native.{rid}.sha256")
+            ?? throw new PlatformNotSupportedException($"The Tree-sitter package has no runtime for {rid}."));
         string expected = resource.ReadToEnd();
-        List<string> search = [AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "runtimes/linux-x64/native")];
+        List<string> search = [AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native")];
         if (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is string paths)
             search.AddRange(paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
         string path = search.Where(Path.IsPathFullyQualified).Select(dir => Path.Combine(dir, fileName)).FirstOrDefault(File.Exists)
-            ?? throw new DllNotFoundException($"Pinned Tree-sitter runtime missing: {fileName}. Reinstall Bbt.OpenTui.TreeSitter runtime assets.");
+            ?? throw new DllNotFoundException($"Pinned Tree-sitter runtime missing for {rid}: {fileName}. Reinstall Bbt.OpenTui.TreeSitter runtime assets.");
         VerifyFile(path, expected);
         nint module = NativeLibrary.Load(path);
         try
