@@ -3,7 +3,7 @@
 Optional .NET 10 package for QR Code Model 2 matrices and a native-scene `QRCodeRenderable`.
 Install it separately; the package depends on the exact matching `Bbt.OpenTui` version.
 The encoder is managed and can run without creating a Context. The renderable uses the
-same checked OpenTUI 0.8.4 library as core (packaged for linux-x64/glibc).
+same checked OpenTUI 0.8.4 library and Linux runtime targets as core.
 
 ```sh
 dotnet add package Bbt.OpenTui.QrCode --version 0.2.0

@@ -35,6 +35,96 @@
         "filename": "opentui.h",
         "sourceMember": "packages/native/include/opentui.h"
       }
+    },
+    "linux-arm64": {
+      "sha256": "faeb3b8e15faabda765e4bb69545220e7446e15513bbab0cc36e708208f6f785",
+      "bytes": 7442112,
+      "package": "@opentui/core-linux-arm64",
+      "version": "0.8.4",
+      "gitHead": "d4a2af24ba50636da5f222367f91746a1bf89644",
+      "url": "https://registry.npmjs.org/@opentui/core-linux-arm64/-/core-linux-arm64-0.8.4.tgz",
+      "integrity": "sha512-VGnBN3ItBwZog109wtPIou8pn93TseZwA5OZ05X2PYIYPw\u002BIC6mVeO2Dn0qwwozLBDxeyH3ydbHMFlwzS4/fLg==",
+      "member": "package/libopentui.so",
+      "filename": "libopentui.so",
+      "companions": [],
+      "header": {
+        "sha256": "fc4890b313b4dc16a964e48688f60582fd74ddb74c760bcbba88b8c070132edb",
+        "bytes": 186273,
+        "member": "package/opentui.h",
+        "filename": "opentui.h",
+        "sourceMember": "packages/native/include/opentui.h"
+      },
+      "metadataReceiptSha256": "df07fa086c1cb9e96b33999d016250de2dd42b8cf3c1fefedc8edaa33b23f3f3",
+      "elf": {
+        "machine": "AArch64",
+        "minimumGlibc": "2.17",
+        "systemDependencies": [
+          "libc.so.6",
+          "libdl.so.2",
+          "libm.so.6",
+          "libpthread.so.0"
+        ],
+        "exportCount": 2752,
+        "exportsSha256": "6ef86705e861ea378717a7d4e02acd3257f9f24275ae976a14b6e820061c4e77"
+      }
+    },
+    "linux-musl-arm64": {
+      "sha256": "f0c510a7028ac3204f4c0c6158d1c73724325921645fac4f63ff7b1355d7d687",
+      "bytes": 7445928,
+      "package": "@opentui/core-linux-arm64-musl",
+      "version": "0.8.4",
+      "gitHead": "d4a2af24ba50636da5f222367f91746a1bf89644",
+      "url": "https://registry.npmjs.org/@opentui/core-linux-arm64-musl/-/core-linux-arm64-musl-0.8.4.tgz",
+      "integrity": "sha512-IG887NHjPJEw5D1dvNl9jPbcwNFREFKj2fnqEjdrwCnDRywtjNL7k7GgTo24NNlyMAZAq0OkoM0M0Sn6ex/Adg==",
+      "member": "package/libopentui.so",
+      "filename": "libopentui.so",
+      "companions": [],
+      "header": {
+        "sha256": "fc4890b313b4dc16a964e48688f60582fd74ddb74c760bcbba88b8c070132edb",
+        "bytes": 186273,
+        "member": "package/opentui.h",
+        "filename": "opentui.h",
+        "sourceMember": "packages/native/include/opentui.h"
+      },
+      "metadataReceiptSha256": "e8e6e0e0f428151d487f95a6c7147fe0c486edb198b9e5b8456d467056553413",
+      "elf": {
+        "machine": "AArch64",
+        "minimumGlibc": null,
+        "systemDependencies": [
+          "libc.so"
+        ],
+        "exportCount": 2752,
+        "exportsSha256": "6ef86705e861ea378717a7d4e02acd3257f9f24275ae976a14b6e820061c4e77"
+      }
+    },
+    "linux-musl-x64": {
+      "sha256": "5e945171c6a139f135eef7312b8994e7a04a1a72fcf516224b78a718960479cc",
+      "bytes": 8531232,
+      "package": "@opentui/core-linux-x64-musl",
+      "version": "0.8.4",
+      "gitHead": "d4a2af24ba50636da5f222367f91746a1bf89644",
+      "url": "https://registry.npmjs.org/@opentui/core-linux-x64-musl/-/core-linux-x64-musl-0.8.4.tgz",
+      "integrity": "sha512-FAiH7wMt/ZbpP2w6TL62deNExTg5w6mujKUBSK89\u002BgJV8FN4jk/K2xz9f522aYhC6SdbpyIKwS0oGIJldYLkcg==",
+      "member": "package/libopentui.so",
+      "filename": "libopentui.so",
+      "companions": [],
+      "header": {
+        "sha256": "fc4890b313b4dc16a964e48688f60582fd74ddb74c760bcbba88b8c070132edb",
+        "bytes": 186273,
+        "member": "package/opentui.h",
+        "filename": "opentui.h",
+        "sourceMember": "packages/native/include/opentui.h"
+      },
+      "metadataReceiptSha256": "cd2b6e1c8565340bb762add9a9e00fc81051702b0f2d354b3dc212d74b6868ae",
+      "elf": {
+        "machine": "Advanced Micro Devices X86-64",
+        "minimumGlibc": null,
+        "systemDependencies": [
+          "libc.so"
+        ],
+        "exportCount": 1939,
+        "exportsSha256": "fae59004d0021552a3d84aa0a2dc9317260b855a59b92e34c6fb9809d4783374"
+      }
     }
   },
   "toolchain": "Official npm prebuild; pinned source .zig-version and build.zig.zon require Zig 0.17.0. Build flags/scripts are in the corresponding-source bundle; bit-identical rebuild not attested.",
@@ -3312,16 +3402,16 @@
     }
   ],
   "sourceBundle": {
-    "sha256": "011e5fd0cbbcf2114e7d3e04bf1a7208bb7b031c2bd4adc63fc7b4ba23f06004",
-    "bytes": 51118592,
+    "sha256": "98a964c3383986c1fc02eb94512ea528c3627a788c73c39ef1f39323671a5fb7",
+    "bytes": 51119104,
     "filename": "opentui-0.8.4-corresponding-source.tar",
     "manifest": {
-      "sha256": "82b9567a9a5c54b119ce08850ab8ce6e9fd108257080d95ab8518d0d04361eda",
+      "sha256": "f1e3d767199a7cf2707fa4c043d3b696645e42cd583440c096433b6372b280fc",
       "bytes": 2846
     },
     "guide": {
-      "sha256": "c7f3b557070c597b53f614e185b80e0d6b952e5fd67a1a0fb10aea5f70e97241",
-      "bytes": 7164
+      "sha256": "8ee4fa2079a7d183727bb076da2b7c3bf4652abffe3fec926f96ffbd12d6f5b3",
+      "bytes": 7557
     }
   }
 }

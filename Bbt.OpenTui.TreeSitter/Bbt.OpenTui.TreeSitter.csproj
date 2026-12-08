@@ -8,14 +8,21 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/moutansos/opentui-dotnet</RepositoryUrl>
     <TreeSitterRoot>$(MSBuildThisFileDirectory)../native/tree-sitter</TreeSitterRoot>
-    <TreeSitterNative>$(MSBuildThisFileDirectory)../.build_output/tree-sitter/linux-x64/libbbt-opentui-tree-sitter.so</TreeSitterNative>
+    <TreeSitterOutput>$(MSBuildThisFileDirectory)../.build_output/tree-sitter</TreeSitterOutput>
+    <TreeSitterRids Condition="'$(TreeSitterRids)' == ''">linux-x64</TreeSitterRids>
+    <_TreeSitterLibrary>libbbt-opentui-tree-sitter.so</_TreeSitterLibrary>
     <BeforePack>PrepareTreeSitterPackSnapshot;$(BeforePack)</BeforePack>
   </PropertyGroup>
   <ItemGroup>
+    <_TreeSitterRid Include="$(TreeSitterRids)">
+      <LogicalName>tree-sitter-native.%(Identity).sha256</LogicalName>
+      <Link>runtimes/%(Identity)/native/$(_TreeSitterLibrary)</Link>
+      <PackagePath>runtimes/%(Identity)/native/</PackagePath>
+    </_TreeSitterRid>
     <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
     <EmbeddedResource Include="Queries/*.scm" LogicalName="%(Filename)%(Extension)" WithCulture="false" />
-    <EmbeddedResource Include="$(TreeSitterNative).sha256" LogicalName="tree-sitter-native.sha256" WithCulture="false" />
-    <None Include="$(TreeSitterNative)" Link="libbbt-opentui-tree-sitter.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/$(_TreeSitterLibrary).sha256')" WithCulture="false" />
+    <None Include="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/$(_TreeSitterLibrary)')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <None Include="../LICENSE" Pack="true" PackagePath="/" />
     <None Include="$(TreeSitterRoot)/sources.lock.json;$(TreeSitterRoot)/build.py" Pack="true" PackagePath="native/" />
@@ -29,22 +36,24 @@
     </ItemGroup>
   </Target>
   <Target Name="CheckTreeSitterAsset" BeforeTargets="PrepareForBuild" Condition="'$(_TreeSitterPackDirectory)' == ''">
-    <Error Condition="!Exists('$(TreeSitterNative)') Or !Exists('$(TreeSitterNative).sha256')" Text="Pinned Tree-sitter asset missing. Run: python3 native/tree-sitter/build.py" />
+    <Error Condition="'@(_TreeSitterRid)' == ''" Text="Select at least one Tree-sitter RID." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(_TreeSitterRid.Identity)', '^linux(-musl)?-(x64|arm64)$'))" Text="Unknown Tree-sitter RID: %(_TreeSitterRid.Identity)" />
+    <Error Condition="!Exists('$(TreeSitterOutput)/%(_TreeSitterRid.Identity)/$(_TreeSitterLibrary)') Or !Exists('$(TreeSitterOutput)/%(_TreeSitterRid.Identity)/$(_TreeSitterLibrary).sha256')" Text="Pinned Tree-sitter asset missing. Run: python3 native/tree-sitter/build.py --rid %(_TreeSitterRid.Identity)" />
   </Target>
   <!-- Pack initializes this before Build; the fallback also covers GenerateNuspec invoked directly. -->
   <Target Name="PrepareTreeSitterPackSnapshot" BeforeTargets="_GetPackageFiles" DependsOnTargets="CheckTreeSitterAsset">
     <PropertyGroup>
       <_TreeSitterPackId>$([System.Guid]::NewGuid())</_TreeSitterPackId>
       <_TreeSitterPackDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'tree-sitter-pack', '$(_TreeSitterPackId)'))</_TreeSitterPackDirectory>
-      <_TreeSitterPackNative>$(_TreeSitterPackDirectory)libbbt-opentui-tree-sitter.so</_TreeSitterPackNative>
     </PropertyGroup>
-    <Exec Command="python3 &quot;$(TreeSitterRoot)/build.py&quot; --pack-snapshot &quot;$(TreeSitterNative)&quot; &quot;$(_TreeSitterPackDirectory)&quot;" />
+    <Exec Command="python3 &quot;$(TreeSitterRoot)/build.py&quot; --pack-snapshot &quot;$(_TreeSitterPackDirectory)&quot; @(_TreeSitterRid->'--rid %(Identity)', ' ')" />
     <ItemGroup>
-      <EmbeddedResource Remove="$(TreeSitterNative).sha256" />
-      <EmbeddedResource Include="$(_TreeSitterPackNative).sha256" LogicalName="tree-sitter-native.sha256" WithCulture="false" />
-      <None Remove="$(TreeSitterNative)" />
-      <None Include="$(_TreeSitterPackNative)" Link="libbbt-opentui-tree-sitter.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/linux-x64/native/" />
+      <EmbeddedResource Remove="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/$(_TreeSitterLibrary).sha256')" />
+      <EmbeddedResource Include="@(_TreeSitterRid->'$(_TreeSitterPackDirectory)%(Identity)/$(_TreeSitterLibrary).sha256')" WithCulture="false" />
+      <None Remove="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/$(_TreeSitterLibrary)')" />
+      <None Include="@(_TreeSitterRid->'$(_TreeSitterPackDirectory)%(Identity)/$(_TreeSitterLibrary)')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" />
     </ItemGroup>
+    <OnError ExecuteTargets="RemoveTreeSitterPackSnapshot" />
   </Target>
   <!-- NuGet has selected the actual DLL (also with NoBuild) but has not calculated or read its pack inputs yet. -->
   <Target Name="SnapshotTreeSitterPackageAssembly" BeforeTargets="_CalculateInputsOutputsForPack" DependsOnTargets="PrepareTreeSitterPackSnapshot">

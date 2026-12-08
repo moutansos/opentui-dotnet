@@ -1,6 +1,6 @@
 # Bbt.OpenTui.TreeSitter
 
-Optional syntax highlighting for Bbt.OpenTui on **Linux x64 with glibc**. Install
+Optional syntax highlighting for Bbt.OpenTui on Linux. Install
 `Bbt.OpenTui.TreeSitter` to opt in. It uses Tree-sitter C 0.25.10 with six bundled
 grammars and queries from OpenTUI 0.8.4. There is no JavaScript runtime or asset
 download in an application. `Bbt.OpenTui` itself has no Tree-sitter dependency.
@@ -83,15 +83,31 @@ each and are verified before use.
 ## Building and packing from the checkout
 
 The optional package contains source pins and license notices in `native/`.
-`python3 native/tree-sitter/build.py` prepares the native asset for local builds
-and can reuse an existing output; `--rebuild` forces a fresh build. For releases,
-run `dotnet script --disable-isolated-load-context build.csx -- --pack` (or
-`--ci`). Both rebuild from SHA-256-locked source archives before building or
-testing. The pack target compares the cached ELF and sidecar against a second
-clean native build, then stages the clean ELF and checksum in a private pack
-directory. Normal `dotnet pack` compiles against that checksum; `--no-build`
-requires an already matching DLL. Both verify the checksum embedded in the
-exact DLL selected by NuGet and archive a private copy of that DLL with the
-staged ELF. Direct `dotnet pack` requires the prepared asset and source cache. Use
-`--offline` on `build.csx` to require cached, valid archives. A matching ELF and
-checksum sidecar alone cannot stand in for those archives.
+`python3 native/tree-sitter/build.py` prepares the `linux-x64` asset for local
+builds and can reuse an existing output; `--rebuild` forces a fresh build.
+For releases, run `dotnet script --disable-isolated-load-context build.csx -- --pack`
+(or `--ci`). Both use SHA-256-locked source archives. Use `--offline` to require
+cached, valid archives.
+
+For local qualification, repeat `--rid` for the RIDs to build and pass the same
+set to MSBuild as the `TreeSitterRids` environment variable or property. For
+example, from an x64/glibc checkout with a musl cross compiler available:
+
+```sh
+export TreeSitterRids='linux-x64;linux-musl-x64'
+export TREE_SITTER_CC_LINUX_MUSL_X64=musl-gcc
+python3 native/tree-sitter/build.py --rid linux-x64 --rid linux-musl-x64
+dotnet pack Bbt.OpenTui.TreeSitter -c Release
+```
+
+For each RID the script prefers `TREE_SITTER_CC_<RID>` (uppercase, underscores
+for hyphens), then `TREE_SITTER_CC`, `CC`, or `cc`. A cross compiler wrapper can
+select a target sysroot and a linker that accepts the GNU ELF linker flags in
+the build. The build checks the resulting ELF machine and libc with `readelf`.
+
+The pack target rebuilds each selected ELF offline, compares it and its
+checksum against the prepared inputs, and stages the clean set privately.
+Normal `dotnet pack` embeds those RID-specific checksums in the assembly;
+`--no-build` requires a DLL with the exact same RID set and checksums. Both modes
+archive a verified private copy of NuGet's selected DLL with the clean ELFs.
+Direct `dotnet pack` requires the prepared assets and source archive cache.

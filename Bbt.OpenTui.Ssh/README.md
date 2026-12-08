@@ -3,7 +3,7 @@
 Host an OpenTUI application for interactive SSH clients. Install
 `Bbt.OpenTui.Ssh` **0.2.0** and the matching `Bbt.OpenTui` **0.2.0** from the
 same feed. The SSH package has no native assets of its own; it uses the core
-package's pinned OpenTUI **0.8.4**, checked ABI **2**, for **Linux x64/glibc**.
+package's pinned OpenTUI **0.8.4**, checked ABI **2**, on the same Linux targets.
 Use .NET 10 with the JIT. Trimming and NativeAOT are unsupported: the SSH
 dependency discovers services and constructs protocol messages by reflection.
 

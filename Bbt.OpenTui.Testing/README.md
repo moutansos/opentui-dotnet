@@ -3,7 +3,7 @@
 Test a real OpenTUI application tree without a terminal or an assertion framework.
 Install `Bbt.OpenTui.Testing` **0.2.0** from the same feed as the matching
 `Bbt.OpenTui` **0.2.0**. Testing depends on that exact managed version, which
-provides the OpenTUI **0.8.4** checked ABI 2 library for Linux x64/glibc. Testing
+provides the OpenTUI **0.8.4** checked ABI 2 libraries for its Linux runtime targets. Testing
 contains no native library. Use .NET 10. The main package's native notices and
 corresponding-source/relink information apply to its native payload.
 

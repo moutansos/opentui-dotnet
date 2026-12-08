@@ -1,4 +1,5 @@
 <Project>
   <!-- Generated from opentui.lock.json by the reviewed pin recipe. -->
   <PropertyGroup><NativeVersion>0.8.4</NativeVersion></PropertyGroup>
+  <ItemGroup><OpenTuiNativeRid Include="linux-x64;linux-arm64;linux-musl-arm64;linux-musl-x64" /></ItemGroup>
 </Project>

@@ -3,8 +3,8 @@
 Native terminal rendering and editing for .NET 10. The `0.2.0` line pairs the
 managed package with OpenTUI **0.8.4**, commit
 [`d4a2af24ba50636da5f222367f91746a1bf89644`](https://github.com/anomalyco/opentui/tree/d4a2af24ba50636da5f222367f91746a1bf89644),
-checked Context ABI **2**. The package contains the matched **linux-x64/glibc**
-library; consumers need no Zig, Bun, npm or system OpenTUI install. The native
+checked Context ABI **2**. The package contains the matched Linux x64 and ARM64
+libraries for both glibc and musl; consumers need no Zig, Bun, npm or system OpenTUI install. The native
 ABI is experimental; exact version, source, header and binary identity matter.
 See the [0.1 → 0.2 migration guide](MIGRATION-0.2.md).
 
@@ -150,6 +150,6 @@ real host PTY checks, verifies acquisition and corresponding source, then packs
 and runs isolated JIT, trimmed, single-file and NativeAOT consumers. The eight
 focused native gates cover additional ABI, ownership, buffer, resource, Session,
 scene and frame behavior. [Native build and release details](native/README.md)
-document the exact inputs and source bundle. The supported runtime is
-linux-x64/glibc; ELF imports require glibc 2.17, but the oldest runtime has not
-been runner-tested.
+document the exact inputs, [Linux runtime qualification](native/README.md#qualify-a-linux-package),
+and corresponding-source bundle. The glibc assets import symbols through glibc
+2.17, but the oldest runtime has not been runner-tested.

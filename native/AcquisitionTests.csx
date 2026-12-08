@@ -33,7 +33,7 @@ if (Args.Contains("--cold-online"))
     {
         await Acquisition.Pin(cold, "0.8.4", "linux-x64", false, online);
         int calls = network.Calls;
-        Check(calls == 8, "cold pin uses two metadata, two npm, one source and three build-source requests");
+        Check(calls == 14, "cold pin uses five metadata, five npm, one source and three build-source requests");
         await Acquisition.Restore(cold, "linux-x64", true, true, online);
         await Acquisition.Pin(cold, "0.8.4", "linux-x64", true, online);
         Check(network.Calls == calls, "warm offline restore/pin makes zero further HTTP requests");
@@ -57,6 +57,22 @@ CopyCache(cacheRoot, temp);
 await Acquisition.Restore(temp, "linux-x64", false, true, client);
 await Acquisition.Restore(temp, "linux-x64", false, true, client);
 Check(handler.Calls == 0, "offline restore must not request metadata or HTTP");
+foreach (var item in manifest["artifacts"]!.AsObject().Where(p => p.Key != "linux-x64"))
+{
+    string rid = item.Key;
+    string libraryPath = Path.Combine(temp, ".build_output/native/0.8.4", rid, "libopentui.so");
+    string canonicalHeader = Path.Combine(stage, "opentui.h");
+    File.Delete(canonicalHeader);
+    await Acquisition.Restore(temp, rid, false, true, client);
+    byte[] image = File.ReadAllBytes(libraryPath);
+    Check(Acquisition.Hash(image) == Acquisition.S(item.Value!, "sha256"), "offline exact RID restore: " + rid);
+    Check(Acquisition.Hash(File.ReadAllBytes(canonicalHeader)) == Acquisition.HeaderHash, "alternate RID restore also stages the canonical header: " + rid);
+    File.Copy(Path.Combine(stage, "libopentui.so"), libraryPath, overwrite: true);
+    await Fail(() => Acquisition.Restore(temp, rid, false, true, client), "Checksum/length mismatch", "reject glibc x64 image substituted for " + rid);
+    await Fail(() => Acquisition.Inspect(File.ReadAllBytes(libraryPath), rid), rid == "linux-musl-x64" ? "ELF dependencies" : "ELF class/data/type/machine mismatch", "ELF architecture/libc check rejects a wrong image for " + rid);
+    File.Delete(libraryPath);
+}
+await Acquisition.Restore(temp, "linux-x64", true, true, client);
 byte[] library = File.ReadAllBytes(Path.Combine(stage, "libopentui.so")), header = File.ReadAllBytes(Path.Combine(stage, "opentui.h"));
 File.Delete(Path.Combine(stage, "opentui.h"));
 await Acquisition.Restore(temp, "linux-x64", false, true, client);
@@ -286,7 +302,9 @@ void SetPriorLock(string destination, bool legacy)
 }
 void CopyCache(string source, string destination)
 {
-    string[] names = new[] { "metadata-0.8.4.json", NpmCache(Acquisition.CoreIntegrity), NpmCache(Acquisition.PlatformIntegrity), Acquisition.SourceHash + ".source" }
+    string[] names = new[] { "metadata-0.8.4.json", NpmCache(Acquisition.CoreIntegrity), Acquisition.SourceHash + ".source" }
+        .Concat(manifest["artifacts"]!.AsObject().Select(p => NpmCache(Acquisition.S(p.Value!, "integrity"))))
+        .Concat(manifest["artifacts"]!.AsObject().Where(p => p.Key != "linux-x64").Select(p => "metadata-0.8.4-" + p.Key + ".json"))
         .Concat(manifest["externalSources"]!.AsArray().Select(n => Acquisition.S(n!, "sha256") + ".source")).ToArray();
     Directory.CreateDirectory(Path.Combine(destination, ".build_output/cache"));
     foreach (string name in names)

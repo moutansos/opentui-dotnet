@@ -18,7 +18,7 @@ internal static class ContentsVerifier
     internal const string QrCodeId = "Bbt.OpenTui.QrCode";
     internal const string SshId = "Bbt.OpenTui.Ssh";
     private const string SshDependencyId = "Microsoft.DevTunnels.Ssh";
-    private const string LibraryPath = "runtimes/linux-x64/native/libopentui.so";
+    internal static string NativeAssetPath(string rid, JsonElement asset) => $"runtimes/{rid}/native/{asset.GetProperty("filename").GetString()}";
     private const string RelationshipsPath = "_rels/.rels";
     private const string CorePropertiesPrefix = "package/services/metadata/core-properties/";
     private const string CorePropertiesExtension = ".psmdcp";
@@ -51,7 +51,7 @@ internal static class ContentsVerifier
         byte[] locked = File.ReadAllBytes(Path.Combine(root, "native/opentui.lock.json"));
         using JsonDocument document = JsonDocument.Parse(locked);
         JsonElement manifest = document.RootElement;
-        JsonElement asset = manifest.GetProperty("artifacts").GetProperty("linux-x64");
+        JsonElement assets = manifest.GetProperty("artifacts");
         using ZipArchive archive = ZipFile.OpenRead(package);
         var names = archive.Entries.Select(e => e.FullName).ToArray();
         Require(names.Length == names.Distinct(StringComparer.OrdinalIgnoreCase).Count(), "Duplicate or case-conflicting package entry");
@@ -59,10 +59,17 @@ internal static class ContentsVerifier
             Require(!name.Contains('\\') && !name.Contains(':') && !name.Split('/').Any(p => p is "" or ".." or "."), "Unsafe package entry: " + name);
         var expected = new HashSet<string>(StringComparer.Ordinal)
         {
-            NuspecPath, AssemblyPath, LibraryPath, "README.md", "MIGRATION-0.2.md", RelationshipsPath, "[Content_Types].xml",
+            NuspecPath, AssemblyPath, "README.md", "MIGRATION-0.2.md", RelationshipsPath, "[Content_Types].xml",
             "native/opentui.h", "native/opentui.lock.json", "native/api-coverage.md", "native/README.md",
             "native/GENERATED-ABI.md", "native/abi-policy.json", "native/yoga-policy.json", "native/yoga-abi.h", "native/SOURCE-RELINK.md", "native/SOURCE-BUNDLE.json"
         };
+        foreach (JsonProperty asset in assets.EnumerateObject())
+        {
+            string path = NativeAssetPath(asset.Name, asset.Value);
+            Require(expected.Add(path), "Duplicate locked native asset: " + path);
+            Check(Read(path), asset.Value, "native library for " + asset.Name);
+            Check(Read("native/opentui.h"), asset.Value.GetProperty("header"), "header for " + asset.Name);
+        }
         using MemoryStream relations = new(Read(RelationshipsPath));
         XElement? relationships = XDocument.Load(relations).Root;
         Require(relationships?.Name == RelationshipNamespace + "Relationships", "Invalid NuGet package relationships root");
@@ -82,8 +89,6 @@ internal static class ContentsVerifier
             + "; missing: " + string.Join(", ", expected.Except(names, StringComparer.Ordinal)));
         using MemoryStream core = new(Read(coreProperties));
         Require(XDocument.Load(core).Root?.Name == CorePropertiesNamespace + "coreProperties", "Invalid NuGet core-properties XML root");
-        Check(Read(LibraryPath), asset, "library");
-        Check(Read("native/opentui.h"), asset.GetProperty("header"), "header");
         Require(Read("native/opentui.lock.json").SequenceEqual(locked), "Packaged lock mismatch");
         Check(Read("native/SOURCE-RELINK.md"), manifest.GetProperty("sourceBundle").GetProperty("guide"), "relink guide");
         Check(Read("native/SOURCE-BUNDLE.json"), manifest.GetProperty("sourceBundle").GetProperty("manifest"), "source bundle manifest");
@@ -357,12 +362,16 @@ internal static class ContentsVerifier
         }
     }
 
+    private const string TreeSitterLibrary = "libbbt-opentui-tree-sitter.so";
+    private const string TreeSitterChecksumPrefix = "tree-sitter-native.";
+    private static readonly string[] TreeSitterSupportedRids = ["linux-x64", "linux-arm64", "linux-musl-x64", "linux-musl-arm64"];
+
     internal static void VerifyTreeSitter(string package, string root, string sourceCommit, string version)
     {
         const string id = "Bbt.OpenTui.TreeSitter";
         const string nuspec = id + ".nuspec";
         const string dll = "lib/net10.0/" + id + ".dll";
-        const string binary = "runtimes/linux-x64/native/libbbt-opentui-tree-sitter.so";
+        string[] rids = TreeSitterPackageRids();
         using ZipArchive archive = ZipFile.OpenRead(package);
         using Stream relationships = Open(RelationshipsPath);
         XElement links = XDocument.Load(relationships).Root!;
@@ -379,7 +388,8 @@ internal static class ContentsVerifier
         };
         foreach (string notice in Directory.EnumerateFiles(Path.Combine(root, "native/tree-sitter/notices"), "*.txt"))
             files.Add("native/notices/" + Path.GetFileName(notice), notice);
-        HashSet<string> expected = new(files.Keys, StringComparer.Ordinal) { nuspec, dll, binary, RelationshipsPath, "[Content_Types].xml", properties };
+        HashSet<string> expected = new(files.Keys, StringComparer.Ordinal) { nuspec, dll, RelationshipsPath, "[Content_Types].xml", properties };
+        expected.UnionWith(rids.Select(NativePath));
         if (archive.GetEntry(".signature.p7s") is not null) expected.Add(".signature.p7s");
         Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
             "Unexpected Tree-sitter package assets");
@@ -405,14 +415,14 @@ internal static class ContentsVerifier
         using MemoryStream assembly = new(Read(dll));
         using PEReader pe = new(assembly);
         Require(ReadAssemblyInformationalVersion(pe.GetMetadataReader()) == version + "+" + sourceCommit, "Tree-sitter assembly source revision mismatch");
-        using Stream native = Open(binary);
-        VerifyTreeSitterChecksum(pe, native);
+        VerifyTreeSitterChecksums(pe, rids, rid => Open(NativePath(rid)));
 
         using JsonDocument pin = JsonDocument.Parse(Read("native/sources.lock.json"));
         foreach (JsonProperty query in pin.RootElement.GetProperty("queries").EnumerateObject())
             Require(Convert.ToHexStringLower(SHA256.HashData(EmbeddedResource(pe, query.Name))) == query.Value.GetString(), "Bundled query mismatch: " + query.Name);
-        Console.WriteLine($"Tree-sitter package contents verified: {package} ({new FileInfo(package).Length:N0} bytes; native asset {archive.GetEntry(binary)!.Length:N0} bytes)");
+        Console.WriteLine($"Tree-sitter package contents verified: {package} ({new FileInfo(package).Length:N0} bytes; {string.Join(", ", rids)})");
 
+        string NativePath(string rid) => $"runtimes/{rid}/native/{TreeSitterLibrary}";
         Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing Tree-sitter package entry: " + name);
         byte[] Read(string name)
         {
@@ -427,19 +437,42 @@ internal static class ContentsVerifier
     {
         byte[] bytes = File.ReadAllBytes(assembly);
         using PEReader pe = new(new MemoryStream(bytes));
-        using Stream native = File.OpenRead(Path.Combine(snapshot, "libbbt-opentui-tree-sitter.so"));
-        VerifyTreeSitterChecksum(pe, native);
+        string[] rids = Directory.EnumerateDirectories(snapshot).Select(Path.GetFileName).OfType<string>().ToArray();
+        ValidateTreeSitterRids(rids);
+        VerifyTreeSitterChecksums(pe, rids, rid => File.OpenRead(Path.Combine(snapshot, rid, TreeSitterLibrary)));
         // Copy the exact bytes checked above, not a second read of the mutable build output.
         using FileStream output = new(Path.Combine(snapshot, Path.GetFileName(assembly)), FileMode.CreateNew, FileAccess.Write);
         output.Write(bytes);
         Console.WriteLine("Tree-sitter package DLL checksum matches the private native snapshot.");
     }
 
-    private static void VerifyTreeSitterChecksum(PEReader pe, Stream native)
+    internal static string[] TreeSitterPackageRids()
     {
-        string embedded = Encoding.ASCII.GetString(EmbeddedResource(pe, "tree-sitter-native.sha256"));
-        string actual = Convert.ToHexStringLower(SHA256.HashData(native));
-        Require(embedded == actual, "Tree-sitter package DLL checksum does not match the verified native asset. Rebuild before packing.");
+        string? configured = Environment.GetEnvironmentVariable("TreeSitterRids");
+        string[] rids = string.IsNullOrEmpty(configured) ? ["linux-x64"] : configured.Split(';');
+        ValidateTreeSitterRids(rids);
+        return rids;
+    }
+
+    private static void ValidateTreeSitterRids(string[] rids) => Require(rids.Length > 0 &&
+        rids.Distinct(StringComparer.Ordinal).Count() == rids.Length &&
+        rids.All(rid => TreeSitterSupportedRids.Contains(rid, StringComparer.Ordinal)), "Invalid Tree-sitter RID set");
+
+    private static void VerifyTreeSitterChecksums(PEReader pe, string[] rids, Func<string, Stream> open)
+    {
+        MetadataReader reader = pe.GetMetadataReader();
+        string[] names = reader.ManifestResources.Select(handle => reader.GetString(reader.GetManifestResource(handle).Name))
+            .Where(name => name.StartsWith(TreeSitterChecksumPrefix, StringComparison.Ordinal)).ToArray();
+        string[] expected = rids.Select(rid => $"{TreeSitterChecksumPrefix}{rid}.sha256").ToArray();
+        Require(names.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal)),
+            "Tree-sitter package DLL RID set does not match the verified native assets. Rebuild before packing.");
+        foreach (string rid in rids)
+        {
+            using Stream native = open(rid);
+            string embedded = Encoding.ASCII.GetString(EmbeddedResource(pe, $"{TreeSitterChecksumPrefix}{rid}.sha256"));
+            string actual = Convert.ToHexStringLower(SHA256.HashData(native));
+            Require(embedded == actual, $"Tree-sitter package DLL checksum does not match the verified native asset for {rid}. Rebuild before packing.");
+        }
     }
 
     private static byte[] EmbeddedResource(PEReader pe, string name)
@@ -569,6 +602,16 @@ internal static class ContentsVerifier
 
         foreach (string entry in new[] { "native/opentui.h", "native/notices/LICENSE-FFMPEG", "native/opentui.lock.json", "native/SOURCE-BUNDLE.json", "native/SOURCE-RELINK.md", "lib/net10.0/Bbt.OpenTui.dll", "MIGRATION-0.2.md" })
             Reject(entry, archive => { archive.GetEntry(entry)!.Delete(); using var writer = new StreamWriter(archive.CreateEntry(entry).Open()); writer.Write("tampered"); });
+        using JsonDocument manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "native/opentui.lock.json")));
+        JsonElement assets = manifest.RootElement.GetProperty("artifacts");
+        string baseline = NativeAssetPath("linux-x64", assets.GetProperty("linux-x64"));
+        foreach (JsonProperty asset in assets.EnumerateObject())
+        {
+            string path = NativeAssetPath(asset.Name, asset.Value);
+            Reject("missing " + asset.Name, archive => archive.GetEntry(path)!.Delete(), "Missing package entry");
+            if (path != baseline)
+                Reject("misrouted " + asset.Name, archive => { archive.GetEntry(path)!.Delete(); CopyEntry(archive, baseline, path); }, "native library for " + asset.Name);
+        }
         Reject("stale", archive => { using var stream = archive.CreateEntry("native/notices/STALE").Open(); });
         Reject("duplicate", archive => { using var stream = archive.CreateEntry("native/opentui.h").Open(); });
         Reject("case conflict", archive => CopyEntry(archive, "native/opentui.h", "Native/opentui.h"), "case-conflicting package entry");

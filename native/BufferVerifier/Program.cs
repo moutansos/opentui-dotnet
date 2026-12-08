@@ -96,16 +96,18 @@ internal static class Program
     private static void Golden()
     {
         FrameSnapshot actual = GoldenActual();
-        FrameSnapshot expected = FrameSnapshot.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Snapshots/unicode.json")));
+        FrameSnapshot reference = FrameSnapshot.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Snapshots/unicode.json")));
+        FrameSnapshot expected = new(new CellFrame(reference.Width, reference.Height, reference.Cells.ToArray(), reference.NativeVersion,
+            NativeRuntime.HostRid, reference.WidthMethod));
         Equal(0, expected.Diff(actual).Count, string.Join("\n", expected.Diff(actual)));
         Equal(0, actual.Diff(FrameSnapshot.Deserialize(actual.Serialize())).Count, "JSON roundtrip");
-        Equal("0.8.4", actual.NativeVersion, "captured native version"); Equal("linux-x64", actual.Rid, "captured RID");
+        Equal("0.8.4", actual.NativeVersion, "captured native version"); Equal(NativeRuntime.HostRid, actual.Rid, "captured RID");
         Equal(1, actual.Diff(FrameSnapshot.Deserialize(actual.Serialize().Replace("0.8.4", "0.5.11", StringComparison.Ordinal))).Count, "old provenance cannot pass");
         using BufferHarness otherMethod = new(4, 1, WidthMethod.NoZwj);
         FrameSnapshot other = otherMethod.Draw(b => b.Clear(Color.Black));
         Equal(WidthMethod.NoZwj, other.WidthMethod, "actual width method");
         Check(other.Diff(FrameSnapshot.Deserialize(other.Serialize().Replace("NoZwj", "Unicode", StringComparison.Ordinal))).Any(d => d.StartsWith("WidthMethod:", StringComparison.Ordinal)), "width metadata participates in diff");
-        Check(actual.Diff(FrameSnapshot.Deserialize(actual.Serialize().Replace("linux-x64", "other-rid", StringComparison.Ordinal))).Any(d => d.StartsWith("Rid:", StringComparison.Ordinal)), "RID metadata participates in diff");
+        Check(actual.Diff(FrameSnapshot.Deserialize(actual.Serialize().Replace(actual.Rid, "other-rid", StringComparison.Ordinal))).Any(d => d.StartsWith("Rid:", StringComparison.Ordinal)), "RID metadata participates in diff");
     }
 
     private static void CompositionAndColors()

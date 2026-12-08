@@ -593,7 +593,7 @@ public sealed class HeadlessDriverTests
             Assert.AreEqual("e\u0301界", saved.GetText(0, 0, 3));
             Assert.IsTrue(saved[2, 0].IsContinuation);
             Assert.AreEqual("0.8.4", saved.NativeVersion);
-            Assert.AreEqual("linux-x64", saved.Rid);
+            Assert.AreEqual(NativeRuntime.HostRid, saved.Rid);
             Assert.AreEqual(session.WidthMethod, saved.WidthMethod);
             await driver.DisposeAsync();
             Assert.AreEqual(0, saved.Diff(FrameSnapshot.Deserialize(saved.Serialize())).Count);

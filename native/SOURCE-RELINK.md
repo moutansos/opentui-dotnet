@@ -1,9 +1,10 @@
 # Corresponding source and modified-library relinking
 
-This integration branch acquires OpenTUI **0.8.4**, commit
-`d4a2af24ba50636da5f222367f91746a1bf89644`, for linux-x64/glibc. It is not a
-compatible replacement for the existing 0.5.11 managed bindings. Publishing the
-matched managed/native release is gated by #104, not this acquisition slice.
+The package locks OpenTUI **0.8.4**, commit
+`d4a2af24ba50636da5f222367f91746a1bf89644`, with checked ABI 2. The same source
+bundle covers the official `linux-x64`, `linux-arm64`, `linux-musl-x64`, and
+`linux-musl-arm64` libraries. This is incompatible with the old 0.5.11 managed
+bindings. Publishing the matched managed/native release is tracked in #104.
 
 ## Distribution decision
 
@@ -63,37 +64,46 @@ packages/native/.cache/ffmpeg/downloads/zlib-1.3.2.tar.gz
 packages/native/.cache/ffmpeg/downloads/nasm-3.02.tar.xz
 ```
 
-From the OpenTUI source root, prepare the embedded Zig dependencies, then from
-`packages/native` build both FFmpeg prefixes and relink the complete native library:
+From the OpenTUI source root, prepare the embedded Zig dependencies. Then from
+`packages/native` prepare the FFmpeg prefixes and relink the target libraries:
 
 ```sh
 sh packages/native/scripts/prepare-zig-deps.sh
 cd packages/native
-bun scripts/build-ffmpeg.ts --target=x86_64-linux
-bun scripts/build-ffmpeg.ts --target=x86_64-linux-musl
-zig build -Doptimize=ReleaseFast -Dlibrary-target=x86_64-linux-gnu.2.17 -Drequire-video
+for target in x86_64-linux aarch64-linux x86_64-linux-musl aarch64-linux-musl; do
+  bun scripts/build-ffmpeg.ts --target="$target"
+done
+for target in x86_64-linux-gnu.2.17 aarch64-linux-gnu.2.17 x86_64-linux-musl aarch64-linux-musl; do
+  zig build -Doptimize=ReleaseFast -Dlibrary-target="$target" -Drequire-video
+done
 ```
 
-Both prefixes are required even for this glibc library-only command. The pinned
-`build.zig` configures its native test modules unconditionally, selects musl for
-Linux native executables, and checks their video dependencies while configuring
-the build graph. With `-Drequire-video`, a missing `x86_64-linux-musl` prefix fails
-configuration before the selected glibc library can build. Alternatively, on an
-x86_64 Linux host the upstream builder's default `bun scripts/build-ffmpeg.ts`
-prepares both host prefixes. This explains the required build inputs; it is not
-a claim that a source rebuild has been run here.
+For a single library select the corresponding target below. Also prepare the
+build host's musl prefix (`x86_64-linux-musl` or `aarch64-linux-musl` on Linux):
+the pinned `build.zig` configures native test modules unconditionally and checks
+their video dependencies even for a library-only build with `-Drequire-video`.
+
+| NuGet RID | FFmpeg prefix and OpenTUI output directory | Zig library target |
+| --- | --- | --- |
+| `linux-x64` | `x86_64-linux` | `x86_64-linux-gnu.2.17` |
+| `linux-arm64` | `aarch64-linux` | `aarch64-linux-gnu.2.17` |
+| `linux-musl-x64` | `x86_64-linux-musl` | `x86_64-linux-musl` |
+| `linux-musl-arm64` | `aarch64-linux-musl` | `aarch64-linux-musl` |
+
+These commands describe the pinned build inputs and target mappings. They do
+not claim a source rebuild has been run here.
 
 `build-ffmpeg.ts` is the authoritative configuration: static/PIC, mov demuxer,
 H.264/AAC decoders/parsers, file protocol, swscale/swresample, zlib, no network,
-no GPL/nonfree/version3, x86_64 Linux GNU **2.17**, Zig cc/ar/ranlib, x86 SIMD via
+no GPL/nonfree/version3, GNU libc **2.17** for the glibc targets, Zig cc/ar/ranlib, x86 SIMD via
 the bundled NASM source build. Its build revision is `6-zig-0.17.0`; `objects.txt`
 enumerates objects used when linking OpenTUI. The native build installs the
-shared library/header under `packages/native/lib/x86_64-linux/`. Consult the
+shared library/header under `packages/native/lib/<output-directory>/`. Consult the
 bundled upstream README and builder for any additional host prerequisites.
 
 For a modified FFmpeg, let the builder verify/unpack the original sources first,
 then modify `packages/native/.cache/ffmpeg/sources/ffmpeg-9.0.2`. Remove only the
-each target's generated build/prefix marker or increment its BUILD_REVISION so it
+affected target's generated build/prefix marker or increment its BUILD_REVISION so it
 rebuilds; preserve your modified source. The builder checks the original download
 hash but does not overwrite an existing extracted source directory. Keep GPL/
 nonfree disabled unless you deliberately undertake the resulting additional
