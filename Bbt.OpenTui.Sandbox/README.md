@@ -31,6 +31,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo terminal-controls --interacti
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo embedded-terminal --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo plugin-slots --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo keymap-core --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo qr-code --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --palette-check    # palette, live theme, pixels and OSC
 dotnet run --project Bbt.OpenTui.Sandbox -- --split-mode        # styled scrollback, Space appends stdout
 dotnet run --project Bbt.OpenTui.Sandbox -- --streaming-footer  # 16 stdout lines over an animated footer
@@ -71,6 +72,11 @@ Tap F2 for a single-stroke command after 400 ms, or twice for the two-stroke
 command. F3 arms a timed leader; `s` selects all in the textarea. The `Pending:`
 line shows the current prefix. Escape clears a pending sequence or leaves the
 screen when none is pending. Unmatched typing and paste still edit the textarea.
+
+`qr-code` previews an editable payload with the optional QR package. F2 changes
+the error-correction level, F3 the scale cap, and F4 the quiet zone. Resize the
+terminal to see the integer fit or fallback label. The headless path renders
+mixed Latin/Kanji text through the same tree.
 
 `--palette-check` displays four reported indexed colors, the current theme and
 terminal window pixels. Escape, `q`, or Ctrl+C exits. In `--verify` mode,

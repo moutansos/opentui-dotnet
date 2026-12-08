@@ -15,6 +15,7 @@ internal static class ContentsVerifier
     internal const string CFontsId = "Bbt.OpenTui.Fonts.CFonts";
     internal const string KeymapId = "Bbt.OpenTui.Keymap";
     internal const string KeymapHostingId = "Bbt.OpenTui.Keymap.Hosting";
+    internal const string QrCodeId = "Bbt.OpenTui.QrCode";
     private const string LibraryPath = "runtimes/linux-x64/native/libopentui.so";
     private const string RelationshipsPath = "_rels/.rels";
     private const string CorePropertiesPrefix = "package/services/metadata/core-properties/";
@@ -98,8 +99,8 @@ internal static class ContentsVerifier
         Require(!metadata.Descendants().Any(e => e.Name.LocalName == "dependency" &&
             (string?)e.Attribute("id") is { } id && (id.StartsWith("Bbt.OpenTui.TreeSitter", StringComparison.OrdinalIgnoreCase) ||
                 id.Equals(CFontsId, StringComparison.OrdinalIgnoreCase) || id.Equals(KeymapId, StringComparison.OrdinalIgnoreCase) ||
-                id.Equals(KeymapHostingId, StringComparison.OrdinalIgnoreCase))),
-            "The core package must not depend on Tree-sitter, cfonts or Keymap");
+                 id.Equals(KeymapHostingId, StringComparison.OrdinalIgnoreCase) || id.Equals(QrCodeId, StringComparison.OrdinalIgnoreCase))),
+            "The core package must not depend on the Tree-sitter, cfonts, Keymap or QR Code companions");
         XElement? repository = metadata.Elements().SingleOrDefault(e => e.Name.LocalName == "repository");
         Require((string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl,
             $"Nuspec repository URL/type mismatch: expected git {RepositoryUrl}");
@@ -120,6 +121,8 @@ internal static class ContentsVerifier
             "The core DLL must not reference the cfonts companion");
         Require(!reader.AssemblyReferences.Any(handle => reader.GetString(reader.GetAssemblyReference(handle).Name).StartsWith(KeymapId, StringComparison.Ordinal)),
             "The core DLL must not reference the Keymap companion");
+        Require(!reader.AssemblyReferences.Any(handle => reader.StringComparer.Equals(reader.GetAssemblyReference(handle).Name, QrCodeId)),
+            "The core DLL must not reference the QR Code companion");
         Console.WriteLine($"Package contents verified: {Path.GetFullPath(package)} (source commit {sourceCommit}; runtime checked separately)");
 
         byte[] Read(string name)
@@ -229,6 +232,66 @@ internal static class ContentsVerifier
         Console.WriteLine($"cfonts package contents verified: {package} (source commit {sourceCommit})");
 
         Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing cfonts package entry: " + name);
+        byte[] Read(string name)
+        {
+            using Stream item = Open(name);
+            using MemoryStream copy = new();
+            item.CopyTo(copy);
+            return copy.ToArray();
+        }
+    }
+
+    internal static void VerifyQrCode(string package, string root, string sourceCommit, string version)
+    {
+        const string nuspec = QrCodeId + ".nuspec";
+        const string dll = "lib/net10.0/" + QrCodeId + ".dll";
+        using ZipArchive archive = ZipFile.OpenRead(package);
+        using Stream relationships = Open(RelationshipsPath);
+        XElement links = XDocument.Load(relationships).Root!;
+        string properties = RelationshipTarget(links, CorePropertiesRelationship);
+        Require(properties == DeterministicCoreProperties || HasGuidCorePropertiesName(properties), "Unexpected QR Code package core-properties path");
+        Require(RelationshipTarget(links, ManifestRelationship) == nuspec, "Wrong QR Code package manifest relationship");
+
+        Dictionary<string, string> files = new(StringComparer.Ordinal)
+        {
+            ["README.md"] = QrCodeId + "/README.md",
+            ["NOTICE.md"] = QrCodeId + "/NOTICE.md",
+            ["LICENSE-OPENTUI.txt"] = QrCodeId + "/LICENSE-OPENTUI.txt",
+            ["LICENSE"] = "LICENSE",
+        };
+        HashSet<string> expected = new(files.Keys, StringComparer.Ordinal) { nuspec, dll, RelationshipsPath, "[Content_Types].xml", properties };
+        if (archive.GetEntry(".signature.p7s") is not null) expected.Add(".signature.p7s");
+        Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
+            "Unexpected QR Code package assets");
+        foreach ((string name, string path) in files)
+            Require(Read(name).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(root, path))), "Stale QR Code package " + name);
+
+        using Stream manifestStream = Open(nuspec);
+        XElement manifest = XDocument.Load(manifestStream).Root!;
+        XNamespace ns = manifest.Name.Namespace;
+        XElement metadata = manifest.Element(ns + "metadata")!;
+        XElement? repository = metadata.Element(ns + "repository");
+        Require((string?)metadata.Element(ns + "id") == QrCodeId && (string?)metadata.Element(ns + "version") == version &&
+            (string?)metadata.Element(ns + "license") == "MIT" && (string?)metadata.Element(ns + "readme") == "README.md" &&
+            (string?)repository?.Attribute("type") == "git" && (string?)repository.Attribute("url") == RepositoryUrl &&
+            (string?)repository.Attribute("commit") == sourceCommit, "QR Code package metadata mismatch");
+        XElement group = metadata.Element(ns + "dependencies")!.Elements().Single();
+        XElement dependency = group.Elements().Single();
+        Require(group.Name == ns + "group" && (string?)group.Attribute("targetFramework") == "net10.0" && dependency.Name == ns + "dependency" &&
+            (string?)dependency.Attribute("id") == "Bbt.OpenTui" && (string?)dependency.Attribute("version") == $"[{version}]",
+            "QR Code must depend only on the exact matched core package");
+
+        using PEReader pe = new(new MemoryStream(Read(dll)));
+        MetadataReader reader = pe.GetMetadataReader();
+        Require(ReadAssemblyInformationalVersion(reader) == version + "+" + sourceCommit, "QR Code assembly source revision mismatch");
+        string[] references = reader.AssemblyReferences.Select(handle => reader.GetString(reader.GetAssemblyReference(handle).Name)).ToArray();
+        Require(references.Where(name => name.StartsWith("Bbt.OpenTui", StringComparison.Ordinal)).SequenceEqual(["Bbt.OpenTui"]) &&
+            !references.Any(name => name.Contains("zxing", StringComparison.OrdinalIgnoreCase)), "Unexpected QR Code assembly references");
+        Require(reader.ManifestResources.Count == 1 && EmbeddedResource(pe, QrCodeId + ".ShiftJis.tsv").AsSpan()
+            .SequenceEqual(File.ReadAllBytes(Path.Combine(root, QrCodeId, "ShiftJis.tsv"))), "QR Code Shift-JIS resource mismatch");
+        Console.WriteLine($"{QrCodeId} package contents verified: {package} (source commit {sourceCommit})");
+
+        Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing QR Code package entry: " + name);
         byte[] Read(string name)
         {
             using Stream item = Open(name);
@@ -455,11 +518,12 @@ internal static class ContentsVerifier
         Reject("case conflict", archive => CopyEntry(archive, "native/opentui.h", "Native/opentui.h"), "case-conflicting package entry");
         Reject("extra assembly", archive => CopyEntry(archive, AssemblyPath, "ref/net10.0/Bbt.OpenTui.dll"), "Package asset set mismatch");
         Reject("loose font", archive => { using var stream = archive.CreateEntry("Fonts/tiny.json").Open(); }, "Package asset set mismatch");
-        Reject("cfonts dependency", archive => ChangeMetadata(archive, metadata =>
+        foreach (string companion in new[] { CFontsId, QrCodeId })
+            Reject(companion + " dependency", archive => ChangeMetadata(archive, metadata =>
         {
             XElement dependency = metadata.Descendants(metadata.Name.Namespace + "dependency").First();
-            dependency.SetAttributeValue("id", CFontsId);
-        }), "must not depend on Tree-sitter, cfonts or Keymap");
+            dependency.SetAttributeValue("id", companion);
+        }), "must not depend on the Tree-sitter, cfonts, Keymap or QR Code companions");
         Reject("version", archive => ChangeMetadata(archive, m => Member(m, "version").Value = "99.0.0"), "Nuspec package identity/version mismatch");
         Reject("repository URL", archive => ChangeMetadata(archive, m => Member(m, "repository").SetAttributeValue("url", RepositoryUrl + ".git")),
             "Nuspec repository URL/type mismatch");

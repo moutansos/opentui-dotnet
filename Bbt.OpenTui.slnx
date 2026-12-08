@@ -2,6 +2,7 @@
   <Project Path="Bbt.OpenTui/Bbt.OpenTui.csproj" />
   <Project Path="Bbt.OpenTui.Fonts.CFonts/Bbt.OpenTui.Fonts.CFonts.csproj" />
   <Project Path="Bbt.OpenTui.TreeSitter/Bbt.OpenTui.TreeSitter.csproj" />
+  <Project Path="Bbt.OpenTui.QrCode/Bbt.OpenTui.QrCode.csproj" />
   <Project Path="Bbt.OpenTui.Testing/Bbt.OpenTui.Testing.csproj" />
   <Project Path="Bbt.OpenTui.Keymap/Bbt.OpenTui.Keymap.csproj" />
   <Project Path="Bbt.OpenTui.Keymap.Hosting/Bbt.OpenTui.Keymap.Hosting.csproj" />

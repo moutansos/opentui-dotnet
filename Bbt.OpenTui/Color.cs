@@ -128,7 +128,9 @@ public readonly record struct Color(ushort PackedRed, ushort PackedGreen, ushort
     // The checked ABI packs slot and intent into the red and green high bytes.
     // buffer.zig:validateColor accepts exactly canonical metadata; snapshots use
     // the low bytes and need not match the palette slot's RGB.
-    internal void ValidatePacked(string parameter)
+    /// <summary>Checks that the packed channels and color intent are accepted by the native drawing API.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The packed color is invalid.</exception>
+    public void ValidatePacked(string parameter)
     {
         uint intent = (uint)PackedGreen >> (int)OT_COLOR_META_SHIFT;
         if (((uint)(PackedBlue | PackedAlpha) & ~OT_COLOR_CHANNEL_MASK) != 0 || intent > OT_COLOR_DEFAULT ||
