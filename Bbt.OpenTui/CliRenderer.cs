@@ -168,7 +168,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
     }
 
     /// <summary>Defers terminal setup until RunAsync. The native backend owns ANSI setup/restoration;
-    /// the managed input source owns stdin raw mode. Supported on Linux x64.</summary>
+    /// the managed input source owns the process terminal's input and console modes.</summary>
     public static CliRenderer CreateTerminal(bool alternateScreen = true, CliRendererOptions? options = null) =>
         CreateTerminal(SessionOutput.HostedStandardOutput(posted: options?.ScreenMode == ScreenMode.SplitFooter), () => new TerminalInput(),
             alternateScreen, options, terminalDimensions: true);
@@ -1040,7 +1040,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
         if (options.KittyImageTransport is { } imageTransport) KittyImageTransport = imageTransport;
         if (setupAlternateScreen is { } alternate)
         {
-            TerminalSize size = terminalDimensions ? TerminalInput.GetSize() : new(TerminalWidth, TerminalHeight);
+            TerminalSize size = SampleTerminalSize();
             SetInitialViewport(size, alternate);
             TerminalOptions flags = alternate ? TerminalOptions.AlternateScreen : TerminalOptions.None;
             if (options.Input.CapabilityTimeout > TimeSpan.Zero) flags |= TerminalOptions.ReplySentinel;
@@ -1077,6 +1077,9 @@ public sealed partial class CliRenderer : IAsyncDisposable
         signal.Cancel = true;
         RequestStop();
     }
+
+    private TerminalSize SampleTerminalSize() => terminalDimensions && input is TerminalInput terminal
+        ? terminal.GetSize() : new(TerminalWidth, TerminalHeight);
 
     private void StartReader()
     {
@@ -1161,7 +1164,7 @@ public sealed partial class CliRenderer : IAsyncDisposable
                 if (!resumeSizeSampled)
                 {
                     resumeSizeSampled = true;
-                    if (terminalDimensions) QueueResize(TerminalInput.GetSize());
+                    if (terminalDimensions) QueueResize(SampleTerminalSize());
                 }
                 bool resized = ApplyPendingResizeCore(whileResuming: true);
                 // Resized may accept controls or stop/revoke the host. Keep input and frames

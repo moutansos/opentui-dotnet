@@ -10,11 +10,12 @@ internal sealed partial class TerminalInput : IHostInput
     private Termios saved;
     private bool raw, reserved;
     private static int active;
+    private readonly WindowsTerminalInput? windows = OperatingSystem.IsWindows() ? new() : null;
 
     public void Reserve()
     {
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
-            throw new PlatformNotSupportedException("Terminal input requires Linux x64 or arm64.");
+        if ((windows is null && !OperatingSystem.IsLinux()) || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+            throw new PlatformNotSupportedException("Terminal input requires Linux or Windows on x64 or arm64.");
         if (reserved) return;
         if (Interlocked.CompareExchange(ref active, 1, 0) != 0)
             throw new InvalidOperationException("A terminal input reader is already running.");
@@ -23,6 +24,7 @@ internal sealed partial class TerminalInput : IHostInput
 
     public void EnterRawMode()
     {
+        if (windows is not null) { windows.EnterRawMode(); return; }
         if (raw) return;
         int error = GetModes(out saved);
         if (error != 0) throw InputError(error);
@@ -33,12 +35,15 @@ internal sealed partial class TerminalInput : IHostInput
         raw = true;
     }
 
-    public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken cancellationToken) =>
-        Task.Factory.StartNew(() => ReadLoop(input, resize, cancellationToken), CancellationToken.None,
-            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    public Task RunAsync(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken cancellationToken)
+    {
+        Action read = windows is null ? () => ReadLoop(input, resize, cancellationToken) : windows.Reader(input, resize, cancellationToken);
+        return Task.Factory.StartNew(read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
 
     public Task WatchDisconnectAsync(CancellationToken cancellationToken) => Task.Factory.StartNew(() =>
     {
+        if (windows is not null) { windows.WatchDisconnect(cancellationToken); return; }
         while (!cancellationToken.IsCancellationRequested)
         {
             // Poll always returns ERR/HUP/NVAL, even with no requested read events.
@@ -53,14 +58,14 @@ internal sealed partial class TerminalInput : IHostInput
     private static void ReadLoop(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken cancellationToken)
     {
         byte[] bytes = new byte[4096];
-        TerminalSize previous = GetSize();
+        TerminalSize previous = GetLinuxSize();
         while (!cancellationToken.IsCancellationRequested)
         {
             int count = ReadAvailable(bytes);
             if (cancellationToken.IsCancellationRequested) return;
             if (count < 0) return; // EOF/hangup.
             if (count > 0) input(bytes.AsMemory(0, count)).WaitAsync(cancellationToken).GetAwaiter().GetResult();
-            TerminalSize size = GetSize();
+            TerminalSize size = GetLinuxSize();
             if (size != previous)
             {
                 previous = size;
@@ -101,11 +106,14 @@ internal sealed partial class TerminalInput : IHostInput
         }
     }
 
-    internal static TerminalSize GetSize() => GetWindowSize(0, 0x5413, out WindowSize size) == 0 // TIOCGWINSZ
+    internal TerminalSize GetSize() => windows?.GetSize() ?? GetLinuxSize();
+
+    private static TerminalSize GetLinuxSize() => GetWindowSize(0, 0x5413, out WindowSize size) == 0 // TIOCGWINSZ
         ? new(Math.Max(1, (int)size.Columns), Math.Max(1, (int)size.Rows)) : new(1, 1);
 
     public void LeaveRawMode()
     {
+        if (windows is not null) { windows.LeaveRawMode(); return; }
         if (!raw) return;
         // Drop unread terminal reports after ANSI restoration, before releasing stdin to the shell.
         _ = Flush(0, 0); // TCIFLUSH

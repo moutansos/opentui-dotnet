@@ -1,5 +1,8 @@
 <Project>
   <!-- Generated from opentui.lock.json by the reviewed pin recipe. -->
   <PropertyGroup><NativeVersion>0.8.4</NativeVersion></PropertyGroup>
-  <ItemGroup><OpenTuiNativeRid Include="linux-x64;linux-arm64;linux-musl-arm64;linux-musl-x64" /></ItemGroup>
+  <ItemGroup>
+    <OpenTuiNativeRid Include="linux-x64;linux-arm64;linux-musl-arm64;linux-musl-x64" LibraryName="libopentui.so" />
+    <OpenTuiNativeRid Include="win-x64" LibraryName="opentui.dll" />
+  </ItemGroup>
 </Project>

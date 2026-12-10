@@ -191,7 +191,7 @@ public sealed class TreeSitterTests
         using ResourceContext owner = new();
         await using TreeSitterClient client = new(owner);
         string scratch = CreateScratch();
-        string library = Path.Combine(scratch, "grammar.so");
+        string library = Path.Combine(scratch, "grammar" + LibraryExtension);
         File.Copy(BundledLibrary, library);
         TreeSitterAsset binary = Asset(library);
         TreeSitterAsset query = Write("highlight.scm", "(identifier) @custom.name");
@@ -214,7 +214,7 @@ public sealed class TreeSitterTests
         Assert.IsTrue(first.Captures.Any(c => c.Group == "custom.name" && text[c.Start..c.End] == "value"));
         Assert.IsTrue(first.Captures.Any(c => c.Group == "keyword" && c.InjectionLanguage == "typescript" && text[c.Start..c.End] == "const"));
 
-        TreeSitterAsset missing = new(Path.Combine(scratch, "missing.so"), binary.Sha256, binary.Provenance);
+        TreeSitterAsset missing = new(Path.Combine(scratch, "missing" + LibraryExtension), binary.Sha256, binary.Provenance);
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.RegisterParserAsync(parser with { Library = missing, Aliases = [" TypeScript "] }));
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.RegisterParserAsync(parser with { Library = missing, FileType = " JAVASCRIPTREACT ", Aliases = [] }));
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.RegisterParserAsync(parser with { Library = missing, FileType = " Ex ", Aliases = [] }));
@@ -277,26 +277,25 @@ public sealed class TreeSitterTests
     }
 
     [TestMethod]
-    public async Task LocalRegistrationLoadsVerifiedModuleAfterNodeleteAndCallbackReentry()
+    public async Task LocalRegistrationLoadsVerifiedModuleWithRetainedModuleAndCallbackReentry()
     {
         string scratch = CreateScratch();
-        TreeSitterAsset javaScript = await BuildProbe(scratch, "retained-js", "tree_sitter_javascript", "-Wl,-z,nodelete");
+        TreeSitterAsset javaScript = await BuildProbe(scratch, "retained-js", "tree_sitter_javascript", retainOnLinux: true);
         TreeSitterAsset typeScript = await BuildProbe(scratch, "normal-ts", "tree_sitter_typescript");
         TreeSitterParser js = new("test-lang", javaScript, "tree_sitter_probe", WriteAsset(scratch, "js.scm", "(identifier) @local.js"));
         TreeSitterParser ts = new("test-lang", typeScript, "tree_sitter_probe", WriteAsset(scratch, "ts.scm", "(type_alias_declaration) @local.ts"));
         await using TestRenderer test = await TestRenderer.CreateAsync();
         ResourceContext owner = test.Renderer.Context.ResourceContext;
 
-        await using (TreeSitterClient first = new(owner))
-        {
-            await first.PreloadParserAsync("ts");
-            await first.RegisterParserAsync(js);
-            TreeSitterHighlight result = await first.HighlightAsync("const n = 1", "test-lang");
-            Assert.AreEqual("local.js", result.Captures.Single().Group);
-        }
+        await using TreeSitterClient first = new(owner);
+        await first.PreloadParserAsync("ts");
+        await first.RegisterParserAsync(js);
+        TreeSitterHighlight initial = await first.HighlightAsync("const n = 1", "test-lang");
+        Assert.AreEqual("local.js", initial.Captures.Single().Group);
 
-        // The JS handle was closed but the loader retains the NODELETE module. The
-        // following registrations use the same export name for a different grammar.
+        // ELF NODELETE retains the JS module even after closing the client. On Windows,
+        // retain it through the first client while the second repeatedly loads the same export.
+        if (!OperatingSystem.IsWindows()) await first.DisposeAsync();
         await using TreeSitterClient client = new(owner);
         await client.RegisterParserAsync(ts);
         for (int i = 0; i < 6; i++)
@@ -312,16 +311,33 @@ public sealed class TreeSitterTests
             await registered!.WaitAsync(Deadline);
         }
         Assert.AreEqual("local.ts5", (await client.HighlightAsync("type Example = string;", "test-lang")).Captures.Single().Group);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.AreEqual("local.js", (await first.HighlightAsync("const n = 1", "test-lang")).Captures.Single().Group);
+            string jsSnapshot = FindSnapshot(javaScript);
+            string tsSnapshot = FindSnapshot(typeScript);
+            await client.DisposeAsync();
+            Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(tsSnapshot)));
+            Assert.IsTrue(File.Exists(jsSnapshot));
+            await first.DisposeAsync();
+            Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(jsSnapshot)));
+        }
     }
 
+    private static string FindSnapshot(TreeSitterAsset asset) => Directory
+        .EnumerateDirectories(Path.GetTempPath(), $"bbt-opentui-grammar-{Environment.ProcessId}-*")
+        .Select(directory => Path.Combine(directory, "grammar.dll"))
+        .Single(path => File.Exists(path) && Asset(path).Sha256 == asset.Sha256);
+
+    private static string LibraryExtension => OperatingSystem.IsWindows() ? ".dll" : ".so";
     private static string BundledLibrary => Path.Combine(AppContext.BaseDirectory, "runtimes", NativeRuntime.HostRid,
-        "native", "libbbt-opentui-tree-sitter.so");
+        "native", OperatingSystem.IsWindows() ? "bbt-opentui-tree-sitter.dll" : "libbbt-opentui-tree-sitter.so");
 
     private static string CreateScratch()
     {
+        if (OperatingSystem.IsWindows()) return Directory.CreateTempSubdirectory("tree-sitter-test-").FullName;
         string scratch = Path.Combine("/tmp/opencode", "tree-sitter-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(scratch);
-        return scratch;
+        return Directory.CreateDirectory(scratch).FullName;
     }
 
     private static TreeSitterAsset Asset(string path) => new(path, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))), "issue #114 test fixture");
@@ -333,18 +349,40 @@ public sealed class TreeSitterTests
         return Asset(path);
     }
 
-    private static async Task<TreeSitterAsset> BuildProbe(string directory, string name, string language, params string[] flags)
+    private static async Task<TreeSitterAsset> BuildProbe(string directory, string name, string language, bool retainOnLinux = false)
     {
-        string library = Path.Combine(directory, name + ".so");
+        string library = Path.Combine(directory, name + LibraryExtension);
         string source = Path.Combine(directory, name + ".c");
-        File.WriteAllText(source, $"extern const void *{language}(void); const void *tree_sitter_probe(void) {{ return {language}(); }}\n");
-        ProcessStartInfo start = new(Environment.GetEnvironmentVariable("CC") ?? "cc") { RedirectStandardError = true };
-        string[] args = ["-fPIC", "-shared", "-Wl,-z,defs", .. flags, source, BundledLibrary, "-o", library];
+        string compiler;
+        string[] args;
+        if (OperatingSystem.IsWindows())
+        {
+            // Native already loaded the verified bundle before invoking a local grammar export.
+            File.WriteAllText(source, $$"""
+                #include <windows.h>
+                typedef const void *(*language_fn)(void);
+                __declspec(dllexport) const void *tree_sitter_probe(void) {
+                    HMODULE module = GetModuleHandleW(L"bbt-opentui-tree-sitter.dll");
+                    language_fn language = module ? (language_fn)GetProcAddress(module, "{{language}}") : NULL;
+                    return language ? language() : NULL;
+                }
+                """);
+            compiler = Environment.GetEnvironmentVariable("TREE_SITTER_CC_WIN_X64") ?? "zig";
+            args = ["cc", "-target", "x86_64-windows-gnu", "-O2", "-shared", source, "-o", library];
+        }
+        else
+        {
+            File.WriteAllText(source, $"extern const void *{language}(void); const void *tree_sitter_probe(void) {{ return {language}(); }}\n");
+            compiler = Environment.GetEnvironmentVariable("CC") ?? "cc";
+            args = ["-fPIC", "-shared", "-Wl,-z,defs", source, BundledLibrary, "-o", library];
+            if (retainOnLinux) args = [.. args, "-Wl,-z,nodelete"];
+        }
+        ProcessStartInfo start = new(compiler) { RedirectStandardError = true };
         foreach (string argument in args) start.ArgumentList.Add(argument);
-        using Process compiler = Process.Start(start) ?? throw new InvalidOperationException("Could not start the C compiler.");
-        Task<string> diagnostics = compiler.StandardError.ReadToEndAsync();
-        await compiler.WaitForExitAsync().WaitAsync(Deadline);
-        Assert.AreEqual(0, compiler.ExitCode, await diagnostics);
+        using Process process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the C compiler.");
+        Task<string> diagnostics = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
+        Assert.AreEqual(0, process.ExitCode, await diagnostics);
         return Asset(library);
     }
 }

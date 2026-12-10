@@ -9,13 +9,16 @@ internal sealed unsafe class Grammar : IDisposable
 {
     private static long nextLocalLoad;
     private readonly nint ownedLibrary;
+    private readonly string? ownedSnapshot;
     private readonly nint parser;
     internal Query Highlights { get; }
     internal Query? Injections { get; }
 
-    private Grammar(nint module, string export, string label, byte[] highlights, byte[]? injections, bool ownsModule = false)
+    private Grammar(nint module, string export, string label, byte[] highlights, byte[]? injections,
+        bool ownsModule = false, string? snapshot = null)
     {
         if (ownsModule) ownedLibrary = module;
+        ownedSnapshot = snapshot;
         nint language = ((delegate* unmanaged[Cdecl]<nint>)NativeLibrary.GetExport(module, export))();
         if (language == 0) throw new InvalidDataException($"Tree-sitter grammar '{label}' returned no language.");
         uint abi = ts_language_abi_version(language);
@@ -64,27 +67,40 @@ internal sealed unsafe class Grammar : IDisposable
         // Give every load a fresh absolute name; /proc/self/fd numbers can be reused.
         long load = Interlocked.Increment(ref nextLocalLoad);
         DirectoryInfo directory = Directory.CreateTempSubdirectory($"bbt-opentui-grammar-{Environment.ProcessId}-{load}-");
-        string snapshot = Path.Combine(directory.FullName, "grammar.so");
+        bool keepSnapshot = OperatingSystem.IsWindows(); // A mapped DLL cannot be deleted before FreeLibrary.
+        string? snapshot = Path.Combine(directory.FullName, keepSnapshot ? "grammar.dll" : "grammar.so");
         nint module = 0;
         try
         {
-            try
+            CopyVerifiedLibrary(asset, snapshot, token);
+            token.ThrowIfCancellationRequested();
+            module = NativeLibrary.Load(snapshot);
+            if (!keepSnapshot)
             {
-                CopyVerifiedLibrary(asset, snapshot, token);
-                token.ThrowIfCancellationRequested();
-                module = NativeLibrary.Load(snapshot);
+                DeleteSnapshot(snapshot);
+                snapshot = null;
             }
-            finally
-            {
-                File.Delete(snapshot);
-                directory.Delete();
-            }
-            return new(module, description.LanguageExport, asset.Path, highlights, injections, ownsModule: true);
+            return new(module, description.LanguageExport, asset.Path, highlights, injections, ownsModule: true, snapshot: snapshot);
         }
         catch
         {
             if (module != 0) NativeLibrary.Free(module);
+            if (snapshot is not null) DeleteSnapshot(snapshot);
             throw;
+        }
+    }
+
+    private static void DeleteSnapshot(string path)
+    {
+        try
+        {
+            File.Delete(path);
+            Directory.Delete(Path.GetDirectoryName(path)!);
+        }
+        catch (Exception error) when (OperatingSystem.IsWindows() && (error is IOException or UnauthorizedAccessException))
+        {
+            // A trusted DLL can keep another loader reference. A blocked temp-file deletion
+            // must not leave a disposed grammar registered or mask its load/validation error.
         }
     }
 
@@ -192,5 +208,6 @@ internal sealed unsafe class Grammar : IDisposable
         Highlights.Dispose();
         ts_parser_delete(parser);
         if (ownedLibrary != 0) NativeLibrary.Free(ownedLibrary);
+        if (ownedSnapshot is not null) DeleteSnapshot(ownedSnapshot);
     }
 }

@@ -39,6 +39,13 @@ public sealed record LayoutTreeOptions
 {
     public bool UseWebDefaults { get; init; }
     public float PointScaleFactor { get; init; } = 1;
+    /// <summary>Rounds node positions from absolute edges instead of the default parent-relative origin.</summary>
+    /// <remarks>
+    /// The OpenTUI 0.8.4 win-x64 library supports only the default (<see langword="false"/>).
+    /// Constructing a <see cref="LayoutTree"/> with this set to <see langword="true"/> on that runtime throws
+    /// <see cref="PlatformNotSupportedException"/>, even when <see cref="PointScaleFactor"/> is zero.
+    /// This option applies only to standalone layout trees.
+    /// </remarks>
     public bool RoundFromAbsoluteEdges { get; init; }
     public LayoutErrata Errata { get; init; }
 }

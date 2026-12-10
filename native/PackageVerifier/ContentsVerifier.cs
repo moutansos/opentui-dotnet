@@ -67,7 +67,15 @@ internal static class ContentsVerifier
         {
             string path = NativeAssetPath(asset.Name, asset.Value);
             Require(expected.Add(path), "Duplicate locked native asset: " + path);
-            Check(Read(path), asset.Value, "native library for " + asset.Name);
+            byte[] library = Read(path);
+            Check(library, asset.Value, "native library for " + asset.Name);
+            if (asset.Name == "win-x64")
+            {
+                using PEReader image = new(new MemoryStream(library));
+                Require(path == "runtimes/win-x64/native/opentui.dll" && image.PEHeaders.IsDll && !image.HasMetadata &&
+                    image.PEHeaders.PEHeader?.Magic == PEMagic.PE32Plus && image.PEHeaders.CoffHeader.Machine == Machine.Amd64,
+                    "The win-x64 runtime asset must be the native AMD64 PE32+ opentui.dll.");
+            }
             Check(Read("native/opentui.h"), asset.Value.GetProperty("header"), "header for " + asset.Name);
         }
         using MemoryStream relations = new(Read(RelationshipsPath));
@@ -362,9 +370,12 @@ internal static class ContentsVerifier
         }
     }
 
-    private const string TreeSitterLibrary = "libbbt-opentui-tree-sitter.so";
     private const string TreeSitterChecksumPrefix = "tree-sitter-native.";
-    private static readonly string[] TreeSitterSupportedRids = ["linux-x64", "linux-arm64", "linux-musl-x64", "linux-musl-arm64"];
+    private static readonly string[] TreeSitterSupportedRids = ["linux-x64", "linux-arm64", "linux-musl-x64", "linux-musl-arm64", "win-x64"];
+
+    internal static string TreeSitterLibrary(string rid) => rid == "win-x64" ? "bbt-opentui-tree-sitter.dll" : "libbbt-opentui-tree-sitter.so";
+
+    internal static string TreeSitterNativePath(string rid) => $"runtimes/{rid}/native/{TreeSitterLibrary(rid)}";
 
     internal static void VerifyTreeSitter(string package, string root, string sourceCommit, string version)
     {
@@ -389,7 +400,7 @@ internal static class ContentsVerifier
         foreach (string notice in Directory.EnumerateFiles(Path.Combine(root, "native/tree-sitter/notices"), "*.txt"))
             files.Add("native/notices/" + Path.GetFileName(notice), notice);
         HashSet<string> expected = new(files.Keys, StringComparer.Ordinal) { nuspec, dll, RelationshipsPath, "[Content_Types].xml", properties };
-        expected.UnionWith(rids.Select(NativePath));
+        expected.UnionWith(rids.Select(TreeSitterNativePath));
         if (archive.GetEntry(".signature.p7s") is not null) expected.Add(".signature.p7s");
         Require(archive.Entries.Count == expected.Count && expected.SetEquals(archive.Entries.Select(entry => entry.FullName)),
             "Unexpected Tree-sitter package assets");
@@ -415,14 +426,13 @@ internal static class ContentsVerifier
         using MemoryStream assembly = new(Read(dll));
         using PEReader pe = new(assembly);
         Require(ReadAssemblyInformationalVersion(pe.GetMetadataReader()) == version + "+" + sourceCommit, "Tree-sitter assembly source revision mismatch");
-        VerifyTreeSitterChecksums(pe, rids, rid => Open(NativePath(rid)));
+        VerifyTreeSitterChecksums(pe, rids, rid => Open(TreeSitterNativePath(rid)));
 
         using JsonDocument pin = JsonDocument.Parse(Read("native/sources.lock.json"));
         foreach (JsonProperty query in pin.RootElement.GetProperty("queries").EnumerateObject())
             Require(Convert.ToHexStringLower(SHA256.HashData(EmbeddedResource(pe, query.Name))) == query.Value.GetString(), "Bundled query mismatch: " + query.Name);
         Console.WriteLine($"Tree-sitter package contents verified: {package} ({new FileInfo(package).Length:N0} bytes; {string.Join(", ", rids)})");
 
-        string NativePath(string rid) => $"runtimes/{rid}/native/{TreeSitterLibrary}";
         Stream Open(string name) => archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("Missing Tree-sitter package entry: " + name);
         byte[] Read(string name)
         {
@@ -439,7 +449,7 @@ internal static class ContentsVerifier
         using PEReader pe = new(new MemoryStream(bytes));
         string[] rids = Directory.EnumerateDirectories(snapshot).Select(Path.GetFileName).OfType<string>().ToArray();
         ValidateTreeSitterRids(rids);
-        VerifyTreeSitterChecksums(pe, rids, rid => File.OpenRead(Path.Combine(snapshot, rid, TreeSitterLibrary)));
+        VerifyTreeSitterChecksums(pe, rids, rid => File.OpenRead(Path.Combine(snapshot, rid, TreeSitterLibrary(rid))));
         // Copy the exact bytes checked above, not a second read of the mutable build output.
         using FileStream output = new(Path.Combine(snapshot, Path.GetFileName(assembly)), FileMode.CreateNew, FileAccess.Write);
         output.Write(bytes);
@@ -612,6 +622,12 @@ internal static class ContentsVerifier
             if (path != baseline)
                 Reject("misrouted " + asset.Name, archive => { archive.GetEntry(path)!.Delete(); CopyEntry(archive, baseline, path); }, "native library for " + asset.Name);
         }
+        string windows = NativeAssetPath("win-x64", assets.GetProperty("win-x64"));
+        Reject("Windows DLL named as a Unix library", archive =>
+        {
+            CopyEntry(archive, windows, "runtimes/win-x64/native/libopentui.so");
+            archive.GetEntry(windows)!.Delete();
+        }, "Missing package entry: " + windows);
         Reject("stale", archive => { using var stream = archive.CreateEntry("native/notices/STALE").Open(); });
         Reject("duplicate", archive => { using var stream = archive.CreateEntry("native/opentui.h").Open(); });
         Reject("case conflict", archive => CopyEntry(archive, "native/opentui.h", "Native/opentui.h"), "case-conflicting package entry");

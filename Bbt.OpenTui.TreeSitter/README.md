@@ -1,6 +1,6 @@
 # Bbt.OpenTui.TreeSitter
 
-Optional syntax highlighting for Bbt.OpenTui on Linux. Install
+Optional syntax highlighting for Bbt.OpenTui on Linux and Windows x64. Install
 `Bbt.OpenTui.TreeSitter` to opt in. It uses Tree-sitter C 0.25.10 with six bundled
 grammars and queries from OpenTUI 0.8.4. There is no JavaScript runtime or asset
 download in an application. `Bbt.OpenTui` itself has no Tree-sitter dependency.
@@ -75,10 +75,11 @@ search or cache population in these directories. Do not accept grammar paths or
 hashes from the document being highlighted. A native grammar is executable code;
 trust its publisher, transitive native dependencies and directory permissions.
 The client verifies a private copy in the system temporary directory and loads
-it by a unique path, then removes the copy. The temporary filesystem must allow
-native library loading. Sibling dependencies resolved through `$ORIGIN` are
-unsupported; compile a standalone grammar. Query files are limited to 1 MiB
-each and are verified before use.
+it by a unique path. Linux unlinks the copy after loading; Windows removes it
+after releasing the grammar's DLL if no other handle keeps it open. The temporary
+filesystem must allow native library loading. Compile a standalone grammar (`.so` on Linux, `.dll` on
+Windows); sibling dependencies at the original asset path are unsupported.
+Query files are limited to 1 MiB each and are verified before use.
 
 ## Building and packing from the checkout
 
@@ -100,14 +101,23 @@ python3 native/tree-sitter/build.py --rid linux-x64 --rid linux-musl-x64
 dotnet pack Bbt.OpenTui.TreeSitter -c Release
 ```
 
-For each RID the script prefers `TREE_SITTER_CC_<RID>` (uppercase, underscores
+For Linux RIDs the script prefers `TREE_SITTER_CC_<RID>` (uppercase, underscores
 for hyphens), then `TREE_SITTER_CC`, `CC`, or `cc`. A cross compiler wrapper can
 select a target sysroot and a linker that accepts the GNU ELF linker flags in
 the build. The build checks the resulting ELF machine and libc with `readelf`.
 
-The pack target rebuilds each selected ELF offline, compares it and its
+For `win-x64`, install Zig 0.15.2 and put `zig` on `PATH` or set
+`TREE_SITTER_CC_WIN_X64` to the Zig executable. Run
+`python native/tree-sitter/build.py --rid win-x64 --offline` on Windows (or
+`python3` on Linux for cross-compilation) once the pinned source archives have
+been cached. The build checks the PE machine, exports, and system-only imports.
+To pack on Windows, MSBuild uses `python` by default; set `TreeSitterPython` to
+select a different Python executable. A mixed Linux and Windows pack builds on
+Linux with the respective compilers.
+
+The pack target rebuilds each selected native library offline, compares it and its
 checksum against the prepared inputs, and stages the clean set privately.
 Normal `dotnet pack` embeds those RID-specific checksums in the assembly;
 `--no-build` requires a DLL with the exact same RID set and checksums. Both modes
-archive a verified private copy of NuGet's selected DLL with the clean ELFs.
+archive a verified private copy of NuGet's selected DLL with the clean native libraries.
 Direct `dotnet pack` requires the prepared assets and source archive cache.

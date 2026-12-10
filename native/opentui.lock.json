@@ -125,6 +125,52 @@
         "exportCount": 1939,
         "exportsSha256": "fae59004d0021552a3d84aa0a2dc9317260b855a59b92e34c6fb9809d4783374"
       }
+    },
+    "win-x64": {
+      "sha256": "ad031f3b9fb61cd9d514f7ee8befb9f7d93d808faa8ac28936b083c778cb2b47",
+      "bytes": 8898440,
+      "package": "@opentui/core-win32-x64",
+      "version": "0.8.4",
+      "gitHead": "d4a2af24ba50636da5f222367f91746a1bf89644",
+      "url": "https://registry.npmjs.org/@opentui/core-win32-x64/-/core-win32-x64-0.8.4.tgz",
+      "integrity": "sha512-I4XnzUmyKCb8cRD1UntQXRkIEl0fxfQnzS3bTODWbENAOdRsK2c7Ff07DG2qTAqNijyTuk63C\u002BuLmAT9ObOQ1Q==",
+      "member": "package/opentui.dll",
+      "filename": "opentui.dll",
+      "companions": [],
+      "header": {
+        "sha256": "fc4890b313b4dc16a964e48688f60582fd74ddb74c760bcbba88b8c070132edb",
+        "bytes": 186273,
+        "member": "package/opentui.h",
+        "filename": "opentui.h",
+        "sourceMember": "packages/native/include/opentui.h"
+      },
+      "metadataReceiptSha256": "90adbcc32a4a81f977b1f88242b712c05f44f561b0289b70aba9cfd65deef4fd",
+      "pe": {
+        "machine": "0x8664",
+        "systemDependencies": [
+          "KERNEL32.dll",
+          "USER32.dll",
+          "api-ms-win-crt-convert-l1-1-0.dll",
+          "api-ms-win-crt-environment-l1-1-0.dll",
+          "api-ms-win-crt-filesystem-l1-1-0.dll",
+          "api-ms-win-crt-heap-l1-1-0.dll",
+          "api-ms-win-crt-locale-l1-1-0.dll",
+          "api-ms-win-crt-math-l1-1-0.dll",
+          "api-ms-win-crt-private-l1-1-0.dll",
+          "api-ms-win-crt-runtime-l1-1-0.dll",
+          "api-ms-win-crt-stdio-l1-1-0.dll",
+          "api-ms-win-crt-string-l1-1-0.dll",
+          "api-ms-win-crt-time-l1-1-0.dll",
+          "api-ms-win-crt-utility-l1-1-0.dll",
+          "bcrypt.dll",
+          "ntdll.dll"
+        ],
+        "exportCount": 426,
+        "exportsSha256": "49baa0f7d4443342d3e3656552dcfe88a10626ab9d6f873fe62389dce2fd2156"
+      },
+      "missingStandaloneExports": [
+        "otYogaConfigSetRoundsPositionsFromAbsoluteEdges"
+      ]
     }
   },
   "toolchain": "Official npm prebuild; pinned source .zig-version and build.zig.zon require Zig 0.17.0. Build flags/scripts are in the corresponding-source bundle; bit-identical rebuild not attested.",
@@ -3402,16 +3448,16 @@
     }
   ],
   "sourceBundle": {
-    "sha256": "98a964c3383986c1fc02eb94512ea528c3627a788c73c39ef1f39323671a5fb7",
-    "bytes": 51119104,
+    "sha256": "29e651753d249af60a130e04ce772a09d1166e82192285667562dd89ce85a33f",
+    "bytes": 51120128,
     "filename": "opentui-0.8.4-corresponding-source.tar",
     "manifest": {
-      "sha256": "f1e3d767199a7cf2707fa4c043d3b696645e42cd583440c096433b6372b280fc",
+      "sha256": "2802f1aab849b4c4f8f1748f9a9756c57798f39de647b75f6691d4db373c9c79",
       "bytes": 2846
     },
     "guide": {
-      "sha256": "8ee4fa2079a7d183727bb076da2b7c3bf4652abffe3fec926f96ffbd12d6f5b3",
-      "bytes": 7557
+      "sha256": "29882ae8fe66e2568f193805c5267500df575320d9c272123402f9bfa17fe331",
+      "bytes": 8225
     }
   }
 }
