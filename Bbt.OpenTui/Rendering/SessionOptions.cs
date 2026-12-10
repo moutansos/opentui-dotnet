@@ -24,6 +24,18 @@ public sealed record SessionOptions
         if (reservedChunks >= MaxBytes / ChunkSize || reservedChunks >= SpanCapacity)
             throw new ArgumentOutOfRangeException(nameof(ControlCapacity), "Control reservation must leave ordinary chunk and span capacity.");
     }
+
+    internal (uint ChunkSize, ulong MaxBytes) WindowsConsoleStorage()
+    {
+        // Mirror the pin's empty-queue atomic byte limit. All ordinary output,
+        // including an entire encoded frame, is staged and published atomically.
+        // Keep its size limit while making it fit within a single ordinary chunk.
+        ulong originalReserved = ((ulong)ControlCapacity + ChunkSize - 1) / ChunkSize;
+        ulong ordinary = Math.Min(MaxBytes / ChunkSize, SpanCapacity) - originalReserved;
+        uint chunk = (uint)Math.Min(ordinary * ChunkSize, uint.MaxValue);
+        ulong reserved = ((ulong)ControlCapacity + chunk - 1) / chunk;
+        return (chunk, (reserved + 1) * chunk);
+    }
 }
 
 public enum SessionRemoteMode { Auto = 0, Local = 1, Remote = 2 }

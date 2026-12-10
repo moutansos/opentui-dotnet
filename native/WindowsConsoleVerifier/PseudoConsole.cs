@@ -117,6 +117,48 @@ internal static partial class Win32
         if (value == 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
+    internal static AttachedConsole OpenAttachedConsole() => new();
+
+    internal sealed class AttachedConsole : IDisposable
+    {
+        private readonly SafeFileHandle input, output;
+        private readonly nint oldInput, oldOutput, oldError;
+
+        internal AttachedConsole()
+        {
+            oldInput = GetStdHandle(-10);
+            oldOutput = GetStdHandle(-11);
+            oldError = GetStdHandle(-12);
+            input = OpenFile("CONIN$", 0xc0000000, 3, 0, 3, 0, 0);
+            if (input.IsInvalid)
+            {
+                int error = Marshal.GetLastPInvokeError();
+                input.Dispose();
+                throw new Win32Exception(error, "Could not open ConPTY CONIN$.");
+            }
+            output = OpenFile("CONOUT$", 0xc0000000, 3, 0, 3, 0, 0);
+            try
+            {
+                if (output.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not open ConPTY CONOUT$.");
+                // Only in the isolated ConPTY child: being attached does not guarantee
+                // console standard handles when the launcher itself has redirected stdio.
+                Check(SetStdHandle(-10, input.DangerousGetHandle()));
+                Check(SetStdHandle(-11, output.DangerousGetHandle()));
+                Check(SetStdHandle(-12, output.DangerousGetHandle()));
+            }
+            catch { Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            _ = SetStdHandle(-12, oldError);
+            _ = SetStdHandle(-11, oldOutput);
+            _ = SetStdHandle(-10, oldInput);
+            output.Dispose();
+            input.Dispose();
+        }
+    }
+
     internal static unsafe SafeProcessHandle Launch(nint console, string args)
     {
         nuint size = 0;
@@ -128,6 +170,8 @@ internal static partial class Win32
             try
             {
                 Check(UpdateProcThreadAttribute(list, 0, 0x00020016, console, (nuint)sizeof(nint), 0, 0)); // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+                // No STARTF_USESTDHANDLES or inheritable handles: only the explicit
+                // pseudoconsole and its own named control pipe belong to the child.
                 StartupInfo start = new() { Size = (uint)sizeof(StartupInfo), Attributes = list };
                 char[] command = $"\"{Environment.ProcessPath}\" {args}\0".ToCharArray();
                 fixed (char* commandLine = command)

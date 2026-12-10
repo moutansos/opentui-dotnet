@@ -7,6 +7,11 @@ using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
 using Microsoft.Win32.SafeHandles;
 
+if (args is ["--check-large-frame-fixture"])
+{
+    Console.WriteLine($"Large Unicode frame crosses byte 4096 in fixture variant {await SelectLargeFrame(CancellationToken.None)}.");
+    return;
+}
 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("This verifier requires Windows ConPTY.");
 using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(25));
 if (args is ["--embedded-relay"]) { await EmbeddedTerminalRelay.RunAsync(deadline.Token); return; }
@@ -19,7 +24,8 @@ if (args is ["--child", var mode, var pipeName])
     using StreamWriter writer = new(pipe) { AutoFlush = true };
     try
     {
-        if (mode is "scalar-budget" or "split-scalar" or "chunk-scalar") await CheckConsoleScalars(mode, writer, deadline.Token);
+        using var console = Win32.OpenAttachedConsole();
+        if (mode is "scalar-budget" or "chunk-scalar" or "large-frame") await CheckConsoleOutput(mode, writer, deadline.Token);
         else await CheckHost(mode, reader, writer, deadline.Token);
     }
     catch (Exception error)
@@ -32,13 +38,13 @@ if (args is ["--child", var mode, var pipeName])
 
 Console.WriteLine($"Windows {Environment.OSVersion.Version}, {RuntimeInformation.ProcessArchitecture}");
 CheckDecoderFailureClosesPipe();
-foreach (string test in new[] { "alternate", "split", "detach", "suspended-detach" })
+foreach (string test in new[] { "alternate", "split", "detach", "suspended-detach", "output-error" })
 {
     using CancellationTokenSource limit = new(TimeSpan.FromSeconds(25));
     await CheckPseudoConsole(test, limit.Token);
     Console.WriteLine($"ConPTY {test} passed");
 }
-foreach (string test in new[] { "scalar-budget", "split-scalar", "chunk-scalar" })
+foreach (string test in new[] { "scalar-budget", "chunk-scalar", "large-frame" })
 {
     using CancellationTokenSource limit = new(TimeSpan.FromSeconds(20));
     await CheckScalarConsole(test, limit.Token);
@@ -59,7 +65,8 @@ static async Task CheckPseudoConsole(string mode, CancellationToken token)
     using StreamReader reader = new(pipe);
     using StreamWriter writer = new(pipe) { AutoFlush = true };
     await Receive("active");
-    if (mode != "detach")
+    if (mode == "output-error") console.Input.WriteByte((byte)'e');
+    else if (mode != "detach")
     {
         console.Resize(100, 30);
         await Receive("resized"); // No keyboard input wakes the Windows reader.
@@ -75,7 +82,7 @@ static async Task CheckPseudoConsole(string mode, CancellationToken token)
         await Receive("suspended"); // No keyboard input is available to unblock a stuck read.
     }
     if (mode is "detach" or "suspended-detach") await writer.WriteLineAsync("detach");
-    else
+    else if (mode != "output-error")
     {
         console.Resize(90, 26);
         await writer.WriteLineAsync("resume");
@@ -86,6 +93,12 @@ static async Task CheckPseudoConsole(string mode, CancellationToken token)
     string transcript = await console.FinishAsync(token);
     if (mode is "alternate" or "split")
         Check(transcript.Contains('界') && transcript.Contains("🐍", StringComparison.Ordinal), $"UTF-8 was not delivered: {transcript}");
+    if (mode == "output-error")
+    {
+        int painted = transcript.IndexOf("WINDOWS HOST", StringComparison.Ordinal);
+        Check(painted >= 0 && (transcript.IndexOf("\x1b[?1049l", painted, StringComparison.Ordinal) >= 0 ||
+            transcript.IndexOf("MAIN BEFORE", painted, StringComparison.Ordinal) >= 0), $"No alternate screen restoration after the error: {transcript}");
+    }
 
     async Task Receive(string expected)
     {
@@ -99,6 +112,7 @@ static async Task CheckHost(string mode, StreamReader reader, StreamWriter write
     nint input = Win32.GetStdHandle(-10), output = Win32.GetStdHandle(-11);
     (uint Input, uint Output) before = Modes();
     Check(Win32.SetConsoleCP(437) != 0 && Win32.SetConsoleOutputCP(437) != 0, "Could not set a non-UTF-8 console code page.");
+    if (mode == "output-error") Console.Write("MAIN BEFORE");
     bool split = mode == "split";
     await using CliRenderer host = CliRenderer.CreateTerminal(options: new()
     {
@@ -107,7 +121,7 @@ static async Task CheckHost(string mode, StreamReader reader, StreamWriter write
         ExternalOutputMode = split ? ExternalOutputMode.CaptureStdout : ExternalOutputMode.Passthrough,
         Input = new() { CapabilityTimeout = TimeSpan.Zero },
     });
-    TextRenderable label = new(host.Context) { Content = "WINDOWS HOST" };
+    TextRenderable label = new(host.Context) { Content = "WINDOWS HOST 界🐍" };
     host.Root.Add(label);
     TaskCompletionSource firstFrame = NewSignal(), resized = NewSignal(), arrow = NewSignal(), ideograph = NewSignal(), emoji = NewSignal(),
         paste = NewSignal(), mouse = NewSignal(), focus = NewSignal(), reply = NewSignal();
@@ -121,6 +135,7 @@ static async Task CheckHost(string mode, StreamReader reader, StreamWriter write
         if (key.Key == "up" && key.Modifiers == KeyModifiers.Control) arrow.TrySetResult();
         if (key.Text == "東") ideograph.TrySetResult();
         if (key.Text == "😀") emoji.TrySetResult();
+        if (mode == "output-error" && key.Key == "e") host.Context.Session.Write([0xf0]); // Must fault before native admission.
         if (key.Key == "c" && key.Modifiers == KeyModifiers.Control) throw new InvalidOperationException("Ctrl+C leaked to the application.");
     };
     host.Paste += (_, value) => { if (value is { IsComplete: true, Text: "paste 界😀" }) paste.TrySetResult(); };
@@ -134,6 +149,16 @@ static async Task CheckHost(string mode, StreamReader reader, StreamWriter write
     await WaitMilestone(firstFrame.Task);
     AssertActive(80, 24);
     await writer.WriteLineAsync("active");
+    if (mode == "output-error")
+    {
+        try { await run.WaitAsync(token); throw new InvalidOperationException("A raw partial scalar was accepted."); }
+        catch (InvalidDataException error) when (error.Message.Contains("complete, valid UTF-8 scalars", StringComparison.Ordinal)) { }
+        Check(host.Context.Session.TerminalState == TerminalState.Restored, "The native terminal did not restore after rejected output.");
+        Check(Modes() == before, "Rejected output did not restore both Win32 console modes.");
+        AssertCodePages();
+        await writer.WriteLineAsync("done");
+        return;
+    }
     if (mode != "detach")
     {
         await WaitMilestone(resized.Task);
@@ -148,11 +173,6 @@ static async Task CheckHost(string mode, StreamReader reader, StreamWriter write
             Win32.WriteVtRecords(input, "\x1b[200~paste 界😀\x1b[201~\x1b[<0;2;2M\x1b[<0;2;2m\x1b[O\x1b]777;io-reply\x07");
             await WaitMilestone(Task.WhenAll(paste.Task, mouse.Task, focus.Task, reply.Task));
 
-            await host.InvokeAsync(() =>
-            {
-                NativeSession session = host.Context.Session;
-                session.Write("\x1b[2;1H界\x1b[3;1H🐍"u8);
-            });
             await writer.WriteLineAsync("protocol");
         }
         await Expect("suspend");
@@ -219,11 +239,12 @@ static async Task CheckScalarConsole(string mode, CancellationToken token)
     string? result = await reader.ReadLineAsync(token);
     Check(result == "done", $"{mode}: {result ?? "EOF"}");
     string transcript = await console.FinishAsync(token);
-    Check(transcript.Contains("🐍", StringComparison.Ordinal) == (mode == "scalar-budget"), $"Unexpected scalar delivery: {transcript}");
-    if (mode == "chunk-scalar") Check(transcript.Contains("PREFIX", StringComparison.Ordinal), "The complete prefix was not delivered before the diagnostic.");
+    if (mode == "large-frame")
+        Check(transcript.Contains('€') && transcript.Contains("LARGEFRAME", StringComparison.Ordinal), "The ordinary Unicode frame did not reach ConPTY.");
+    else Check(transcript.Contains("🐍", StringComparison.Ordinal), $"The complete UTF-8 scalar was not delivered: {transcript}");
 }
 
-static async Task CheckConsoleScalars(string mode, StreamWriter writer, CancellationToken token)
+static async Task CheckConsoleOutput(string mode, StreamWriter writer, CancellationToken token)
 {
     nint output = Win32.GetStdHandle(-11);
     Win32.Check(Win32.GetConsoleMode(output, out uint original));
@@ -240,35 +261,46 @@ static async Task CheckConsoleScalars(string mode, StreamWriter writer, Cancella
     try
     {
         SessionOptions? options = mode == "scalar-budget" ? new() { OutputReadCapacity = 5 } : null;
-        await using NativeSession session = new(10, 5, SessionOutput.StandardOutput(), options);
-        session.ResourceContext.Invoke(() =>
+        await using NativeSession session = new(80, 24, SessionOutput.StandardOutput(), options);
+        Check(session.WriteLimit == 255 * 4096UL, "The console queue changed the default atomic write limit.");
+        if (mode == "large-frame")
         {
-            if (mode == "scalar-budget") session.Write("OK🐍\r\n"u8); // The five-byte copy budget intersects the scalar, not the native span.
-            else if (mode == "split-scalar")
-            {
-                session.Write([0xf0]);
-                session.Write([0x9f, 0x90, 0x8d]);
-            }
-            else session.Write(Encoding.UTF8.GetBytes("PREFIX" + new string('\r', 4089) + "🐍"));
-        });
-
-        if (mode == "scalar-budget") await session.CloseAsync(TimeSpan.FromSeconds(5), token);
-        else
-        {
-            try
-            {
-                await session.CloseAsync(TimeSpan.FromSeconds(5), token);
-                throw new InvalidOperationException("An unrepresentable split scalar was accepted.");
-            }
-            catch (InvalidDataException error) when (error.Message.Contains("split across native output spans", StringComparison.Ordinal))
-            {
-                session.CancelTransport();
-                await session.CloseAsync(TimeSpan.FromSeconds(5), token);
-            }
+            int variant = await SelectLargeFrame(token);
+            using Renderer renderer = new(session);
+            FrameSubmission frame = renderer.RenderOnce(surface => DrawLargeFrame(surface, variant));
+            Check(await frame.Presentation.WaitAsync(token) is not null, $"Large Unicode frame was not presented: {frame.Status}.");
         }
+        else if (mode == "scalar-budget") session.Write("OK🐍\r\n"u8); // Five-byte ticket budget intersects the scalar.
+        else session.Write(Encoding.UTF8.GetBytes(new string('\r', 4095) + "🐍")); // Previous native chunk boundary.
+        await session.CloseAsync(TimeSpan.FromSeconds(5), token);
     }
     finally { Win32.Check(Win32.SetConsoleMode(output, original)); }
     await writer.WriteLineAsync("done");
+}
+
+static async Task<int> SelectLargeFrame(CancellationToken token)
+{
+    // Prove the fixture actually hits the old boundary using the pinned renderer's
+    // observable bytes, whose colour/cleanup sequences are not guessed here.
+    for (int variant = 0; variant < 3; variant++)
+    {
+        await using NativeSession memory = new(80, 24);
+        using Renderer renderer = new(memory);
+        FrameSubmission frame = renderer.RenderOnce(surface => DrawLargeFrame(surface, variant));
+        Check(await frame.Presentation.WaitAsync(token) is not null, $"Memory frame was not presented: {frame.Status}.");
+        byte[] output = memory.GetMemoryOutput();
+        if (output.Length > 4096 && (output[4096] & 0xc0) == 0x80) return variant;
+    }
+    throw new InvalidOperationException("The large ordinary frame fixture did not cross a UTF-8 scalar at the old 4096-byte boundary.");
+}
+
+static void DrawLargeFrame(FrameDrawingSurface surface, int variant)
+{
+    string prefix = variant switch { 0 => "A", 1 => "é", _ => "€" };
+    string row = new('€', 72);
+    surface.DrawText(prefix + row, 0, 0, Color.White);
+    for (int y = 1; y < 22; y++) surface.DrawText(row, 0, y, Color.White);
+    surface.DrawText("LARGEFRAME", 0, 22, Color.White);
 }
 
 static void CheckDecoderFailureClosesPipe()
@@ -304,6 +336,8 @@ static async Task CheckPipe(bool overlapped, bool cancel)
     {
         await using NativeSession session = new(1, 1, SessionOutput.StandardOutput());
         byte[] output = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("output 世界😀\x1b[0m\n", 12000)));
+        output[^2] = 0xf0;
+        output[^1] = 0xff; // A redirected handle must even preserve invalid UTF-8 verbatim.
         if (cancel && !overlapped)
         {
             await Task.Factory.StartNew(() => CancelBlockedSyncWrite(session, pipe, output), CancellationToken.None,

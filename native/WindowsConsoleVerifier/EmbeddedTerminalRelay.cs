@@ -44,6 +44,7 @@ internal static class EmbeddedTerminalRelay
     {
         using NamedPipeClientStream output = new(".", name, PipeDirection.Out, PipeOptions.Asynchronous);
         await output.ConnectAsync(token);
+        using var console = Win32.OpenAttachedConsole();
         nint inputHandle = Win32.GetStdHandle(-10), outputHandle = Win32.GetStdHandle(-11);
         Win32.Check(Win32.GetConsoleMode(inputHandle, out uint inputMode));
         Win32.Check(Win32.GetConsoleMode(outputHandle, out uint outputMode));

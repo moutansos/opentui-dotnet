@@ -61,6 +61,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Materialize exact Git bytes in the reused Windows checkout
+        shell: pwsh
+        run: |
+          # Existing tracked files can still carry CRLF from runner setup, even
+          # when a later checkout runs with core.autocrlf=false.
+          git -c core.autocrlf=false checkout-index --all --force
       - uses: actions/setup-dotnet@v5
         env:
           DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/opentui-dotnet

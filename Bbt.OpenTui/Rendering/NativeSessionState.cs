@@ -16,6 +16,7 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
     private readonly ot_handle handle;
     private readonly WeakReference<SessionOutput> output;
     private readonly SessionOptions options;
+    private readonly bool windowsConsole;
     private readonly NativeSessionShutdown shutdown;
     internal ScenePropertyStream Properties { get; }
     private ot_handle root;
@@ -80,9 +81,10 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
     public bool HasOutstandingTransport => inFlight || postedStdout;
     private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options)
+    internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options, bool windowsConsole)
     {
         this.owner = owner; this.handle = handle; this.output = new(output); this.options = options;
+        this.windowsConsole = windowsConsole;
         tryPostedStdout = output.UsePostedStdout;
         shutdown = new(handle, options.WorkBudget) { Driver = this };
         Properties = new(owner);
@@ -385,6 +387,13 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
         Verify(); ot_handle value = handle;
         if (detached) throw new InvalidOperationException("A detached scrollback Session has no output.");
         RequireHostTerminalActive();
+        if (windowsConsole)
+        {
+            // Reject raw partial scalars before admission. Native frames and control
+            // packets publish complete data; no console ticket needs the next publication.
+            try { _ = TerminalControlEncoding.Utf8.GetCharCount(bytes); }
+            catch (DecoderFallbackException error) { throw new InvalidDataException("Each Windows console write must contain complete, valid UTF-8 scalars.", error); }
+        }
         fixed (byte* payload = bytes)
             owner.Check(Native.ot_session_write(owner.Pointer, &value, payload, (uint)bytes.Length), "ot_session_write", value);
         ScheduleOutputWork();
@@ -834,8 +843,7 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
                     // 0.8.4 cannot copy across spans, or reveal the next span while a ticket
                     // is live. The bytes cannot reach WriteConsoleW without acknowledging an
                     // undelivered prefix or doing a potentially blocking drain on this owner.
-                    throw new InvalidDataException("Windows console output cannot deliver a UTF-8 scalar split across native output spans. " +
-                        "Write complete UTF-8 scalars and use a session chunk size large enough for the affected write to fit in one native span.");
+                    throw new InvalidDataException("Windows console output encountered an incomplete UTF-8 scalar at a native span boundary.");
                 }
             }
             QueueCopiedOutput(target, new byte[capacity], stdout, console);
