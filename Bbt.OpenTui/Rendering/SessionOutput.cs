@@ -18,7 +18,7 @@ public sealed partial class SessionOutput
     internal MemoryStream? Memory { get; }
     internal int MemoryLimit { get; }
     internal bool UsePostedStdout { get; }
-    internal WindowsStdout? Windows { get; }
+    internal WindowsStdout? Windows { get; private set; }
     private int bound;
     private volatile bool cancelHostedStdout;
     private SessionOutput(OutputKind kind, Stream? stream = null, SessionOutputWriter? writer = null, int memoryLimit = 8_388_608,
@@ -26,7 +26,6 @@ public sealed partial class SessionOutput
     {
         Kind = kind; Stream = stream; Write = writer; MemoryLimit = memoryLimit; UsePostedStdout = postedStdout;
         if (kind == OutputKind.Memory) Memory = new();
-        if (OperatingSystem.IsWindows() && kind is OutputKind.StandardOutput or OutputKind.HostedStandardOutput) Windows = new();
     }
     /// <summary>Bounded retained ANSI bytes. Exceeding the bound fails transport rather than dropping/replaying bytes.</summary>
     public static SessionOutput MemoryOutput(int maxRetainedBytes = 8_388_608)
@@ -34,8 +33,9 @@ public sealed partial class SessionOutput
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRetainedBytes);
         return new(OutputKind.Memory, memoryLimit: maxRetainedBytes);
     }
-    /// <summary>Write to process stdout. Windows uses asynchronous copied delivery and leaves
-    /// console modes and code pages to the caller. Windows consoles admit one ordinary frame or
+    /// <summary>Write to process stdout. On Windows the Session borrows the stdout handle present
+    /// at construction and uses asynchronous copied delivery. Keep that handle open until the
+    /// Session is disposed. The caller owns console modes and code pages. Windows consoles admit one ordinary frame or
     /// write at a time, and raw writes must contain complete UTF-8 scalars. Redirected handles
     /// receive bytes verbatim.</summary>
     public static SessionOutput StandardOutput() => new(OutputKind.StandardOutput);
@@ -100,6 +100,7 @@ public sealed partial class SessionOutput
     internal void Bind()
     {
         if (Interlocked.Exchange(ref bound, 1) != 0) throw new InvalidOperationException("An output strategy belongs to exactly one Session.");
+        if (OperatingSystem.IsWindows() && Kind is OutputKind.StandardOutput or OutputKind.HostedStandardOutput) Windows = new();
     }
 }
 

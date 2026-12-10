@@ -168,10 +168,13 @@ public sealed partial class CliRenderer : IAsyncDisposable
     }
 
     /// <summary>Defers terminal setup until RunAsync. The native backend owns ANSI setup/restoration;
-    /// the managed input source owns the process terminal's input and console modes.</summary>
-    public static CliRenderer CreateTerminal(bool alternateScreen = true, CliRendererOptions? options = null) =>
-        CreateTerminal(SessionOutput.HostedStandardOutput(posted: options?.ScreenMode == ScreenMode.SplitFooter), () => new TerminalInput(),
-            alternateScreen, options, terminalDimensions: true);
+    /// the managed input source owns the process terminal's input and console modes. On Windows,
+    /// keep the stdout handle present at creation open until the renderer is disposed.</summary>
+    public static CliRenderer CreateTerminal(bool alternateScreen = true, CliRendererOptions? options = null)
+    {
+        SessionOutput output = SessionOutput.HostedStandardOutput(posted: options?.ScreenMode == ScreenMode.SplitFooter);
+        return CreateTerminal(output, () => new TerminalInput(output.Windows), alternateScreen, options, terminalDimensions: true);
+    }
 
     internal static CliRenderer CreateTerminal(SessionOutput output, Func<IHostInput> input, bool alternateScreen,
         CliRendererOptions? options, bool terminalDimensions = false, int width = 1, int height = 1, SessionOptions? sessionOptions = null)

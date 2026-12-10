@@ -1,17 +1,18 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using Bbt.OpenTui.Rendering;
 using Microsoft.Win32.SafeHandles;
 using static Bbt.OpenTui.Rendering.WindowsConsole;
 
 namespace Bbt.OpenTui.Runtime;
 
-internal sealed partial class WindowsTerminalInput
+internal sealed partial class WindowsTerminalInput(WindowsStdout stdout)
 {
     private const uint ProcessedInput = 0x01, LineInput = 0x02, EchoInput = 0x04, WindowInput = 0x08,
         MouseInput = 0x10, QuickEdit = 0x40, ExtendedFlags = 0x80, VirtualTerminalInput = 0x200;
     private const uint ProcessedOutput = 0x01, VirtualTerminalOutput = 0x04, DisableNewlineAutoReturn = 0x08;
-    private nint stdin, stdout;
+    private nint stdin;
     private SafeFileHandle? consoleOutput;
     private uint savedInput, savedOutput;
     private bool raw;
@@ -22,9 +23,11 @@ internal sealed partial class WindowsTerminalInput
         if (raw) return;
         stdin = GetStdHandle(StandardInput);
         if (GetConsoleMode(stdin, out savedInput) == 0) throw Error();
-        stdout = GetStdHandle(StandardOutput);
-        bool stdoutIsConsole = GetConsoleMode(stdout, out savedOutput) != 0;
-        if (!stdoutIsConsole)
+        if (stdout.IsConsole)
+        {
+            if (GetConsoleMode(stdout.Handle, out savedOutput) == 0) throw Error();
+        }
+        else
         {
             // Stdout can be redirected while stdin still belongs to the console.
             consoleOutput = OpenConsoleOutput("CONOUT$", 0x80000000, 3, 0, 3, 0, 0); // GENERIC_READ, SHARE_READ | SHARE_WRITE, OPEN_EXISTING
@@ -35,7 +38,6 @@ internal sealed partial class WindowsTerminalInput
                 consoleOutput = null;
                 throw error;
             }
-            stdout = 0; // The private output handle is only used for geometry.
         }
 
         uint inputMode = (savedInput & ~(ProcessedInput | LineInput | EchoInput | QuickEdit)) |
@@ -44,7 +46,7 @@ internal sealed partial class WindowsTerminalInput
         try
         {
             if (SetConsoleMode(stdin, inputMode) == 0) throw Error();
-            if (stdoutIsConsole && SetConsoleMode(stdout, savedOutput | ProcessedOutput | VirtualTerminalOutput | DisableNewlineAutoReturn) == 0)
+            if (stdout.IsConsole && SetConsoleMode(stdout.Handle, savedOutput | ProcessedOutput | VirtualTerminalOutput | DisableNewlineAutoReturn) == 0)
                 throw Error();
             // Changes between this sample and the first wait belong to this reader generation.
             _ = GetSize();
@@ -66,7 +68,7 @@ internal sealed partial class WindowsTerminalInput
         raw = false;
         if (flush) _ = FlushConsoleInputBuffer(stdin);
         int inputError = SetConsoleMode(stdin, savedInput) == 0 ? Marshal.GetLastPInvokeError() : 0;
-        int outputError = stdout != 0 && SetConsoleMode(stdout, savedOutput) == 0 ? Marshal.GetLastPInvokeError() : 0;
+        int outputError = stdout.IsConsole && SetConsoleMode(stdout.Handle, savedOutput) == 0 ? Marshal.GetLastPInvokeError() : 0;
         consoleOutput?.Dispose();
         consoleOutput = null;
         if (inputError != 0 && !Disconnected(inputError))
@@ -77,12 +79,14 @@ internal sealed partial class WindowsTerminalInput
         if (outputError != 0 && !Disconnected(outputError)) throw Error(outputError);
     }
 
-    internal TerminalSize GetSize() => sampledSize = ReadSize(stdout != 0 ? stdout : consoleOutput!.DangerousGetHandle());
+    private nint SizeHandle => stdout.IsConsole ? stdout.Handle : consoleOutput!.DangerousGetHandle();
+
+    internal TerminalSize GetSize() => sampledSize = ReadSize(SizeHandle);
 
     internal Action Reader(Func<ReadOnlyMemory<byte>, Task> input, Func<TerminalSize, Action?, Task> resize, CancellationToken token)
     {
         TerminalSize initial = sampledSize;
-        nint output = stdout != 0 ? stdout : consoleOutput!.DangerousGetHandle();
+        nint output = SizeHandle;
         nint handle = stdin;
         return () => ReadLoop(handle, output, initial, input, resize, token);
     }

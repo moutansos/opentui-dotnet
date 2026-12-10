@@ -10,6 +10,14 @@ internal sealed partial class WindowsStdout
     private readonly object gate = new();
     private volatile bool cancelled;
     private SafeWaitHandle? synchronousWriter;
+    internal nint Handle { get; }
+    internal bool IsConsole { get; }
+
+    internal WindowsStdout()
+    {
+        Handle = WindowsConsole.GetStdHandle(WindowsConsole.StandardOutput);
+        IsConsole = WindowsConsole.GetConsoleMode(Handle, out _) != 0;
+    }
 
     internal void Cancel()
     {
@@ -39,11 +47,12 @@ internal sealed partial class WindowsStdout
         }
     }
 
-    internal void Write(nint handle, bool console, ReadOnlySpan<byte> bytes)
+    internal void Write(ReadOnlySpan<byte> bytes)
     {
         CheckCancellation();
+        nint handle = Handle;
         if (handle == 0 || handle == -1) throw new HostedStdoutException(6); // ERROR_INVALID_HANDLE
-        if (!console)
+        if (!IsConsole)
         {
             // FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT. The pinned
             // native writer declines overlapped handles using this same query.
@@ -65,7 +74,7 @@ internal sealed partial class WindowsStdout
         }
         try
         {
-            if (console) WriteConsole(handle, TerminalControlEncoding.Utf8.GetString(bytes));
+            if (IsConsole) WriteConsole(handle, TerminalControlEncoding.Utf8.GetString(bytes));
             else WriteBytes(handle, bytes);
         }
         finally

@@ -25,7 +25,8 @@ if (args is ["--child", var mode, var pipeName])
     try
     {
         using var console = Win32.OpenAttachedConsole();
-        if (mode is "scalar-budget" or "chunk-scalar" or "large-frame") await CheckConsoleOutput(mode, writer, deadline.Token);
+        if (mode == "pipe-binding") await CheckRedirectedBinding(writer, deadline.Token);
+        else if (mode is "scalar-budget" or "chunk-scalar" or "large-frame") await CheckConsoleOutput(mode, writer, deadline.Token);
         else await CheckHost(mode, reader, writer, deadline.Token);
     }
     catch (Exception error)
@@ -38,13 +39,13 @@ if (args is ["--child", var mode, var pipeName])
 
 Console.WriteLine($"Windows {Environment.OSVersion.Version}, {RuntimeInformation.ProcessArchitecture}");
 CheckDecoderFailureClosesPipe();
-foreach (string test in new[] { "alternate", "split", "detach", "suspended-detach", "output-error" })
+foreach (string test in new[] { "alternate", "split", "detach", "suspended-detach", "output-error", "redirect-switch" })
 {
     using CancellationTokenSource limit = new(TimeSpan.FromSeconds(25));
     await CheckPseudoConsole(test, limit.Token);
     Console.WriteLine($"ConPTY {test} passed");
 }
-foreach (string test in new[] { "scalar-budget", "chunk-scalar", "large-frame" })
+foreach (string test in new[] { "scalar-budget", "chunk-scalar", "large-frame", "pipe-binding" })
 {
     using CancellationTokenSource limit = new(TimeSpan.FromSeconds(20));
     await CheckScalarConsole(test, limit.Token);
@@ -91,13 +92,13 @@ static async Task CheckPseudoConsole(string mode, CancellationToken token)
     }
     await Receive("done");
     string transcript = await console.FinishAsync(token);
-    if (mode is "alternate" or "split")
+    if (mode is "alternate" or "split" or "redirect-switch")
         Check(transcript.Contains('界') && transcript.Contains("🐍", StringComparison.Ordinal), $"UTF-8 was not delivered: {transcript}");
-    if (mode == "output-error")
+    if (mode is "output-error" or "redirect-switch")
     {
         int painted = transcript.IndexOf("WINDOWS HOST", StringComparison.Ordinal);
         Check(painted >= 0 && (transcript.IndexOf("\x1b[?1049l", painted, StringComparison.Ordinal) >= 0 ||
-            transcript.IndexOf("MAIN BEFORE", painted, StringComparison.Ordinal) >= 0), $"No alternate screen restoration after the error: {transcript}");
+            transcript.IndexOf("MAIN BEFORE", painted, StringComparison.Ordinal) >= 0), $"No alternate screen restoration in {mode}: {transcript}");
     }
 
     async Task Receive(string expected)
@@ -112,8 +113,9 @@ static async Task CheckHost(string mode, StreamReader reader, StreamWriter write
     nint input = Win32.GetStdHandle(-10), output = Win32.GetStdHandle(-11);
     (uint Input, uint Output) before = Modes();
     Check(Win32.SetConsoleCP(437) != 0 && Win32.SetConsoleOutputCP(437) != 0, "Could not set a non-UTF-8 console code page.");
-    if (mode == "output-error") Console.Write("MAIN BEFORE");
+    if (mode is "output-error" or "redirect-switch") Console.Write("MAIN BEFORE");
     bool split = mode == "split";
+    using StdoutPipe? replacement = mode == "redirect-switch" ? new() : null;
     await using CliRenderer host = CliRenderer.CreateTerminal(options: new()
     {
         ExitOnCtrlC = true, ExitOnSignals = true,
@@ -121,6 +123,7 @@ static async Task CheckHost(string mode, StreamReader reader, StreamWriter write
         ExternalOutputMode = split ? ExternalOutputMode.CaptureStdout : ExternalOutputMode.Passthrough,
         Input = new() { CapabilityTimeout = TimeSpan.Zero },
     });
+    replacement?.Redirect(); // Replace stdout after binding, before the host acquires modes or writes ANSI.
     TextRenderable label = new(host.Context) { Content = "WINDOWS HOST 界🐍" };
     host.Root.Add(label);
     TaskCompletionSource firstFrame = NewSignal(), resized = NewSignal(), arrow = NewSignal(), ideograph = NewSignal(), emoji = NewSignal(),
@@ -195,11 +198,12 @@ static async Task CheckHost(string mode, StreamReader reader, StreamWriter write
     }
     await run.WaitAsync(token);
     token.ThrowIfCancellationRequested();
-    if (mode is "alternate" or "split")
+    if (mode is "alternate" or "split" or "redirect-switch")
     {
         Check(Modes() == before, "Shutdown did not restore both console modes.");
         AssertCodePages();
     }
+    if (replacement is not null) Check(replacement.AvailableBytes == 0, "Terminal output leaked to the replacement stdout pipe.");
     await writer.WriteLineAsync("done");
 
     (uint, uint) Modes()
@@ -239,9 +243,27 @@ static async Task CheckScalarConsole(string mode, CancellationToken token)
     string? result = await reader.ReadLineAsync(token);
     Check(result == "done", $"{mode}: {result ?? "EOF"}");
     string transcript = await console.FinishAsync(token);
-    if (mode == "large-frame")
+    if (mode == "pipe-binding")
+        Check(!transcript.Contains("PIPEBINDING", StringComparison.Ordinal), "Output leaked to the replacement console.");
+    else if (mode == "large-frame")
         Check(transcript.Contains('€') && transcript.Contains("LARGEFRAME", StringComparison.Ordinal), "The ordinary Unicode frame did not reach ConPTY.");
     else Check(transcript.Contains("🐍", StringComparison.Ordinal), $"The complete UTF-8 scalar was not delivered: {transcript}");
+}
+
+static async Task CheckRedirectedBinding(StreamWriter control, CancellationToken token)
+{
+    using StdoutPipe pipe = new();
+    pipe.Redirect();
+    await using NativeSession session = new(10, 5, SessionOutput.StandardOutput());
+    pipe.Restore(); // The current process stdout is now the ConPTY console again.
+    byte[] expected = [.."PIPEBINDING"u8, 0xf0, 0xff];
+    session.Write(expected);
+    await session.CloseAsync(TimeSpan.FromSeconds(5), token);
+    Check(pipe.AvailableBytes == expected.Length, "The original stdout pipe did not receive the full payload.");
+    byte[] actual = new byte[expected.Length];
+    await pipe.Reader.ReadExactlyAsync(actual, token);
+    Check(actual.AsSpan().SequenceEqual(expected), "The originally redirected stdout did not preserve raw bytes.");
+    await control.WriteLineAsync("done");
 }
 
 static async Task CheckConsoleOutput(string mode, StreamWriter writer, CancellationToken token)
@@ -415,4 +437,47 @@ static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuati
 static void Check(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
+}
+
+internal sealed class StdoutPipe : IDisposable
+{
+    private readonly nint original = Win32.GetStdHandle(-11);
+    private readonly SafeFileHandle writer;
+    private bool redirected;
+    internal FileStream Reader { get; }
+
+    internal StdoutPipe()
+    {
+        Win32.Check(Win32.CreatePipe(out SafeFileHandle reader, out writer, 0, 0));
+        Reader = new(reader, FileAccess.Read);
+    }
+
+    internal uint AvailableBytes
+    {
+        get
+        {
+            using SafePipeHandle pipe = new(Reader.SafeFileHandle.DangerousGetHandle(), ownsHandle: false);
+            Win32.Check(Win32.PeekNamedPipe(pipe, 0, 0, 0, out uint count, 0));
+            return count;
+        }
+    }
+
+    internal void Redirect()
+    {
+        Win32.Check(Win32.SetStdHandle(-11, writer.DangerousGetHandle()));
+        redirected = true;
+    }
+
+    internal void Restore()
+    {
+        if (!redirected) return;
+        Win32.Check(Win32.SetStdHandle(-11, original));
+        redirected = false;
+    }
+
+    public void Dispose()
+    {
+        try { Restore(); }
+        finally { Reader.Dispose(); writer.Dispose(); }
+    }
 }

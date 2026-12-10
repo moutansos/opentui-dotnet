@@ -1,16 +1,17 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using Bbt.OpenTui.Rendering;
 
 namespace Bbt.OpenTui.Runtime;
 
 // Poll avoids an uncancellable blocked stdin ReadAsync.
 // Raw bytes go to the host's single input pipeline; protocol decoding is implemented separately.
-internal sealed partial class TerminalInput : IHostInput
+internal sealed partial class TerminalInput(WindowsStdout? stdout) : IHostInput
 {
     private Termios saved;
     private bool raw, reserved;
     private static int active;
-    private readonly WindowsTerminalInput? windows = OperatingSystem.IsWindows() ? new() : null;
+    private readonly WindowsTerminalInput? windows = stdout is not null ? new(stdout) : null;
 
     public void Reserve()
     {

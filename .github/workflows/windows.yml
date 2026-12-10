@@ -64,9 +64,13 @@ jobs:
       - name: Materialize exact Git bytes in the reused Windows checkout
         shell: pwsh
         run: |
-          # Existing tracked files can still carry CRLF from runner setup, even
-          # when a later checkout runs with core.autocrlf=false.
-          git -c core.autocrlf=false checkout-index --all --force
+          # An unchanged tracked file can keep previous working-tree CRLF bytes.
+          # Re-extract the source with line-ending conversion explicitly disabled.
+          $source = Join-Path $env:RUNNER_TEMP ('opentui-source-' + [guid]::NewGuid() + '.zip')
+          git -c core.autocrlf=false -c core.eol=lf archive --format=zip --output=$source HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          try { Expand-Archive -LiteralPath $source -DestinationPath $PWD -Force }
+          finally { Remove-Item -LiteralPath $source }
       - uses: actions/setup-dotnet@v5
         env:
           DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/opentui-dotnet

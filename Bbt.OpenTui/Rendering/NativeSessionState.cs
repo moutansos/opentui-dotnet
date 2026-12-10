@@ -81,11 +81,11 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
     public bool HasOutstandingTransport => inFlight || postedStdout;
     private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options, bool windowsConsole)
+    internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options)
     {
         this.owner = owner; this.handle = handle; this.output = new(output); this.options = options;
-        this.windowsConsole = windowsConsole;
-        tryPostedStdout = output.UsePostedStdout;
+        windowsConsole = output.Windows?.IsConsole == true;
+        tryPostedStdout = output.Windows is null && output.UsePostedStdout;
         shutdown = new(handle, options.WorkBudget) { Driver = this };
         Properties = new(owner);
     }
@@ -826,10 +826,8 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
         }
         if (target.Windows is not null)
         {
-            nint stdout = WindowsConsole.GetStdHandle(WindowsConsole.StandardOutput);
-            bool console = WindowsConsole.GetConsoleMode(stdout, out _) != 0;
             int capacity = options.OutputReadCapacity;
-            if (console)
+            if (windowsConsole)
             {
                 capacity = -1;
                 // Peek without acknowledging bytes. Copy only complete scalars so the
@@ -846,7 +844,7 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
                     throw new InvalidDataException("Windows console output encountered an incomplete UTF-8 scalar at a native span boundary.");
                 }
             }
-            QueueCopiedOutput(target, new byte[capacity], stdout, console);
+            QueueCopiedOutput(target, new byte[capacity]);
             return 0;
         }
         switch (target.Kind)
@@ -921,13 +919,13 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
         return ticket;
     }
 
-    private void QueueCopiedOutput(SessionOutput target, byte[] bytes, nint stdout = 0, bool console = false)
+    private void QueueCopiedOutput(SessionOutput target, byte[] bytes)
     {
         ot_output_ticket ticket = ReadOutput(bytes);
         if (ticket.byte_count == 0) return;
         shutdown.CopiedOutputPending = inFlight = true;
         ThreadPool.UnsafeQueueUserWorkItem(static packet => { _ = WriteCopiedAsync(packet); },
-            new StreamWrite(this, target, bytes, ticket, stdout, console), preferLocal: false);
+            new StreamWrite(this, target, bytes, ticket), preferLocal: false);
     }
 
     private sealed class WriterCall(NativeOwnerState owner, SessionOutputWriter write)
@@ -947,8 +945,7 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
         }
         catch (Exception error) { call.Error = error; return -1; }
     }
-    private sealed record StreamWrite(NativeSessionState State, SessionOutput Output, byte[] Bytes, ot_output_ticket Ticket,
-        nint Stdout, bool Console);
+    private sealed record StreamWrite(NativeSessionState State, SessionOutput Output, byte[] Bytes, ot_output_ticket Ticket);
     private static async Task WriteCopiedAsync(StreamWrite packet)
     {
         Exception? error = null;
@@ -956,7 +953,7 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
         {
             int count = checked((int)packet.Ticket.byte_count);
             if (packet.Output.Windows is { } windows)
-                windows.Write(packet.Stdout, packet.Console, packet.Bytes.AsSpan(0, count));
+                windows.Write(packet.Bytes.AsSpan(0, count));
             else if (packet.Output.Kind == SessionOutput.OutputKind.HostedStandardOutput)
                 packet.Output.WriteHostedStdout(packet.Bytes.AsSpan(0, count));
             else
