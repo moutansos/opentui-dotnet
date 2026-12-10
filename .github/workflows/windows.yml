@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: opentui-windows-${{ github.event.pull_request.number || github.ref }}
+  group: opentui-windows-${{ (github.event_name == 'pull_request' && github.event.label.name != 'ci:windows' && github.run_id) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
