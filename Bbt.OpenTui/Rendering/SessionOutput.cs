@@ -18,25 +18,39 @@ public sealed partial class SessionOutput
     internal MemoryStream? Memory { get; }
     internal int MemoryLimit { get; }
     internal bool UsePostedStdout { get; }
+    internal WindowsStdout? Windows { get; private set; }
     private int bound;
     private volatile bool cancelHostedStdout;
     private SessionOutput(OutputKind kind, Stream? stream = null, SessionOutputWriter? writer = null, int memoryLimit = 8_388_608,
         bool postedStdout = false)
-    { Kind = kind; Stream = stream; Write = writer; MemoryLimit = memoryLimit; UsePostedStdout = postedStdout; if (kind == OutputKind.Memory) Memory = new(); }
+    {
+        Kind = kind; Stream = stream; Write = writer; MemoryLimit = memoryLimit; UsePostedStdout = postedStdout;
+        if (kind == OutputKind.Memory) Memory = new();
+    }
     /// <summary>Bounded retained ANSI bytes. Exceeding the bound fails transport rather than dropping/replaying bytes.</summary>
     public static SessionOutput MemoryOutput(int maxRetainedBytes = 8_388_608)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRetainedBytes);
         return new(OutputKind.Memory, memoryLimit: maxRetainedBytes);
     }
+    /// <summary>Write to process stdout. On Windows the Session borrows the stdout handle present
+    /// at construction and uses asynchronous copied delivery. Keep that handle open until the
+    /// Session is disposed. The caller owns console modes and code pages. Windows consoles admit one ordinary frame or
+    /// write at a time, and raw writes must contain complete UTF-8 scalars. Redirected handles
+    /// receive bytes verbatim.</summary>
     public static SessionOutput StandardOutput() => new(OutputKind.StandardOutput);
     internal static SessionOutput HostedStandardOutput(bool posted = false) => new(OutputKind.HostedStandardOutput, postedStdout: posted);
-    internal void CancelHostedStdout() => cancelHostedStdout = true;
+    internal void CancelHostedStdout()
+    {
+        cancelHostedStdout = true;
+        Windows?.Cancel();
+    }
 
     // The pinned native writer polls indefinitely after EAGAIN and cannot be joined by
     // cancellation. An already nonblocking stdout needs the cancellable copied-output sink.
     internal static bool CanPostHostedStdout()
     {
+        if (!OperatingSystem.IsLinux()) return false;
         int flags = GetFileFlags(1, 3); // Linux F_GETFL
         return flags >= 0 && (flags & 0x800) == 0; // O_NONBLOCK
     }
@@ -86,6 +100,7 @@ public sealed partial class SessionOutput
     internal void Bind()
     {
         if (Interlocked.Exchange(ref bound, 1) != 0) throw new InvalidOperationException("An output strategy belongs to exactly one Session.");
+        if (OperatingSystem.IsWindows() && Kind is OutputKind.StandardOutput or OutputKind.HostedStandardOutput) Windows = new();
     }
 }
 

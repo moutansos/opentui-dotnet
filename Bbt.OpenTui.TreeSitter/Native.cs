@@ -31,7 +31,7 @@ internal static unsafe partial class Native
     private static nint Load()
     {
         string rid = NativeRuntime.HostRid;
-        const string fileName = "libbbt-opentui-tree-sitter.so";
+        string fileName = rid == "win-x64" ? "bbt-opentui-tree-sitter.dll" : "libbbt-opentui-tree-sitter.so";
         Assembly assembly = typeof(Native).Assembly;
         using StreamReader resource = new(assembly.GetManifestResourceStream($"tree-sitter-native.{rid}.sha256")
             ?? throw new PlatformNotSupportedException($"The Tree-sitter package has no runtime for {rid}."));
@@ -41,7 +41,8 @@ internal static unsafe partial class Native
             search.AddRange(paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
         string path = search.Where(Path.IsPathFullyQualified).Select(dir => Path.Combine(dir, fileName)).FirstOrDefault(File.Exists)
             ?? throw new DllNotFoundException($"Pinned Tree-sitter runtime missing for {rid}: {fileName}. Reinstall Bbt.OpenTui.TreeSitter runtime assets.");
-        VerifyFile(path, expected);
+        using FileStream file = File.OpenRead(path);
+        VerifyHash(path, expected, SHA256.HashData(file));
         nint module = NativeLibrary.Load(path);
         try
         {
@@ -59,12 +60,6 @@ internal static unsafe partial class Native
     {
         if (!string.Equals(Convert.ToHexString(hash), expected, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Tree-sitter checksum mismatch at '{path}'.");
-    }
-
-    internal static void VerifyFile(string path, string expected)
-    {
-        using FileStream input = File.OpenRead(path);
-        VerifyHash(path, expected, SHA256.HashData(input));
     }
 
     [StructLayout(LayoutKind.Sequential)]

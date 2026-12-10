@@ -44,14 +44,18 @@ internal sealed unsafe class YogaOwner
     {
         try
         {
-            NativeRuntime.EnsureLoaded();
+            NativeLoad native = NativeRuntime.EnsureLoaded();
+            if (options.RoundFromAbsoluteEdges && !native.SupportsYogaAbsoluteEdgeRounding)
+                throw new PlatformNotSupportedException($"The pinned OpenTUI {native.Version} asset for {native.Rid} does not support LayoutTreeOptions.RoundFromAbsoluteEdges.");
             ot_yoga_config* config = null;
             LayoutTree.Check(Native.yogaConfigCreateChecked(&config));
             Config = config;
             LayoutTree.Check(Native.yogaConfigSetUseWebDefaultsChecked(config, LayoutTree.Flag(options.UseWebDefaults)));
             LayoutTree.Check(Native.yogaConfigSetPointScaleFactorChecked(config, options.PointScaleFactor));
             LayoutTree.Check(Native.yogaConfigSetErrataChecked(config, (uint)options.Errata));
-            Native.otYogaConfigSetRoundsPositionsFromAbsoluteEdges(config, LayoutTree.Flag(options.RoundFromAbsoluteEdges));
+            // YGConfigNew initializes parent-relative positioning in the pinned Yoga source.
+            if (native.SupportsYogaAbsoluteEdgeRounding)
+                Native.otYogaConfigSetRoundsPositionsFromAbsoluteEdges(config, LayoutTree.Flag(options.RoundFromAbsoluteEdges));
             if (Native.yogaConfigSetCallbacks(config, &LayoutTree.Measure, &LayoutTree.Dirtied) == 0)
                 throw new InvalidOperationException("Yoga rejected the owned config's callbacks.");
             callbacksInstalled = true;

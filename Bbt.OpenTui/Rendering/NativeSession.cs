@@ -87,10 +87,11 @@ public sealed partial class NativeSession : IDisposable, IAsyncDisposable, IClip
         uint entries = checked((uint)(renderer.Environment?.Count ?? 0));
         // Everything retained after attachment is copied native truth; no borrowed environment.
         output.Bind();
+        (uint chunkSize, ulong maxBytes) = output.Windows?.IsConsole == true ? options.WindowsConsoleStorage() : (options.ChunkSize, options.MaxBytes);
         return owner.Native.CreateResource<Creation>(NativeResourceKind.Session, (ot_context* context, ot_handle* result) =>
         {
             ot_session_options native = ot_session_options.Init();
-            native.chunk_size = options.ChunkSize; native.max_bytes = options.MaxBytes;
+            native.chunk_size = chunkSize; native.max_bytes = maxBytes;
             native.span_capacity = options.SpanCapacity; native.control_capacity = options.ControlCapacity;
             return Native.ot_session_create(context, &native, result);
         }, registration =>

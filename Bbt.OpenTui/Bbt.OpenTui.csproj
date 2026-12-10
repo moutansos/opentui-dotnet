@@ -22,8 +22,8 @@
     <PackageReference Include="Markdig" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <EmbeddedResource Include="../native/opentui.lock.json" LogicalName="opentui.lock.json" />
-    <_OpenTuiOutputAsset Include="@(OpenTuiNativeRid->WithMetadataValue('Identity', '$(_OpenTuiAssetRid)')->'$(NativeRoot)/$(NativeVersion)/%(Identity)/libopentui.so')" />
-    <None Include="@(_OpenTuiOutputAsset)" Condition="'$(RuntimeIdentifier)' != ''" Link="libopentui.so" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" Pack="false" />
+    <_OpenTuiOutputAsset Include="@(OpenTuiNativeRid->WithMetadataValue('Identity', '$(_OpenTuiAssetRid)')->'$(NativeRoot)/$(NativeVersion)/%(Identity)/%(LibraryName)')" />
+    <None Include="@(_OpenTuiOutputAsset)" Condition="'$(RuntimeIdentifier)' != ''" Link="%(_OpenTuiOutputAsset.LibraryName)" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" Pack="false" />
     <None Include="$(NativeRoot)/$(NativeVersion)/linux-x64/opentui.h" Link="opentui.h" Pack="true" PackagePath="native/" />
     <None Include="../README.md;../MIGRATION-0.2.md" Pack="true" PackagePath="/" />
     <None Include="../native/opentui.lock.json;../native/api-coverage.md;../native/README.md;../native/GENERATED-ABI.md;../native/abi-policy.json;../native/yoga-policy.json;../native/yoga-abi.h;../native/SOURCE-RELINK.md;../native/SOURCE-BUNDLE.json" Pack="true" PackagePath="native/" />
@@ -36,15 +36,15 @@
   <!-- A portable project or an intermediate RID-agnostic project reference must not forward a flat host asset. -->
   <Target Name="CopyPortableOpenTuiAssets" BeforeTargets="AssignTargetPaths" Condition="'$(RuntimeIdentifier)' == ''">
     <ItemGroup>
-      <None Include="$(NativeRoot)/$(NativeVersion)/%(OpenTuiNativeRid.Identity)/libopentui.so"
-            Condition="Exists('$(NativeRoot)/$(NativeVersion)/%(OpenTuiNativeRid.Identity)/libopentui.so')"
-            Link="runtimes/%(OpenTuiNativeRid.Identity)/native/libopentui.so"
+      <None Include="$(NativeRoot)/$(NativeVersion)/%(OpenTuiNativeRid.Identity)/%(OpenTuiNativeRid.LibraryName)"
+            Condition="Exists('$(NativeRoot)/$(NativeVersion)/%(OpenTuiNativeRid.Identity)/%(OpenTuiNativeRid.LibraryName)')"
+            Link="runtimes/%(OpenTuiNativeRid.Identity)/native/%(OpenTuiNativeRid.LibraryName)"
             CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" Pack="false" />
     </ItemGroup>
   </Target>
   <Target Name="PackOpenTuiNativeAssets">
     <ItemGroup>
-      <_OpenTuiPackAsset Include="$(NativeRoot)/$(NativeVersion)/%(OpenTuiNativeRid.Identity)/libopentui.so" PackagePath="runtimes/%(OpenTuiNativeRid.Identity)/native/" />
+      <_OpenTuiPackAsset Include="$(NativeRoot)/$(NativeVersion)/%(OpenTuiNativeRid.Identity)/%(OpenTuiNativeRid.LibraryName)" PackagePath="runtimes/%(OpenTuiNativeRid.Identity)/native/" />
       <TfmSpecificPackageFile Include="@(_OpenTuiPackAsset)" />
     </ItemGroup>
     <Error Condition="!Exists('%(_OpenTuiPackAsset.Identity)')" Text="Locked OpenTUI package asset missing: %(_OpenTuiPackAsset.Identity). Run: dotnet script build.csx -- --native-restore --all-rids" />

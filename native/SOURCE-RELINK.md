@@ -2,8 +2,8 @@
 
 The package locks OpenTUI **0.8.4**, commit
 `d4a2af24ba50636da5f222367f91746a1bf89644`, with checked ABI 2. The same source
-bundle covers the official `linux-x64`, `linux-arm64`, `linux-musl-x64`, and
-`linux-musl-arm64` libraries. This is incompatible with the old 0.5.11 managed
+bundle covers the official `linux-x64`, `linux-arm64`, `linux-musl-x64`,
+`linux-musl-arm64`, and `win-x64` libraries. This is incompatible with the old 0.5.11 managed
 bindings. Publishing the matched managed/native release is tracked in #104.
 
 ## Distribution decision
@@ -89,6 +89,21 @@ their video dependencies even for a library-only build with `-Drequire-video`.
 | `linux-arm64` | `aarch64-linux` | `aarch64-linux-gnu.2.17` |
 | `linux-musl-x64` | `x86_64-linux-musl` | `x86_64-linux-musl` |
 | `linux-musl-arm64` | `aarch64-linux-musl` | `aarch64-linux-musl` |
+| `win-x64` | `x86_64-windows` | `x86_64-windows-gnu` |
+
+For Windows x64, cross-build from the same POSIX host after preparing its
+Linux musl FFmpeg prefix:
+
+```sh
+bun scripts/build-ffmpeg.ts --target=x86_64-windows
+zig build -Doptimize=ReleaseFast -Dlibrary-target=x86_64-windows-gnu -Drequire-video
+```
+
+The Windows target uses Zig's MinGW toolchain and links the Windows `bcrypt`
+system library for FFmpeg. The rebuilt DLL is under
+`packages/native/lib/x86_64-windows/opentui.dll`. A modified build does not
+retain the upstream DLL's signature; record the bytes and provenance of the
+modified build rather than claiming it is the official signed binary.
 
 These commands describe the pinned build inputs and target mappings. They do
 not claim a source rebuild has been run here.

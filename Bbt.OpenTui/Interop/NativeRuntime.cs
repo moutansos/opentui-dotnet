@@ -5,7 +5,8 @@ using System.Text.Json;
 
 namespace Bbt.OpenTui.Interop;
 
-internal sealed record NativeLoad(nint Module, string Version, string Rid, string AssetPath, string Sha256, uint AbiVersion);
+internal sealed record NativeLoad(nint Module, string Version, string Rid, string AssetPath, string Sha256, uint AbiVersion,
+    bool SupportsYogaAbsoluteEdgeRounding);
 
 internal static unsafe class NativeRuntime
 {
@@ -25,10 +26,17 @@ internal static unsafe class NativeRuntime
     // Resource operations and destruction must run on the creating OS thread.
     private static readonly object initializationGate = new();
     private static NativeLoad? loaded;
-    internal static string HostRid => OperatingSystem.IsLinux()
-        ? (RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "linux-musl-" : "linux-")
-            + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
-        : RuntimeInformation.RuntimeIdentifier;
+    internal static string HostRid
+    {
+        get
+        {
+            string architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+            if (OperatingSystem.IsWindows()) return "win-" + architecture;
+            if (OperatingSystem.IsLinux())
+                return (RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "linux-musl-" : "linux-") + architecture;
+            return RuntimeInformation.RuntimeIdentifier;
+        }
+    }
 
     internal static NativeLoad EnsureLoaded()
     {
@@ -48,6 +56,11 @@ internal static unsafe class NativeRuntime
             string version = manifest.RootElement.GetProperty("version").GetString()!;
             string sha256 = asset.GetProperty("sha256").GetString()!;
             string filename = asset.GetProperty("filename").GetString()!;
+            const string absoluteEdgeSetter = nameof(Native.otYogaConfigSetRoundsPositionsFromAbsoluteEdges);
+            // Only the reviewed win-x64 pin may omit this standalone Yoga extension.
+            bool supportsYogaAbsoluteEdgeRounding = !asset.TryGetProperty("missingStandaloneExports", out JsonElement missing);
+            if (!supportsYogaAbsoluteEdgeRounding && (rid != "win-x64" || missing.GetArrayLength() != 1 || missing[0].GetString() != absoluteEdgeSetter))
+                throw new InvalidDataException($"Unreviewed standalone Yoga export policy for {rid}.");
 
             // Native search directories include NuGet RID assets and single-file extraction.
             List<string> directories = new() { AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native") };
@@ -74,10 +87,13 @@ internal static unsafe class NativeRuntime
                     throw new InvalidDataException($"OpenTUI ABI version mismatch at {selected}: generated bindings require {NativeConstants.OT_CONTEXT_ABI_VERSION}, native returned {abi}. Install the exact matching pinned header/library; ABI-only compatibility is not supported.");
 
                 foreach (JsonElement export in manifest.RootElement.GetProperty("requiredExports").EnumerateArray())
-                    if (!NativeLibrary.TryGetExport(module, export.GetString()!, out _))
-                        throw new EntryPointNotFoundException($"Pinned native asset lacks {export.GetString()}.");
+                {
+                    string name = export.GetString()!;
+                    if (!NativeLibrary.TryGetExport(module, name, out _) && (supportsYogaAbsoluteEdgeRounding || name != absoluteEdgeSetter))
+                        throw new EntryPointNotFoundException($"Pinned native asset lacks {name}.");
+                }
 
-                NativeLoad result = new(module, version, rid, selected, sha256, abi);
+                NativeLoad result = new(module, version, rid, selected, sha256, abi, supportsYogaAbsoluteEdgeRounding);
                 // Prepare all state before registering the resolver, then publish exactly once.
                 NativeLibrary.SetDllImportResolver(typeof(NativeRuntime).Assembly, Resolve);
                 loaded = result; // Intentionally process-lifetime: global pools and resource finalizers depend on it.

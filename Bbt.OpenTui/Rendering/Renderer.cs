@@ -20,10 +20,15 @@ public sealed class Renderer : IDisposable, IAsyncDisposable
     public Renderer(NativeSession session) : this(session, false) { }
     private Renderer(NativeSession session, bool ownsSession)
     { this.session = session ?? throw new ArgumentNullException(nameof(session)); this.ownsSession = ownsSession; }
+    /// <summary>Creates a low-level terminal renderer. On Windows use <c>CliRenderer.CreateTerminal</c>
+    /// to acquire and restore the Win32 console modes.</summary>
     public static Renderer CreateTerminal(int width, int height, bool alternateScreen = true) =>
         CreateTerminal(width, height, alternateScreen, KittyKeyboardFlags.Disambiguate | KittyKeyboardFlags.AlternateKeys);
+    /// <inheritdoc cref="CreateTerminal(int, int, bool)"/>
     public static Renderer CreateTerminal(int width, int height, bool alternateScreen, KittyKeyboardFlags kittyKeyboard)
     {
+        if (OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Renderer.CreateTerminal does not manage Windows console modes. Use CliRenderer.CreateTerminal on Windows.");
         Renderer renderer = new(new NativeSession(width, height, SessionOutput.StandardOutput()), true);
         try { renderer.Session.SetupTerminal(alternateScreen ? TerminalOptions.AlternateScreen : TerminalOptions.None, (uint)kittyKeyboard); return renderer; }
         catch (Exception primary)

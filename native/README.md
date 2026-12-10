@@ -46,6 +46,12 @@ import requirement of GLIBC_2.17; that is not proof of runtime compatibility on
 the oldest glibc. No companion shared libraries are bundled with core; FFmpeg,
 zlib, Yoga, image/terminal and audio code are linked into OpenTUI.
 
+The `win-x64` lock entry identifies the official PE DLL, including machine,
+imports and the exact export inventory. It includes all 270 checked functions.
+The pinned DLL lacks a standalone Yoga rounding setter: the default relative
+rounding works, and explicitly requesting `RoundFromAbsoluteEdges` throws on
+Windows. The native scene still owns its layout. Windows ARM64 is not packaged.
+
 ## Restore, explicit pin and offline replay
 
 ```sh
@@ -147,7 +153,7 @@ Read [SOURCE-RELINK.md](SOURCE-RELINK.md) for the LGPL distribution decision,
 complete source-bundle contents, exact configuration/toolchain references and
 how to rebuild/repackage a modified binary under strict managed hash checking.
 
-Pin, native CI, `--pack` and full CI produce or verify the **51,119,104-byte**
+Pin, native CI, `--pack` and full CI produce or verify the **51,120,128-byte**
 corresponding-source bundle in `.build_output/source`, outside git and NuGet.
 `SOURCE-BUNDLE.json` records each bundled archive and critical source input.
 Acquisition checks the exact materials; it does not build FFmpeg or test playback.

@@ -16,6 +16,7 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
     private readonly ot_handle handle;
     private readonly WeakReference<SessionOutput> output;
     private readonly SessionOptions options;
+    private readonly bool windowsConsole;
     private readonly NativeSessionShutdown shutdown;
     internal ScenePropertyStream Properties { get; }
     private ot_handle root;
@@ -83,7 +84,8 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
     internal NativeSessionState(NativeOwnerState owner, ot_handle handle, SessionOutput output, SessionOptions options)
     {
         this.owner = owner; this.handle = handle; this.output = new(output); this.options = options;
-        tryPostedStdout = output.UsePostedStdout;
+        windowsConsole = output.Windows?.IsConsole == true;
+        tryPostedStdout = output.Windows is null && output.UsePostedStdout;
         shutdown = new(handle, options.WorkBudget) { Driver = this };
         Properties = new(owner);
     }
@@ -385,6 +387,13 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
         Verify(); ot_handle value = handle;
         if (detached) throw new InvalidOperationException("A detached scrollback Session has no output.");
         RequireHostTerminalActive();
+        if (windowsConsole)
+        {
+            // Reject raw partial scalars before admission. Native frames and control
+            // packets publish complete data; no console ticket needs the next publication.
+            try { _ = TerminalControlEncoding.Utf8.GetCharCount(bytes); }
+            catch (DecoderFallbackException error) { throw new InvalidDataException("Each Windows console write must contain complete, valid UTF-8 scalars.", error); }
+        }
         fixed (byte* payload = bytes)
             owner.Check(Native.ot_session_write(owner.Pointer, &value, payload, (uint)bytes.Length), "ot_session_write", value);
         ScheduleOutputWork();
@@ -815,6 +824,29 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
             }
             tryPostedStdout = false; // No delivery occurred. Permanently select the existing copied-output worker.
         }
+        if (target.Windows is not null)
+        {
+            int capacity = options.OutputReadCapacity;
+            if (windowsConsole)
+            {
+                capacity = -1;
+                // Peek without acknowledging bytes. Copy only complete scalars so the
+                // worker never has to acknowledge a buffered tail to get another ticket.
+                owner.Check(Native.ot_session_drain_output(owner.Pointer, &value, (uint)Math.Max(4, options.OutputReadCapacity),
+                    &written, &capacity, &MeasureConsolePrefix), "ot_session_drain_output console prefix", value);
+                if (capacity < 0) return 0; // Empty queue.
+                if (capacity == 0)
+                {
+                    // The inspection always includes at least four bytes if the span has them.
+                    // 0.8.4 cannot copy across spans, or reveal the next span while a ticket
+                    // is live. The bytes cannot reach WriteConsoleW without acknowledging an
+                    // undelivered prefix or doing a potentially blocking drain on this owner.
+                    throw new InvalidDataException("Windows console output encountered an incomplete UTF-8 scalar at a native span boundary.");
+                }
+            }
+            QueueCopiedOutput(target, new byte[capacity]);
+            return 0;
+        }
         switch (target.Kind)
         {
             case SessionOutput.OutputKind.StandardOutput:
@@ -839,40 +871,61 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
                 return written;
             default:
                 byte[] bytes = new byte[options.OutputReadCapacity];
-                ot_output_ticket ticket = default;
-                fixed (byte* buffer = bytes)
-                    owner.Check(Native.ot_session_read_output(owner.Pointer, &value, buffer, (uint)bytes.Length, &ticket), "ot_session_read_output", value);
+                if (target.Kind != SessionOutput.OutputKind.Memory)
+                {
+                    QueueCopiedOutput(target, bytes);
+                    return 0;
+                }
+                ot_output_ticket ticket = ReadOutput(bytes);
                 if (ticket.byte_count == 0) return 0;
                 shutdown.CopiedOutputPending = true;
-                if (target.Kind == SessionOutput.OutputKind.Memory)
+                try
+                {
+                    if (target.Memory!.Length + ticket.byte_count > target.MemoryLimit)
+                        throw new IOException("Memory output retention limit exceeded.");
+                    target.Memory.Write(bytes, 0, checked((int)ticket.byte_count));
+                }
+                catch (Exception memoryError)
                 {
                     try
                     {
-                        if (target.Memory!.Length + ticket.byte_count > target.MemoryLimit)
-                            throw new IOException("Memory output retention limit exceeded.");
-                        target.Memory.Write(bytes, 0, checked((int)ticket.byte_count));
+                        owner.Check(Native.ot_session_complete_output(owner.Pointer, &value, &ticket, 0), "ot_session_complete_output memory failure", value);
+                        ot_session_pump_result failed = ot_session_pump_result.Init();
+                        owner.Check(Native.ot_session_pump(owner.Pointer, &value, owner.NowNanoseconds, options.WorkBudget, &failed), "ot_session_pump after memory failure", value);
                     }
-                    catch (Exception memoryError)
-                    {
-                        try
-                        {
-                            owner.Check(Native.ot_session_complete_output(owner.Pointer, &value, &ticket, 0), "ot_session_complete_output memory failure", value);
-                            ot_session_pump_result failed = ot_session_pump_result.Init();
-                            owner.Check(Native.ot_session_pump(owner.Pointer, &value, owner.NowNanoseconds, options.WorkBudget, &failed), "ot_session_pump after memory failure", value);
-                        }
-                        catch (Exception nativeError) { throw new AggregateException(memoryError, nativeError); }
-                        finally { shutdown.CopiedOutputPending = false; }
-                        throw;
-                    }
-                    owner.Check(Native.ot_session_complete_output(owner.Pointer, &value, &ticket, 1), "ot_session_complete_output memory", value);
-                    shutdown.CopiedOutputPending = false;
-                    return ticket.byte_count;
+                    catch (Exception nativeError) { throw new AggregateException(memoryError, nativeError); }
+                    finally { shutdown.CopiedOutputPending = false; }
+                    throw;
                 }
-                inFlight = true;
-                ThreadPool.UnsafeQueueUserWorkItem(static packet => { _ = WriteCopiedAsync(packet); },
-                    new StreamWrite(this, target, bytes, ticket), preferLocal: false);
-                return 0;
+                owner.Check(Native.ot_session_complete_output(owner.Pointer, &value, &ticket, 1), "ot_session_complete_output memory", value);
+                shutdown.CopiedOutputPending = false;
+                return ticket.byte_count;
         }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe long MeasureConsolePrefix(void* data, byte* bytes, uint count)
+    {
+        *(int*)data = WindowsStdout.CompleteUtf8Prefix(new ReadOnlySpan<byte>(bytes, (int)count));
+        return 0;
+    }
+
+    private unsafe ot_output_ticket ReadOutput(byte[] bytes)
+    {
+        ot_handle value = handle;
+        ot_output_ticket ticket = default;
+        fixed (byte* buffer = bytes)
+            owner.Check(Native.ot_session_read_output(owner.Pointer, &value, buffer, (uint)bytes.Length, &ticket), "ot_session_read_output", value);
+        return ticket;
+    }
+
+    private void QueueCopiedOutput(SessionOutput target, byte[] bytes)
+    {
+        ot_output_ticket ticket = ReadOutput(bytes);
+        if (ticket.byte_count == 0) return;
+        shutdown.CopiedOutputPending = inFlight = true;
+        ThreadPool.UnsafeQueueUserWorkItem(static packet => { _ = WriteCopiedAsync(packet); },
+            new StreamWrite(this, target, bytes, ticket), preferLocal: false);
     }
 
     private sealed class WriterCall(NativeOwnerState owner, SessionOutputWriter write)
@@ -899,7 +952,9 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
         try
         {
             int count = checked((int)packet.Ticket.byte_count);
-            if (packet.Output.Kind == SessionOutput.OutputKind.HostedStandardOutput)
+            if (packet.Output.Windows is { } windows)
+                windows.Write(packet.Bytes.AsSpan(0, count));
+            else if (packet.Output.Kind == SessionOutput.OutputKind.HostedStandardOutput)
                 packet.Output.WriteHostedStdout(packet.Bytes.AsSpan(0, count));
             else
             {

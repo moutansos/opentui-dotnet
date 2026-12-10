@@ -16,11 +16,12 @@ public sealed class EmbeddedTerminalTests
     public async Task LocalPtyChildReceivesInputAndResizeAndItsOutputReflows()
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(15));
+        bool windows = OperatingSystem.IsWindows();
         using Process relay = new()
         {
-            StartInfo = new("python3")
+            StartInfo = new(windows ? Path.Combine(AppContext.BaseDirectory, "WindowsConsoleVerifier.exe") : "python3")
             {
-                ArgumentList = { Path.Combine(AppContext.BaseDirectory, "Fixtures", "embedded-terminal-pty.py") },
+                ArgumentList = { windows ? "--embedded-relay" : Path.Combine(AppContext.BaseDirectory, "Fixtures", "embedded-terminal-pty.py") },
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             }
         };

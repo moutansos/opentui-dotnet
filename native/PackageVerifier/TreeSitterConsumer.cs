@@ -89,7 +89,8 @@ internal static class TreeSitterConsumer
 
         if (args.Contains("--check-user-parser"))
         {
-            string library = Path.Combine(AppContext.BaseDirectory, "libbbt-opentui-tree-sitter.so");
+            string library = Path.Combine(AppContext.BaseDirectory,
+                OperatingSystem.IsWindows() ? "bbt-opentui-tree-sitter.dll" : "libbbt-opentui-tree-sitter.so");
             string query = Path.Combine(AppContext.BaseDirectory, "consumer-highlights.scm");
             await File.WriteAllTextAsync(query, "(identifier) @consumer.registered");
             await client.RegisterParserAsync(new("consumer", Asset(library), "tree_sitter_javascript", Asset(query)) { Extensions = ["probe"] });

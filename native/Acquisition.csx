@@ -1,3 +1,4 @@
+#load "AcquisitionPe.csx"
 #nullable enable annotations
 using System.Net.Http;
 using System.IO.Compression;
@@ -23,7 +24,12 @@ static class Acquisition
     internal const string PlatformIntegrity = "sha512-N/uxyaPpWkCZlDXz3fgHMfMuj1L3IVZ/xZ4JifUc4NW9bwa/CYWFJ5J5jBoy2QsAIqoqo8/OD3iFpXR4o12mNQ==";
     internal const string ReceiptHash = "da5a10bdbc348efac82c2b445fb9a412ff0779d9d7faa3ae2affed74883269e6";
     const string BaselineRid = "linux-x64";
-    sealed record Recipe(string Package, string Integrity, string LibraryHash, string ReceiptHash, string Machine, string? MinimumGlibc, string[] Dependencies);
+    const string WindowsRid = "win-x64";
+    const string YogaAbsoluteEdgeSetter = "otYogaConfigSetRoundsPositionsFromAbsoluteEdges";
+    const string ElfFilename = "libopentui.so";
+    const string PeFilename = "opentui.dll";
+    sealed record Recipe(string Package, string Integrity, string LibraryHash, string ReceiptHash, string Machine, string? MinimumGlibc,
+        string[] Dependencies, string Filename = ElfFilename);
     static readonly SortedDictionary<string, Recipe> Recipes = new(StringComparer.Ordinal)
     {
         [BaselineRid] = new("@opentui/core-linux-x64", PlatformIntegrity, LibraryHash, ReceiptHash, "Advanced Micro Devices X86-64", "2.17",
@@ -34,7 +40,14 @@ static class Acquisition
         ["linux-musl-arm64"] = new("@opentui/core-linux-arm64-musl", "sha512-IG887NHjPJEw5D1dvNl9jPbcwNFREFKj2fnqEjdrwCnDRywtjNL7k7GgTo24NNlyMAZAq0OkoM0M0Sn6ex/Adg==",
             "f0c510a7028ac3204f4c0c6158d1c73724325921645fac4f63ff7b1355d7d687", "e8e6e0e0f428151d487f95a6c7147fe0c486edb198b9e5b8456d467056553413", "AArch64", null, new[] { "libc.so" }),
         ["linux-musl-x64"] = new("@opentui/core-linux-x64-musl", "sha512-FAiH7wMt/ZbpP2w6TL62deNExTg5w6mujKUBSK89+gJV8FN4jk/K2xz9f522aYhC6SdbpyIKwS0oGIJldYLkcg==",
-            "5e945171c6a139f135eef7312b8994e7a04a1a72fcf516224b78a718960479cc", "cd2b6e1c8565340bb762add9a9e00fc81051702b0f2d354b3dc212d74b6868ae", "Advanced Micro Devices X86-64", null, new[] { "libc.so" })
+            "5e945171c6a139f135eef7312b8994e7a04a1a72fcf516224b78a718960479cc", "cd2b6e1c8565340bb762add9a9e00fc81051702b0f2d354b3dc212d74b6868ae", "Advanced Micro Devices X86-64", null, new[] { "libc.so" }),
+        [WindowsRid] = new("@opentui/core-win32-x64", "sha512-I4XnzUmyKCb8cRD1UntQXRkIEl0fxfQnzS3bTODWbENAOdRsK2c7Ff07DG2qTAqNijyTuk63C+uLmAT9ObOQ1Q==",
+            "ad031f3b9fb61cd9d514f7ee8befb9f7d93d808faa8ac28936b083c778cb2b47", "90adbcc32a4a81f977b1f88242b712c05f44f561b0289b70aba9cfd65deef4fd", "0x8664", null,
+            new[] { "bcrypt.dll", "KERNEL32.dll", "ntdll.dll", "USER32.dll",
+                "api-ms-win-crt-convert-l1-1-0.dll", "api-ms-win-crt-environment-l1-1-0.dll", "api-ms-win-crt-filesystem-l1-1-0.dll",
+                "api-ms-win-crt-heap-l1-1-0.dll", "api-ms-win-crt-locale-l1-1-0.dll", "api-ms-win-crt-math-l1-1-0.dll",
+                "api-ms-win-crt-private-l1-1-0.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll",
+                "api-ms-win-crt-string-l1-1-0.dll", "api-ms-win-crt-time-l1-1-0.dll", "api-ms-win-crt-utility-l1-1-0.dll" }, PeFilename)
     };
     internal static readonly string[] PlatformNotices = { "AUTHORS-LIBWEBP", "FFMPEG-SOURCE.md", "LICENSE", "LICENSE-FFMPEG", "LICENSE-GHOSTTY", "LICENSE-LCMS2", "LICENSE-LIBWEBP", "LICENSE-STB", "LICENSE-WUFFS", "LICENSE-ZLIB", "PATENTS-LIBWEBP" };
     internal static readonly string[] BuildInputs = { ".zig-version", "bun.lock", "package.json", "packages/native/build.zig", "packages/native/build.zig.zon", "packages/native/package.json", "packages/native/scripts/build-ffmpeg.ts", "packages/native/scripts/prepare-zig-deps.sh", "packages/native/src/video-shim.c", "packages/native/src/vendor/ffmpeg/README.md", "packages/native/src/vendor/update-zig-deps.sh" };
@@ -49,11 +62,21 @@ static class Acquisition
     static string Stage(string rid) => ".build_output/native/" + Version + "/" + rid + "/";
     static string PackageUrl(string name) => $"https://registry.npmjs.org/{name}/-/{name.Split('/').Last()}-{Version}.tgz";
     static string ReceiptPath(string rid) => ".build_output/cache/metadata-" + Version + (rid == BaselineRid ? "" : "-" + rid) + ".json";
-    static byte[] VersionProps(string version, string? runtimes) => Bytes("<Project>\n  <!-- Generated from opentui.lock.json by the reviewed pin recipe. -->\n  <PropertyGroup><NativeVersion>" + version + "</NativeVersion></PropertyGroup>\n"
-        + (runtimes == null ? "" : "  <ItemGroup><OpenTuiNativeRid Include=\"" + runtimes + "\" /></ItemGroup>\n") + "</Project>\n");
-    public static string HostRid() => RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
-        ? (RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "linux-musl-" : "linux-") + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
-        : RuntimeInformation.RuntimeIdentifier;
+    static string VersionPropsHeader(string version) => "<Project>\n  <!-- Generated from opentui.lock.json by the reviewed pin recipe. -->\n  <PropertyGroup><NativeVersion>" + version + "</NativeVersion></PropertyGroup>\n";
+    static byte[] VersionProps(string version, JsonObject assets) => Bytes(VersionPropsHeader(version) + "  <ItemGroup>\n"
+        + string.Concat(assets.GroupBy(p => S(p.Value!, "filename"), StringComparer.Ordinal).Select(group =>
+            "    <OpenTuiNativeRid Include=\"" + string.Join(";", group.Select(p => p.Key)) + "\" LibraryName=\"" + group.Key + "\" />\n"))
+        + "  </ItemGroup>\n</Project>\n");
+    public static string HostRid()
+    {
+        string architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+        if (OperatingSystem.IsWindows()) return "win-" + architecture;
+        if (OperatingSystem.IsLinux())
+            return (RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "linux-musl-" : "linux-") + architecture;
+        return RuntimeInformation.RuntimeIdentifier;
+    }
+
+    internal static string LibraryFilename(string rid) => Recipes[rid].Filename;
 
     // All archive/manifest paths are relative, canonical POSIX paths. Never follow a link on disk.
     static void RelativePath(string relative)
@@ -173,9 +196,19 @@ static class Acquisition
         if (process.ExitCode != 0) throw new InvalidDataException(command + " failed: " + errors);
         return output;
     }
-    internal static async Task<JsonObject> Inspect(byte[] library, string rid = BaselineRid)
+    internal static async Task<JsonObject> Inspect(byte[] library, string rid, IEnumerable<string> requiredExports)
     {
         Recipe recipe = Recipes[rid];
+        if (recipe.Filename == PeFilename)
+        {
+            (string[] exports, string[] dependencies) inventory;
+            try { inventory = AcquisitionPe.Inspect(library, recipe.Machine, requiredExports.ToHashSet(StringComparer.Ordinal)); }
+            catch (BadImageFormatException error) { throw new InvalidDataException("Invalid PE image for " + rid, error); }
+            var (exports, dependencies) = inventory;
+            Require(dependencies.Length == recipe.Dependencies.Length && dependencies.ToHashSet(StringComparer.Ordinal).SetEquals(recipe.Dependencies),
+                "Unreviewed PE dependencies for " + rid + ": " + string.Join(", ", dependencies));
+            return new() { ["exports"] = Strings(exports), ["systemDependencies"] = Strings(dependencies) };
+        }
         Directory.CreateDirectory("/tmp/opencode");
         string temporary = SafePath("/tmp/opencode", "opentui-inspect-" + Guid.NewGuid().ToString("N") + ".so");
         try
@@ -197,14 +230,24 @@ static class Acquisition
         }
         finally { File.Delete(temporary); }
     }
-    static JsonObject ElfRecord(string rid, JsonObject inspection) => new()
+    static JsonObject ImageRecord(string rid, JsonObject inspection)
     {
-        ["machine"] = Recipes[rid].Machine,
-        ["minimumGlibc"] = inspection["minimumGlibc"]?.DeepClone(),
-        ["systemDependencies"] = inspection["systemDependencies"]!.DeepClone(),
-        ["exportCount"] = inspection["exports"]!.AsArray().Count,
-        ["exportsSha256"] = Hash(Serialize(inspection["exports"]!))
-    };
+        Recipe recipe = Recipes[rid];
+        JsonObject record = new() { ["machine"] = recipe.Machine };
+        if (recipe.Filename == ElfFilename) record["minimumGlibc"] = inspection["minimumGlibc"]?.DeepClone();
+        record["systemDependencies"] = inspection["systemDependencies"]!.DeepClone();
+        record["exportCount"] = inspection["exports"]!.AsArray().Count;
+        record["exportsSha256"] = Hash(Serialize(inspection["exports"]!));
+        return record;
+    }
+    static string ImageFormat(string rid) => Recipes[rid].Filename == PeFilename ? "pe" : "elf";
+    static JsonArray MissingStandaloneExports() => Strings(new[] { YogaAbsoluteEdgeSetter });
+    internal static void CheckRequiredExports(string rid, IEnumerable<string> exports, IEnumerable<string> required)
+    {
+        string[] missing = required.Except(exports, StringComparer.Ordinal).ToArray();
+        string[] expected = rid == WindowsRid ? new[] { YogaAbsoluteEdgeSetter } : Array.Empty<string>();
+        Require(missing.SequenceEqual(expected), "Required export mismatch for " + rid + "; missing: " + string.Join(", ", missing));
+    }
     static Dictionary<string, byte[]> ReadSource(byte[] archive)
     {
         string prefix = "opentui-" + Commit + "/";
@@ -257,13 +300,13 @@ static class Acquisition
         Dictionary<string, byte[]> source = ReadSource(sourceArchive);
         JsonNode sourcePackage = JsonNode.Parse(source["packages/core/package.json"])!;
         Require(S(sourcePackage, "name") == "@opentui/core" && S(sourcePackage, "version") == version, "Source package identity/version mismatch");
-        byte[] header = platformFiles["package/opentui.h"], library = platformFiles["package/libopentui.so"];
+        byte[] header = platformFiles["package/opentui.h"], library = platformFiles["package/" + ElfFilename];
         Require(Hash(header) == HeaderHash && Hash(library) == LibraryHash, "Unreviewed library/header hash");
         CheckHeaders(header, source["packages/native/include/opentui.h"]);
         byte[] dependencyArchive = source["packages/native/src/vendor/zig-deps.tar.gz"];
         Require(Hash(dependencyArchive) == DependenciesHash, "Source dependency archive mismatch");
         var dependencies = Members(dependencyArchive, n => new[] { "yoga/LICENSE", "uucode-opentui/LICENSE.md", "uucode-ghostty/LICENSE.md" }.Contains(n), true);
-        JsonObject inspection = await Inspect(library, BaselineRid);
+        JsonObject inspection = await Inspect(library, BaselineRid, Array.Empty<string>());
         string[] binaryExports = inspection["exports"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
         var functions = HeaderFunctions(header); Require(functions.Count == 270, "Unreviewed header inventory"); MatchChecked(binaryExports, functions.Keys);
         SortedSet<string> sourceExports = new(StringComparer.Ordinal);
@@ -289,7 +332,8 @@ static class Acquisition
         JsonNode abiModel = JsonNode.Parse(bindings["abi-model.json"])!;
         Require(abiModel["functions"]!.AsObject().Select(p => p.Key).ToHashSet(StringComparer.Ordinal).SetEquals(functions.Keys), "Compiler/header function inventory mismatch");
         string[] yogaFunctions = abiModel["yoga"]!["functions"]!.AsObject().Select(p => p.Key).ToArray();
-        Require(yogaFunctions.All(binaryExports.Contains), "Reviewed standalone Yoga export missing");
+        string[] requiredExports = functions.Keys.Concat(yogaFunctions).ToArray();
+        CheckRequiredExports(BaselineRid, binaryExports, requiredExports);
         JsonArray notices = new();
         void Notice(string filename, string origin, string member, byte[] original, string? transform = null)
         {
@@ -333,19 +377,21 @@ static class Acquisition
         outputs.Add(".build_output/source/" + bundleName, bundleBytes);
         JsonObject headerRecord = FileRecord(header); headerRecord["member"] = "package/opentui.h"; headerRecord["filename"] = "opentui.h"; headerRecord["sourceMember"] = "packages/native/include/opentui.h";
         JsonObject assets = new();
-        void AddAsset(string target, JsonNode metadata, byte[] image, byte[] publicHeader, byte[] metadataReceipt, JsonObject elf)
+        void AddAsset(string target, JsonNode metadata, byte[] image, byte[] publicHeader, byte[] metadataReceipt, JsonObject inventory)
         {
+            string filename = LibraryFilename(target);
             JsonObject asset = FileRecord(image);
             asset["package"] = S(metadata, "name"); asset["version"] = version; asset["gitHead"] = Commit;
             asset["url"] = S(metadata["dist"]!, "tarball"); asset["integrity"] = S(metadata["dist"]!, "integrity");
-            asset["member"] = "package/libopentui.so"; asset["filename"] = "libopentui.so"; asset["companions"] = new JsonArray(); asset["header"] = headerRecord.DeepClone();
+            asset["member"] = "package/" + filename; asset["filename"] = filename; asset["companions"] = new JsonArray(); asset["header"] = headerRecord.DeepClone();
             if (target != BaselineRid)
             {
                 asset["metadataReceiptSha256"] = Hash(metadataReceipt);
-                asset["elf"] = ElfRecord(target, elf);
+                asset[ImageFormat(target)] = ImageRecord(target, inventory);
             }
+            if (target == WindowsRid) asset["missingStandaloneExports"] = MissingStandaloneExports();
             assets.Add(target, asset);
-            outputs.Add(Stage(target) + "libopentui.so", image);
+            outputs.Add(Stage(target) + filename, image);
             outputs.Add(Stage(target) + "opentui.h", publicHeader);
             outputs.Add(ReceiptPath(target), metadataReceipt);
         }
@@ -359,16 +405,16 @@ static class Acquisition
             ValidatePair(metadata["core"]!, targetPlatform, version, Commit, target);
             var files = Members(await Archive(root, S(targetPlatform["dist"]!, "tarball"), item.Value.Integrity, offline, client));
             PackageIdentity(files, item.Value.Package, version);
-            byte[] image = files["package/libopentui.so"], publicHeader = files["package/opentui.h"];
+            byte[] image = files["package/" + item.Value.Filename], publicHeader = files["package/opentui.h"];
             Require(Hash(image) == item.Value.LibraryHash, "Unreviewed library hash: " + target);
             CheckHeaders(publicHeader, header);
             foreach (string name in PlatformNotices)
                 Require(files["package/" + name].SequenceEqual(platformFiles["package/" + name]), "Package notice mismatch for " + target + ": " + name);
-            JsonObject elf = await Inspect(image, target);
-            string[] exports = elf["exports"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
+            JsonObject inventory = await Inspect(image, target, requiredExports);
+            string[] exports = inventory["exports"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
             MatchChecked(exports, functions.Keys);
-            Require(yogaFunctions.All(exports.Contains), "Reviewed standalone Yoga export missing: " + target);
-            AddAsset(target, targetPlatform, image, publicHeader, metadataReceipt, elf);
+            CheckRequiredExports(target, exports, requiredExports);
+            AddAsset(target, targetPlatform, image, publicHeader, metadataReceipt, inventory);
         }
         JsonObject bundleRecord = FileRecord(bundleBytes); bundleRecord["filename"] = bundleName; bundleRecord["manifest"] = FileRecord(bundleManifestBytes); bundleRecord["guide"] = FileRecord(guide);
         JsonObject manifest = new() {
@@ -379,13 +425,13 @@ static class Acquisition
             ["toolchain"] = "Official npm prebuild; pinned source .zig-version and build.zig.zon require Zig 0.17.0. Build flags/scripts are in the corresponding-source bundle; bit-identical rebuild not attested.",
             ["minimumGlibc"] = S(inspection, "minimumGlibc"), ["systemDependencies"] = inspection["systemDependencies"]!.DeepClone(),
             ["exports"] = Strings(binaryExports), ["checkedFunctions"] = new JsonObject(functions.Select(p => new KeyValuePair<string, JsonNode?>(p.Key, JsonValue.Create(p.Value)))),
-            ["legacyExports"] = Strings(legacy), ["requiredExports"] = Strings(functions.Keys.Concat(yogaFunctions)), ["requiredExportsFile"] = "api-coverage.md",
+            ["legacyExports"] = Strings(legacy), ["requiredExports"] = Strings(requiredExports), ["requiredExportsFile"] = "api-coverage.md",
             ["generatedAbi"] = new JsonObject { ["fingerprint"] = S(abiModel, "fingerprint"), ["target"] = S(abiModel, "target"), ["headerFunctions"] = functions.Count, ["headerRecords"] = abiModel["records"]!.AsObject().Count, ["standaloneYogaFunctions"] = Strings(yogaFunctions) },
             ["survivingLegacyImports"] = Strings(oldImports.Intersect(binaryExports)), ["removedLegacyImports"] = Strings(oldImports.Except(binaryExports)),
             ["sourceDependencies"] = new JsonObject { ["member"] = "packages/native/src/vendor/zig-deps.tar.gz", ["sha256"] = DependenciesHash, ["bytes"] = dependencyArchive.LongLength },
             ["notices"] = notices, ["externalSources"] = external, ["sourceBundle"] = bundleRecord };
         outputs.Add("native/api-coverage.md", Inventory(manifest));
-        outputs.Add("native/NativeVersion.props", VersionProps(version, string.Join(";", assets.Select(p => p.Key))));
+        outputs.Add("native/NativeVersion.props", VersionProps(version, assets));
         ValidateOutputPaths(root, outputs.Keys);
         ValidateNoticeSet(root, notices, allowMissing: true);
         if (verifyOnly)
@@ -409,10 +455,13 @@ static class Acquisition
                 if (!File.Exists(path)) continue;
                 if (output.Key == "native/SOURCE-BUNDLE.json") CheckBytes(File.ReadAllBytes(path), previous!["sourceBundle"]!["manifest"]!, path);
                 else if (output.Key.StartsWith(".build_output/source/", StringComparison.Ordinal)) CheckBytes(File.ReadAllBytes(path), previous!["sourceBundle"]!, path);
-                else if (output.Key == "native/NativeVersion.props" && previous!["artifacts"]?.AsObject().Count == 1)
+                else if (output.Key == "native/NativeVersion.props")
                 {
                     byte[] existing = File.ReadAllBytes(path);
-                    Require(existing.SequenceEqual(VersionProps(version, null)) || existing.SequenceEqual(output.Value), "Existing pinned output checksum mismatch: " + path);
+                    JsonObject oldAssets = previous!["artifacts"]!.AsObject();
+                    string oldProps = VersionPropsHeader(version) + (oldAssets.Count == 1 ? "" :
+                        "  <ItemGroup><OpenTuiNativeRid Include=\"" + string.Join(";", oldAssets.Select(p => p.Key)) + "\" /></ItemGroup>\n") + "</Project>\n";
+                    Require(existing.SequenceEqual(Bytes(oldProps)) || existing.SequenceEqual(output.Value), "Existing pinned output checksum mismatch: " + path);
                 }
                 else Require(File.ReadAllBytes(path).SequenceEqual(output.Value), "Existing pinned output checksum mismatch: " + path);
             }
@@ -476,7 +525,7 @@ static class Acquisition
             string name = value!.GetValue<string>();
             string kind = functions.ContainsKey(name) ? "checked ABI v2" : legacy.Contains(name) ? (name.StartsWith("YG", StringComparison.Ordinal) ? "upstream Yoga C API" : "OpenTUI legacy / standalone") : "transitive implementation";
             string status = functions.ContainsKey(name) ? functions[name]!.GetValue<string>() : legacy.Contains(name) ? "outside opentui.h; separate signature/ownership audit required" : "internal; not binding scope";
-            text.AppendLine($"| `{name}` | {kind} | {status} |");
+            text.Append($"| `{name}` | {kind} | {status} |\n");
         }
         return Bytes(text.ToString());
     }
@@ -497,7 +546,7 @@ static class Acquisition
             && S(manifest, "sourceUrl") == "https://codeload.github.com/anomalyco/opentui/tar.gz/" + Commit && S(manifest, "metadataReceiptSha256") == ReceiptHash,
             "Unsupported/unreviewed native lock recipe");
         JsonObject assets = manifest["artifacts"]!.AsObject();
-        Require(assets.ContainsKey(BaselineRid) && (assets.Count == 1 || assets.Select(p => p.Key).ToHashSet(StringComparer.Ordinal).SetEquals(Recipes.Keys)),
+        Require(assets.Select(p => p.Key).ToHashSet(StringComparer.Ordinal).SetEquals(Recipes.Keys),
             "Unreviewed locked RID set");
         if (!all && !assets.ContainsKey(rid)) throw new PlatformNotSupportedException("RID " + rid + " has no locked OpenTUI asset; available: " + string.Join(", ", assets.Select(p => p.Key)));
         JsonNode core = manifest["core"]!;
@@ -509,11 +558,13 @@ static class Acquisition
             JsonNode asset = item.Value!, header = asset["header"]!;
             Require(S(asset, "integrity") == recipe.Integrity && S(asset, "package") == recipe.Package && S(asset, "url") == PackageUrl(recipe.Package)
                 && S(asset, "gitHead") == Commit && S(asset, "version") == Version, "Unreviewed locked npm archive for " + item.Key);
-            Require(S(asset, "sha256") == recipe.LibraryHash && S(asset, "filename") == "libopentui.so" && S(asset, "member") == "package/libopentui.so"
+            Require(S(asset, "sha256") == recipe.LibraryHash && S(asset, "filename") == recipe.Filename && S(asset, "member") == "package/" + recipe.Filename
                 && asset["companions"]!.AsArray().Count == 0 && S(header, "sha256") == HeaderHash && S(header, "filename") == "opentui.h"
                 && S(header, "member") == "package/opentui.h" && S(header, "sourceMember") == "packages/native/include/opentui.h", "Unreviewed locked artifact for " + item.Key);
             if (item.Key != BaselineRid)
                 Require(S(asset, "metadataReceiptSha256") == recipe.ReceiptHash, "Unreviewed locked receipt for " + item.Key);
+            Require(JsonNode.DeepEquals(asset["missingStandaloneExports"], item.Key == WindowsRid ? MissingStandaloneExports() : null),
+                "Unreviewed standalone export policy for " + item.Key);
         }
         var expected = new SortedDictionary<string, JsonNode>(StringComparer.Ordinal);
         var stagedFiles = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -533,7 +584,7 @@ static class Acquisition
         foreach (JsonNode? notice in manifest["notices"]!.AsArray()) expected.Add("native/" + S(notice!, "path"), notice!);
         expected.Add("native/SOURCE-RELINK.md", manifest["sourceBundle"]!["guide"]!); expected.Add("native/SOURCE-BUNDLE.json", manifest["sourceBundle"]!["manifest"]!);
         ValidateNoticeSet(root, manifest["notices"]!.AsArray(), allowMissing: true);
-        // Validate every existing member first. A valid .so never bypasses other checks.
+        // Validate every existing member first. A valid library never bypasses other checks.
         List<string> missing = new();
         foreach (var item in expected)
         {
@@ -579,28 +630,31 @@ static class Acquisition
         ValidateNoticeSet(root, manifest["notices"]!.AsArray());
         Console.WriteLine("Verified complete native asset/header/notices/source-manifest set: " + Version);
     }
-    internal static async Task Verify(string root)
+    internal static async Task Verify(string root, string? target = null)
     {
-        await Restore(root, BaselineRid, true, true, verifyOnly: true);
+        await Restore(root, target ?? BaselineRid, target == null, true, verifyOnly: true);
         JsonNode manifest = JsonNode.Parse(File.ReadAllBytes(SafePath(root, "native/opentui.lock.json")))!;
-        foreach (var item in manifest["artifacts"]!.AsObject())
+        string[] required = manifest["requiredExports"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
+        foreach (var item in manifest["artifacts"]!.AsObject().Where(p => target == null || p.Key == target))
         {
             string rid = item.Key;
-            byte[] library = File.ReadAllBytes(SafePath(root, Stage(rid) + "libopentui.so"));
-            JsonObject inspection = await Inspect(library, rid);
+            byte[] library = File.ReadAllBytes(SafePath(root, Stage(rid) + LibraryFilename(rid)));
+            JsonObject inspection = await Inspect(library, rid, required);
             if (rid == BaselineRid)
                 foreach (string key in new[] { "exports", "systemDependencies", "minimumGlibc" })
                     Require(JsonNode.DeepEquals(inspection[key], manifest[key]), "Locked ELF inventory mismatch: " + key);
-            else Require(JsonNode.DeepEquals(ElfRecord(rid, inspection), item.Value!["elf"]), "Locked ELF inventory mismatch: " + rid);
+            else Require(JsonNode.DeepEquals(ImageRecord(rid, inspection), item.Value![ImageFormat(rid)]), "Locked image inventory mismatch: " + rid);
             string[] exports = inspection["exports"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
             var functions = HeaderFunctions(File.ReadAllBytes(SafePath(root, Stage(rid) + "opentui.h")));
             Require(functions.Count == 270, "Checked function count mismatch");
             MatchChecked(exports, functions.Keys);
-            Require(manifest["requiredExports"]!.AsArray().All(n => exports.Contains(n!.GetValue<string>())), "Required export missing: " + rid);
+            CheckRequiredExports(rid, exports, required);
             Require(new JsonObject(functions.Select(p => new KeyValuePair<string, JsonNode?>(p.Key, JsonValue.Create(p.Value)))).ToJsonString() == manifest["checkedFunctions"]!.ToJsonString(), "Locked header inventory mismatch: " + rid);
         }
         Require(Inventory(manifest).SequenceEqual(File.ReadAllBytes(SafePath(root, "native/api-coverage.md"))), "Stale export inventory");
-        CheckBytes(File.ReadAllBytes(SafePath(root, ".build_output/source/" + S(manifest["sourceBundle"]!, "filename"))), manifest["sourceBundle"]!, "corresponding-source bundle");
-        Console.WriteLine("Verified ELF exports/header/dependencies and corresponding-source bundle (not production ABI compatibility).");
+        if (target == null)
+            CheckBytes(File.ReadAllBytes(SafePath(root, ".build_output/source/" + S(manifest["sourceBundle"]!, "filename"))), manifest["sourceBundle"]!, "corresponding-source bundle");
+        Console.WriteLine(target == null ? "Verified all native export/header/dependency inventories and corresponding-source bundle."
+            : "Verified native exports/header/dependencies for " + target + ".");
     }
 }

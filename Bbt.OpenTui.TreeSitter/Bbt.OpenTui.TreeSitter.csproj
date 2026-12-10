@@ -9,20 +9,24 @@
     <RepositoryUrl>https://github.com/moutansos/opentui-dotnet</RepositoryUrl>
     <TreeSitterRoot>$(MSBuildThisFileDirectory)../native/tree-sitter</TreeSitterRoot>
     <TreeSitterOutput>$(MSBuildThisFileDirectory)../.build_output/tree-sitter</TreeSitterOutput>
+    <TreeSitterRids Condition="'$(TreeSitterRids)' == '' And '$(OS)' == 'Windows_NT'">win-x64</TreeSitterRids>
     <TreeSitterRids Condition="'$(TreeSitterRids)' == ''">linux-x64</TreeSitterRids>
-    <_TreeSitterLibrary>libbbt-opentui-tree-sitter.so</_TreeSitterLibrary>
+    <TreeSitterPython Condition="'$(TreeSitterPython)' == '' And '$(OS)' == 'Windows_NT'">python</TreeSitterPython>
+    <TreeSitterPython Condition="'$(TreeSitterPython)' == ''">python3</TreeSitterPython>
     <BeforePack>PrepareTreeSitterPackSnapshot;$(BeforePack)</BeforePack>
   </PropertyGroup>
   <ItemGroup>
     <_TreeSitterRid Include="$(TreeSitterRids)">
+      <NativeFile Condition="'%(Identity)' == 'win-x64'">bbt-opentui-tree-sitter.dll</NativeFile>
+      <NativeFile Condition="'%(Identity)' != 'win-x64'">libbbt-opentui-tree-sitter.so</NativeFile>
       <LogicalName>tree-sitter-native.%(Identity).sha256</LogicalName>
-      <Link>runtimes/%(Identity)/native/$(_TreeSitterLibrary)</Link>
+      <Link>runtimes/%(Identity)/native/%(NativeFile)</Link>
       <PackagePath>runtimes/%(Identity)/native/</PackagePath>
     </_TreeSitterRid>
     <ProjectReference Include="../Bbt.OpenTui/Bbt.OpenTui.csproj" />
     <EmbeddedResource Include="Queries/*.scm" LogicalName="%(Filename)%(Extension)" WithCulture="false" />
-    <EmbeddedResource Include="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/$(_TreeSitterLibrary).sha256')" WithCulture="false" />
-    <None Include="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/$(_TreeSitterLibrary)')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/%(NativeFile).sha256')" WithCulture="false" />
+    <None Include="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/%(NativeFile)')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <None Include="../LICENSE" Pack="true" PackagePath="/" />
     <None Include="$(TreeSitterRoot)/sources.lock.json;$(TreeSitterRoot)/build.py" Pack="true" PackagePath="native/" />
@@ -37,21 +41,21 @@
   </Target>
   <Target Name="CheckTreeSitterAsset" BeforeTargets="PrepareForBuild" Condition="'$(_TreeSitterPackDirectory)' == ''">
     <Error Condition="'@(_TreeSitterRid)' == ''" Text="Select at least one Tree-sitter RID." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(_TreeSitterRid.Identity)', '^linux(-musl)?-(x64|arm64)$'))" Text="Unknown Tree-sitter RID: %(_TreeSitterRid.Identity)" />
-    <Error Condition="!Exists('$(TreeSitterOutput)/%(_TreeSitterRid.Identity)/$(_TreeSitterLibrary)') Or !Exists('$(TreeSitterOutput)/%(_TreeSitterRid.Identity)/$(_TreeSitterLibrary).sha256')" Text="Pinned Tree-sitter asset missing. Run: python3 native/tree-sitter/build.py --rid %(_TreeSitterRid.Identity)" />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(_TreeSitterRid.Identity)', '^(linux(-musl)?-(x64|arm64)|win-x64)$'))" Text="Unknown Tree-sitter RID: %(_TreeSitterRid.Identity)" />
+    <Error Condition="!Exists('$(TreeSitterOutput)/%(_TreeSitterRid.Identity)/%(_TreeSitterRid.NativeFile)') Or !Exists('$(TreeSitterOutput)/%(_TreeSitterRid.Identity)/%(_TreeSitterRid.NativeFile).sha256')" Text="Pinned Tree-sitter asset missing. Run: $(TreeSitterPython) native/tree-sitter/build.py --rid %(_TreeSitterRid.Identity)" />
   </Target>
   <!-- Pack initializes this before Build; the fallback also covers GenerateNuspec invoked directly. -->
   <Target Name="PrepareTreeSitterPackSnapshot" BeforeTargets="_GetPackageFiles" DependsOnTargets="CheckTreeSitterAsset">
     <PropertyGroup>
       <_TreeSitterPackId>$([System.Guid]::NewGuid())</_TreeSitterPackId>
-      <_TreeSitterPackDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'tree-sitter-pack', '$(_TreeSitterPackId)'))</_TreeSitterPackDirectory>
+      <_TreeSitterPackDirectory>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'tree-sitter-pack', '$(_TreeSitterPackId)'))</_TreeSitterPackDirectory>
     </PropertyGroup>
-    <Exec Command="python3 &quot;$(TreeSitterRoot)/build.py&quot; --pack-snapshot &quot;$(_TreeSitterPackDirectory)&quot; @(_TreeSitterRid->'--rid %(Identity)', ' ')" />
+    <Exec Command="&quot;$(TreeSitterPython)&quot; &quot;$(TreeSitterRoot)/build.py&quot; --pack-snapshot &quot;$(_TreeSitterPackDirectory)&quot; @(_TreeSitterRid->'--rid %(Identity)', ' ')" />
     <ItemGroup>
-      <EmbeddedResource Remove="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/$(_TreeSitterLibrary).sha256')" />
-      <EmbeddedResource Include="@(_TreeSitterRid->'$(_TreeSitterPackDirectory)%(Identity)/$(_TreeSitterLibrary).sha256')" WithCulture="false" />
-      <None Remove="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/$(_TreeSitterLibrary)')" />
-      <None Include="@(_TreeSitterRid->'$(_TreeSitterPackDirectory)%(Identity)/$(_TreeSitterLibrary)')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" />
+      <EmbeddedResource Remove="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/%(NativeFile).sha256')" />
+      <EmbeddedResource Include="@(_TreeSitterRid->'$(_TreeSitterPackDirectory)/%(Identity)/%(NativeFile).sha256')" WithCulture="false" />
+      <None Remove="@(_TreeSitterRid->'$(TreeSitterOutput)/%(Identity)/%(NativeFile)')" />
+      <None Include="@(_TreeSitterRid->'$(_TreeSitterPackDirectory)/%(Identity)/%(NativeFile)')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" />
     </ItemGroup>
     <OnError ExecuteTargets="RemoveTreeSitterPackSnapshot" />
   </Target>
@@ -64,7 +68,7 @@
     <Exec Command="dotnet run --project &quot;$(TreeSitterRoot)/../PackageVerifier&quot; --no-launch-profile -- --snapshot-tree-sitter &quot;@(_TreeSitterPackAssembly->'%(FinalOutputPath)')&quot; &quot;$(_TreeSitterPackDirectory)&quot;" />
     <ItemGroup>
       <_BuildOutputInPackage Remove="@(_TreeSitterPackAssembly)" />
-      <_BuildOutputInPackage Include="$(_TreeSitterPackDirectory)$(TargetFileName)" FinalOutputPath="$(_TreeSitterPackDirectory)$(TargetFileName)" TargetFramework="$(TargetFramework)" TargetPath="$(TargetFileName)" IsKeyOutput="true" />
+      <_BuildOutputInPackage Include="$(_TreeSitterPackDirectory)/$(TargetFileName)" FinalOutputPath="$(_TreeSitterPackDirectory)/$(TargetFileName)" TargetFramework="$(TargetFramework)" TargetPath="$(TargetFileName)" IsKeyOutput="true" />
     </ItemGroup>
     <OnError ExecuteTargets="RemoveTreeSitterPackSnapshot" />
   </Target>

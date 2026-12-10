@@ -33,7 +33,7 @@ if (Args.Contains("--cold-online"))
     {
         await Acquisition.Pin(cold, "0.8.4", "linux-x64", false, online);
         int calls = network.Calls;
-        Check(calls == 14, "cold pin uses five metadata, five npm, one source and three build-source requests");
+        Check(calls == 16, "cold pin uses six metadata, six npm, one source and three build-source requests");
         await Acquisition.Restore(cold, "linux-x64", true, true, online);
         await Acquisition.Pin(cold, "0.8.4", "linux-x64", true, online);
         Check(network.Calls == calls, "warm offline restore/pin makes zero further HTTP requests");
@@ -60,16 +60,40 @@ Check(handler.Calls == 0, "offline restore must not request metadata or HTTP");
 foreach (var item in manifest["artifacts"]!.AsObject().Where(p => p.Key != "linux-x64"))
 {
     string rid = item.Key;
-    string libraryPath = Path.Combine(temp, ".build_output/native/0.8.4", rid, "libopentui.so");
+    JsonNode artifact = item.Value!;
+    string filename = Acquisition.S(artifact, "filename");
+    string libraryPath = Path.Combine(temp, ".build_output/native/0.8.4", rid, filename);
     string canonicalHeader = Path.Combine(stage, "opentui.h");
     File.Delete(canonicalHeader);
     await Acquisition.Restore(temp, rid, false, true, client);
     byte[] image = File.ReadAllBytes(libraryPath);
-    Check(Acquisition.Hash(image) == Acquisition.S(item.Value!, "sha256"), "offline exact RID restore: " + rid);
+    Check(Acquisition.Hash(image) == Acquisition.S(artifact, "sha256"), "offline exact RID restore: " + rid);
     Check(Acquisition.Hash(File.ReadAllBytes(canonicalHeader)) == Acquisition.HeaderHash, "alternate RID restore also stages the canonical header: " + rid);
+    string[] required = manifest["requiredExports"]!.AsArray().Select(node => node!.GetValue<string>()).ToArray();
+    if (rid == "win-x64")
+    {
+        Check(filename == "opentui.dll" && !File.Exists(Path.Combine(Path.GetDirectoryName(libraryPath)!, "libopentui.so")), "Windows restore stages only the locked DLL filename");
+        JsonObject inspection = await Acquisition.Inspect(image, rid, required);
+        string[] exports = inspection["exports"]!.AsArray().Select(node => node!.GetValue<string>()).ToArray();
+        Check(exports.Length == 426, "reviewed Windows named export count");
+        Acquisition.CheckRequiredExports(rid, exports, required);
+        Reject(() => Acquisition.CheckRequiredExports(rid, exports.Where(name => name != "ot_context_create"), required),
+            "Required export mismatch", "Windows may not omit a checked export");
+        Reject(() => Acquisition.CheckRequiredExports("linux-x64", exports, required), "Required export mismatch", "Linux requires the standalone Yoga setter");
+        byte[] wrongMachine = (byte[])image.Clone();
+        int coff = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(wrongMachine.AsSpan(0x3c)) + 4;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(wrongMachine.AsSpan(coff), 0xaa64);
+        await Fail(() => Acquisition.Inspect(wrongMachine, rid, required), "DLL/machine mismatch", "reject PE arm64 header for Windows x64");
+    }
     File.Copy(Path.Combine(stage, "libopentui.so"), libraryPath, overwrite: true);
     await Fail(() => Acquisition.Restore(temp, rid, false, true, client), "Checksum/length mismatch", "reject glibc x64 image substituted for " + rid);
-    await Fail(() => Acquisition.Inspect(File.ReadAllBytes(libraryPath), rid), rid == "linux-musl-x64" ? "ELF dependencies" : "ELF class/data/type/machine mismatch", "ELF architecture/libc check rejects a wrong image for " + rid);
+    string expectedError = rid switch
+    {
+        "win-x64" => "Invalid PE image",
+        "linux-musl-x64" => "ELF dependencies",
+        _ => "ELF class/data/type/machine mismatch"
+    };
+    await Fail(() => Acquisition.Inspect(File.ReadAllBytes(libraryPath), rid, required), expectedError, "image inspection rejects a wrong image for " + rid);
     File.Delete(libraryPath);
 }
 await Acquisition.Restore(temp, "linux-x64", true, true, client);

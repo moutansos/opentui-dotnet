@@ -1,0 +1,121 @@
+name: Windows x64 qualification
+on:
+  pull_request:
+    branches: [main]
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opentui-windows-${{ (github.event_name == 'pull_request' && github.event.label.name != 'ci:windows' && github.run_id) || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  TreeSitterRids: linux-x64;win-x64
+
+jobs:
+  prepare:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'ci:windows' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Linux, X64, homelab]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+      - uses: ./.github/actions/setup-windows-cross
+      - name: Build Windows test inputs and checked packages
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/opentui-windows-qualification"
+          mkdir -p "$output"
+          dotnet script --disable-isolated-load-context build.csx -- --native-restore --all-rids
+          python3 native/AbiGenerator/toolchain.py
+          python3 native/tree-sitter/build.py --rid linux-x64 --rid win-x64
+          dotnet build Bbt.OpenTui.Tests -c Release -r win-x64 --no-self-contained -o "$output/tests"
+          dotnet publish Bbt.OpenTui.Sandbox -c Release -r win-x64 --self-contained false -o "$output/sandbox"
+          dotnet publish native/WindowsConsoleVerifier -c Release -r win-x64 --self-contained false -o "$output/console"
+          dotnet pack Bbt.OpenTui.slnx -c Release -o "$output/packages"
+      - name: Keep checked source downloads on this runner
+        run: bash .github/scripts/source-cache.sh save
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-qualification-inputs
+          path: ${{ runner.temp }}/opentui-windows-qualification
+          retention-days: 1
+          if-no-files-found: error
+
+  verify:
+    needs: prepare
+    runs-on: [self-hosted, Windows, X64, homelab]
+    timeout-minutes: 35
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Materialize exact Git bytes in the reused Windows checkout
+        shell: pwsh
+        run: |
+          # An unchanged tracked file can keep previous working-tree CRLF bytes.
+          # Re-extract the source with line-ending conversion explicitly disabled.
+          $source = Join-Path $env:RUNNER_TEMP ('opentui-source-' + [guid]::NewGuid() + '.zip')
+          git -c core.autocrlf=false -c core.eol=lf archive --format=zip --output=$source HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          try { Expand-Archive -LiteralPath $source -DestinationPath $PWD -Force }
+          finally { Remove-Item -LiteralPath $source }
+      - uses: actions/setup-dotnet@v5
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/opentui-dotnet
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v4
+        id: inputs
+        with:
+          name: windows-x64-qualification-inputs
+          path: qualification
+      - name: Install the checked C fixture compiler
+        shell: pwsh
+        run: |
+          $compiler = Join-Path '${{ runner.tool_cache }}' 'opentui-zig-0.15.2'
+          $zig = Join-Path $compiler 'zig.exe'
+          if (!(Test-Path -LiteralPath $zig)) {
+            $zip = Join-Path $env:RUNNER_TEMP 'zig-x86_64-windows-0.15.2.zip'
+            Invoke-WebRequest -Uri 'https://ziglang.org/download/0.15.2/zig-x86_64-windows-0.15.2.zip' -OutFile $zip
+            if ((Get-FileHash -LiteralPath $zip).Hash -ne '3a0ed1e8799a2f8ce2a6e6290a9ff22e6906f8227865911fb7ddedc3cc14cb0c') {
+              throw 'Unexpected Windows Zig archive.'
+            }
+            $pending = Join-Path $env:RUNNER_TEMP ('opentui-zig-' + [guid]::NewGuid())
+            Expand-Archive -LiteralPath $zip -DestinationPath $pending
+            Move-Item -LiteralPath (Join-Path $pending 'zig-x86_64-windows-0.15.2') -Destination $compiler
+          }
+          if ((& $zig version) -ne '0.15.2') { throw 'Unexpected Windows Zig version.' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "TREE_SITTER_CC_WIN_X64=$zig"
+      - name: Run Windows runtime tests
+        shell: pwsh
+        run: dotnet vstest qualification/tests/Bbt.OpenTui.Tests.dll
+      - name: Run Windows sandbox checks
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          dotnet qualification/sandbox/Bbt.OpenTui.Sandbox.dll --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet qualification/sandbox/Bbt.OpenTui.Sandbox.dll --host-check
+      - name: Run the Windows ConPTY verifier
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        shell: pwsh
+        run: '& .\qualification\console\WindowsConsoleVerifier.exe'
+      - name: Verify Windows NuGet consumers
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .build_output/packages | Out-Null
+          Copy-Item qualification/packages/*.nupkg .build_output/packages
+          dotnet run --project native/PackageVerifier -c Release -- --windows-no-aot "$PWD"
