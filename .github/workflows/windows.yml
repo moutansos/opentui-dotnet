@@ -27,20 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-ci
-      - name: Install the checked cross-compiler
-        shell: bash
-        run: |
-          archive="$RUNNER_TEMP/zig-x86_64-linux-0.15.2.tar.xz"
-          dest="$RUNNER_TOOL_CACHE/opentui-zig-0.15.2"
-          if [[ ! -x "$dest/zig" ]]; then
-            curl --fail --silent --show-error --location --retry 2 --output "$archive" https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz
-            printf '%s  %s\n' 02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 "$archive" | sha256sum --check --strict
-            pending=$(mktemp -d "$RUNNER_TOOL_CACHE/opentui-zig.XXXXXX")
-            tar -xJf "$archive" -C "$pending" --strip-components=1
-            mv -T "$pending" "$dest"
-          fi
-          test "$("$dest/zig" version)" = 0.15.2
-          printf 'TREE_SITTER_CC_WIN_X64=%s\n' "$dest/zig" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-windows-cross
       - name: Build Windows test inputs and checked packages
         shell: bash
         run: |
@@ -80,6 +67,7 @@ jobs:
         with:
           global-json-file: global.json
       - uses: actions/download-artifact@v4
+        id: inputs
         with:
           name: windows-x64-qualification-inputs
           path: qualification
@@ -100,18 +88,22 @@ jobs:
           }
           if ((& $zig version) -ne '0.15.2') { throw 'Unexpected Windows Zig version.' }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "TREE_SITTER_CC_WIN_X64=$zig"
-      - name: Run runtime, sandbox and Windows console checks
+      - name: Run Windows runtime tests
+        shell: pwsh
+        run: dotnet vstest qualification/tests/Bbt.OpenTui.Tests.dll
+      - name: Run Windows sandbox checks
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
         shell: pwsh
         run: |
-          dotnet vstest qualification/tests/Bbt.OpenTui.Tests.dll
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet qualification/sandbox/Bbt.OpenTui.Sandbox.dll --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet qualification/sandbox/Bbt.OpenTui.Sandbox.dll --host-check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & .\qualification\console\WindowsConsoleVerifier.exe
-          exit $LASTEXITCODE
+      - name: Run the Windows ConPTY verifier
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        shell: pwsh
+        run: '& .\qualification\console\WindowsConsoleVerifier.exe'
       - name: Verify Windows NuGet consumers
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force .build_output/packages | Out-Null

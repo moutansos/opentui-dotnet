@@ -24,7 +24,9 @@ internal sealed class PseudoConsole : IDisposable
         transcript = Task.Factory.StartNew(DrainOutput, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
-    internal static PseudoConsole Start(string mode, string pipeName)
+    internal static PseudoConsole Start(string mode, string pipeName) => Start($"--child {mode} {pipeName}", 80, 24);
+
+    internal static PseudoConsole Start(string args, short width, short height)
     {
         Win32.Check(Win32.CreatePipe(out SafeFileHandle readInput, out SafeFileHandle input, 0, 0));
         SafeFileHandle? output = null;
@@ -35,9 +37,9 @@ internal sealed class PseudoConsole : IDisposable
             {
                 Win32.Check(Win32.CreatePipe(out output, out SafeFileHandle writeOutput, 0, 0));
                 using (writeOutput)
-                    Marshal.ThrowExceptionForHR(Win32.CreatePseudoConsole(new(80, 24), readInput, writeOutput, 0, out console));
+                    Marshal.ThrowExceptionForHR(Win32.CreatePseudoConsole(new(width, height), readInput, writeOutput, 0, out console));
             }
-            SafeProcessHandle child = Win32.Launch(console, mode, pipeName);
+            SafeProcessHandle child = Win32.Launch(console, args);
             return new(console, child, input, output);
         }
         catch
@@ -63,18 +65,30 @@ internal sealed class PseudoConsole : IDisposable
 
     private string DrainOutput()
     {
-        using StreamReader reader = new(output, new UTF8Encoding(false, true), leaveOpen: true);
+        try
+        {
+            return ReadTranscript(output, text =>
+            {
+                if (UnicodeOutput.IsCompleted) return;
+                string received = text.ToString();
+                if (received.Contains('界') && received.Contains("🐍", StringComparison.Ordinal)) unicodeOutput.TrySetResult();
+            });
+        }
+        catch (Exception error) { unicodeOutput.TrySetException(error); throw; }
+    }
+
+    internal static string ReadTranscript(Stream output, Action<StringBuilder>? received = null)
+    {
+        // Own the read end. If the decoder or pipe fails, closing it prevents
+        // pre-24H2 ClosePseudoConsole from waiting on a writer nobody drains.
+        using StreamReader reader = new(output, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false);
         StringBuilder text = new();
         char[] chars = new char[4096];
         int count;
         while ((count = reader.Read(chars)) != 0)
         {
             text.Append(chars, 0, count);
-            if (!UnicodeOutput.IsCompleted)
-            {
-                string received = text.ToString();
-                if (received.Contains('界') && received.Contains("🐍", StringComparison.Ordinal)) unicodeOutput.TrySetResult();
-            }
+            received?.Invoke(text);
         }
         return text.ToString();
     }
@@ -103,7 +117,7 @@ internal static partial class Win32
         if (value == 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
-    internal static unsafe SafeProcessHandle Launch(nint console, string mode, string pipeName)
+    internal static unsafe SafeProcessHandle Launch(nint console, string args)
     {
         nuint size = 0;
         _ = InitializeProcThreadAttributeList(0, 1, 0, ref size);
@@ -115,7 +129,7 @@ internal static partial class Win32
             {
                 Check(UpdateProcThreadAttribute(list, 0, 0x00020016, console, (nuint)sizeof(nint), 0, 0)); // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
                 StartupInfo start = new() { Size = (uint)sizeof(StartupInfo), Attributes = list };
-                char[] command = $"\"{Environment.ProcessPath}\" --child {mode} {pipeName}\0".ToCharArray();
+                char[] command = $"\"{Environment.ProcessPath}\" {args}\0".ToCharArray();
                 fixed (char* commandLine = command)
                 {
                     Check(CreateProcess(0, commandLine, 0, 0, 0, 0x00080000, 0, 0, ref start, out ProcessInfo process)); // EXTENDED_STARTUPINFO_PRESENT
@@ -189,11 +203,23 @@ internal static partial class Win32
     [LibraryImport("kernel32", SetLastError = true)]
     internal static partial int TerminateProcess(SafeProcessHandle child, uint code);
     [LibraryImport("kernel32", SetLastError = true)]
+    internal static partial SafeWaitHandle OpenThread(uint access, int inherit, uint threadId);
+    [LibraryImport("kernel32", SetLastError = true)]
+    internal static partial int GetThreadIOPendingFlag(SafeWaitHandle thread, out int hasPending);
+    [LibraryImport("kernel32", SetLastError = true)]
+    internal static partial int PeekNamedPipe(SafePipeHandle pipe, nint buffer, uint capacity, nint count, out uint available, nint remaining);
+    [LibraryImport("kernel32")]
+    internal static partial uint GetCurrentThreadId();
+    [LibraryImport("kernel32", SetLastError = true)]
     internal static partial nint GetStdHandle(int id);
     [LibraryImport("kernel32", SetLastError = true)]
     internal static partial int SetStdHandle(int id, nint handle);
     [LibraryImport("kernel32", SetLastError = true)]
     internal static partial int GetConsoleMode(nint handle, out uint mode);
+    [LibraryImport("kernel32", SetLastError = true)]
+    internal static partial int SetConsoleMode(nint handle, uint mode);
+    [LibraryImport("kernel32", EntryPoint = "ReadConsoleW", SetLastError = true)]
+    internal static unsafe partial int ReadConsole(nint input, char* data, uint capacity, out uint count, nint control);
     [LibraryImport("kernel32", SetLastError = true)]
     internal static partial int FreeConsole();
     [LibraryImport("kernel32")]

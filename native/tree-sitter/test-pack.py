@@ -65,8 +65,8 @@ def verify():
         library = binary_name(rid)
         (destination / library).write_bytes(image)
         (destination / (library + '.sha256')).write_text(hashlib.sha256(image).hexdigest())
-    # Change the last RID so multi-RID pack checks cannot succeed by checking only the first.
-    changed_rid = rids[-1]
+    # Exercise the PE asset whenever it is selected, regardless of the RID order.
+    changed_rid = WINDOWS_RID if WINDOWS_RID in rids else rids[-1]
     cached = runtime_root / changed_rid / binary_name(changed_rid)
     checksum = cached.with_name(cached.name + '.sha256')
     output = scratch / PROJECT / 'bin/Release/net10.0' / DLL
@@ -89,7 +89,7 @@ def verify():
     seed(prepared[changed_rid])
     os.utime(checksum, (946684800, 946684800))
     run(scratch, 'pack', PROJECT, '-c', 'Release', '--no-build', '-o', 'stale-package',
-        error='Tree-sitter package DLL checksum does not match the verified native asset')
+        error=f'Tree-sitter package DLL checksum does not match the verified native asset for {changed_rid}.')
     if (scratch / 'stale-package' / package_name).exists() or output.read_bytes() != stale_assembly:
         raise RuntimeError('--no-build must reject the stale DLL without rebuilding it or writing a package')
 

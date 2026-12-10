@@ -358,17 +358,23 @@ public sealed class TreeSitterTests
         if (OperatingSystem.IsWindows())
         {
             // Native already loaded the verified bundle before invoking a local grammar export.
+            // The probe only calls Kernel32. Avoid building Zig's MinGW CRT on a cold runner.
             File.WriteAllText(source, $$"""
-                #include <windows.h>
+                typedef struct HINSTANCE__ *HMODULE;
+                typedef __INTPTR_TYPE__ (__stdcall *FARPROC)(void);
                 typedef const void *(*language_fn)(void);
+                __declspec(dllimport) HMODULE __stdcall GetModuleHandleW(const __WCHAR_TYPE__ *name);
+                __declspec(dllimport) FARPROC __stdcall GetProcAddress(HMODULE module, const char *name);
+                int __stdcall DllMain(HMODULE module, unsigned long reason, void *reserved) { return 1; }
                 __declspec(dllexport) const void *tree_sitter_probe(void) {
                     HMODULE module = GetModuleHandleW(L"bbt-opentui-tree-sitter.dll");
-                    language_fn language = module ? (language_fn)GetProcAddress(module, "{{language}}") : NULL;
-                    return language ? language() : NULL;
+                    language_fn language = module ? (language_fn)GetProcAddress(module, "{{language}}") : 0;
+                    return language ? language() : 0;
                 }
                 """);
             compiler = Environment.GetEnvironmentVariable("TREE_SITTER_CC_WIN_X64") ?? "zig";
-            args = ["cc", "-target", "x86_64-windows-gnu", "-O2", "-shared", source, "-o", library];
+            args = ["cc", "-target", "x86_64-windows-gnu", "-O2", "-shared", "-nostdlib", "-fno-stack-protector",
+                "-e", "DllMain", "-lkernel32", source, "-o", library];
         }
         else
         {
@@ -377,12 +383,33 @@ public sealed class TreeSitterTests
             args = ["-fPIC", "-shared", "-Wl,-z,defs", source, BundledLibrary, "-o", library];
             if (retainOnLinux) args = [.. args, "-Wl,-z,nodelete"];
         }
-        ProcessStartInfo start = new(compiler) { RedirectStandardError = true };
+        ProcessStartInfo start = new(compiler) { RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in args) start.ArgumentList.Add(argument);
-        using Process process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the C compiler.");
-        Task<string> diagnostics = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
-        Assert.AreEqual(0, process.ExitCode, await diagnostics);
+        using Process process = Process.Start(start) ?? throw new InvalidOperationException($"Could not start the C compiler '{compiler}'.");
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        Task completed = Task.WhenAll(process.WaitForExitAsync(), stdout, stderr);
+        TimeSpan compilerDeadline = TimeSpan.FromMinutes(2);
+        try
+        {
+            await completed.WaitAsync(compilerDeadline);
+        }
+        catch (TimeoutException timeout)
+        {
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            try { await completed.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException) { } // A child may still hold a redirected pipe handle.
+            throw new TimeoutException($"C compiler '{compiler}' timed out after {compilerDeadline} building '{library}'.\n{Diagnostics()}", timeout);
+        }
+        if (process.ExitCode != 0)
+            Assert.Fail($"C compiler '{compiler}' exited with {process.ExitCode} building '{library}'.\n{Diagnostics()}");
         return Asset(library);
+
+        string Diagnostics() => $"stdout:\n{Captured(stdout)}\nstderr:\n{Captured(stderr)}";
+        static string Captured(Task<string> stream) => stream.IsCompletedSuccessfully ? stream.Result : "<output did not close>";
     }
 }

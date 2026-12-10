@@ -183,8 +183,8 @@ public sealed class HostedInputParserModeTests
         List<bool> focus = [];
         driver.Host.KeyDown += (_, key) => keys.Add(key.Key);
         driver.Host.TerminalFocusChanged += (_, e) => focus.Add(e.IsFocused);
-        int capabilities = 0;
-        driver.Host.CapabilitiesChanged += (_, _) => capabilities++;
+        List<TerminalCapabilities> capabilities = [];
+        driver.Host.CapabilitiesChanged += (_, value) => capabilities.Add(value);
         await driver.StartAsync();
         _ = driver.Host.Context.Session.TakeMemoryOutput();
         await driver.InputAsync("\x1b[?62c\x1b[?0u");
@@ -192,7 +192,8 @@ public sealed class HostedInputParserModeTests
         await driver.InputAsync("\x1b[O\x1b[I" + new string('x', 129));
         Assert.AreEqual(129, keys.Count);
         CollectionAssert.AreEqual(new[] { false, true }, focus);
-        Assert.AreEqual(1, capabilities);
+        Assert.AreEqual(capabilities.Distinct().Count(), capabilities.Count, "Shadow mode must not publish a duplicate capability snapshot.");
+        Assert.IsTrue(capabilities.Count > 0 && capabilities[^1].KittyKeyboard);
         string wire = Encoding.UTF8.GetString(driver.Host.Context.Session.TakeMemoryOutput());
         Assert.AreEqual(1, Count(wire, "\x1b[>5u"), "Only the single focus restore reasserts Kitty");
         Assert.AreEqual(1, Count(wire, "\x1b[?1006h"), "Only a single focus restore");

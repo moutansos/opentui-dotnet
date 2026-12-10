@@ -32,6 +32,34 @@ public sealed class KittyImageTransportTests
     }
 
     [TestMethod]
+    [OSCondition(OperatingSystems.Windows)]
+    public async Task WindowsFileModeFallsBackToInlineWithoutCreatingFiles()
+    {
+        DirectoryInfo temp = Directory.CreateTempSubdirectory("opentui-image-");
+        try
+        {
+            await using HostedRuntimeDriver driver = new(terminal: true, options: Options(temp, TerminalInputParserMode.Native));
+            ImageRenderableTests.AddImage(driver, ImageProtocol.Kitty);
+            await driver.StartAsync();
+            await driver.InputAsync("\x1b[?1;2c");
+            await driver.AdvanceAsync();
+
+            var session = driver.Host.Context.Session;
+            KittyImageTransportStatus status = session.KittyImageTransportStatus;
+            Assert.AreEqual(KittyImageTransport.File, status.Requested);
+            Assert.AreEqual(KittyFileState.Unsupported, status.FileState);
+            Assert.AreEqual(KittyImageEncoding.Png, status.Effective);
+            Assert.AreEqual(0u, status.PendingFiles);
+            Assert.IsEmpty(Directory.GetFiles(temp.FullName));
+            byte[] wire = session.TakeMemoryOutput();
+            Assert.IsEmpty(FilePackets(wire));
+            StringAssert.Contains(Encoding.ASCII.GetString(wire), "\x1b_Ga=t,f=100,");
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
+    [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
     [DataRow(TerminalInputParserMode.Managed)]
     [DataRow(TerminalInputParserMode.Native)]
     [DataRow(TerminalInputParserMode.Shadow)]
@@ -80,6 +108,7 @@ public sealed class KittyImageTransportTests
     }
 
     [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
     [DataRow(false)]
     [DataRow(true)]
     public async Task FilesExpireOnSessionClockEvenWhenPresentationIsBlockedAndModeBecomesInline(bool switchBeforePump)
@@ -146,6 +175,7 @@ public sealed class KittyImageTransportTests
     }
 
     [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
     [DataRow(TerminalInputParserMode.Managed)]
     [DataRow(TerminalInputParserMode.Native)]
     [DataRow(TerminalInputParserMode.Shadow)]
@@ -189,6 +219,7 @@ public sealed class KittyImageTransportTests
     }
 
     [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
     [DataRow(TerminalInputParserMode.Managed)]
     [DataRow(TerminalInputParserMode.Native)]
     [DataRow(TerminalInputParserMode.Shadow)]
@@ -249,6 +280,7 @@ public sealed class KittyImageTransportTests
     }
 
     [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
     [DataRow(TerminalInputParserMode.Managed, false)]
     [DataRow(TerminalInputParserMode.Managed, true)]
     [DataRow(TerminalInputParserMode.Native, false)]
@@ -292,6 +324,7 @@ public sealed class KittyImageTransportTests
     }
 
     [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
     public async Task ReassigningFileModeDoesNotConsumeTheRetryAfterExpiry()
     {
         DirectoryInfo temp = Directory.CreateTempSubdirectory("opentui-image-");

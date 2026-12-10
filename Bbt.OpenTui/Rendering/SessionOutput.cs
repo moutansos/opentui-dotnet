@@ -34,6 +34,9 @@ public sealed partial class SessionOutput
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRetainedBytes);
         return new(OutputKind.Memory, memoryLimit: maxRetainedBytes);
     }
+    /// <summary>Write to process stdout. Windows uses asynchronous copied delivery and leaves
+    /// console modes and code pages to the caller. Windows consoles require complete UTF-8
+    /// scalars within each native output span; redirected handles receive bytes verbatim.</summary>
     public static SessionOutput StandardOutput() => new(OutputKind.StandardOutput);
     internal static SessionOutput HostedStandardOutput(bool posted = false) => new(OutputKind.HostedStandardOutput, postedStdout: posted);
     internal void CancelHostedStdout()

@@ -505,19 +505,27 @@ public sealed class TerminalPaletteTests
         using TextRenderable text = new(host.Context) { Content = "sample", Foreground = sample };
         host.Root.Add(text);
         await driver.StartAsync();
-        Assert.IsTrue(await driver.ReadAsync(() => host.Capabilities.Ansi256 && !host.Capabilities.Rgb));
+        bool windows = OperatingSystem.IsWindows();
+        Assert.IsTrue(await driver.ReadAsync(() => host.Capabilities.Ansi256 && host.Capabilities.Rgb == windows));
         Assert.IsFalse(Take(session).Contains("\x1b[38;5;0m"));
+        Task<TerminalPalette>? explicitQuery = null;
+        if (windows) await driver.DispatchAsync(() => explicitQuery = host.GetPaletteAsync());
         await driver.InputAsync(Da1 + "\x1b]4;0;#123456\a\x1b]11;#000000\a");
         await driver.RunUntilIdleAsync();
-        StringAssert.Contains(Take(session), "\x1b[38;5;0m");
+        if (windows) Assert.IsFalse(Take(session).Contains("\x1b[38;5;0m"), "ConPTY keeps truecolor even after a palette reply.");
+        else StringAssert.Contains(Take(session), "\x1b[38;5;0m");
+        if (explicitQuery is not null) await explicitQuery.WaitAsync(Bound);
         TerminalPalette original = await host.GetPaletteAsync().WaitAsync(Bound);
         Assert.AreEqual(sample, original.Palette[0]);
 
         await driver.InputAsync("\x1b[?997;1n");
+        if (windows) await driver.DispatchAsync(() => explicitQuery = host.GetPaletteAsync());
         Assert.AreEqual(PaletteDetectionStatus.Detecting, host.PaletteDetectionStatus);
         await driver.InputAsync("\x1b]11;#eeeeee\a\x1b]4;1;#123456\a");
         await driver.RunUntilIdleAsync();
-        StringAssert.Contains(Take(session), "\x1b[38;5;1m");
+        if (windows) Assert.IsFalse(Take(session).Contains("\x1b[38;5;1m"));
+        else StringAssert.Contains(Take(session), "\x1b[38;5;1m");
+        if (explicitQuery is not null) await explicitQuery.WaitAsync(Bound);
         TerminalPalette next = await host.GetPaletteAsync().WaitAsync(Bound);
         Assert.IsNull(next.Palette[0]);
         Assert.AreEqual(sample, next.Palette[1]);
@@ -622,6 +630,8 @@ public sealed class TerminalPaletteTests
         NativeSession session = host.Context.Session;
         await driver.StartAsync();
         Assert.IsFalse(Take(session).Contains("\x1b]4;0;?\a"), "The OSC 4 form waits for startup terminal identification.");
+        Task<TerminalPalette>? explicitQuery = null;
+        if (OperatingSystem.IsWindows()) await driver.DispatchAsync(() => explicitQuery = host.GetPaletteAsync(16));
         await driver.InputAsync($"\x1bP>|tmux {version}\x1b\\" + Da1 + "\x1b[4;480;800t");
         string initial = Take(session);
         Task<TerminalPalette> pending = null!;
@@ -633,6 +643,7 @@ public sealed class TerminalPaletteTests
         await driver.InputAsync("\x1b]4;255;#123456\a");
         await driver.AdvanceAsync(TimeSpan.FromMilliseconds(300));
         TerminalPalette palette = await pending.WaitAsync(Bound);
+        if (explicitQuery is not null) await explicitQuery.WaitAsync(Bound);
         Assert.AreEqual(256, palette.Palette.Count);
         Assert.AreEqual(Color.Rgb(18, 52, 86), palette.Palette[255]);
         Assert.IsNull(palette.Palette[0]);

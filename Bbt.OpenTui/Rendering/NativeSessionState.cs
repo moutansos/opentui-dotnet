@@ -830,10 +830,12 @@ internal sealed partial class NativeSessionState : INativeSessionDriver, IClipbo
                 if (capacity < 0) return 0; // Empty queue.
                 if (capacity == 0)
                 {
-                    // 0.8.4 exposes only the front span and permits one live ticket.
-                    // Only native drain can join a scalar across spans before acknowledging it.
-                    owner.Check(Native.ot_session_drain_stdout(owner.Pointer, &value, 4, &written), "ot_session_drain_stdout split scalar", value);
-                    return written;
+                    // The inspection always includes at least four bytes if the span has them.
+                    // 0.8.4 cannot copy across spans, or reveal the next span while a ticket
+                    // is live. The bytes cannot reach WriteConsoleW without acknowledging an
+                    // undelivered prefix or doing a potentially blocking drain on this owner.
+                    throw new InvalidDataException("Windows console output cannot deliver a UTF-8 scalar split across native output spans. " +
+                        "Write complete UTF-8 scalars and use a session chunk size large enough for the affected write to fit in one native span.");
                 }
             }
             QueueCopiedOutput(target, new byte[capacity], stdout, console);

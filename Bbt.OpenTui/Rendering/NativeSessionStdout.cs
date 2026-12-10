@@ -10,23 +10,33 @@ internal sealed partial class WindowsStdout
     private readonly object gate = new();
     private volatile bool cancelled;
     private SafeWaitHandle? synchronousWriter;
-    private Timer? cancelTimer;
 
     internal void Cancel()
     {
         lock (gate)
         {
+            if (cancelled) return;
             cancelled = true;
-            // The worker may be between checking cancellation and entering the syscall.
+            // A synchronous write can occupy the last pool thread. Use a dedicated
+            // cancellation thread only while a synchronous writer needs to settle.
             if (synchronousWriter is not null)
-                cancelTimer ??= new Timer(static state => ((WindowsStdout)state!).CancelSynchronousWrite(), this, 0, 20);
+                new Thread(CancelSynchronousWrite) { IsBackground = true, Name = "OpenTUI stdout cancellation" }.Start();
         }
     }
 
     private void CancelSynchronousWrite()
     {
         lock (gate)
-            if (synchronousWriter is not null) _ = CancelSynchronousIo(synchronousWriter);
+        {
+            while (synchronousWriter is not null)
+            {
+                // A writer can be between its cancellation check and entering the syscall.
+                // Retrying closes that race. Hold the gate only through the cancel request
+                // so this thread cannot target unrelated work on a reused pool thread.
+                _ = CancelSynchronousIo(synchronousWriter);
+                Monitor.Wait(gate, 20);
+            }
+        }
     }
 
     internal void Write(nint handle, bool console, ReadOnlySpan<byte> bytes)
@@ -63,8 +73,7 @@ internal sealed partial class WindowsStdout
             lock (gate)
             {
                 synchronousWriter = null;
-                cancelTimer?.Dispose();
-                cancelTimer = null;
+                Monitor.PulseAll(gate);
             }
         }
     }
@@ -96,7 +105,10 @@ internal sealed partial class WindowsStdout
             fixed (char* data = text)
             {
                 if (WriteConsoleW(handle, data, (uint)count, out uint written, 0) == 0) throw Error();
-                if (written == 0 || written > count) throw new HostedStdoutException();
+                // If the console reports a partial write inside a pair, the transport
+                // cannot undo that prefix or send a standalone low surrogate.
+                if (written == 0 || written > count || char.IsHighSurrogate(text[(int)written - 1]))
+                    throw new HostedStdoutException();
                 text = text[(int)written..];
             }
         }

@@ -12,6 +12,7 @@
     <ProjectReference Include="../Bbt.OpenTui.Fonts.CFonts/Bbt.OpenTui.Fonts.CFonts.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.TreeSitter/Bbt.OpenTui.TreeSitter.csproj" />
     <ProjectReference Include="../Bbt.OpenTui.QrCode/Bbt.OpenTui.QrCode.csproj" />
+    <ProjectReference Include="../native/WindowsConsoleVerifier/WindowsConsoleVerifier.csproj" Condition="$([MSBuild]::IsOSPlatform('Windows')) Or '$(RuntimeIdentifier)' == 'win-x64'" />
     <Using Include="Bbt.OpenTui.Testing" />
     <Compile Include="../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs" Link="Sandbox/DemoPaintSurface.cs" />
     <Compile Include="../Bbt.OpenTui.Sandbox/UninitializedTerminalControlsCheck.cs" Link="Sandbox/UninitializedTerminalControlsCheck.cs" />
