@@ -61,7 +61,7 @@ internal static class EmbeddedTerminalRelay
                 text.Contains("one", StringComparison.Ordinal) && text.Contains("two", StringComparison.Ordinal));
             output.Write("\x1b[5n"u8);
             ReadUntil(inputHandle, text => text.Contains('r'));
-            ExpectSize(6, 5);
+            await WaitForSizeAsync(6, 5, token);
             Console.Write("\x1b[HSIZE 6");
             output.Write("\r\nSIZE 6"u8);
         }
@@ -90,5 +90,23 @@ internal static class EmbeddedTerminalRelay
     {
         if (Console.WindowWidth != columns || Console.WindowHeight != rows)
             throw new IOException($"Expected ConPTY {columns}x{rows}, got {Console.WindowWidth}x{Console.WindowHeight}.");
+    }
+
+    private static async Task WaitForSizeAsync(int columns, int rows, CancellationToken token)
+    {
+        // ResizePseudoConsole can return before conhost applies the new viewport.
+        // Keep the child-side assertion, but wait for that observable state rather
+        // than assuming the following key and the resize are delivered together.
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
+        long started = TimeProvider.System.GetTimestamp();
+        while (Console.WindowWidth != columns || Console.WindowHeight != rows)
+        {
+            if (TimeProvider.System.GetElapsedTime(started) >= TimeSpan.FromSeconds(5))
+            {
+                ExpectSize(columns, rows);
+                return;
+            }
+            await timer.WaitForNextTickAsync(token);
+        }
     }
 }
