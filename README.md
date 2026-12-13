@@ -137,11 +137,12 @@ and NativeAOT linker/zlib development prerequisites (Ubuntu: `clang zlib1g-dev`)
 ```sh
 dotnet tool restore
 dotnet script build.csx -- --ci
+dotnet script build.csx -- --run  # interactive sandbox menu
 dotnet run --project Bbt.OpenTui.Sandbox -- --list
 dotnet run --project Bbt.OpenTui.Sandbox -- --check
 ```
 
-`build.csx` installs the pinned libclang frontend before `--build`, `--test`,
+`build.csx` installs the pinned libclang frontend before `--build`, `--run`, `--test`,
 `--pack`, `--ci`, `--native-pin`, and `--native-ci`. Run
 `python3 native/AbiGenerator/toolchain.py` yourself only when invoking the
 generator or native verifiers directly.
