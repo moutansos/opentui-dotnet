@@ -4,7 +4,8 @@ The package locks OpenTUI **0.8.4**, commit
 `d4a2af24ba50636da5f222367f91746a1bf89644`, with checked ABI 2. The same source
 bundle covers the official `linux-x64`, `linux-arm64`, `linux-musl-x64`,
 `linux-musl-arm64`, and `win-x64` libraries. This is incompatible with the old 0.5.11 managed
-bindings. Publishing the matched managed/native release is tracked in #104.
+bindings. Each public release publishes the matched managed packages with this
+bundle; see the distribution decision below.
 
 ## Distribution decision
 
@@ -26,14 +27,18 @@ FFmpeg/zlib/NASM source archives, this guide and a deterministic member manifest
 The lock records the bundle and manifest hashes/lengths. Nothing depends on an
 expiring CI artifact. No source archives or native binaries are committed to git.
 
-Before publishing a binary at #104, publish this verified bundle and its lock/
-checksums as **durable assets of that same public release**, maintained for at
-least as long as binary distribution and the applicable LGPL source availability
-period. Make the release's binary download page link directly to the accompanying
-bundle; keep the same source available alongside any mirrored binary. Release
-automation must refuse publication when the recorded source bundle is absent or
-fails verification. This repository does not claim a release asset already
-exists. Retain this obligation in any downstream redistribution.
+Each `v<version>` GitHub Release of this repository attaches this verified
+bundle, the native lock, `SOURCE-BUNDLE.json`, this guide and `SHA256SUMS` as
+**durable assets of the same public release** as the packages. Keep them for at
+least as long as the binaries are distributed and the applicable LGPL source
+availability period; nuget.org can only unlist a version, so never delete the
+assets of a version that was pushed there. The release page links directly to
+the bundle, and the packaged README links to that release, so nuget.org copies
+point to the same source. Keep the same source available alongside any other
+mirrored binary. `.github/workflows/release.yml` refuses publication when the
+recorded source bundle is absent or fails verification against the lock and
+`SOURCE-BUNDLE.json`, and it publishes the release before pushing any package.
+Retain this obligation in any downstream redistribution.
 
 ## Obtain, inspect and rebuild
 
@@ -141,7 +146,7 @@ inventory, then rebuild/repack the managed assembly so its embedded lock matches
 Run the full matched-release CI, package and AOT checks before use/distribution.
 This is a documented downstream rebuild path, not an official-pin override flag.
 
-#83 validates source/material acquisition and package contents only. It does not
-claim that a source rebuild, media playback, LGPL legal review, or the eventual
-release publication has already happened. Resolve any additional distribution
-obligations before #104 publishes binaries.
+Acquisition and release verification check source materials, package contents
+and asset checksums only. They do not claim that a source rebuild, media
+playback or LGPL legal review has happened. Resolve any additional distribution
+obligations before tagging a release.

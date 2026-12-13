@@ -3448,16 +3448,16 @@
     }
   ],
   "sourceBundle": {
-    "sha256": "29e651753d249af60a130e04ce772a09d1166e82192285667562dd89ce85a33f",
+    "sha256": "5c348e1fbefa5c24d8420787b36af15cd45dbcb85fd229ddb0ac5afa02a08182",
     "bytes": 51120128,
     "filename": "opentui-0.8.4-corresponding-source.tar",
     "manifest": {
-      "sha256": "2802f1aab849b4c4f8f1748f9a9756c57798f39de647b75f6691d4db373c9c79",
+      "sha256": "512f5786cecf5b1c77dd72534a32e5e044cf5b57f1bacc8df967c8ac15e2707d",
       "bytes": 2846
     },
     "guide": {
-      "sha256": "29882ae8fe66e2568f193805c5267500df575320d9c272123402f9bfa17fe331",
-      "bytes": 8225
+      "sha256": "4c3bd30b9c1e3c60cffcc6c847493bb4cd842e05f5f7f4cda018158a2da9731c",
+      "bytes": 8552
     }
   }
 }

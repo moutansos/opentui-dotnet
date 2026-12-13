@@ -4,8 +4,8 @@
   "bundleFilename": "opentui-0.8.4-corresponding-source.tar",
   "entries": [
     {
-      "sha256": "29882ae8fe66e2568f193805c5267500df575320d9c272123402f9bfa17fe331",
-      "bytes": 8225,
+      "sha256": "4c3bd30b9c1e3c60cffcc6c847493bb4cd842e05f5f7f4cda018158a2da9731c",
+      "bytes": 8552,
       "filename": "SOURCE-RELINK.md"
     },
     {

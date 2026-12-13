@@ -9,6 +9,18 @@ Zig, Bun, npm or system OpenTUI install. The native
 ABI is experimental; exact version, source, header and binary identity matter.
 See the [0.1 → 0.2 migration guide](MIGRATION-0.2.md).
 
+```sh
+dotnet add package Bbt.OpenTui --version 0.2.0
+```
+
+Packages are published on nuget.org and attached to the
+[v0.2.0 GitHub Release](https://github.com/moutansos/opentui-dotnet/releases/tag/v0.2.0).
+Use the same version for every `Bbt.OpenTui` package.
+
+The native libraries statically include FFmpeg (LGPL-2.1-or-later) and zlib.
+The complete corresponding source for those binaries, with rebuild and relink
+instructions, is an asset of the same release.
+
 ```csharp
 using Bbt.OpenTui;
 using Bbt.OpenTui.Rendering;
