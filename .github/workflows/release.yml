@@ -1,0 +1,101 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opentui-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: [self-hosted, Linux, X64, homelab]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag, project versions and main ancestry
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          python3 .github/scripts/release-assets.py check-version --version "${GITHUB_REF_NAME#v}"
+      - uses: ./.github/actions/setup-ci
+      - uses: ./.github/actions/setup-windows-cross
+      # Avoid cold-cache async process-output failures: dotnet-script/dotnet-script#794.
+      - name: Run full tests, terminal checks, and packaged consumers
+        run: dotnet script --disable-isolated-load-context build.csx -- --ci
+      - name: Keep checked source downloads on this runner
+        run: bash .github/scripts/source-cache.sh save
+      - name: Require a clean checkout of the tagged commit
+        run: |
+          test -z "$(git status --porcelain)" || { git status --short; echo "::error::The build changed tracked files"; exit 1; }
+          test "$(git rev-parse --verify 'HEAD^{commit}')" = "$GITHUB_SHA"
+      - name: Stage and verify the packages and corresponding source
+        run: python3 .github/scripts/release-assets.py stage --version "${GITHUB_REF_NAME#v}" --commit "$GITHUB_SHA" --dir "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ github.ref_name }}
+          path: ${{ runner.temp }}/release
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ github.ref_name }}
+          path: ${{ runner.temp }}/release
+      - name: Re-verify the assets against the tagged checkout
+        run: python3 .github/scripts/release-assets.py verify --version "${GITHUB_REF_NAME#v}" --commit "$GITHUB_SHA" --dir "$RUNNER_TEMP/release"
+      # The source bundle must be public before any package reaches nuget.org.
+      - name: Publish the GitHub Release with its corresponding source
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
+            existing=$(mktemp -d)
+            gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir "$existing"
+            cmp "$existing/SHA256SUMS" "$RUNNER_TEMP/release/SHA256SUMS" || { echo "::error::Published $GITHUB_REF_NAME assets differ from this build"; exit 1; }
+            echo "$GITHUB_REF_NAME is already published with these assets"
+            exit 0
+          fi
+          gh release delete "$GITHUB_REF_NAME" --yes 2>/dev/null || true
+          python3 .github/scripts/release-assets.py notes --version "$version" --repository "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+          prerelease=()
+          [[ "$version" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${prerelease[@]}" \
+            --title "Bbt.OpenTui $version" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/release"/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Exchange the workflow identity for a temporary nuget.org key
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push the packages to nuget.org
+        env:
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          for package in "$RUNNER_TEMP/release"/*.nupkg; do
+            dotnet nuget push "$package" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done

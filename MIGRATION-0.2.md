@@ -3,8 +3,29 @@
 `Bbt.OpenTui` **0.2.0** uses OpenTUI **0.8.4**, commit
 `d4a2af24ba50636da5f222367f91746a1bf89644`, checked Context ABI **2**.
 Use the matched package, header, binary and corresponding source. The older
-0.1.0 assembly remains matched to 0.5.11. The only supported runtime here is
-linux-x64/glibc. Recompile applications against 0.2.
+0.1.0 assembly remains matched to 0.5.11. Recompile applications against 0.2.
+
+## Runtimes and packaging
+
+- 0.1 shipped only linux-x64/glibc. 0.2 packs native assets for `linux-x64`,
+  `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64` and `win-x64` under
+  `runtimes/<rid>/native/`. The default CI lane is linux-x64/glibc; win-x64 is
+  qualified through `CliRenderer.CreateTerminal`. The glibc assets require
+  glibc 2.17 symbols, but the oldest glibc is not runner-tested. Windows ARM64,
+  Windows NativeAOT and macOS are not supported.
+- The package is no longer RID-agnostic. Project references no longer receive a
+  flat `libopentui.so` beside the assembly; the runtime resolves the asset for
+  the application's RID. `NativeRuntime` loads only the locked bytes for that RID.
+- New dependencies: `Markdig` and `Microsoft.Extensions.Logging.Abstractions`.
+- On Windows, `Renderer.CreateTerminal(...)` throws
+  `PlatformNotSupportedException`; use `CliRenderer.CreateTerminal`.
+  `LayoutTreeOptions.RoundFromAbsoluteEdges = true` also throws there, because
+  the pinned DLL lacks that Yoga setter.
+- Optional packages, published at the same version as `Bbt.OpenTui`, are new in
+  0.2: `Bbt.OpenTui.Testing`, `Bbt.OpenTui.Keymap`, `Bbt.OpenTui.Keymap.Hosting`,
+  `Bbt.OpenTui.QrCode`, `Bbt.OpenTui.Ssh`, `Bbt.OpenTui.TreeSitter` (grammars for
+  linux-x64 and win-x64) and `Bbt.OpenTui.Fonts.CFonts` (MIT AND GPL-3.0-or-later).
+  Use the same version for every `Bbt.OpenTui` package.
 
 ## Changed and removed APIs
 
@@ -71,6 +92,16 @@ linux-x64/glibc. Recompile applications against 0.2.
   are explicit, with documented differences in [input](native/CONTEXT-INPUT.md).
   `SetCursor`/`Cursor` remain available and use checked one-based coordinates;
   the pin clamps below 1 and rejects coordinates above 65,536.
+- Terminal hosts also query pixel resolution at startup, after a cell-size
+  change and on resume, and query theme colors on resume. Startup waits for the
+  OSC 10/11 color replies even when `CapabilityTimeout <= 0`. See the
+  [palette and theme services](Bbt.OpenTui/Runtime/README.md#palette-theme-pixel-resolution-and-raw-input).
+- Every `CliRenderer` reads `OTUI_SHOW_STATS`: `true`, `1`, `on` or `yes` shows
+  the native stats overlay, and any other set value hides it, including on a
+  borrowed renderer. `CliRendererOptions.DebugOverlayEnabled` takes precedence.
+- Key releases are delivered to the new `protected virtual Renderable.OnKeyUp`,
+  never to `OnKeyDown`. A subclass that already declares `OnKeyUp(KeyEventArgs)`
+  now hides it and gets a compiler warning; rename it or mark it `override`.
 
 ## Layout, drawing and widget behavior
 
@@ -84,6 +115,10 @@ linux-x64/glibc. Recompile applications against 0.2.
   accepted. Owned capture copies resolved text/cells; continuations are still
   empty text and do not count as an extra character in `GetText`. Indexed/default
   intent stays distinct from RGB. See [drawing and color](native/CONTEXT-BUFFERS.md#drawing-and-color-values-103).
+- `OptimizedBuffer.Capture()` and `FrameDraft.CaptureEncoderComparison()` no
+  longer throw `NotSupportedException` for image cells. They return those cells
+  with `Cell.IsImage` set and the native glyph, often a space, as text. Pixel
+  data is not copied.
 - Text uploads own copied bytes: no retained managed pins or process-wide 255
   slot registry. Plain and styled input reject malformed UTF-16; append/edit
   retain .NET replacement fallback. `LoadFile` uploads UTF-8 bytes without BOM

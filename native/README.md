@@ -168,8 +168,11 @@ fixture tests, read-only ELF/header/dependency/inventory checks and an isolated
 ### GitHub Actions
 
 The workflows use the repository's `self-hosted`, `Linux`, `X64`, `homelab`
-runner. PR jobs accept only source branches in this repository. Use a dedicated
-runner account or VM; repository writers can execute code on that runner.
+runner. PR jobs accept only source branches in this repository. That check lives
+in the workflow files, which a fork PR can change, so the repository must also
+require approval before workflows run for outside contributors (**Settings →
+Actions → General → Fork pull request workflows**). Use a dedicated runner
+account or VM; repository writers can execute code on that runner.
 Provision Linux x64/glibc with Git, Python 3.12+, `clang`, `build-essential`,
 `binutils`, and `zlib1g-dev`. The runner account must be able to write its tool
 cache and `/tmp/opencode`. The workflow restores the SDK and tools and reuses
@@ -181,6 +184,7 @@ scripts still checksum the cached sources. Jobs do not install system packages.
 | `quick` | Same-repository non-draft PR revisions and pushes to `main` | Release solution build and the complete managed/native-backed test suite |
 | `verify` | Apply `ci:full` to a non-draft PR, or dispatch **OpenTUI CI** manually | Full `--ci`: tests, sandbox, real PTYs, acquisition, reproducible packaging and JIT/trim/single-file/AOT package consumers |
 | `native-contracts` | Apply `ci:native` to a non-draft PR, dispatch **Extended native contracts**, or wait for the weekly run on `main` | Online/offline acquisition and all seven focused source-linked verifier matrices |
+| `release` | Push a `v<version>` tag on `main` | Full `--ci` on the tagged commit, then the GitHub Release and nuget.org push (see [publishing a release](#publishing-a-release)) |
 
 Before merging, apply `ci:full` after review and check successful `verify` on
 the exact PR revision being merged. Reapply the label after code changes or a
@@ -214,38 +218,74 @@ is historical comparison only, not runnable current-schema verification.
 
 ## Matched release inputs
 
-After the merged branch passes full CI, build again from a clean checkout of the
-final release commit and verify the exact resulting files. Record the full
-managed source SHA separately from the pinned OpenTUI source SHA:
+Every public release attaches these files to its GitHub Release, following
+[SOURCE-RELINK.md](SOURCE-RELINK.md) and ADR004's version policy. Every packable
+project in `Bbt.OpenTui.slnx` is published at the same version:
+
+| Input | Release asset (local path) |
+| --- | --- |
+| Assembly and matching native binaries, header and notices | `Bbt.OpenTui.<version>.nupkg` (`.build_output/packages/`) |
+| Companion packages: Testing, Keymap, Keymap.Hosting, QrCode, Ssh, TreeSitter and Fonts.CFonts | `Bbt.OpenTui.<Name>.<version>.nupkg` (`.build_output/packages/`) |
+| OpenTUI, FFmpeg, zlib and build-tool sources, plus relink inputs | `opentui-0.8.4-corresponding-source.tar` (`.build_output/source/`) |
+| Immutable version, commit, library/header and source checksums | `opentui.lock.json` (`native/`) |
+| Source member manifest and relink instructions | `SOURCE-BUNDLE.json`, `SOURCE-RELINK.md` (`native/`, also in the package) |
+| Managed breaking changes | `MIGRATION-0.2.md` (also in the package) |
+| SHA-256 of every asset above | `SHA256SUMS` |
+
+`.github/scripts/release-assets.py` stages and checks these files. It checks
+the bundle's size and SHA-256 against `sourceBundle` in the lock, each bundle
+member against `SOURCE-BUNDLE.json`, the committed guide and manifest, the core
+package's embedded lock, guide and migration note, each nuspec's version and
+repository commit, and the packaged README's link to the release. The source
+bundle stays on the same public download page as the binaries.
+
+### Publishing a release
+
+One-time setup:
+
+1. In the repository, create a `release` environment (**Settings →
+   Environments**). Add yourself as a required reviewer and allow only `v*` tags
+   to deploy. Add an environment variable `NUGET_USER` with your nuget.org
+   profile name (not your email address).
+2. On nuget.org, open **Trusted Publishing** and add a policy for repository
+   owner `moutansos`, repository `opentui-dotnet`, workflow file `release.yml`
+   and environment `release`. No API key is stored in GitHub.
+
+For each release:
+
+1. In a PR, set the same `<Version>` in every packable project and update the
+   release link and install version in the root `README.md`, which is the core
+   package's nuget.org readme. Update the migration note for any breaking
+   change. Merge after `ci:full` passes.
+2. Tag the merged commit on `main` and push the tag:
+
+   ```sh
+   git tag -a v0.2.0 -m "Bbt.OpenTui 0.2.0"
+   git push origin v0.2.0
+   ```
+
+3. The **Release** workflow refuses tags that are not on `main` or whose version
+   differs from any project. It runs full `--ci` on the tagged commit, requires
+   a clean checkout afterwards, then stages and verifies the assets.
+4. Approve the `release` deployment. The publish job verifies the assets again
+   against the tagged checkout, publishes the GitHub Release with the
+   corresponding source, and only then pushes the packages to nuget.org. A rerun
+   keeps an already published release if its `SHA256SUMS` matches, and the push
+   skips versions already on nuget.org.
+
+To check a release candidate locally, build from a clean checkout and stage
+the assets into an empty directory:
 
 ```sh
 test -z "$(git status --porcelain)" && git rev-parse --verify 'HEAD^{commit}'
 dotnet script build.csx -- --ci
-dotnet run --project native/PackageVerifier -- --contents-tests .build_output/packages/Bbt.OpenTui.0.2.0.nupkg .
-test -z "$(git status --porcelain)" && git rev-parse --verify 'HEAD^{commit}'
+python3 .github/scripts/release-assets.py stage --version 0.2.0 --commit "$(git rev-parse HEAD)" --dir /tmp/opencode/release
+test -z "$(git status --porcelain)"
 ```
 
-Require both clean checks to succeed and both SHAs to match the intended final
-release commit. The verifier checks the nuspec against the checkout's `HEAD`;
-testing from a dirty checkout still exercises the build but the package can
-name a commit that does not contain its source changes. Rebuild after the final
-merge and record checksums of those exact package bytes. Publish the matched
-inputs as durable release assets, following
-[SOURCE-RELINK.md](SOURCE-RELINK.md) and ADR004's version policy:
-
-| Input | Local path |
-| --- | --- |
-| Assembly and matching native binary/header/notices | `.build_output/packages/Bbt.OpenTui.0.2.0.nupkg` |
-| Managed test toolkit with exact main dependency | `.build_output/packages/Bbt.OpenTui.Testing.0.2.0.nupkg` |
-| OpenTUI, FFmpeg, zlib and build-tool sources, plus relink inputs | `.build_output/source/opentui-0.8.4-corresponding-source.tar` |
-| Immutable version, commit, library/header and source checksums | `native/opentui.lock.json` |
-| Source member manifest and relink instructions | `native/SOURCE-BUNDLE.json`, `native/SOURCE-RELINK.md` (also in the package) |
-| Managed breaking changes | `MIGRATION-0.2.md` (also in the package) |
-
-Check bundle size and SHA-256 against `sourceBundle` in the lock. Include
-SHA-256 checksums of the exact published assets. The source bundle
-belongs on the same public download page as the binary and must remain
-available alongside it.
+The package verifier checks the nuspec against the checkout's `HEAD`. Testing
+from a dirty checkout still exercises the build, but the package can then name
+a commit that does not contain its source changes.
 
 ## #83 reproduction evidence
 
