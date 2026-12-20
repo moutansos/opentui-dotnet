@@ -46,8 +46,8 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// <param name="borrowedScene">Optional reusable memory scene; the new host supplies its own clock and input.</param>
     /// <param name="recordHistory">Append every presentation to <see cref="Frames"/> and every attempt to <see cref="Attempts"/>.</param>
     /// <param name="trackVisualChanges">Track presentations that update native cells, as <see cref="WaitForVisualIdleAsync"/> requires.</param>
-    /// <param name="verifyTimerDisposal">Require every manual-clock timer to be disposed when the driver is disposed.
-    /// Disable only when the caller may own timers on <see cref="Clock"/>.</param>
+    /// <param name="verifyTimerDisposal">Require every manual-clock timer to be disposed when the driver is disposed
+    /// (real-time drivers have none). Disable only when the caller may own timers on <see cref="Clock"/>.</param>
     /// <param name="realTime">Use system pacing for native media with its own wall clock. Await events; manual-clock
     /// operations (<see cref="Clock"/>, <see cref="AdvanceAsync"/> and the idle and wait drivers) are rejected.</param>
     internal HostedRuntimeDriver(int width = 20, int height = 3, bool terminal = false, TerminalInputOptions? input = null,
@@ -185,6 +185,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal async Task<FrameSnapshot> RenderOnceAsync(int maxPasses)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxPasses);
+        RequireManualClock();
         long first = 0;
         await InvokeAsync(() =>
         {
@@ -242,7 +243,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         Action<Observation>? sample = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxPasses);
-        if (realTime) throw new InvalidOperationException("A real-time driver cannot drive manual deadlines; await the host's events instead.");
+        RequireManualClock();
         Task activeRun = RequireRun();
         using CancellationTokenSource bound = new(Timeout);
         DriverState last = default;
@@ -477,6 +478,11 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         (observed.Presented?.ToPlainText(trimTrailingSpaces: true) ?? "(none)"));
 
     private Task RequireRun() => run ?? throw new InvalidOperationException("The driver was not started.");
+
+    private void RequireManualClock()
+    {
+        if (realTime) throw new InvalidOperationException("A real-time driver cannot drive manual deadlines; await the host's events instead.");
+    }
 
     private Task EnsureRunningAsync() =>
         run is null ? throw new InvalidOperationException("The driver was not started.") : InvokeAsync(() => { });
