@@ -17,13 +17,17 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private readonly DriverInput source = new();
-    private readonly bool recordHistory;
-    private readonly bool realTime;
+    private readonly ManualTimeProvider clock = new();
+    private readonly bool recordHistory, trackVisualChanges, verifyTimerDisposal, realTime;
     private Task? run;
     private bool runObserved, disposed;
+    private int attempts;
     private long presentations, lastChangedPresentation;
 
-    internal ManualTimeProvider Clock { get; } = new();
+    /// <summary>The manual clock that drives the host. Real-time drivers reject it: advancing it would not drive frames.</summary>
+    internal ManualTimeProvider Clock => realTime
+        ? throw new InvalidOperationException("A real-time driver uses system pacing; its manual clock does not drive the host.")
+        : clock;
     internal CliRenderer Host { get; }
     /// <summary>The canonical backend exposed to the test once started. The host disposes this facade at stop.</summary>
     internal Renderer? Backend { get; private set; }
@@ -40,19 +44,27 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     /// <param name="terminal">Runs native terminal setup against memory output, so startup queries and
     /// protocol negotiation follow the terminal path without touching a real terminal.</param>
     /// <param name="borrowedScene">Optional reusable memory scene; the new host supplies its own clock and input.</param>
-    /// <param name="realTime">Use system pacing for native media with its own wall clock. Await events; manual advances do not drive frames.</param>
+    /// <param name="recordHistory">Append every presentation to <see cref="Frames"/> and every attempt to <see cref="Attempts"/>.</param>
+    /// <param name="trackVisualChanges">Track presentations that update native cells, as <see cref="WaitForVisualIdleAsync"/> requires.</param>
+    /// <param name="verifyTimerDisposal">Require every manual-clock timer to be disposed when the driver is disposed
+    /// (real-time drivers have none). Disable only when the caller may own timers on <see cref="Clock"/>.</param>
+    /// <param name="realTime">Use system pacing for native media with its own wall clock. Await events; manual-clock
+    /// operations (<see cref="Clock"/>, <see cref="AdvanceAsync"/> and the idle and wait drivers) are rejected.</param>
     internal HostedRuntimeDriver(int width = 20, int height = 3, bool terminal = false, TerminalInputOptions? input = null,
         SessionOutput? output = null, SessionOptions? sessionOptions = null, CliRendererOptions? options = null, bool alternateScreen = true,
         SceneTestMode sceneMode = SceneTestMode.Verify, RenderContext? borrowedScene = null, int targetFps = 10,
-        bool headlessKittyInput = false, bool recordHistory = true, bool realTime = false)
+        bool headlessKittyInput = false, bool recordHistory = true, bool trackVisualChanges = false,
+        bool verifyTimerDisposal = true, bool realTime = false)
     {
         if (!Enum.IsDefined(sceneMode)) throw new ArgumentOutOfRangeException(nameof(sceneMode));
         if (borrowedScene is not null && (terminal || output is not null || sessionOptions is not null))
             throw new ArgumentException("Supply a borrowed memory scene or select Session creation options.", nameof(borrowedScene));
         if (headlessKittyInput && terminal) throw new ArgumentException("A terminal test negotiates Kitty input over the wire.", nameof(headlessKittyInput));
-        TimeProvider timeProvider = realTime ? TimeProvider.System : Clock;
+        TimeProvider timeProvider = realTime ? TimeProvider.System : clock;
         options = (options ?? new()) with { TimeProvider = timeProvider, TargetFps = targetFps, Input = input ?? options?.Input ?? new() };
         this.recordHistory = recordHistory;
+        this.trackVisualChanges = trackVisualChanges;
+        this.verifyTimerDisposal = verifyTimerDisposal;
         this.realTime = realTime;
         Host = borrowedScene is not null ? new(borrowedScene, null, false, options, () => source, headlessKittyInput: headlessKittyInput)
             : terminal
@@ -71,9 +83,13 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         {
             presentations++;
             if (recordHistory) Frames.Add(frame);
-            else if (presentations == 1 || Host.GetNativeStats().CellsUpdated != 0) lastChangedPresentation = presentations;
+            if (trackVisualChanges && (presentations == 1 || Host.GetNativeStats().CellsUpdated != 0)) lastChangedPresentation = presentations;
         };
-        if (recordHistory) Host.FrameAttempted += (_, frame) => Attempts.Add(frame);
+        Host.FrameAttempted += (_, frame) =>
+        {
+            attempts++;
+            if (recordHistory) Attempts.Add(frame);
+        };
     }
 
     /// <summary>Starts and drains ready work, but does not wait for blocked frame delivery.</summary>
@@ -145,7 +161,11 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     }
 
     /// <summary>Advances the manual clock on the UI thread, firing due timers, then drains the work they queued.</summary>
-    internal Task AdvanceAsync(TimeSpan? amount = null) => DispatchAsync(() => Clock.Advance(amount ?? FrameInterval));
+    internal Task AdvanceAsync(TimeSpan? amount = null)
+    {
+        ManualTimeProvider manual = Clock;
+        return DispatchAsync(() => manual.Advance(amount ?? FrameInterval));
+    }
 
     /// <summary>A FIFO snapshot after draining ready work; never joins teardown, advances time or waits for output.</summary>
     internal async Task<DriverState> StateAsync()
@@ -165,6 +185,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal async Task<FrameSnapshot> RenderOnceAsync(int maxPasses)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxPasses);
+        RequireManualClock();
         long first = 0;
         await InvokeAsync(() =>
         {
@@ -179,6 +200,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
     internal Task WaitForVisualIdleAsync(int quietFrames, int maxPasses)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(quietFrames, 1);
+        if (!trackVisualChanges) throw new InvalidOperationException("Visual idle requires a driver created with trackVisualChanges.");
         long first = 0;
         return DriveAsync(maxPasses, (observation, _) => Task.FromResult(
             observation.Presentations - Math.Max(first, observation.LastChangedPresentation) >= quietFrames),
@@ -221,6 +243,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         Action<Observation>? sample = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxPasses);
+        RequireManualClock();
         Task activeRun = RequireRun();
         using CancellationTokenSource bound = new(Timeout);
         DriverState last = default;
@@ -307,14 +330,14 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         {
             while (true)
             {
-                Task changed = Clock.TimerChanged;
-                if (Clock.PendingTimers == 0) return;
+                Task changed = clock.TimerChanged;
+                if (clock.PendingTimers == 0) return;
                 await changed.WaitAsync(bound.Token);
             }
         }
         catch (OperationCanceledException) when (bound.IsCancellationRequested)
         {
-            throw new TimeoutException($"Timers remained armed after shutdown: {Clock.DescribePendingTimers()}");
+            throw new TimeoutException($"Timers remained armed after shutdown: {clock.DescribePendingTimers()}");
         }
     }
 
@@ -337,7 +360,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         while (!completion.IsCompleted && !session.IsDestroyed)
         {
             // Acquire the signal before the FIFO snapshot so a newly armed timer can't be missed.
-            Task changed = Clock.TimerChanged;
+            Task changed = clock.TimerChanged;
             bool advanced;
             try
             {
@@ -346,7 +369,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
                     if (cancellation.IsCancellationRequested) return false; // An admitted turn can run after the test stops waiting.
                     if (state.LifecyclePumpDelay is not { } delay) return false;
                     if (++advances > DefaultMaxPasses) throw new TimeoutException("Native terminal work is still scheduling deadlines.");
-                    Clock.Advance(delay);
+                    clock.Advance(delay);
                     return true;
                 })).WaitAsync(cancellation);
             }
@@ -392,7 +415,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         await RethrowCompletedRunFailureAsync(activeRun);
         NativeSession session = Host.Context.Session;
         NativeContext owner = session.ResourceContext.Native;
-        Task changed = Clock.TimerChanged; // Subscribe before sampling; don't miss a concurrent teardown rearm.
+        Task changed = clock.TimerChanged; // Subscribe before sampling; don't miss a concurrent teardown rearm.
         Observation observed;
         try
         {
@@ -400,7 +423,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
             {
                 (SchedulerState scheduler, bool ending, bool deferred, bool transition) = Host.PendingWork;
                 (bool pending, bool inFlight, TimeSpan? pump, SessionPumpStatus status, Exception? failure) = session.OutputWork;
-                (int timers, TimeSpan? due) = Clock.SampleTimers();
+                (int timers, TimeSpan? due) = clock.SampleTimers();
                 (int queued, bool maintenance, Task nextTurn) = state.ObserveQueuedWork();
                 TimeSpan? next = pump is { } deadline && (due is null || deadline < due) ? deadline : due;
                 bool endingRun = ending && !activeRun.IsCompleted;
@@ -408,17 +431,17 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
                     ending, endingRun, deferred, transition, Host.HasFutureAnimationWake);
                 TimeSpan? delay = advance && !cancellation.IsCancellationRequested && queued == 0 && !maintenance
                     ? ending ? pump : next : null;
-                if (delay is { } amount) Clock.Advance(amount);
-                return new Observation(snapshot, Attempts.Count, session.PresentedFrame, nextTurn, changed, failure, delay.HasValue,
+                if (delay is { } amount) clock.Advance(amount);
+                return new Observation(snapshot, attempts, session.PresentedFrame, nextTurn, changed, failure, delay.HasValue,
                     presentations, lastChangedPresentation);
             }).WaitAsync(cancellation);
         }
         catch (ObjectDisposedException) when (owner.State.IsNativeDestroyed)
         {
-            (int timers, TimeSpan? due) = Clock.SampleTimers();
+            (int timers, TimeSpan? due) = clock.SampleTimers();
             DriverState retired = new(default, 0, false, timers, due, false, false, false, null,
                 SessionPumpStatus.Closed, true, !activeRun.IsCompleted, false, false, false);
-            observed = new(retired, Attempts.Count, null, changed, changed);
+            observed = new(retired, attempts, null, changed, changed);
         }
         await RethrowCompletedRunFailureAsync(activeRun);
         return observed;
@@ -456,6 +479,11 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
 
     private Task RequireRun() => run ?? throw new InvalidOperationException("The driver was not started.");
 
+    private void RequireManualClock()
+    {
+        if (realTime) throw new InvalidOperationException("A real-time driver cannot drive manual deadlines; await the host's events instead.");
+    }
+
     private Task EnsureRunningAsync() =>
         run is null ? throw new InvalidOperationException("The driver was not started.") : InvokeAsync(() => { });
 
@@ -481,8 +509,7 @@ internal sealed class HostedRuntimeDriver : IAsyncDisposable
         try
         {
             await AwaitShutdownAsync(Host.DisposeAsync().AsTask());
-            // The internal tests also verify timer retirement. Public callers may own timers on this provider.
-            if (recordHistory) await WaitForTimerDisposalsAsync();
+            if (verifyTimerDisposal) await WaitForTimerDisposalsAsync();
         }
         catch (Exception cleanup) when (primary is not null) { throw new AggregateException(primary, cleanup); }
         if (primary is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw();

@@ -43,7 +43,8 @@ public sealed class TestRenderer : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.TargetFps, 1000, nameof(options.TargetFps));
         HostedRuntimeDriver driver = new(options.Width, options.Height, sceneMode: options.SceneMode, targetFps: options.TargetFps,
             options: new() { ScreenMode = ScreenMode.MainScreen, DebugOverlayEnabled = false, Input = new() { ParserMode = options.ParserMode } },
-            headlessKittyInput: options.KeyboardMode == TestKeyboardMode.Kitty, recordHistory: false);
+            headlessKittyInput: options.KeyboardMode == TestKeyboardMode.Kitty, recordHistory: false, trackVisualChanges: true,
+            verifyTimerDisposal: false); // Public callers may own timers on the exposed clock.
         try
         {
             await driver.StartAsync();

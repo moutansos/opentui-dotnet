@@ -847,4 +847,92 @@ public sealed class HeadlessDriverTests
         await Assert.ThrowsExactlyAsync<IOException>(() => driver.DisposeAsync().AsTask());
         await driver.DisposeAsync();
     }
+
+    [TestMethod]
+    [DataRow(true, false)]
+    [DataRow(false, false)]
+    [DataRow(true, true)]
+    [DataRow(false, true)]
+    public async Task HistoryAndVisualTrackingAreIndependentPolicies(bool recordHistory, bool trackVisualChanges)
+    {
+        await using HostedRuntimeDriver driver = new(recordHistory: recordHistory, trackVisualChanges: trackVisualChanges);
+        TextRenderable text = new(driver.Host.Context) { Content = "a" };
+        driver.Host.Root.Add(text);
+        await driver.StartAsync();
+        await driver.DispatchAsync(() => text.Content = "b");
+        Assert.AreEqual(1, await driver.RunUntilIdleAsync(), "Attempts are counted with or without history.");
+        Assert.AreEqual(recordHistory ? 2 : 0, await driver.ReadAsync(() => driver.Frames.Count));
+        Assert.AreEqual(recordHistory ? 2 : 0, await driver.ReadAsync(() => driver.Attempts.Count));
+
+        if (trackVisualChanges)
+        {
+            using (driver.Host.RequestLive()) await driver.WaitForVisualIdleAsync(quietFrames: 2, maxPasses: 2);
+            int count = 0;
+            using IDisposable changing = await driver.ReadAsync(() => text.AddFrameCallback(_ => text.Content = $"{++count}"));
+            // Fails only when cell changes are tracked, including alongside history.
+            TimeoutException exhausted = await Assert.ThrowsExactlyAsync<TimeoutException>(
+                () => driver.WaitForVisualIdleAsync(quietFrames: 1, maxPasses: 2));
+            StringAssert.Contains(exhausted.Message, "Last presented frame:");
+        }
+        else
+        {
+            InvalidOperationException error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => driver.WaitForVisualIdleAsync(quietFrames: 1, maxPasses: 2));
+            StringAssert.Contains(error.Message, "trackVisualChanges");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task TimerDisposalIsVerifiedIndependentlyOfHistory(bool recordHistory)
+    {
+        HostedRuntimeDriver driver = new(recordHistory: recordHistory);
+        await driver.StartAsync();
+        // Far beyond any close deadline that shutdown may advance through.
+        ITimer leaked = driver.Clock.CreateTimer(_ => { }, null, TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan);
+        Task disposing = driver.DisposeAsync().AsTask();
+        try
+        {
+            // Verified disposal can never finish while the timer is armed, so this cannot fail spuriously;
+            // on a slow machine it can at worst miss a skipped check.
+            await Task.WhenAny(disposing, Task.Delay(TimeSpan.FromMilliseconds(100)));
+            Assert.IsFalse(disposing.IsCompleted, "Disposal must wait for every manual-clock timer to retire.");
+        }
+        finally { leaked.Dispose(); }
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.AreEqual(0, driver.Clock.PendingTimers);
+    }
+
+    [TestMethod]
+    public async Task UnverifiedTimerDisposalLeavesCallerTimersArmed()
+    {
+        HostedRuntimeDriver driver = new(verifyTimerDisposal: false);
+        await driver.StartAsync();
+        using ITimer owned = driver.Clock.CreateTimer(_ => { }, new CallerTimerState(), TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan);
+        await driver.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        // Host framework timers may still be retiring; only the caller-owned timer is guaranteed to remain armed.
+        StringAssert.Contains(driver.Clock.DescribePendingTimers(), typeof(CallerTimerState).FullName);
+    }
+
+    [TestMethod]
+    public async Task RealTimeDriverRejectsManualClockOperations()
+    {
+        await using HostedRuntimeDriver driver = new(realTime: true, trackVisualChanges: true);
+        await driver.StartAsync();
+        Assert.ThrowsExactly<InvalidOperationException>(() => driver.Clock);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.AdvanceAsync());
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.RunUntilIdleAsync());
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.WaitForAsync(() => true, maxPasses: 1));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.WaitForFrameAsync(_ => true, maxPasses: 1));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.WaitForVisualIdleAsync(quietFrames: 1, maxPasses: 1));
+        long presented = await driver.ReadAsync(() => driver.Frames.Count);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => driver.RenderOnceAsync(maxPasses: 1));
+        Assert.IsFalse((await driver.StateAsync()).Scheduler.HasScheduledFrame, "A rejected render must not request a frame.");
+        Assert.AreEqual(presented, await driver.ReadAsync(() => driver.Frames.Count));
+        Assert.IsTrue((await driver.CaptureAsync()).Width > 0, "Event-driven operations remain available.");
+        await driver.StopAsync();
+    }
+
+    private sealed class CallerTimerState;
 }
