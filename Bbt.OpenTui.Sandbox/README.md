@@ -13,6 +13,7 @@ dotnet run --project Bbt.OpenTui.Sandbox                       # interactive men
 dotnet run --project Bbt.OpenTui.Sandbox -- --list             # demo ids
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo box-gallery --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
@@ -106,6 +107,11 @@ accumulated attributes, Unicode and tab markers. Space changes a leaf, C changes
 and W switches wrapping. Both use the public tree APIs and script their initial updates headlessly.
 The [native text slice](../native/CONTEXT-TEXT-NODES.md) checks both demos via the hosted headless
 driver and explains the pinned two-cell tab in `text-nodes`.
+
+`box-gallery` ports upstream's [React box example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/react/examples/box.tsx):
+ten labeled cases covering borders, titles, fill, padding, margin, alignment and nesting. Nested flex
+rows size every box, so nothing is positioned by coordinates and the grid follows terminal resizes.
+All cases fit on one 80×24 screen; it needs at least 74×22. Escape or Q returns.
 
 `text-selection` spans wrapped Unicode paragraphs, a scrollable viewport and a multiline editor.
 Drag across read-only nodes, hold outside the viewport for bounded autoscroll, or click the editor

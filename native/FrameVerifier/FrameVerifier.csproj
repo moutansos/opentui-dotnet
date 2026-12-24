@@ -68,6 +68,7 @@
     <Compile Include="../../Bbt.OpenTui.Tests/Rendering/RecordedPaintTests.cs;../../Bbt.OpenTui.Tests/Rendering/BufferDrawingTests.cs" Link="Cases/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs;../../Bbt.OpenTui.Sandbox/DemoHost.cs;../../Bbt.OpenTui.Sandbox/Demo.cs;../../Bbt.OpenTui.Sandbox/Palette.cs;../../Bbt.OpenTui.Sandbox/TreeSession.cs;../../Bbt.OpenTui.Sandbox/Ui.cs;../../Bbt.OpenTui.Sandbox/Demos/DragDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/RenderablesDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/StyledTextDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextNodesDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextSelectionDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/BoxGalleryDemo.cs" Link="Sandbox/BoxGalleryDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/InputDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/LineNumberDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/DiffDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/TextTableDemo.cs" Link="Sandbox/TextTableDemo.cs" />

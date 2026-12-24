@@ -802,6 +802,36 @@ var splitFooter = new SplitFooterTests();
     ($"Box/{nameof(box.TitleFitsByNativeColumnsAndCanBeClearedIndependently)}", box.TitleFitsByNativeColumnsAndCanBeClearedIndependently),
     ($"Box/{nameof(box.RejectedBoxDetailsAndPaintLeavePublishedStateAndAcceptedCellsIntact)}", box.RejectedBoxDetailsAndPaintLeavePublishedStateAndAcceptedCellsIntact),
     ($"Box/Golden/{nameof(golden.TransparentNativeBoxBorderComposesOverVisibleGlyphs)}", golden.TransparentNativeBoxBorderComposesOverVisibleGlyphs),
+    .. new[] { (Width: 74, Height: 22), (Width: 80, Height: 24), (Width: 120, Height: 40) }.Select(size =>
+        Test($"Box/Sandbox/{size.Width}x{size.Height}", () =>
+        {
+            using DemoHost host = DemoHost.CreateHeadless(size.Width, size.Height, 1);
+            new BoxGalleryDemo().Run(host);
+            string frame = host.Capture().ToPlainText();
+            foreach (string label in new[] { "1. Standard box", "2. Title", "3. Colored title", "4. Transparent border", "5. Background fill",
+                "6. Padding", "7. Margin", "8. Align center", "9. Justify center", "10. Nested box" })
+                StringAssert.Contains(frame, label);
+        })),
+    Test("Box/Sandbox/styles", () =>
+    {
+        using DemoHost host = DemoHost.CreateHeadless(80, 24, 1);
+        new BoxGalleryDemo().Run(host);
+        CellFrame frame = host.Capture();
+        Color red = Color.Rgb(255, 0, 0), blue = Color.Rgb(0, 0, 255);
+        Assert.AreEqual("┌─Title", frame.GetText(27, 1, 7));
+        Assert.AreEqual("C", frame[56, 1].Text);
+        Assert.AreEqual(red, frame[56, 1].Foreground);
+        Assert.AreEqual("  Colorful title ", frame.GetText(0, 7, 17)); // The transparent border keeps its title.
+        Assert.AreEqual(red, frame[2, 7].Foreground);
+        Assert.AreEqual(blue, frame[40, 10].Background);
+        Assert.AreEqual("│ 6. Padding", frame.GetText(54, 9, 12));
+        Assert.AreEqual(" ┌", frame.GetText(0, 14, 2)); // One cell of margin on the left and top.
+        Assert.AreEqual("│     8. Align center", frame.GetText(27, 14, 21));
+        Assert.AreEqual("│9. Justify center", frame.GetText(54, 15, 18));
+        Assert.AreEqual("│┌", frame.GetText(0, 19, 2));
+        Assert.AreEqual(red, frame[40, 22].Background);
+        Assert.AreEqual(blue, frame[40, 20].Background);
+    }),
     Test($"Golden/{nameof(golden.UnicodeFrameMatchesReviewedGolden)}", golden.UnicodeFrameMatchesReviewedGolden),
     Test($"Golden/{nameof(golden.ReviewedNativeUnicodeCellBoundaries)}", golden.ReviewedNativeUnicodeCellBoundaries),
     Test($"Testing/{nameof(testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder)}", testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder),
