@@ -62,12 +62,13 @@ public sealed class BoxGalleryDemo : IDemo
         yield return Labeled(new(context) { Border = BorderSides.All }, "1. Standard box");
         yield return Labeled(new(context) { Border = BorderSides.All, Title = "Title" }, "2. Title");
         yield return Labeled(new(context) { Border = BorderSides.All, Title = "Colorful title", TitleColor = Red }, "3. Colored title");
-        yield return Labeled(new(context) { BorderColor = Color.Transparent, Title = "Colorful title", TitleColor = Red }, "4. Transparent border");
+        yield return Labeled(new(context) { Border = BorderSides.All, BorderColor = Color.Transparent, Title = "Colorful title", TitleColor = Red }, "4. Transparent border");
         yield return Labeled(new(context) { Border = BorderSides.All, BackgroundColor = Blue }, "5. Background fill");
         yield return Labeled(new(context) { Border = BorderSides.All, Layout = new() { Padding = new(1) } }, "6. Padding");
         yield return Labeled(new(context) { Border = BorderSides.All, Layout = new() { Margin = new(1) } }, "7. Margin");
-        yield return Labeled(new(context) { Border = BorderSides.All, Layout = new() { AlignItems = Align.Center } }, "8. Align center");
-        yield return Labeled(new(context) { Border = BorderSides.All, Layout = new() { JustifyContent = JustifyContent.Center } }, "9. Justify center");
+        // In a column, AlignItems works horizontally and JustifyContent vertically.
+        yield return Labeled(new(context) { Border = BorderSides.All, Layout = new() { AlignItems = Align.Center } }, "8. Horizontal center");
+        yield return Labeled(new(context) { Border = BorderSides.All, Layout = new() { JustifyContent = JustifyContent.Center } }, "9. Vertical center");
 
         BoxRenderable outer = new(context) { Border = BorderSides.All, Title = "Nested boxes", BackgroundColor = Red };
         outer.Add(Labeled(new(context) { Border = BorderSides.All, BackgroundColor = Blue }, "10. Nested box"));

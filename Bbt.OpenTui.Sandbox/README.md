@@ -111,7 +111,8 @@ driver and explains the pinned two-cell tab in `text-nodes`.
 `box-gallery` ports upstream's [React box example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/react/examples/box.tsx):
 ten labeled cases covering borders, titles, fill, padding, margin, alignment and nesting. Nested flex
 rows size every box, so nothing is positioned by coordinates and the grid follows terminal resizes.
-All cases fit on one 80×24 screen; it needs at least 74×22. Escape or Q returns.
+All cases fit on one 80×24 screen. Opening it needs at least 74×22; shrinking the terminal further
+while it is open clips some cases. Escape or Q returns.
 
 `text-selection` spans wrapped Unicode paragraphs, a scrollable viewport and a multiline editor.
 Drag across read-only nodes, hold outside the viewport for bounded autoscroll, or click the editor

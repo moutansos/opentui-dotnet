@@ -809,7 +809,7 @@ var splitFooter = new SplitFooterTests();
             new BoxGalleryDemo().Run(host);
             string frame = host.Capture().ToPlainText();
             foreach (string label in new[] { "1. Standard box", "2. Title", "3. Colored title", "4. Transparent border", "5. Background fill",
-                "6. Padding", "7. Margin", "8. Align center", "9. Justify center", "10. Nested box" })
+                "6. Padding", "7. Margin", "8. Horizontal center", "9. Vertical center", "10. Nested box" })
                 StringAssert.Contains(frame, label);
         })),
     Test("Box/Sandbox/styles", () =>
@@ -826,8 +826,8 @@ var splitFooter = new SplitFooterTests();
         Assert.AreEqual(blue, frame[40, 10].Background);
         Assert.AreEqual("│ 6. Padding", frame.GetText(54, 9, 12));
         Assert.AreEqual(" ┌", frame.GetText(0, 14, 2)); // One cell of margin on the left and top.
-        Assert.AreEqual("│     8. Align center", frame.GetText(27, 14, 21));
-        Assert.AreEqual("│9. Justify center", frame.GetText(54, 15, 18));
+        Assert.AreEqual("│  8. Horizontal center", frame.GetText(27, 14, 23));
+        Assert.AreEqual("│9. Vertical center", frame.GetText(54, 15, 19));
         Assert.AreEqual("│┌", frame.GetText(0, 19, 2));
         Assert.AreEqual(red, frame[40, 22].Background);
         Assert.AreEqual(blue, frame[40, 20].Background);
