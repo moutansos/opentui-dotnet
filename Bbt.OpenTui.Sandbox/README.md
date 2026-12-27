@@ -14,6 +14,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --list             # demo ids
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo box-gallery --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo relative-positioning --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
@@ -113,6 +114,13 @@ ten labeled cases covering borders, titles, fill, padding, margin, alignment and
 rows size every box, so nothing is positioned by coordinates and the grid follows terminal resizes.
 All cases fit on one 80×24 screen. Opening it needs at least 74×22; shrinking the terminal further
 while it is open clips some cases. Escape or Q returns.
+
+`relative-positioning` ports upstream's [relative positioning example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/examples/src/relative-positioning-demo.ts):
+one parent circles with a row of flex children, another moves vertically with text, and a static
+parent clips its content for comparison. Only the two parents' percentage insets change, so Yoga
+places every child and the motion scales with terminal resizes. +/- changes the speed; Escape or Q
+returns. Opening it needs at least 74×22; shrinking the terminal further while it is open lets the
+parents overlap. Headless runs advance half a second per frame.
 
 `text-selection` spans wrapped Unicode paragraphs, a scrollable viewport and a multiline editor.
 Drag across read-only nodes, hold outside the viewport for bounded autoscroll, or click the editor

@@ -832,6 +832,47 @@ var splitFooter = new SplitFooterTests();
         Assert.AreEqual(red, frame[40, 22].Background);
         Assert.AreEqual(blue, frame[40, 20].Background);
     }),
+    .. new[] { (Width: 74, Height: 22), (Width: 80, Height: 24), (Width: 117, Height: 37) }.Select(size =>
+        Test($"RelativePositioning/Sandbox/{size.Width}x{size.Height}", () =>
+        {
+            HashSet<(int X, int Y)> positionsA = [], positionsB = [];
+            for (int frames = 1; frames <= 24; frames++)
+            {
+                using DemoHost host = DemoHost.CreateHeadless(size.Width, size.Height, frames);
+                new RelativePositioningDemo().Run(host);
+                CellFrame frame = host.Capture();
+                string[] rows = frame.ToPlainText().Split('\n');
+                // Every glyph is one cell wide, so string indexes are cell columns.
+                (int X, int Y) Find(string text)
+                {
+                    int y = Array.FindIndex(rows, row => row.Contains(text, StringComparison.Ordinal));
+                    Assert.IsTrue(y >= 0, $"Frame {frames} does not show '{text}'.");
+                    return (rows[y].IndexOf(text, StringComparison.Ordinal), y);
+                }
+
+                // Fractional insets must not change the size or the relative placement of any descendant.
+                (int X, int Y) a = Find("╔═"), b = Find("╭─Parent B (moves vertically)──╮");
+                Assert.AreEqual("║┌─Child 1─┐┌─Child 2─┐┌─Child 3─┐║", frame.GetText(a.X, a.Y + 1, 35));
+                Assert.AreEqual("║│grow 1   ││grow 1   ││grow 1   │║", frame.GetText(a.X, a.Y + 2, 35));
+                Assert.AreEqual("║│min 8    ││min 8    ││min 8    │║", frame.GetText(a.X, a.Y + 3, 35));
+                Assert.AreEqual("║└─────────┘└─────────┘└─────────┘║", frame.GetText(a.X, a.Y + 4, 35));
+                Assert.AreEqual("╚═════════════════════════════════╝", frame.GetText(a.X, a.Y + 5, 35));
+                StringAssert.StartsWith(frame.GetText(b.X, b.Y + 2, 32), "│ Parent inset: top ");
+                Assert.AreEqual("│ Child at (2,3) in parent     │", frame.GetText(b.X, b.Y + 3, 32));
+                Assert.AreEqual("│ Child at (2,4) in parent     │", frame.GetText(b.X, b.Y + 4, 32));
+                Assert.AreEqual("╰──────────────────────────────╯", frame.GetText(b.X, b.Y + 6, 32));
+                Assert.AreEqual((0, size.Height - 7), Find("┌──Static parent (doesn't move)"));
+                Assert.AreEqual("│Child at (1,2) clips at the paren│", frame.GetText(0, size.Height - 5, 35));
+                Find(frames < 3 ? "speed: 4000 ms" : "speed: 3700 ms");
+                positionsA.Add(a);
+                positionsB.Add(b);
+            }
+
+            Assert.IsTrue(positionsA.Select(position => position.X).Distinct().Count() > 2);
+            Assert.IsTrue(positionsA.Select(position => position.Y).Distinct().Count() > 2);
+            Assert.IsTrue(positionsB.Select(position => position.Y).Distinct().Count() > 2);
+            Assert.AreEqual(1, positionsB.Select(position => position.X).Distinct().Count());
+        })),
     Test($"Golden/{nameof(golden.UnicodeFrameMatchesReviewedGolden)}", golden.UnicodeFrameMatchesReviewedGolden),
     Test($"Golden/{nameof(golden.ReviewedNativeUnicodeCellBoundaries)}", golden.ReviewedNativeUnicodeCellBoundaries),
     Test($"Testing/{nameof(testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder)}", testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder),
