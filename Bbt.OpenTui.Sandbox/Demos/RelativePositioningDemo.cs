@@ -177,7 +177,7 @@ public sealed class RelativePositioningDemo : IDemo
 
         /// <summary>
         /// The margin reserves the parent's own size, so insets of 0-100% keep it inside the
-        /// stage at any terminal size.
+        /// stage whenever the stage is large enough to hold it.
         /// </summary>
         private Renderable TravelArea(BoxRenderable parent, int width, int height)
         {
