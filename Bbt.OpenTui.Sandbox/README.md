@@ -126,7 +126,7 @@ parents overlap. Headless runs advance half a second per frame.
 `layout-switching` ports upstream's [layout system example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/examples/src/simple-layout-example.ts):
 one persistent tree of a header, three panels and a footer switches between horizontal, vertical,
 centered and three-column layouts by replacing `LayoutOptions` and toggling `Visible`. Each panel
-shows its flex basis, grow, shrink and size limits, and a box stays anchored to the bottom right.
+shows its main flex values and size limits, and a box stays anchored to the bottom right.
 Space advances, R restarts, P toggles the four-second autoplay, V toggles the overlay, WASD moves it
 and Escape or Q returns. Percentages follow terminal resizes, and the overlay is clamped to the new
 size. Opening it needs at least 76×20; shrinking the terminal further while it is open clips the

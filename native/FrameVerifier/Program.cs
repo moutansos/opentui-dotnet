@@ -912,26 +912,39 @@ var splitFooter = new SplitFooterTests();
                 Assert.AreEqual(frames != 3, frame.ToPlainText().Contains("│ MOVE │", StringComparison.Ordinal));
                 if (frames == 1) start = Find("│ MOVE │");
                 else if (frames == 2) Assert.AreEqual((start.X + 1, start.Y + 1), Find("│ MOVE │"));
-                else if (frames > 3) Assert.AreEqual((0, start.Y + 1), Find("│ MOVE │")); // Clamped at the left edge.
+                // The scripted moves run past the left and bottom edges, then the right one, and step back up.
+                else if (frames == 4) Assert.AreEqual((0, size.Height - 3 - 4 + 1), Find("│ MOVE │"));
+                else if (frames == 5) Assert.AreEqual((size.Width - 8, size.Height - 3 - 9 + 1), Find("│ MOVE │"));
 
                 // Percentages resolve against the viewport until a minimum or maximum takes over.
-                int content = size.Height - 6;
+                int content = size.Height - 6, last = size.Height - 4;
                 switch ((frames - 1) % modes.Length)
                 {
                     case 0:
                         Assert.AreEqual("┐┌", frame.GetText(Math.Max(15, (int)Math.Round(size.Width * .2)) - 1, 3, 2));
+                        Assert.AreEqual("└", frame[0, last].Text);
+                        Assert.AreEqual("┘", frame[size.Width - 1, last].Text);
                         break;
                     case 1:
                         Assert.AreEqual("└", frame[0, 3 + Math.Max(4, (int)Math.Round(content * .2)) - 1].Text);
+                        Assert.AreEqual("┘", frame[size.Width - 1, last].Text);
                         break;
                     case 2:
-                        string top = rows.Skip(3).First(row => row.Contains('┌')).Trim();
-                        Assert.AreEqual(Math.Min(80, size.Width * .6), top.Length, 1);
+                        int top = Array.FindIndex(rows, 3, row => row.Contains('┌')), bottom = Array.FindIndex(rows, 3, row => row.Contains('└'));
+                        int left = rows[top].IndexOf('┌'), right = rows[top].IndexOf('┐');
+                        Assert.AreEqual(Math.Min(80, size.Width * .6), right - left + 1, 1);
+                        Assert.AreEqual(content * .8, bottom - top + 1, 1);
+                        // The space around the panel is equal on opposite sides, within a cell of rounding.
+                        Assert.AreEqual(left, size.Width - 1 - right, 1);
+                        Assert.AreEqual(top - 3, last - bottom, 1);
                         break;
                     case 3:
-                        int side = Math.Max(12, (int)Math.Round(size.Width * .15));
-                        Assert.AreEqual(side - 1, rows[3].IndexOf("┐┌", StringComparison.Ordinal), 1);
-                        Assert.AreEqual(size.Width - side - 1, rows[3].LastIndexOf("┐┌", StringComparison.Ordinal), 1);
+                        // A 22.5-cell share may round either way; the 12-cell minimum is exact.
+                        double side = Math.Max(12, size.Width * .15), rounding = side > 12 ? 1 : 0;
+                        Assert.AreEqual(side - 1, rows[3].IndexOf("┐┌", StringComparison.Ordinal), rounding);
+                        Assert.AreEqual(size.Width - side - 1, rows[3].LastIndexOf("┐┌", StringComparison.Ordinal), rounding);
+                        Assert.AreEqual("└", frame[0, last].Text);
+                        Assert.AreEqual("┘", frame[size.Width - 1, last].Text);
                         break;
                 }
             }
