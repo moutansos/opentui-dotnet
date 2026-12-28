@@ -873,6 +873,69 @@ var splitFooter = new SplitFooterTests();
             Assert.IsTrue(positionsB.Select(position => position.Y).Distinct().Count() > 2);
             Assert.AreEqual(1, positionsB.Select(position => position.X).Distinct().Count());
         })),
+    .. new[] { (Width: 76, Height: 20), (Width: 80, Height: 24), (Width: 150, Height: 40) }.Select(size =>
+        Test($"LayoutSwitching/Sandbox/{size.Width}x{size.Height}", () =>
+        {
+            (string Header, string[] Labels)[] modes =
+            [
+                ("Horizontal (1/4)", ["LEFT SIDEBAR", "MAIN CONTENT"]),
+                ("Vertical (2/4)", ["TOP BAR", "MAIN CONTENT"]),
+                ("Centered (3/4)", ["CENTERED CONTENT"]),
+                ("Three column (4/4)", ["LEFT", "CENTER", "RIGHT"])
+            ];
+            string[] labels = ["LEFT", "LEFT SIDEBAR", "TOP BAR", "MAIN CONTENT", "CENTERED CONTENT", "CENTER", "RIGHT"];
+            (int X, int Y) start = default;
+            for (int frames = 1; frames <= 5; frames++)
+            {
+                using DemoHost host = DemoHost.CreateHeadless(size.Width, size.Height, frames);
+                new LayoutSwitchingDemo().Run(host);
+                CellFrame frame = host.Capture();
+                string[] rows = frame.ToPlainText().Split('\n');
+                // Every glyph is one cell wide, so string indexes are cell columns.
+                (int X, int Y) Find(string text)
+                {
+                    int y = Array.FindIndex(rows, row => row.Contains(text, StringComparison.Ordinal));
+                    Assert.IsTrue(y >= 0, $"Frame {frames} does not show '{text}'.");
+                    return (rows[y].IndexOf(text, StringComparison.Ordinal), y);
+                }
+
+                var mode = modes[(frames - 1) % modes.Length];
+                Find($"{mode.Header} · ");
+                // Only this layout's panels are visible. The anchor's own label also contains RIGHT.
+                string panels = string.Join('\n', rows[3..^3]).Replace("BOTTOM RIGHT", "", StringComparison.Ordinal);
+                CollectionAssert.AreEquivalent(mode.Labels,
+                    labels.Where(label => System.Text.RegularExpressions.Regex.IsMatch(panels, $@"│ *{label} *│")).ToArray());
+
+                Assert.AreEqual((size.Width - 21, size.Height - 7), Find("┌──────────────────┐"));
+                Assert.AreEqual("│   BOTTOM RIGHT   │", frame.GetText(size.Width - 21, size.Height - 6, 20));
+                Find($"V overlay {(frames == 3 ? "off" : "on")}");
+                Assert.AreEqual(frames != 3, frame.ToPlainText().Contains("│ MOVE │", StringComparison.Ordinal));
+                if (frames == 1) start = Find("│ MOVE │");
+                else if (frames == 2) Assert.AreEqual((start.X + 1, start.Y + 1), Find("│ MOVE │"));
+                else if (frames > 3) Assert.AreEqual((0, start.Y + 1), Find("│ MOVE │")); // Clamped at the left edge.
+
+                // Percentages resolve against the viewport until a minimum or maximum takes over.
+                int content = size.Height - 6;
+                switch ((frames - 1) % modes.Length)
+                {
+                    case 0:
+                        Assert.AreEqual("┐┌", frame.GetText(Math.Max(15, (int)Math.Round(size.Width * .2)) - 1, 3, 2));
+                        break;
+                    case 1:
+                        Assert.AreEqual("└", frame[0, 3 + Math.Max(4, (int)Math.Round(content * .2)) - 1].Text);
+                        break;
+                    case 2:
+                        string top = rows.Skip(3).First(row => row.Contains('┌')).Trim();
+                        Assert.AreEqual(Math.Min(80, size.Width * .6), top.Length, 1);
+                        break;
+                    case 3:
+                        int side = Math.Max(12, (int)Math.Round(size.Width * .15));
+                        Assert.AreEqual(side - 1, rows[3].IndexOf("┐┌", StringComparison.Ordinal), 1);
+                        Assert.AreEqual(size.Width - side - 1, rows[3].LastIndexOf("┐┌", StringComparison.Ordinal), 1);
+                        break;
+                }
+            }
+        })),
     Test($"Golden/{nameof(golden.UnicodeFrameMatchesReviewedGolden)}", golden.UnicodeFrameMatchesReviewedGolden),
     Test($"Golden/{nameof(golden.ReviewedNativeUnicodeCellBoundaries)}", golden.ReviewedNativeUnicodeCellBoundaries),
     Test($"Testing/{nameof(testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder)}", testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder),
