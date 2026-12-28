@@ -15,6 +15,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo box-gallery --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo relative-positioning --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo layout-switching --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
@@ -121,6 +122,15 @@ parent clips its content for comparison. Only the two parents' percentage insets
 places every child and the motion scales with terminal resizes. +/- changes the speed; Escape or Q
 returns. Opening it needs at least 74×22; shrinking the terminal further while it is open lets the
 parents overlap. Headless runs advance half a second per frame.
+
+`layout-switching` ports upstream's [layout system example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/examples/src/simple-layout-example.ts):
+one persistent tree of a header, three panels and a footer switches between horizontal, vertical,
+centered and three-column layouts by replacing `LayoutOptions` and toggling `Visible`. Each panel
+shows its flex basis, grow, shrink and size limits, and a box stays anchored to the bottom right.
+Space advances, R restarts, P toggles the four-second autoplay, V toggles the overlay, WASD moves it
+and Escape or Q returns. Percentages follow terminal resizes, and the overlay is clamped to the new
+size. Opening it needs at least 76×20; shrinking the terminal further while it is open clips the
+hints. Headless runs show the next layout in each frame, so `--frames 1` to `4` select one.
 
 `text-selection` spans wrapped Unicode paragraphs, a scrollable viewport and a multiline editor.
 Drag across read-only nodes, hold outside the viewport for bounded autoscroll, or click the editor
