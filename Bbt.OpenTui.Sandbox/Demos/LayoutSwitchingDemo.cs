@@ -24,13 +24,22 @@ public sealed class LayoutSwitchingDemo : IDemo
             host.RunTree(session =>
             {
                 Scene scene = new(session.Context, session.Screen, host.Width, host.Height);
-                session.Screen.AddFrameCallback(scene.Advance);
+                IDisposable? frames = null;
+                FollowAutoplay();
                 session.KeyDown += (_, key) =>
                 {
                     if ((key.Modifiers & ~KeyModifiers.Shift) != 0) return;
                     if (key.Key is "escape" or "q") session.Exit();
                     else scene.Press(key.Key);
+                    FollowAutoplay();
                 };
+
+                // Without the callback a static screen draws no frames.
+                void FollowAutoplay()
+                {
+                    if (scene.Autoplay) frames ??= session.Screen.AddFrameCallback(scene.Advance);
+                    else { frames?.Dispose(); frames = null; }
+                }
             });
             return;
         }
@@ -41,11 +50,17 @@ public sealed class LayoutSwitchingDemo : IDemo
         {
             // Each frame autoplays to the next layout; the same keys as in the terminal drive the overlay.
             if (frame > 1) headless.Advance(Scene.AutoplayInterval);
-            if (frame == 2) { headless.Press("d"); headless.Press("s"); }
-            if (frame is 3 or 4) headless.Press("v");
-            if (frame == 4)
-                for (int step = 0; step < host.Width; step++) headless.Press("a"); // Stops at the left edge.
+            if (frame == 2) { Press("d"); Press("s"); }
+            if (frame is 3 or 4) Press("v");
+            // Long moves stop at an edge. Moving back up keeps the footer and the anchored box in view.
+            if (frame == 4) { Press("a", host.Width); Press("s", host.Height); Press("w", 4); }
+            if (frame == 5) { Press("d", host.Width); Press("w", 5); }
             host.Render(context);
+        }
+
+        void Press(string key, int times = 1)
+        {
+            for (int i = 0; i < times; i++) headless.Press(key);
         }
     }
 
@@ -61,8 +76,9 @@ public sealed class LayoutSwitchingDemo : IDemo
         private readonly TextRenderable headerText, footerText;
         private readonly (string Name, string Description, Action Apply)[] modes;
         private int mode, width, height, overlayX, overlayY;
-        private bool autoplay = true;
         private TimeSpan shown;
+
+        public bool Autoplay { get; private set; } = true;
 
         public Scene(RenderContext context, Renderable root, int width, int height)
         {
@@ -119,7 +135,7 @@ public sealed class LayoutSwitchingDemo : IDemo
 
         public void Advance(TimeSpan elapsed)
         {
-            if (!autoplay) return;
+            if (!Autoplay) return;
             shown += elapsed;
             if (shown >= AutoplayInterval) ShowMode((mode + 1) % modes.Length);
         }
@@ -131,7 +147,7 @@ public sealed class LayoutSwitchingDemo : IDemo
                 case "space": ShowMode((mode + 1) % modes.Length); break;
                 case "r": ShowMode(0); break;
                 case "p":
-                    autoplay = !autoplay;
+                    Autoplay = !Autoplay;
                     shown = TimeSpan.Zero;
                     ShowStatus();
                     break;
@@ -157,8 +173,8 @@ public sealed class LayoutSwitchingDemo : IDemo
         private void ShowStatus()
         {
             (string name, string description, _) = modes[mode];
-            headerText.Content = $"{name} ({mode + 1}/{modes.Length}) · {description} · {(autoplay ? "AUTO" : "MANUAL")}";
-            footerText.Content = $"Space next · R restart · P auto {OnOff(autoplay)} · V overlay {OnOff(overlay.Visible)} · WASD move · Esc back";
+            headerText.Content = $"{name} ({mode + 1}/{modes.Length}) · {description} · {(Autoplay ? "AUTO" : "MANUAL")}";
+            footerText.Content = $"Space next · R restart · P auto {OnOff(Autoplay)} · V overlay {OnOff(overlay.Visible)} · WASD move · Esc back";
 
             static string OnOff(bool value) => value ? "on" : "off";
         }
