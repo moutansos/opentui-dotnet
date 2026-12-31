@@ -982,7 +982,7 @@ var splitFooter = new SplitFooterTests();
                 int top = Array.FindIndex(rows, row => row.Contains("Parent A", StringComparison.Ordinal)), left = rows[top].IndexOf('┌');
                 Assert.AreEqual((size.Width - 74) / 2.0, left, 1);
                 Color At(int x, int y) => frame[left + x, top + y].Background;
-                (int X, int Y)[] overlaps = [(22, 3), (25, 7), (34, 8), (48, 9), (36, 8)];
+                (int X, int Y)[] overlaps = [(22, 3), (25, 7), (34, 8), (48, 9), (36, 6)];
                 CollectionAssert.AreEqual(phase.Top, overlaps.Select(cell => At(cell.X, cell.Y)).ToArray(), $"Frame {frames}");
                 // Inside a parent the first child always covers the second, which was added later.
                 Assert.AreEqual(a1, At(16, 4));
