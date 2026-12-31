@@ -949,6 +949,47 @@ var splitFooter = new SplitFooterTests();
                 }
             }
         })),
+    .. new[] { (Width: 76, Height: 22), (Width: 80, Height: 24), (Width: 121, Height: 41) }.Select(size =>
+        Test($"NestedZIndex/Sandbox/{size.Width}x{size.Height}", () =>
+        {
+            Color a1 = Color.Rgb(34, 0, 68), a2 = Color.Rgb(68, 0, 68), b1 = Color.Rgb(0, 68, 34), b2 = Color.Rgb(0, 68, 0),
+                c1 = Color.Rgb(68, 34, 0), c2 = Color.Rgb(68, 68, 0);
+            // The colors are the topmost boxes where A1/B1, A2/B1, A2/B1/B2, B2/C1 and A2/B1/C1 overlap.
+            (string Name, int A, int B, int C, Color[] Top)[] phases =
+            [
+                ("Original hierarchy", 100, 50, 20, [a1, a2, a2, b2, a2]),
+                ("C on top", 50, 20, 100, [a1, a2, a2, c1, c1]),
+                ("B on top", 20, 100, 50, [b1, b1, b1, b2, b1]),
+                ("Equal parents", 60, 60, 60, [b1, b1, b1, c1, c1])
+            ];
+            for (int frames = 1; frames <= 5; frames++)
+            {
+                using DemoHost host = DemoHost.CreateHeadless(size.Width, size.Height, frames);
+                new NestedZIndexDemo().Run(host);
+                CellFrame frame = host.Capture();
+                string screen = frame.ToPlainText();
+                int number = (frames - 1) % phases.Length;
+                var phase = phases[number];
+                StringAssert.Contains(screen, $"Phase {number + 1}/4: {phase.Name} · parent z-indices A={phase.A} B={phase.B} C={phase.C}");
+                StringAssert.Contains(screen, frames < 3 ? "speed: 2000 ms" : "speed: 1800 ms");
+                // Every label stays readable, whichever group is on top.
+                foreach (string label in new[] { $"Parent A (z={phase.A})", $"Parent B (z={phase.B})", $"Parent C (z={phase.C})",
+                    "A1 z=10", "A2 z=5", "B1 z=20", "B2 z=15", "C1 z=30", "C2 z=25" })
+                    StringAssert.Contains(screen, label);
+
+                // Every glyph is one cell wide, so string indexes are cell columns.
+                string[] rows = screen.Split('\n');
+                int top = Array.FindIndex(rows, row => row.Contains("Parent A", StringComparison.Ordinal)), left = rows[top].IndexOf('┌');
+                Assert.AreEqual((size.Width - 74) / 2.0, left, 1);
+                Color At(int x, int y) => frame[left + x, top + y].Background;
+                (int X, int Y)[] overlaps = [(22, 3), (25, 7), (34, 8), (48, 9), (36, 8)];
+                CollectionAssert.AreEqual(phase.Top, overlaps.Select(cell => At(cell.X, cell.Y)).ToArray(), $"Frame {frames}");
+                // Inside a parent the first child always covers the second, which was added later.
+                Assert.AreEqual(a1, At(16, 4));
+                Assert.AreEqual(c1, At(60, 10));
+                Assert.AreEqual(c2, At(60, 12));
+            }
+        })),
     Test($"Golden/{nameof(golden.UnicodeFrameMatchesReviewedGolden)}", golden.UnicodeFrameMatchesReviewedGolden),
     Test($"Golden/{nameof(golden.ReviewedNativeUnicodeCellBoundaries)}", golden.ReviewedNativeUnicodeCellBoundaries),
     Test($"Testing/{nameof(testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder)}", testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder),

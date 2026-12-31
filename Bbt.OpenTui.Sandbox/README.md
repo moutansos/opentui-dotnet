@@ -16,6 +16,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo box-gallery --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo relative-positioning --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo layout-switching --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo nested-z-index --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
@@ -131,6 +132,14 @@ Space advances, R restarts, P toggles the four-second autoplay, V toggles the ov
 and Escape or Q returns. Percentages follow terminal resizes, and the overlay is clamped to the new
 size. Opening it needs at least 76×20; shrinking the terminal further while it is open clips the
 hints. Headless runs show the next layout in each frame, so `--frames 1` to `4` select one.
+
+`nested-z-index` ports upstream's [nested z-index example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/examples/src/nested-zindex-demo.ts):
+three overlapping parents, each with two overlapping boxes, cycle through the original order, C on
+top, B on top and equal z-indices. Only the parents' `ZIndex` changes. Child z-indices order boxes
+inside their parent, so C1 has the highest child value but still goes under B when B is above C.
+Equal parents keep insertion order. +/- changes the speed; Escape or Q returns. Opening it needs at
+least 76×22; shrinking the terminal further while it is open clips the scene. Headless runs show the
+next phase in each frame, so `--frames 1` to `4` select one.
 
 `text-selection` spans wrapped Unicode paragraphs, a scrollable viewport and a multiline editor.
 Drag across read-only nodes, hold outside the viewport for bounded autoscroll, or click the editor
