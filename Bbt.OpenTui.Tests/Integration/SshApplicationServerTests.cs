@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -421,6 +422,199 @@ public sealed class SshApplicationServerTests
         finally { release.TrySetResult(); }
     }
 
+    [TestMethod]
+    public async Task SendWindowAppliesQueuedCreditOnlyWhenTheSenderReserves()
+    {
+        using var deadline = new CancellationTokenSource(TestDeadline);
+        CancellationToken token = deadline.Token;
+        List<uint> applied = [];
+        Task Apply(uint bytes) { applied.Add(bytes); return Task.CompletedTask; }
+        SshSendWindow window = new(10);
+
+        Assert.AreEqual(6, await window.ReserveAsync(6, Apply, token));
+        window.Add(5);
+        window.Add(7);
+        Assert.IsEmpty(applied, "The receive loop must not touch the library's window.");
+        Assert.AreEqual(16, await window.ReserveAsync(100, Apply, token));
+        CollectionAssert.AreEqual(new[] { 12u }, applied);
+
+        Task<int> waiting = window.ReserveAsync(100, Apply, token);
+        Assert.IsFalse(waiting.IsCompleted);
+        window.Add(3);
+        Assert.AreEqual(3, await waiting.WaitAsync(token));
+
+        window.Add(uint.MaxValue);
+        window.Add(uint.MaxValue);
+        Assert.AreEqual(1, await window.ReserveAsync(1, Apply, token));
+        CollectionAssert.AreEqual(new[] { 12u, 3u, uint.MaxValue }, applied);
+
+        using var canceled = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<int> abandoned = new SshSendWindow(0).ReserveAsync(1, Apply, canceled.Token);
+        canceled.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => abandoned);
+    }
+
+    [TestMethod]
+    public async Task ConcurrentWindowUpdatesNeverLoseSendCredit()
+    {
+        const int window = 4096, grant = 8, streamed = 128 * 1024;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        CancellationToken token = deadline.Token;
+        using var host = System.Security.Cryptography.ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        TaskCompletionSource<Application> opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = SshApplicationServer.Listen(Options(host), session => opened.TrySetResult(new(session)));
+        using var client = new Client(host, receiveWindow: window);
+        await client.AuthenticateAsync(server, new("user", "correct"), token);
+        await client.OpenAsync(40, 5, token);
+        Application app = await opened.Task.WaitAsync(token);
+        await app.WaitForFrameAsync(frame => frame.Width == 40, token); // Raw writes need an active terminal.
+        CliRenderer renderer = app.Session.Renderer;
+
+        // Small grants keep the server's receive loop updating the window while it sends.
+        int granted = 0;
+        using var stopGranting = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task granting = Task.Run(async () =>
+        {
+            while (!stopGranting.IsCancellationRequested)
+            {
+                if (client.BytesReceived - granted < grant) { await Task.Yield(); continue; }
+                await client.Ssh.GrantWindowAsync(client.Terminal!.RemoteChannelId, grant, token);
+                granted += grant;
+            }
+        }, token);
+        byte[] chunk = Enumerable.Repeat((byte)'w', 1024).ToArray();
+        for (int written = 0; written < streamed; written += chunk.Length)
+        {
+            await client.WaitForBytesAsync(written - (64 * 1024), token);
+            await renderer.InvokeAsync(() => renderer.Context.Session.Write(chunk)).WaitAsync(token);
+        }
+        await client.WaitForBytesAsync(streamed, token);
+        stopGranting.Cancel();
+        await granting.WaitAsync(token);
+
+        // The server must now be able to send exactly the credit it still holds.
+        for (int i = 0; i < 2 * window / chunk.Length; i++)
+            await renderer.InvokeAsync(() => renderer.Context.Session.Write(chunk)).WaitAsync(token);
+        await client.WaitForBytesAsync(window + granted, token);
+        Assert.IsFalse(await client.Terminal!.RequestAsync(new ChannelRequestMessage { RequestType = "probe", WantReply = true }, token));
+        Assert.AreEqual(window + granted, client.BytesReceived);
+        client.DropSocket();
+        await app.AssertTeardownAsync(token);
+    }
+
+    [TestMethod]
+    public async Task PeerCanStartKeyExchangesBeforeTheServer()
+    {
+        using var deadline = new CancellationTokenSource(TestDeadline);
+        CancellationToken token = deadline.Token;
+        using var host = System.Security.Cryptography.ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        TaskCompletionSource<Application> opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = SshApplicationServer.Listen(Options(host), session => opened.TrySetResult(new(session)));
+        using var client = new Client(host);
+        await client.AuthenticateAsync(server, new("user", "correct"), token);
+        await client.OpenAsync(40, 5, token);
+        Application app = await opened.Task.WaitAsync(token);
+        foreach (string key in new[] { "a", "b", "c" })
+        {
+            Task exchanged = client.Ssh.NextKeyExchangeAsync();
+            await PeerKeyExchange.StartAsync(client.Ssh, token);
+            await client.SendAsync(Encoding.ASCII.GetBytes(key), token);
+            await app.WaitForFrameAsync(frame => frame.ToPlainText().Contains($": {key}", StringComparison.Ordinal), token);
+            await exchanged.WaitAsync(token);
+        }
+        app.Session.End();
+        await app.AssertTeardownAsync(token);
+        Assert.AreEqual(0u, (await client.Closed.Task.WaitAsync(token)).ExitStatus);
+    }
+
+    [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
+    [SupportedOSPlatform("linux")]
+    public async Task OpenSshWithSmallRekeyLimitStaysConnected()
+    {
+        const int screens = 60;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        CancellationToken token = deadline.Token;
+        using var host = System.Security.Cryptography.ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var clientKey = System.Security.Cryptography.ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var publicKey = new SshEcdsa.KeyPair();
+        publicKey.ImportParameters(clientKey.ExportParameters(false));
+        DirectoryInfo work = Directory.CreateTempSubdirectory("opentui-ssh-");
+        try
+        {
+            string identity = Path.Combine(work.FullName, "client"), knownHosts = Path.Combine(work.FullName, "known_hosts");
+            await File.WriteAllTextAsync(identity, clientKey.ExportECPrivateKeyPem() + "\n", token);
+            File.SetUnixFileMode(identity, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            await using var server = SshApplicationServer.Listen(Options(host) with
+            {
+                AuthorizedKeys = [$"{publicKey.KeyAlgorithmName} {Convert.ToBase64String(publicKey.GetPublicKeyBytes().ToArray())}"],
+            }, session =>
+            {
+                CliRenderer renderer = session.Renderer;
+                TextRenderable text = new(renderer.Context) { Content = "ready" };
+                renderer.Root.Add(text);
+                int screen = 0;
+                renderer.KeyDown += (_, key) =>
+                {
+                    if (key.Key == "q") { session.End(); return; }
+                    // Repaint every cell so each key costs a full screen of output.
+                    screen++;
+                    string row = new((char)('A' + (screen % 26)), renderer.Width);
+                    text.Content = $"<{screen}>\n" + string.Join('\n', Enumerable.Repeat(row, renderer.Height - 1));
+                };
+            });
+            await File.WriteAllTextAsync(knownHosts, $"[127.0.0.1]:{server.LocalEndPoint.Port} {server.HostPublicKey}\n", token);
+
+            ProcessStartInfo start = new("ssh") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (string argument in new[]
+            {
+                "-F", "/dev/null", "-tt", "-v", "-i", identity, "-p", $"{server.LocalEndPoint.Port}",
+                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=yes",
+                "-o", $"UserKnownHostsFile={knownHosts}", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "RekeyLimit=16K", "demo@127.0.0.1",
+            }) start.ArgumentList.Add(argument);
+            using Process ssh = Process.Start(start)!;
+            try
+            {
+                Task<string> log = ssh.StandardError.ReadToEndAsync(token);
+                StringBuilder output = new();
+                char[] buffer = new char[4096];
+                async Task WaitForAsync(string text)
+                {
+                    while (!output.ToString().Contains(text, StringComparison.Ordinal))
+                    {
+                        int count = await ssh.StandardOutput.ReadAsync(buffer, token);
+                        if (count == 0) Assert.Fail($"OpenSSH disconnected before '{text}'.\n{await log}");
+                        output.Append(buffer, 0, count);
+                    }
+                    output.Clear();
+                }
+
+                await WaitForAsync("ready");
+                for (int screen = 1; screen <= screens; screen++)
+                {
+                    await ssh.StandardInput.WriteAsync("x".AsMemory(), token);
+                    await ssh.StandardInput.FlushAsync(token);
+                    await WaitForAsync(new string((char)('A' + (screen % 26)), 40));
+                }
+                await ssh.StandardInput.WriteAsync("q".AsMemory(), token);
+                await ssh.StandardInput.FlushAsync(token);
+                await ssh.StandardOutput.ReadToEndAsync(token);
+                await ssh.WaitForExitAsync(token);
+                string diagnostics = await log;
+                // The process exit code also depends on whether OpenSSH can still write its final
+                // disconnect after the server closes TCP, so check the channel's exit status instead.
+                Assert.Contains("rtype exit-status", diagnostics);
+                int exchanges = diagnostics.Split("SSH2_MSG_NEWKEYS received").Length - 1;
+                Assert.IsGreaterThan(3, exchanges, diagnostics);
+            }
+            finally
+            {
+                if (!ssh.HasExited) ssh.Kill();
+            }
+        }
+        finally { work.Delete(recursive: true); }
+    }
+
     private static SshServerOptions Options(System.Security.Cryptography.ECDsa host) => new()
     {
         EndPoint = new(IPAddress.Loopback, 0), HostKeyPem = host.ExportECPrivateKeyPem(),
@@ -563,6 +757,11 @@ public sealed class SshApplicationServerTests
             while (!condition(Transcript)) await outputChanged.Reader.ReadAsync(token);
         }
 
+        internal async Task WaitForBytesAsync(int count, CancellationToken token)
+        {
+            while (BytesReceived < count) await outputChanged.Reader.ReadAsync(token);
+        }
+
         internal void DropSocket() => tcp.Dispose();
 
         public void Dispose() { Ssh.Dispose(); tcp.Dispose(); }
@@ -570,12 +769,25 @@ public sealed class SshApplicationServerTests
 
     private sealed class ObservedClientSession() : SshClientSession(SshSessionConfiguration.Default, new TraceSource("Loopback SSH client", SourceLevels.Off))
     {
+        private const byte NewKeysMessageType = 21;
+        private TaskCompletionSource? keysExchanged;
         internal Channel<uint> ReceivedCloses { get; } = Channel.CreateUnbounded<uint>();
 
-        protected override Task HandleMessageAsync(SshMessage message, CancellationToken cancellation)
+        internal Task NextKeyExchangeAsync() => (keysExchanged = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+        internal Task GrantWindowAsync(uint recipient, uint bytes, CancellationToken token) =>
+            new OutboundMessages(this).SendAsync(new ChannelWindowAdjustMessage { RecipientChannel = recipient, BytesToAdd = bytes }, token);
+
+        protected override async Task HandleMessageAsync(SshMessage message, CancellationToken cancellation)
         {
             if (message is ChannelCloseMessage close) ReceivedCloses.Writer.TryWrite(close.RecipientChannel);
-            return base.HandleMessageAsync(message, cancellation);
+            await base.HandleMessageAsync(message, cancellation);
+            if (message.MessageType == NewKeysMessageType) keysExchanged?.TrySetResult();
+        }
+
+        private sealed class OutboundMessages(SshSession session) : Microsoft.DevTunnels.Ssh.Services.SshService(session)
+        {
+            internal Task SendAsync(SshMessage message, CancellationToken token) => SendMessageAsync(message, token);
         }
     }
 
