@@ -158,6 +158,8 @@ the alternate screen without process stdio capture or signal interception.
   `PeerKeyExchange.cs` uses four private members of 3.12.42. The exact package pin
   keeps them valid; recheck or delete that file when changing the pin. The tests
   cover peer-initiated exchanges, including OpenSSH with `RekeyLimit=16K`.
+  Only authenticated peers can start an exchange, and the session ends if they
+  don't finish it within `OutputTimeout`.
 - `SSH.NET` is a client. `FxSsh` is an active MIT server alternative, but its
   1.5.0 package targets .NET 11, and its 1.4.0 package targets .NET 8 and runs
   public-key policy before verification. Dev Tunnels exposes separate probe and

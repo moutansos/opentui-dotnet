@@ -9,6 +9,7 @@ namespace Bbt.OpenTui.Ssh;
 internal static class PeerKeyExchange
 {
     internal const byte InitMessageType = 20; // SSH_MSG_KEXINIT
+    internal const byte NewKeysMessageType = 21; // SSH_MSG_NEWKEYS
 
     private const string ProtocolType = "Microsoft.DevTunnels.Ssh.IO.SshProtocol, Microsoft.DevTunnels.Ssh";
 

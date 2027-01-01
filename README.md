@@ -145,6 +145,7 @@ renderer and Context, with PTY resize and checked terminal input.
 
 Use SDK **10.0.114** (see `global.json`), Python 3.11+, binutils, a C11 compiler
 and NativeAOT linker/zlib development prerequisites (Ubuntu: `clang zlib1g-dev`).
+The Linux test suite also runs the OpenSSH client (`openssh-client`).
 
 ```sh
 dotnet tool restore

@@ -516,8 +516,7 @@ public sealed class SshApplicationServerTests
         Application app = await opened.Task.WaitAsync(token);
         foreach (string key in new[] { "a", "b", "c" })
         {
-            Task exchanged = client.Ssh.NextKeyExchangeAsync();
-            await PeerKeyExchange.StartAsync(client.Ssh, token);
+            Task exchanged = client.Ssh.ExchangeKeysOnNextMessageAsync();
             await client.SendAsync(Encoding.ASCII.GetBytes(key), token);
             await app.WaitForFrameAsync(frame => frame.ToPlainText().Contains($": {key}", StringComparison.Ordinal), token);
             await exchanged.WaitAsync(token);
@@ -525,6 +524,46 @@ public sealed class SshApplicationServerTests
         app.Session.End();
         await app.AssertTeardownAsync(token);
         Assert.AreEqual(0u, (await client.Closed.Task.WaitAsync(token)).ExitStatus);
+    }
+
+    [TestMethod]
+    public async Task UnfinishedPeerKeyExchangeEndsTheSession()
+    {
+        using var deadline = new CancellationTokenSource(TestDeadline);
+        CancellationToken token = deadline.Token;
+        using var host = System.Security.Cryptography.ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        TaskCompletionSource<Application> opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = SshApplicationServer.Listen(Options(host) with { OutputTimeout = TimeSpan.FromSeconds(1) },
+            session => opened.TrySetResult(new(session)));
+        using var client = new Client(host);
+        await client.AuthenticateAsync(server, new("user", "correct"), token);
+        await client.OpenAsync(40, 5, token);
+        Application app = await opened.Task.WaitAsync(token);
+        await client.WaitForOutputAsync(text => text.Contains("ready", StringComparison.Ordinal), token);
+        // Output caught behind the exchange would end the session through its own deadline.
+        for (bool busy = true; busy; await Task.Delay(10, token))
+            await app.Session.Renderer.InvokeAsync(() => { busy = app.Session.Renderer.Context.Session.OutputWork.InFlight; }).WaitAsync(token);
+        TaskCompletionSource<SshDisconnectReason> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Ssh.Closed += (_, args) => disconnected.TrySetResult(args.Reason);
+        client.Ssh.AbandonExchanges = true;
+        _ = client.Ssh.ExchangeKeysOnNextMessageAsync();
+        Assert.IsFalse(await client.Terminal!.RequestAsync(new ChannelRequestMessage { RequestType = "probe", WantReply = true }, token));
+        Assert.AreEqual(SshDisconnectReason.KeyExchangeFailed, await disconnected.Task.WaitAsync(token));
+        await app.AssertTeardownAsync(token);
+    }
+
+    [TestMethod]
+    public async Task UnauthenticatedPeerCannotStartAnotherKeyExchange()
+    {
+        using var deadline = new CancellationTokenSource(TestDeadline);
+        CancellationToken token = deadline.Token;
+        using var host = System.Security.Cryptography.ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using var server = SshApplicationServer.Listen(Options(host) with { StartupTimeout = TimeSpan.FromMinutes(1) }, _ => { });
+        using var client = new Client(host);
+        _ = client.Ssh.ExchangeKeysOnNextMessageAsync(afterAuthenticationStarts: true);
+        try { Assert.IsFalse(await client.TryAuthenticateAsync(server, new("user", "wrong"), token)); }
+        catch (SshConnectionException) { /* The server may disconnect before it answers the attempt. */ }
+        await client.ConnectionClosed.Task.WaitAsync(token);
     }
 
     [TestMethod]
@@ -769,11 +808,18 @@ public sealed class SshApplicationServerTests
 
     private sealed class ObservedClientSession() : SshClientSession(SshSessionConfiguration.Default, new TraceSource("Loopback SSH client", SourceLevels.Off))
     {
-        private const byte NewKeysMessageType = 21;
         private TaskCompletionSource? keysExchanged;
+        private volatile bool startExchange, waitForAuthentication;
+        internal bool AbandonExchanges { get; set; }
         internal Channel<uint> ReceivedCloses { get; } = Channel.CreateUnbounded<uint>();
 
-        internal Task NextKeyExchangeAsync() => (keysExchanged = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        internal Task ExchangeKeysOnNextMessageAsync(bool afterAuthenticationStarts = false)
+        {
+            waitForAuthentication = afterAuthenticationStarts;
+            keysExchanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            startExchange = true;
+            return keysExchanged.Task;
+        }
 
         internal Task GrantWindowAsync(uint recipient, uint bytes, CancellationToken token) =>
             new OutboundMessages(this).SendAsync(new ChannelWindowAdjustMessage { RecipientChannel = recipient, BytesToAdd = bytes }, token);
@@ -781,8 +827,12 @@ public sealed class SshApplicationServerTests
         protected override async Task HandleMessageAsync(SshMessage message, CancellationToken cancellation)
         {
             if (message is ChannelCloseMessage close) ReceivedCloses.Writer.TryWrite(close.RecipientChannel);
+            if (AbandonExchanges && message.MessageType == PeerKeyExchange.InitMessageType) return;
             await base.HandleMessageAsync(message, cancellation);
-            if (message.MessageType == NewKeysMessageType) keysExchanged?.TrySetResult();
+            if (message.MessageType == PeerKeyExchange.NewKeysMessageType) keysExchanged?.TrySetResult();
+            if (!startExchange || (waitForAuthentication && message is not (ServiceAcceptMessage or AuthenticationMessage))) return;
+            startExchange = false;
+            await PeerKeyExchange.StartAsync(this, cancellation);
         }
 
         private sealed class OutboundMessages(SshSession session) : Microsoft.DevTunnels.Ssh.Services.SshService(session)
