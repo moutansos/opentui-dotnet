@@ -832,6 +832,78 @@ var splitFooter = new SplitFooterTests();
         Assert.AreEqual(red, frame[40, 22].Background);
         Assert.AreEqual(blue, frame[40, 20].Background);
     }),
+    .. new[] { (Width: 74, Height: 22), (Width: 80, Height: 24), (Width: 120, Height: 40) }.Select(size =>
+        Test($"Border/Sandbox/{size.Width}x{size.Height}", () =>
+        {
+            using DemoHost host = DemoHost.CreateHeadless(size.Width, size.Height, 1);
+            new BorderGalleryDemo().Run(host);
+            CellFrame frame = host.Capture();
+            // Every glyph is one cell wide, so string indexes are cell columns.
+            string[] rows = frame.ToPlainText().Split('\n');
+            Color fill = Palette.Selection, empty = Palette.Background;
+
+            int styles = Array.FindIndex(rows, row => row.StartsWith("Styles", StringComparison.Ordinal)) + 1;
+            int sides = Array.FindIndex(rows, row => row.StartsWith("Sides", StringComparison.Ordinal)) + 1;
+            int titles = Array.FindIndex(rows, row => row.StartsWith("Titles", StringComparison.Ordinal)) + 1;
+            int[] lefts = [.. "┌╔╭┏".Select(corner => rows[styles].IndexOf(corner))];
+            int[] rights = [.. "┐╗╮┓".Select(corner => rows[styles].IndexOf(corner))];
+            Assert.AreEqual(0, lefts[0]);
+            Assert.AreEqual(size.Width - 1, rights[3]);
+
+            string[] names = ["Single", "Double", "Rounded", "Heavy"];
+            string horizontal = "─═─━", vertical = "│║│┃", bottomLeft = "└╚╰┗", bottomRight = "┘╝╯┛";
+            for (int i = 0; i < names.Length; i++)
+            {
+                int width = rights[i] - lefts[i] + 1;
+                Assert.AreEqual(new string(horizontal[i], width - 2), frame.GetText(lefts[i] + 1, styles, width - 2));
+                Assert.AreEqual(vertical[i] + names[i], frame.GetText(lefts[i], styles + 1, names[i].Length + 1));
+                Assert.AreEqual(vertical[i].ToString(), frame[rights[i], styles + 1].Text);
+                Assert.AreEqual(bottomLeft[i].ToString(), frame[lefts[i], sides - 2].Text);
+                Assert.AreEqual(bottomRight[i].ToString(), frame[rights[i], sides - 2].Text);
+            }
+
+            // Only enabled sides are drawn, and each one moves the filled content in by one cell.
+            (string Label, int Left, int Top, int Bottom)[] cases = [("None", 0, 0, 0), ("Left", 1, 0, 0), ("Top, bottom", 0, 1, 1), ("Top, left", 1, 1, 0)];
+            for (int i = 0; i < cases.Length; i++)
+            {
+                var (label, left, top, bottom) = cases[i];
+                Assert.AreEqual(label, frame.GetText(lefts[i] + left, sides + top, label.Length));
+                string position = $"content at {left},{top}";
+                Assert.AreEqual(position, frame.GetText(lefts[i] + left, sides + top + 1, position.Length));
+                int middle = sides + 2, last = titles - 2;
+                Assert.AreEqual(left == 0 ? fill : empty, frame[lefts[i], middle].Background);
+                Assert.AreEqual(left == 0 ? " " : "│", frame[lefts[i], last - bottom].Text);
+                Assert.AreEqual(fill, frame[lefts[i] + left, middle].Background);
+                Assert.AreEqual(fill, frame[rights[i], middle].Background);
+                Assert.AreEqual(top == 0 ? fill : empty, frame[rights[i], sides].Background);
+                Assert.AreEqual(top == 0 ? " " : "─", frame[rights[i], sides].Text);
+                Assert.AreEqual(bottom == 0 ? fill : empty, frame[rights[i], last].Background);
+                Assert.AreEqual(bottom == 0 ? " " : "─", frame[rights[i], last].Text);
+            }
+            Assert.AreEqual("┌", frame[lefts[3], sides].Text);
+
+            int end = size.Height - 1;
+            Assert.AreEqual("┌─Top left─", frame.GetText(lefts[0], titles, 11));
+            Assert.AreEqual("─Bottom right─┘", frame.GetText(rights[0] - 14, end, 15));
+            Centered("Top center", titles);
+            Centered("Bottom center", end);
+            Assert.AreEqual("─Top right─┐", frame.GetText(rights[2] - 11, titles, 12));
+            Assert.AreEqual("└─Bottom left─", frame.GetText(lefts[2], end, 14));
+            Assert.AreEqual("┌─Title color─", frame.GetText(lefts[3], titles, 14));
+            Assert.AreEqual("└─Both titles─", frame.GetText(lefts[3], end, 14));
+            foreach (int row in new[] { titles, end })
+            {
+                Assert.AreEqual(Palette.Warning, frame[lefts[3] + 2, row].Foreground);
+                Assert.AreEqual(Color.White, frame[lefts[3], row].Foreground);
+                Assert.AreEqual(Color.White, frame[lefts[0] + 2, row].Foreground);
+            }
+
+            void Centered(string title, int row)
+            {
+                int start = rows[row].IndexOf(title, StringComparison.Ordinal);
+                Assert.AreEqual(start - lefts[1], rights[1] - (start + title.Length - 1), 1);
+            }
+        })),
     .. new[] { (Width: 74, Height: 22), (Width: 80, Height: 24), (Width: 117, Height: 37) }.Select(size =>
         Test($"RelativePositioning/Sandbox/{size.Width}x{size.Height}", () =>
         {

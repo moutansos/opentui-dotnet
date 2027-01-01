@@ -69,6 +69,7 @@
     <Compile Include="../../Bbt.OpenTui.Sandbox/DemoPaintSurface.cs;../../Bbt.OpenTui.Sandbox/DemoHost.cs;../../Bbt.OpenTui.Sandbox/Demo.cs;../../Bbt.OpenTui.Sandbox/Palette.cs;../../Bbt.OpenTui.Sandbox/TreeSession.cs;../../Bbt.OpenTui.Sandbox/Ui.cs;../../Bbt.OpenTui.Sandbox/Demos/DragDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/RenderablesDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/StyledTextDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextNodesDemo.cs;../../Bbt.OpenTui.Sandbox/Demos/TextSelectionDemo.cs" Link="Sandbox/%(Filename)%(Extension)" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/BoxGalleryDemo.cs" Link="Sandbox/BoxGalleryDemo.cs" />
+    <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/BorderGalleryDemo.cs" Link="Sandbox/BorderGalleryDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/RelativePositioningDemo.cs" Link="Sandbox/RelativePositioningDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/LayoutSwitchingDemo.cs" Link="Sandbox/LayoutSwitchingDemo.cs" />
     <Compile Include="../../Bbt.OpenTui.Sandbox/Demos/NestedZIndexDemo.cs" Link="Sandbox/NestedZIndexDemo.cs" />

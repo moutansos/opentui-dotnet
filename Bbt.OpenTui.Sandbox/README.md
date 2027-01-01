@@ -14,6 +14,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --list             # demo ids
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo native-flex-layout --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo persistent-renderable-tree --frames 5
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo box-gallery --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo border-gallery --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo relative-positioning --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo layout-switching --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo nested-z-index --interactive
@@ -116,6 +117,12 @@ ten labeled cases covering borders, titles, fill, padding, margin, alignment and
 rows size every box, so nothing is positioned by coordinates and the grid follows terminal resizes.
 All cases fit on one 80×24 screen. Opening it needs at least 74×22; shrinking the terminal further
 while it is open clips some cases. Escape or Q returns.
+
+`border-gallery` ports upstream's [React border example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/react/examples/borders.tsx):
+single, double, rounded and heavy borders side by side. Two more rows show selected border sides and
+top and bottom titles with each alignment and a title color. The filled content areas show that each
+enabled side takes one cell from the content, while titles take none. Opening it needs at least 74×22;
+shrinking the terminal further while it is open hides titles that no longer fit. Escape or Q returns.
 
 `relative-positioning` ports upstream's [relative positioning example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/examples/src/relative-positioning-demo.ts):
 one parent circles with a row of flex children, another moves vertically with text, and a static
