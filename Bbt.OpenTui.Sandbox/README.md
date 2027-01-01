@@ -122,7 +122,8 @@ while it is open clips some cases. Escape or Q returns.
 single, double, rounded and heavy borders side by side. Two more rows show selected border sides and
 top and bottom titles with each alignment and a title color. The filled content areas show that each
 enabled side takes one cell from the content, while titles take none. Opening it needs at least 74×22;
-shrinking the terminal further while it is open hides titles that no longer fit. Escape or Q returns.
+shrinking the terminal further while it is open hides titles and wraps or clips labels that no longer
+fit. Escape or Q returns.
 
 `relative-positioning` ports upstream's [relative positioning example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/examples/src/relative-positioning-demo.ts):
 one parent circles with a row of flex children, another moves vertically with text, and a static

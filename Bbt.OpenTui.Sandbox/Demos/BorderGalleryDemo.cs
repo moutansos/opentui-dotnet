@@ -24,7 +24,6 @@ public sealed class BorderGalleryDemo : IDemo
     {
         RenderContext context = session.Context;
         LayoutOptions share = new() { FlexGrow = 1, FlexBasis = 0 };
-        session.Screen.Layout = session.Screen.Layout with { Overflow = Overflow.Hidden };
         session.Screen.Add(Heading("Border gallery · Esc/Q: back", Palette.Accent));
 
         AddRow("Styles",
