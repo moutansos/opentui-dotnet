@@ -1096,7 +1096,7 @@ var splitFooter = new SplitFooterTests();
                 // Small boxes shorten the label, and draw none without interior cells.
                 int fixedTop = Array.FindIndex(rows, bottom + 1, row => row.StartsWith('┌'));
                 Assert.AreEqual("┌────────────┐ ┌──────┐ ┌──┐ ┌┐ ┌────────────┐", rows[fixedTop].TrimEnd());
-                StringAssert.StartsWith(rows[fixedTop + 1], $"│{small[0]}│ │{small[1]}│ │{small[2]}│ └┘ ");
+                Assert.AreEqual($"│{small[0]}│ │{small[1]}│ │{small[2]}│ └┘ └────────────┘", rows[fixedTop + 1].TrimEnd());
                 Assert.AreEqual("└────────────┘ └──────┘ └──┘", rows[fixedTop + 2].TrimEnd());
 
                 int meter = size.Height - 2, filled = (int)Math.Round(size.Width * progress);

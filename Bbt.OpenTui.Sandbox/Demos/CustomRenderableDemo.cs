@@ -2,6 +2,7 @@ using Bbt.OpenTui.Input;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Renderables;
 using Bbt.OpenTui.Rendering;
+using Bbt.OpenTui.Text;
 
 namespace Bbt.OpenTui.Sandbox.Demos;
 
@@ -63,9 +64,9 @@ public sealed class CustomRenderableDemo : IDemo
             Renderable flexible = Row(new() { FlexGrow = 1, FlexBasis = 0, MinHeight = 3 });
             foreach (int grow in new[] { 1, 2, 1 }) AddBox(flexible, new() { FlexGrow = grow, FlexBasis = 0 });
 
-            root.Add(Text("LabelBox at small sizes · 14x3, 8x3, 4x3, 2x2, 14x1", Palette.Muted));
+            root.Add(Text("LabelBox at small sizes · 14x3, 8x3, 4x3, 2x2, 14x2", Palette.Muted));
             Renderable small = Row(new() { Height = 3, FlexShrink = 0, AlignItems = Align.FlexStart });
-            foreach ((int width, int height) in new[] { (14, 3), (8, 3), (4, 3), (2, 2), (14, 1) })
+            foreach ((int width, int height) in new[] { (14, 3), (8, 3), (4, 3), (2, 2), (14, 2) })
                 AddBox(small, new() { Width = width, Height = height, FlexShrink = 0 });
 
             root.Add(Text("Meter · draws its whole body", Palette.Muted));
@@ -103,7 +104,8 @@ public sealed class CustomRenderableDemo : IDemo
 
         private TextRenderable Text(string content, Color foreground) => new(context)
         {
-            Content = content, Foreground = foreground, Attributes = TextAttributes.Bold, Layout = new() { FlexShrink = 0 }
+            Content = content, Foreground = foreground, Attributes = TextAttributes.Bold, WrapMode = WrapMode.None,
+            Layout = new() { FlexShrink = 0 }
         };
     }
 
