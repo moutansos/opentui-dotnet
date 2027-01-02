@@ -424,7 +424,7 @@ public sealed class SelectionTests
     }
 
     [TestMethod]
-    public void ExtendingAReversedProgrammaticSelectionStartsFromTheCaretNotItsExtent()
+    public void ExtendingAReversedProgrammaticSelectionMovesTheCaretEnd()
     {
         using RenderContext context = new();
         TextareaRenderable editor = new(context) { Text = "abcd", Layout = new() { Width = 10, Height = 2 } };

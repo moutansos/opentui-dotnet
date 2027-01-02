@@ -402,7 +402,7 @@ public partial class EditBufferRenderable : Renderable, ILineInfoProvider
     private protected void ExtendEditorSelection(uint before, uint current)
     {
         var selection = view.Selection;
-        // Selection.Set does not move the caret, so a matching direction may not end at it.
+        // The caret can move independently of the selection (e.g. Selection.Set), so a matching direction may not end at it.
         uint anchor = selectionDirection is { } direction && direction.Extent == before &&
             direction.Matches(view.SelectionResetRevision, selection, before)
             ? direction.Anchor : selection is { } range ? (before == range.Start ? range.End : range.Start) : before;
