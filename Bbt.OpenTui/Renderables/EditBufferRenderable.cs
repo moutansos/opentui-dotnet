@@ -45,8 +45,8 @@ public partial class EditBufferRenderable : Renderable, ILineInfoProvider
     private Color? tabIndicatorColor;
     private EditorTraits traits;
     private EventHandler<EditorChangedEventArgs>? changed;
-    private uint? selectionAnchor, selectionExtent;
-    private long directionResetRevision, observedResetRevision, observedOccupancyRevision;
+    private DirectedSelection? selectionDirection;
+    private long observedResetRevision, observedOccupancyRevision;
 
     public EditBufferRenderable(RenderContext context, string? id = null) : this(context, id, null) { }
 
@@ -386,7 +386,7 @@ public partial class EditBufferRenderable : Renderable, ILineInfoProvider
     /// <summary>Selects a half-open native display-column range.</summary>
     public void Select(uint start, uint end, Color background, Color foreground) => Edit(() =>
     {
-        selectionAnchor = selectionExtent = null;
+        selectionDirection = null;
         view.Select(start, end, background, foreground);
         Context.Invalidate();
     });
@@ -395,16 +395,17 @@ public partial class EditBufferRenderable : Renderable, ILineInfoProvider
 
     private protected void ClearEditorSelection()
     {
-        selectionAnchor = selectionExtent = null;
+        selectionDirection = null;
         view.ClearSelection();
     }
 
     private protected void ExtendEditorSelection(uint before, uint current)
     {
         var selection = view.Selection;
-        uint anchor = selectionAnchor is { } start && selectionExtent == before &&
-            (selection == (Math.Min(start, before), Math.Max(start, before)) || (start == before && selection is null))
-            ? start : selection is { } range ? (before == range.Start ? range.End : range.Start) : before;
+        // The caret can move independently of the selection (e.g. Selection.Set), so a matching direction may not end at it.
+        uint anchor = selectionDirection is { } direction && direction.Extent == before &&
+            direction.Matches(view.SelectionResetRevision, selection, before)
+            ? direction.Anchor : selection is { } range ? (before == range.Start ? range.End : range.Start) : before;
         SetDirectedSelection(anchor, current, sceneProjection: false);
         Context.Invalidate();
     }
@@ -415,23 +416,20 @@ public partial class EditBufferRenderable : Renderable, ILineInfoProvider
         view.SelectDocumentRange(Math.Min(anchor, extent), Math.Max(anchor, extent), view.SelectionBackground, view.SelectionForeground, sceneProjection);
     }
 
-    internal void RememberSelectionDirection(uint anchor, uint extent)
-    {
-        (selectionAnchor, selectionExtent) = (anchor, extent);
-        directionResetRevision = view.SelectionResetRevision;
-    }
+    internal void RememberSelectionDirection(uint anchor, uint extent) =>
+        selectionDirection = new(anchor, extent, view.SelectionResetRevision);
 
     internal (uint Anchor, uint Extent)? ObserveSelectionDirection((uint Start, uint End)? range)
     {
-        if (directionResetRevision == view.SelectionResetRevision && selectionAnchor is { } a && selectionExtent is { } e &&
-            (range == (Math.Min(a, e), Math.Max(a, e)) || (range is null && a == e && edit.CursorPosition.Offset == e))) return (a, e);
-        selectionAnchor = selectionExtent = null;
+        if (selectionDirection is { } direction &&
+            direction.Matches(view.SelectionResetRevision, range, edit.CursorPosition.Offset)) return (direction.Anchor, direction.Extent);
+        selectionDirection = null;
         return range is { } native ? (native.Start, native.End) : null;
     }
 
     internal void ApplyLocalSelection(LocalSelection selection, bool update)
     {
-        selectionAnchor = selectionExtent = null;
+        selectionDirection = null;
         CellPoint a = selection.Anchor.Position, e = selection.Focus.Position;
         var options = TextAbi.LocalSelection(update, a.X, a.Y, e.X, e.Y, view.SelectionBackground, view.SelectionForeground, selection.Behavior);
         options.update_cursor = 1;
@@ -441,7 +439,7 @@ public partial class EditBufferRenderable : Renderable, ILineInfoProvider
     internal void ResetSelectionProjection()
     {
         if (!view.IsLive) return;
-        selectionAnchor = selectionExtent = null;
+        selectionDirection = null;
         view.SelectForScene(TextAbi.Selection(OT_SELECT_DOCUMENT_RESET));
     }
 
@@ -545,5 +543,13 @@ public partial class EditBufferRenderable : Renderable, ILineInfoProvider
         }
         changed = null;
         TraitsChanged = null;
+    }
+
+    /// <summary>Remembers which end of the native range is the anchor. A view reset invalidates it.</summary>
+    private readonly record struct DirectedSelection(uint Anchor, uint Extent, long ResetRevision)
+    {
+        // A collapsed selection has no native range, so only the caret can confirm it.
+        public bool Matches(long resetRevision, (uint Start, uint End)? range, uint caret) => ResetRevision == resetRevision &&
+            (range == (Math.Min(Anchor, Extent), Math.Max(Anchor, Extent)) || (range is null && Anchor == Extent && caret == Extent));
     }
 }

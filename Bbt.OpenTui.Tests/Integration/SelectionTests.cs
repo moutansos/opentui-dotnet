@@ -402,6 +402,43 @@ public sealed class SelectionTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void DirectEditorViewResetForgetsACollapsedKeyboardAnchor(bool moveCaret)
+    {
+        using RenderContext context = new();
+        TextareaRenderable editor = new(context) { Text = "abcd", Layout = new() { Width = 10, Height = 2 } };
+        context.Root.Add(editor);
+        Paint(context);
+        editor.MoveRight(true);
+        editor.MoveLeft(true);
+        Assert.IsNull(editor.View.Selection);
+        Assert.AreEqual(0u, context.Selection.Anchor?.Offset, "Shrinking to zero retains the keyboard anchor");
+
+        editor.View.ClearSelection();
+        Assert.IsNull(context.Selection.Anchor);
+        if (moveCaret) editor.View.SetCursorByOffset(2);
+        editor.MoveRight(true);
+        Assert.AreEqual(moveCaret ? "c" : "a", context.Selection.GetSelectedText());
+        Assert.AreEqual(moveCaret ? 2u : 0u, context.Selection.Anchor?.Offset);
+    }
+
+    [TestMethod]
+    public void ExtendingAReversedProgrammaticSelectionMovesTheCaretEnd()
+    {
+        using RenderContext context = new();
+        TextareaRenderable editor = new(context) { Text = "abcd", Layout = new() { Width = 10, Height = 2 } };
+        context.Root.Add(editor);
+        Paint(context);
+        editor.View.SetCursorByOffset(2);
+        context.Selection.Set(new(editor, 2), new(editor, 0));
+        Assert.AreEqual(2u, editor.CursorOffset);
+        editor.MoveRight(true);
+        Assert.AreEqual("abc", context.Selection.GetSelectedText());
+        Assert.AreEqual(0u, context.Selection.Anchor?.Offset);
+    }
+
+    [TestMethod]
     public async Task StationaryClicksAndDragsKeepTheTopmostTextTargetAcrossCaptureFrames()
     {
         await using HostedRuntimeDriver driver = new(12, 4);
