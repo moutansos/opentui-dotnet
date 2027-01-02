@@ -153,6 +153,7 @@ public sealed unsafe class LayoutTree : IDisposable
     }
 
     internal bool IsClosed => owner.IsClosed;
+    internal bool IsClosingOrClosed => owner.IsClosingOrClosed;
 
     internal T Invoke<T>(bool mutation, Func<T> action)
     {

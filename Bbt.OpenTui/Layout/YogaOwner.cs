@@ -11,11 +11,15 @@ internal sealed unsafe class YogaOwner
     private readonly HashSet<nint> nodes = [];
     private readonly Thread thread;
     private TaskCompletionSource? closeAttempt;
-    private bool closing, callbacksInstalled;
-    private volatile bool closed;
+    private bool callbacksInstalled;
+    private volatile OwnerPhase phase; // Written only under gate.
 
     internal ot_yoga_config* Config { get; private set; }
-    internal bool IsClosed => closed;
+    internal bool IsClosed => phase == OwnerPhase.Closed;
+    internal bool IsClosingOrClosed => phase != OwnerPhase.Open;
+
+    // A failed release stays in Closing with no closeAttempt, so the next close request retries it.
+    private enum OwnerPhase { Open, Closing, Closed }
 
     private interface IWork { void Run(); }
 
@@ -69,7 +73,7 @@ internal sealed unsafe class YogaOwner
             return;
         }
 
-        while (!closed)
+        while (phase != OwnerPhase.Closed)
         {
             IWork? call;
             TaskCompletionSource? attempt = null;
@@ -91,7 +95,7 @@ internal sealed unsafe class YogaOwner
             lock (gate)
             {
                 closeAttempt = null;
-                if (failure is null) { closed = true; attempt!.SetResult(); }
+                if (failure is null) { phase = OwnerPhase.Closed; attempt!.SetResult(); }
                 else attempt!.SetException(failure);
             }
         }
@@ -102,7 +106,7 @@ internal sealed unsafe class YogaOwner
         TaskCompletionSource<T> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (gate)
         {
-            ObjectDisposedException.ThrowIf(closing, typeof(LayoutTree));
+            ObjectDisposedException.ThrowIf(phase != OwnerPhase.Open, typeof(LayoutTree));
             calls.Enqueue(new Work<T>(action, completion));
             Monitor.Pulse(gate);
         }
@@ -148,8 +152,8 @@ internal sealed unsafe class YogaOwner
     {
         lock (gate)
         {
-            if (closed) return Task.CompletedTask;
-            closing = true;
+            if (phase == OwnerPhase.Closed) return Task.CompletedTask;
+            phase = OwnerPhase.Closing;
             closeAttempt ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
             Monitor.Pulse(gate);
             return closeAttempt.Task;
