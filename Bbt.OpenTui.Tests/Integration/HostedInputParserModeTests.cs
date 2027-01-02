@@ -248,6 +248,28 @@ public sealed class HostedInputParserModeTests
     [DataRow(TerminalInputParserMode.Managed)]
     [DataRow(TerminalInputParserMode.Native)]
     [DataRow(TerminalInputParserMode.Shadow)]
+    public async Task TypingAnIntroducerAfterALoneEscapeIsNotConsumedAsAReply(TerminalInputParserMode mode)
+    {
+        await using HostedRuntimeDriver driver = new(terminal: true, input: new() { ParserMode = mode });
+        List<string> text = [];
+        driver.Host.KeyDown += (_, key) => text.Add(key.Text ?? key.Key);
+        await driver.StartAsync();
+        foreach (string introducer in new[] { "[", "]", "P" })
+        {
+            text.Clear();
+            await driver.InputAsync("\x1b");
+            await driver.AdvanceAsync(TimeSpan.FromMilliseconds(100));
+            await driver.InputAsync(introducer);
+            await driver.InputAsync("x");
+            CollectionAssert.AreEqual(new[] { "escape", introducer, "x" }, text);
+        }
+        Assert.IsEmpty(driver.Host.DrainInputParserDifferences().Differences);
+    }
+
+    [TestMethod]
+    [DataRow(TerminalInputParserMode.Managed)]
+    [DataRow(TerminalInputParserMode.Native)]
+    [DataRow(TerminalInputParserMode.Shadow)]
     public async Task SuspendAndResumeClearPartialParserUnitsAndStaleTimers(TerminalInputParserMode mode)
     {
         await using HostedRuntimeDriver driver = new(terminal: true, input: new() { ParserMode = mode });
