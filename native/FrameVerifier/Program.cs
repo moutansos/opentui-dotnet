@@ -1062,6 +1062,48 @@ var splitFooter = new SplitFooterTests();
                 Assert.AreEqual(c2, At(60, 12));
             }
         })),
+    .. new[] { (Width: 60, Height: 18), (Width: 80, Height: 24), (Width: 121, Height: 41) }.Select(size =>
+        Test($"CustomRenderable/Sandbox/{size.Width}x{size.Height}", () =>
+        {
+            (string Label, double Progress, string[] Small)[] states =
+            [
+                ("Build", 0.25, ["   Build    ", "Build ", "B…"]),
+                ("Publishing the new packages", 0.6, ["Publishing …", "Publi…", "P…"]),
+                ("Done", 1, ["    Done    ", " Done ", "D…"])
+            ];
+            for (int frames = 1; frames <= 4; frames++)
+            {
+                using DemoHost host = DemoHost.CreateHeadless(size.Width, size.Height, frames);
+                new CustomRenderableDemo().Run(host);
+                CellFrame frame = host.Capture();
+                // Every glyph is one cell wide, so string indexes are cell columns.
+                string[] rows = frame.ToPlainText().Split('\n');
+                int number = (frames - 1) % states.Length;
+                var (label, progress, small) = states[number];
+                StringAssert.Contains(rows[^1], $"State {number + 1}/3 · Label \"{label}\" · Value {progress:0.00}");
+
+                // The label is centered over the native fill, and the native border stays intact.
+                int top = Array.FindIndex(rows, row => row.StartsWith('┌')), bottom = Array.FindIndex(rows, row => row.StartsWith('└'));
+                int middle = top + 1 + (bottom - top - 2) / 2;
+                int left = rows[top].IndexOf('┌', 1), right = rows[top].IndexOf('┐', left), inner = right - left - 1;
+                string shown = frame.GetText(left + 1, middle, inner);
+                Assert.AreEqual(label.Length <= inner ? label : label[..(inner - 1)] + "…", shown.Trim());
+                Assert.AreEqual(shown.Length - shown.TrimEnd().Length, shown.Length - shown.TrimStart().Length, 1);
+                Assert.AreEqual("│", frame[left, middle].Text);
+                Assert.AreEqual("│", frame[right, middle].Text);
+                Assert.AreEqual(Palette.Selection, frame[left + 1 + inner / 2, middle].Background);
+
+                // Small boxes shorten the label, and draw none without interior cells.
+                int fixedTop = Array.FindIndex(rows, bottom + 1, row => row.StartsWith('┌'));
+                Assert.AreEqual("┌────────────┐ ┌──────┐ ┌──┐ ┌┐ ┌────────────┐", rows[fixedTop].TrimEnd());
+                Assert.AreEqual($"│{small[0]}│ │{small[1]}│ │{small[2]}│ └┘ └────────────┘", rows[fixedTop + 1].TrimEnd());
+                Assert.AreEqual("└────────────┘ └──────┘ └──┘", rows[fixedTop + 2].TrimEnd());
+
+                int meter = size.Height - 2, filled = (int)Math.Round(size.Width * progress);
+                for (int x = 0; x < size.Width; x++)
+                    Assert.AreEqual(x < filled ? Palette.Success : Palette.Panel, frame[x, meter].Background, $"Meter cell {x}");
+            }
+        })),
     Test($"Golden/{nameof(golden.UnicodeFrameMatchesReviewedGolden)}", golden.UnicodeFrameMatchesReviewedGolden),
     Test($"Golden/{nameof(golden.ReviewedNativeUnicodeCellBoundaries)}", golden.ReviewedNativeUnicodeCellBoundaries),
     Test($"Testing/{nameof(testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder)}", testing.ManualTimeCoalescesPeriodsAndUsesRegistrationOrder),

@@ -18,6 +18,7 @@ dotnet run --project Bbt.OpenTui.Sandbox -- --demo border-gallery --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo relative-positioning --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo layout-switching --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo nested-z-index --interactive
+dotnet run --project Bbt.OpenTui.Sandbox -- --demo custom-renderables --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo editable-wrapped-text --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo select-menu --interactive
 dotnet run --project Bbt.OpenTui.Sandbox -- --demo tab-select --interactive
@@ -148,6 +149,15 @@ inside their parent, so C1 has the highest child value but still goes under B wh
 Equal parents keep insertion order. +/- changes the speed; Escape or Q returns. Opening it needs at
 least 76×22; shrinking the terminal further while it is open clips the scene. Headless runs show the
 next phase in each frame, so `--frames 1` to `4` select one.
+
+`custom-renderables` adapts the drawing part of upstream's [React extension example](https://github.com/sst/opentui/blob/4954312d749f71e80664aa8b0e8a75384186eb99/packages/react/examples/extend-example.tsx)
+to C# subclasses. `LabelBox` extends `BoxRenderable` with a `Label` property and draws it in
+`AfterRender`, which keeps the native fill and border. `Meter` passes `recordSelf: true` and overrides
+`RenderSelf` to draw its whole body. Both setters request a frame, native flex layout sizes every
+element, and drawing uses `RecordingSurface.Bounds`. Labels stay inside the border: they are shortened
+when narrow and omitted when there is no room. Space shows the next state; Escape or Q returns.
+Opening it needs at least 60×18; shrinking the terminal further while it is open clips the scene.
+Headless runs show the next state in each frame, so `--frames 1` to `3` select one.
 
 `text-selection` spans wrapped Unicode paragraphs, a scrollable viewport and a multiline editor.
 Drag across read-only nodes, hold outside the viewport for bounded autoscroll, or click the editor
