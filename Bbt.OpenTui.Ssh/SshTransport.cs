@@ -13,14 +13,20 @@ internal sealed class SshTransport(Socket socket) : NetworkStream(socket, ownsSo
 
     private sealed record PacketCancellation(CancellationToken Admission, CancellationToken Deadline);
 
-    internal async Task WriteTicketAsync(SshChannel channel, SshBuffer bytes, CancellationToken deadline, CancellationToken channelClosed)
+    internal async Task WriteTicketAsync(SshChannel channel, SshSendWindow window, Func<uint, Task> openWindow,
+        SshBuffer bytes, CancellationToken deadline, CancellationToken channelClosed)
     {
         using var admitted = CancellationTokenSource.CreateLinkedTokenSource(deadline, channelClosed);
         CancellationToken token = admitted.Token;
         Volatile.Write(ref packetCancellation, new(token, deadline));
         try
         {
-            await channel.SendAsync(bytes, token).ConfigureAwait(false);
+            for (int sent = 0; sent < bytes.Count;)
+            {
+                int count = await window.ReserveAsync(bytes.Count - sent, openWindow, token).ConfigureAwait(false);
+                await channel.SendAsync(bytes.Slice(sent, count), token).ConfigureAwait(false);
+                sent += count;
+            }
             await FlushQueuedAsync(channel.Session.RequestAsync, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
         }

@@ -6,9 +6,9 @@ runs:
     - name: Check runner prerequisites
       shell: bash
       run: |
-        for tool in clang cc ld strip nm readelf python3; do
+        for tool in clang cc ld strip nm readelf python3 ssh; do
           if ! command -v "$tool" >/dev/null; then
-            echo "::error::$tool is missing. Provision clang, build-essential, binutils, python3 and zlib1g-dev on the self-hosted runner."
+            echo "::error::$tool is missing. Provision clang, build-essential, binutils, python3, openssh-client and zlib1g-dev on the self-hosted runner."
             exit 1
           fi
         done

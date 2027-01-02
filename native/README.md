@@ -174,7 +174,7 @@ require approval before workflows run for outside contributors (**Settings →
 Actions → General → Fork pull request workflows**). Use a dedicated runner
 account or VM; repository writers can execute code on that runner.
 Provision Linux x64/glibc with Git, Python 3.12+, `clang`, `build-essential`,
-`binutils`, and `zlib1g-dev`. The runner account must be able to write its tool
+`binutils`, `openssh-client`, and `zlib1g-dev`. The runner account must be able to write its tool
 cache and `/tmp/opencode`. The workflow restores the SDK and tools and reuses
 source downloads from the runner's tool cache. The acquisition and Tree-sitter
 scripts still checksum the cached sources. Jobs do not install system packages.

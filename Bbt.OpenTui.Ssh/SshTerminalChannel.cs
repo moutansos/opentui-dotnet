@@ -22,6 +22,7 @@ internal sealed class SshTerminalChannel : Stream, IHostInput
     private readonly ApplicationSshSession session;
     private readonly SshChannel channel;
     private readonly SshTransport transport;
+    private readonly SshSendWindow sendWindow;
     private readonly TimeSpan outputTimeout;
     private readonly CancellationToken disconnected;
     private readonly Action loseConnection;
@@ -42,6 +43,7 @@ internal sealed class SshTerminalChannel : Stream, IHostInput
         this.session = session;
         this.channel = channel;
         this.transport = transport;
+        sendWindow = new(channel.OpenMessage.MaxWindowSize);
         this.outputTimeout = outputTimeout;
         this.disconnected = disconnected;
         this.loseConnection = loseConnection;
@@ -187,13 +189,22 @@ internal sealed class SshTerminalChannel : Stream, IHostInput
             copiedTicket = new(buffer.ToArray());
         try
         {
-            await transport.WriteTicketAsync(channel, SshBuffer.From(copiedTicket.Array!, copiedTicket.Offset, copiedTicket.Count),
+            await transport.WriteTicketAsync(channel, sendWindow, OpenChannelWindowAsync, SshBuffer.From(copiedTicket.Array!, copiedTicket.Offset, copiedTicket.Count),
                 delivery.Token, disconnected).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!disconnected.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException("SSH terminal output did not reach the socket before the delivery deadline.");
         }
+    }
+
+    private Task OpenChannelWindowAsync(uint bytes) => session.OpenChannelWindowAsync(channel.ChannelId, bytes);
+
+    internal bool TryQueueWindow(ChannelWindowAdjustMessage adjustment)
+    {
+        if (adjustment.RecipientChannel != channel.ChannelId) return false;
+        sendWindow.Add(adjustment.BytesToAdd);
+        return true;
     }
 
     internal void ObservePeerClose(uint recipient)

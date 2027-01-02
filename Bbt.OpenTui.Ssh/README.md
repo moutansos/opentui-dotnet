@@ -146,14 +146,20 @@ the alternate screen without process stdio capture or signal interception.
   The host uses the public session message handler to reject unsupported opens
   before channel construction and sends one reciprocal close while the TCP
   transport is still open. These paths are covered by the SSH loopback tests.
-- The published version predates upstream's [send-window synchronization fix][window].
-  Under a concurrent window update the dependency may stall; each ticket's
-  delivery deadline bounds that failure and tears the session down. The
-  terminal-window test gates on a real peer's exhausted SSH window. This version
-  also rejects an early peer-initiated key exchange if its own exchange has not
-  started. OpenSSH 10.6 with `RekeyLimit=16K` reproduces the dependency's
-  `Key exchange not started` disconnect; ordinary OpenSSH loopback sessions
-  pass. The host tears down the renderer on that disconnect.
+- The published version predates upstream's [send-window synchronization fix][window]:
+  its sender and receive loop update one counter without a lock, so a concurrent
+  window update can lose or invent send credit. The host keeps the credit itself.
+  The receive loop only queues updates, and the single sender applies them to the
+  library between writes. Delivery deadlines remain for peers that stop reading.
+- This version also rejects a key exchange that the peer starts first, and so does
+  upstream `main` as of January 2027. OpenSSH with a small `RekeyLimit` triggers it
+  (`Key exchange not started`). When the peer's request arrives, the host makes the
+  library start its own half first. There is no public API for that, so
+  `PeerKeyExchange.cs` uses four private members of 3.12.42. The exact package pin
+  keeps them valid; recheck or delete that file when changing the pin. The tests
+  cover peer-initiated exchanges, including OpenSSH with `RekeyLimit=16K`.
+  Only authenticated peers can start an exchange, and the session ends if they
+  don't finish it within `OutputTimeout`.
 - `SSH.NET` is a client. `FxSsh` is an active MIT server alternative, but its
   1.5.0 package targets .NET 11, and its 1.4.0 package targets .NET 8 and runs
   public-key policy before verification. Dev Tunnels exposes separate probe and

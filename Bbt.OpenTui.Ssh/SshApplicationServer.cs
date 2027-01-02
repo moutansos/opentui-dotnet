@@ -134,7 +134,7 @@ public sealed class SshApplicationServer : IAsyncDisposable
         // Do not concurrently sign handshakes with a shared mutable crypto object.
         using IKeyPair connectionKey = SshAuthentication.ImportHostKey(options.HostKeyPem);
         using SshTransport transport = new(client.Client);
-        using ApplicationSshSession ssh = new(authentication.Configuration, ProtocolTrace, startup.Token)
+        using ApplicationSshSession ssh = new(authentication.Configuration, ProtocolTrace, startup.Token, options.OutputTimeout)
         {
             Credentials = new(connectionKey),
         };
