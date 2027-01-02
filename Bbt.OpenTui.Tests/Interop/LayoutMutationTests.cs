@@ -1,3 +1,4 @@
+using Bbt.OpenTui.Interop;
 using Bbt.OpenTui.Layout;
 using Bbt.OpenTui.Rendering;
 using System.Runtime.CompilerServices;
@@ -222,6 +223,80 @@ public sealed class LayoutMutationTests
         Assert.IsFalse(leaf.IsDirty);
         using FrameDraft draft = session.BeginFrame();
         Assert.AreEqual(4, draft.Capture().Width, "Rejected cross-owner close must not consume Session admission");
+    }
+
+    [TestMethod]
+    public void ChildDisposalDuringTreeCloseIsSafeAndConcurrentTreeDisposalWaits()
+    {
+        using LayoutTree tree = new();
+        LayoutNode leaf = tree.Root.AddChild();
+        LayoutNode sibling = tree.Root.AddChild();
+        using ManualResetEventSlim measuring = new(), resume = new();
+        leaf.SetMeasureFunc((_, _, _, _) =>
+        {
+            measuring.Set();
+            resume.Wait();
+            Assert.ThrowsExactly<InvalidOperationException>(leaf.Dispose);
+            return new(2, 1);
+        });
+
+        // The blocked callback holds the owner thread, so the close request stays pending.
+        Task calculate = RunOnThread(() => tree.Calculate(20, 10));
+        Task first, second;
+        try
+        {
+            Assert.IsTrue(measuring.Wait(TimeSpan.FromSeconds(10)));
+            first = RunOnThread(DisposeTree);
+            Assert.IsTrue(SpinWait.SpinUntil(() => tree.IsClosingOrClosed, TimeSpan.FromSeconds(10)));
+            Assert.IsFalse(tree.IsClosed);
+
+            sibling.Dispose();
+            Assert.ThrowsExactly<ObjectDisposedException>(() => sibling.SetWidth(1));
+
+            second = RunOnThread(DisposeTree);
+            Assert.AreEqual(-1, Task.WaitAny([first, second], 100), "Tree disposal must wait for the native release");
+        }
+        finally { resume.Set(); }
+
+        Assert.IsTrue(Task.WaitAll([calculate, first, second], TimeSpan.FromSeconds(10)));
+        sibling.Dispose();
+        tree.Dispose();
+
+        void DisposeTree()
+        {
+            tree.Dispose();
+            Assert.IsTrue(tree.IsClosed);
+        }
+
+        static Task RunOnThread(Action action) =>
+            Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    [TestMethod]
+    public unsafe void FailedTreeCloseKeepsChildDisposalSafeAndCanBeRetried()
+    {
+        using LayoutTree tree = new();
+        LayoutNode child = tree.Root.AddChild();
+
+        // Yoga reports a config as busy while a node the owner doesn't track is still alive.
+        ot_yoga_node* stray = null;
+        LayoutTree.Check(Native.yogaNodeCreateWithConfigChecked(Native.yogaNodeGetConfig(child.Pointer), &stray));
+        try
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(tree.Dispose);
+            Assert.IsTrue(tree.IsClosingOrClosed);
+            Assert.IsFalse(tree.IsClosed);
+
+            child.Dispose();
+            Assert.ThrowsExactly<ObjectDisposedException>(() => child.SetWidth(1));
+            Assert.ThrowsExactly<InvalidOperationException>(tree.Dispose);
+        }
+        finally { LayoutTree.Check(Native.yogaNodeFreeChecked(stray)); }
+
+        tree.Dispose();
+        Assert.IsTrue(tree.IsClosed);
+        tree.Dispose();
+        child.Dispose();
     }
 
     [TestMethod]

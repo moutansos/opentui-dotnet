@@ -259,7 +259,7 @@ public sealed unsafe class LayoutNode : IDisposable
         if (this == tree.Root) { tree.Dispose(); return; }
         if (tree.IsClosed) return;
         try { tree.Mutate(DisposeCore); }
-        catch (ObjectDisposedException) when (tree.IsClosed) { }
+        catch (ObjectDisposedException) when (tree.IsClosingOrClosed) { }
     }
 
     private void DisposeCore()
