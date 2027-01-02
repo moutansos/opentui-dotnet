@@ -231,7 +231,7 @@ public sealed class LayoutMutationTests
         using LayoutTree tree = new();
         LayoutNode leaf = tree.Root.AddChild();
         LayoutNode sibling = tree.Root.AddChild();
-        using ManualResetEventSlim measuring = new(), resume = new();
+        using ManualResetEventSlim measuring = new(), resume = new(), disposingAgain = new();
         leaf.SetMeasureFunc((_, _, _, _) =>
         {
             measuring.Set();
@@ -253,7 +253,8 @@ public sealed class LayoutMutationTests
             sibling.Dispose();
             Assert.ThrowsExactly<ObjectDisposedException>(() => sibling.SetWidth(1));
 
-            second = RunOnThread(DisposeTree);
+            second = RunOnThread(() => { disposingAgain.Set(); DisposeTree(); });
+            Assert.IsTrue(disposingAgain.Wait(TimeSpan.FromSeconds(10)));
             Assert.AreEqual(-1, Task.WaitAny([first, second], 100), "Tree disposal must wait for the native release");
         }
         finally { resume.Set(); }

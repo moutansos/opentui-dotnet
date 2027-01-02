@@ -257,6 +257,7 @@ public sealed unsafe class LayoutNode : IDisposable
     public void Dispose()
     {
         if (this == tree.Root) { tree.Dispose(); return; }
+        // No early return while closing: disposal inside a Yoga callback must still be rejected.
         if (tree.IsClosed) return;
         try { tree.Mutate(DisposeCore); }
         catch (ObjectDisposedException) when (tree.IsClosingOrClosed) { }
