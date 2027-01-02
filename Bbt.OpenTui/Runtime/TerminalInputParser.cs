@@ -9,13 +9,18 @@ namespace Bbt.OpenTui.Runtime;
 internal sealed class TerminalInputParser(TerminalInputOptions options, Action<InputEventArgs> emit, Func<bool>? interrupted = null)
 {
     private enum State { Text, Escape, AltText, Csi, Ss3, ControlString, Mouse, Paste }
+    /// <summary>
+    /// ArmedForRecovery: a lone Escape was emitted and the next byte may continue its reply. Deferred: a pending reply
+    /// outlived the escape timeout. Recovered: a deferred reply whose Escape was already emitted.
+    /// </summary>
+    private enum ReplyMode { None, ArmedForRecovery, Deferred, Recovered }
     private State state;
+    private ReplyMode replyMode;
     private readonly List<byte> sequence = [];
     private readonly List<byte> scalar = [];
     private readonly List<byte> paste = [];
     private readonly List<byte> delimiter = [];
     private readonly MouseDecoder mouse = new(options.SgrPixelCellSize);
-    private bool recoverReply, recoveredReply, deferredReply;
     private static ReadOnlySpan<byte> PasteEnd => "\x1b[201~"u8;
 
     /// <summary>Set by the host once the terminal has accepted the kitty keyboard protocol.</summary>
@@ -41,8 +46,9 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     private static bool PendingColorOrOscTerminator(ReadOnlySpan<byte> body) => TerminalReply.IsColorReplyPrefix(body) ||
         body.Length >= 2 && body[^1] == 27 && TerminalReply.IsNumericOscCommand(body[..^1]);
     private bool DeferrableReply => AwaitingStartupReply && PendingReply || PendingServiceReply;
+    private bool IsDeferredReply => replyMode is ReplyMode.Deferred or ReplyMode.Recovered;
     internal bool NeedsEscapeTimeout => state is State.Escape or State.Csi or State.Ss3 or State.ControlString or State.Mouse;
-    internal bool NeedsEscapeTimer => NeedsEscapeTimeout && !deferredReply;
+    internal bool NeedsEscapeTimer => NeedsEscapeTimeout && !IsDeferredReply;
     internal bool WaitingForReplyTimeout => NeedsEscapeTimer && DeferrableReply;
     internal int BufferedBytes => sequence.Count + scalar.Count + paste.Count + delimiter.Count;
     private bool Interrupted => interrupted?.Invoke() == true;
@@ -61,20 +67,20 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     {
         if (Interrupted) return;
         if (state == State.Paste) { PasteByte(value); return; }
-        if (recoverReply)
+        if (replyMode == ReplyMode.ArmedForRecovery)
         {
-            recoverReply = false;
+            replyMode = ReplyMode.None;
             if (AwaitingStartupReply && value is (byte)'[' or (byte)']' or (byte)'P' or (byte)'_' ||
                 AwaitingColorReply && value == ']' || AwaitingPixelReply && value == '[' || AwaitingKittyImageReply && value == '_')
             {
                 sequence.Add(27);
                 sequence.Add(value);
                 state = value == '[' ? State.Csi : State.ControlString;
-                recoveredReply = deferredReply = true;
+                replyMode = ReplyMode.Recovered;
                 return;
             }
         }
-        if (recoveredReply && sequence.Count == 2 && !TerminalReply.BeginsReply(sequence[1], value))
+        if (replyMode == ReplyMode.Recovered && sequence.Count == 2 && !TerminalReply.BeginsReply(sequence[1], value))
         {
             byte introducer = sequence[1];
             ResetSequence();
@@ -83,7 +89,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
             return;
         }
         // Even after the expectation ends, a fresh APC can remain buffered until a byte or timeout arrives.
-        if (deferredReply && (sequence[1] == '_' && !DeferrableReply ||
+        if (IsDeferredReply && (sequence[1] == '_' && !DeferrableReply ||
             !TerminalReply.ContinuesStartupReply(CollectionsMarshal.AsSpan(sequence), value, ExpectedCursorReports > 0)) ||
             InKittyImageApc && TerminalReply.InterruptsKittyImageReply(value))
         {
@@ -134,7 +140,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         // A new Escape resynchronizes a malformed CSI/SS3 without swallowing subsequent text.
         if (value == 27 && state is State.Csi or State.Ss3)
         {
-            if (DeferrableReply || deferredReply) DiscardReply();
+            if (DeferrableReply || IsDeferredReply) DiscardReply();
             else ExpireEscape();
             FeedByte(value);
             return;
@@ -292,20 +298,20 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
         }
         byte[] tail = sequence.Skip(1).ToArray();
         EmitEscape();
-        if (tail.Length == 0 && (AwaitingStartupReply || AwaitingColorReply || AwaitingPixelReply || AwaitingKittyImageReply) && !Interrupted) recoverReply = true;
+        if (tail.Length == 0 && (AwaitingStartupReply || AwaitingColorReply || AwaitingPixelReply || AwaitingKittyImageReply) && !Interrupted) replyMode = ReplyMode.ArmedForRecovery;
         Feed(tail); // Deterministic recovery: Escape followed by the unfinished literal suffix.
     }
 
     internal void OnEscapeTimeout()
     {
         if (Interrupted || !NeedsEscapeTimer) return;
-        if (WaitingForReplyTimeout) deferredReply = true;
+        if (WaitingForReplyTimeout) replyMode = ReplyMode.Deferred;
         else ExpireEscape();
     }
 
     internal void EndStartupDeferral()
     {
-        if (deferredReply && !DeferrableReply && !Interrupted) DiscardReply();
+        if (IsDeferredReply && !DeferrableReply && !Interrupted) DiscardReply();
     }
 
     private void EmitEscape()
@@ -317,7 +323,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
     private void DiscardReply()
     {
         ReadOnlySpan<byte> wire = CollectionsMarshal.AsSpan(sequence);
-        if (recoveredReply && wire[1] == '_')
+        if (replyMode == ReplyMode.Recovered && wire[1] == '_')
         {
             if (!TerminalReply.HasRecoveredKittyImageHeader(wire[1..]))
             {
@@ -331,12 +337,12 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
             }
             // Native includes the reinstated Escape in fragments of a recognized APC.
         }
-        else if (recoveredReply) wire = wire[1..];
+        else if (replyMode == ReplyMode.Recovered) wire = wire[1..];
         emit(new TerminalReplyEventArgs(TerminalReplyKind.Fragment, wire.ToArray()));
         ResetSequence();
     }
 
-    private void ResetSequence() { sequence.Clear(); state = State.Text; recoveredReply = recoverReply = deferredReply = false; }
+    private void ResetSequence() { sequence.Clear(); state = State.Text; replyMode = ReplyMode.None; }
 
     internal void Complete()
     {
@@ -346,7 +352,7 @@ internal sealed class TerminalInputParser(TerminalInputOptions options, Action<I
             foreach (byte value in delimiter) AddPaste(value);
             emit(new PasteEventArgs(paste.ToArray(), isComplete: false));
         }
-        else if (DeferrableReply || deferredReply) DiscardReply();
+        else if (DeferrableReply || IsDeferredReply) DiscardReply();
         else { ExpireEscape(); FlushScalar(); }
         Reset();
     }
